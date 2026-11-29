@@ -1,0 +1,326 @@
+"""Stellaris MCP 服务器。
+
+运行：python -m stellaris_mcp.server   （stdio 传输，给 Claude Code / Claude Desktop 用）
+"""
+from __future__ import annotations
+
+import functools
+import json
+import time
+from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from . import config, docs
+from .console import ConsoleError, GameConsole, dump_path
+from .gamestate import FogError, Snapshot
+from .pipe import BridgeError, PipeClient
+
+INSTRUCTIONS = """你连接的是一局正在运行的《群星》（Stellaris）单机游戏，你是皇帝（用户）的大臣。
+- 读状态：get_empire_summary / list_countries / list_planets / get_planet / list_fleets / get_research /
+  get_events / get_diplomacy / query_gamestate。这些工具读的是 gamestate 快照
+  （结果里有 snapshot_date / snapshot_age_s，汇报时说明数据是哪天的）。
+  带 _internal 后缀的人口类数字是游戏内部数值，不要直接当成界面上的人口数汇报。
+- 写操作：exec_effect（效果脚本，作用于玩家当前操控的国家）、exec_console（原始控制台命令）、pause / unpause。
+  执行前先跟皇帝确认；执行后看返回的 errors，有错就如实汇报。
+- 写效果脚本前先用 search_script_docs / get_script_doc 查游戏自带文档确认名字和用法（1143 个效果、1171 个触发器），不要凭记忆。
+- eval_text 可以用本地化命令轻量读取，例如 "[Root.GetName]"，不需要导出整份快照。
+- 玩家指令（和皇帝在界面上点按钮完全一样，正常扣资源、走游戏自己的合法性检查）：
+  set_research（从 get_research 的 options 里选）、build_outpost（目标用 list_outpost_targets 查）、
+  automate_science_ship（科学船自动探索）。list_fleets 的 order / sub_order 显示每支舰队正在执行的指令。
+  优先用这些，而不是用 exec_effect 里不扣资源的"作弊"效果（create_starbase、set_surveyed、finish_research 之类）。
+- 限制：所有写操作只作用于玩家当前国家（country_id 还不支持）。
+""" + (
+    """- 【战争迷雾】开启：你只能知道玩家帝国按游戏规则能知道的事。未接触的国家不存在于你的认知里；
+  已接触的他国只有外交界面级信息（实力只给相对档位）；他国星球/舰队/内政查询会被拒绝（FogError）。
+  被拒绝时如实告诉皇帝"此事尚不可知"，不要换别的工具或控制台命令去绕过迷雾。
+""" if config.FOG else """- 【战争迷雾】关闭（调试模式）：能看到全银河信息。
+""") + (
+    """- 当前是【手动触发】模式：任何会碰游戏的工具（写操作、eval_text、refresh_state）调用前，
+  先用一句话请皇帝"去游戏里按 F9"，工具会一直等到皇帝按下（最多约 2 分钟）。
+  写操作会顺带刷新快照，所以之后的读取一般不用再按。读工具默认直接用现有快照，不会要求按键。
+""" if config.TRIGGER == 'manual' else
+    """- 当前是【管道】模式：命令经注入的 DLL 在游戏主线程直接执行，不需要皇帝按键，也不会抢焦点。
+  写操作返回的 outputs 是每条命令的控制台结果文本；游戏暂停时每条几毫秒，运行中约 0.3 秒。
+""" if config.TRIGGER == 'pipe' else
+    """- 当前是【键盘】模式：执行时游戏窗口会短暂闪一下，属正常现象。
+""")
+
+mcp = MCPServer(name='stellaris', instructions=INSTRUCTIONS)
+console = GameConsole()
+MANUAL = config.TRIGGER == 'manual'
+
+_snap: Snapshot | None = None
+_snap_mtime: int | None = None
+
+
+def _dump_mtime() -> int | None:
+    try:
+        return dump_path().stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def _snapshot(max_age_s: float | None) -> Snapshot:
+    """取快照。dump 文件被任何一次导出（包括写操作顺带的导出）更新后，自动重新加载。
+    max_age_s=None：有现成的就用，不主动导出（manual 模式读工具的默认行为）。
+    max_age_s=数字：文件比这更旧就重新导出（manual 模式下会等皇帝按键）。"""
+    global _snap, _snap_mtime
+    mtime = _dump_mtime()
+    too_old = (mtime is None or max_age_s is not None and time.time() - mtime / 1e9 > max_age_s)
+    if too_old:
+        console.dump_gamestate()
+        mtime = _dump_mtime()
+    if _snap is None or mtime != _snap_mtime:
+        _snap, _snap_mtime = Snapshot(dump_path(), fog=config.FOG), mtime
+    return _snap
+
+
+def _default_age(max_age_s: float | None) -> float | None:
+    if max_age_s is not None and max_age_s >= 0:
+        return max_age_s
+    return None if MANUAL else 30.0
+
+
+def _meta(s: Snapshot) -> dict:
+    age = time.time() - (_snap_mtime or 0) / 1e9
+    return {'snapshot_date': s.date, 'snapshot_age_s': round(age, 1)}
+
+
+def _guard(fn):
+    """统一处理预期内的失败（mcp 2.x 会把普通异常的文字藏起来，只给模型一句 "Error executing tool"）：
+    - 战争迷雾拒绝 → 正常返回 {"denied": true, "reason": ...}，模型能明确知道"此事不可知"；
+    - 管道 / 控制台 / 参数 / 找不到对象 → ToolError，原文透传给模型；
+    - 其他异常 → 原样抛出（真正的 bug，只记在服务器日志里）。"""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except FogError as e:
+            denied = {'denied': True, 'reason': str(e)}
+            return json.dumps(denied, ensure_ascii=False) if fn.__annotations__.get('return') == 'str' else denied
+        except (ConsoleError, BridgeError, ValueError, KeyError, OSError) as e:
+            msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
+            raise ToolError(f'{type(e).__name__}: {msg}') from e
+    return wrapper
+
+
+# ---------------- 底层：写 ----------------
+
+@mcp.tool()
+@_guard
+def exec_console(lines: list[str]) -> dict:
+    """在游戏控制台里按顺序执行若干条原始命令（同一帧内执行完）。
+    返回 ok / game_date / errors（error.log 新增行）/ logs（log 效果的输出）。
+    控制台本身的文字回显（如 trigger 的结果）M0 拿不到。play / observe 必须单独一次调用。"""
+    is_switch = bool(lines) and lines[0].split()[:1] and lines[0].split()[0].lower() in ('play', 'observe')
+    return console.exec_lines(lines, refresh_snapshot=MANUAL and not is_switch).as_dict()
+
+
+@mcp.tool()
+@_guard
+def exec_effect(script: str) -> dict:
+    """执行一段效果脚本（Clausewitz 语法），作用于玩家当前国家。
+    例："add_resource = { energy = 100 }"。支持多行。errors 非空说明脚本有错（带行号）。"""
+    return console.exec_effect(script, refresh_snapshot=MANUAL).as_dict()
+
+
+@mcp.tool()
+@_guard
+def eval_text(text: str) -> dict:
+    """用 `log` 效果求值本地化文本（作用域是玩家国家），结果在 logs 里。
+    例："[Root.GetName]"。不能含双引号。"""
+    return console.eval_text(text).as_dict()
+
+
+@mcp.tool()
+@_guard
+def pause() -> dict:
+    """暂停游戏。"""
+    return console.set_paused(True, refresh_snapshot=MANUAL).as_dict()
+
+
+@mcp.tool()
+@_guard
+def unpause() -> dict:
+    """继续游戏。"""
+    return console.set_paused(False).as_dict()
+
+
+@mcp.tool()
+@_guard
+def refresh_state() -> dict:
+    """立刻重新导出 gamestate 快照（manual 模式下需要皇帝按一次触发键）。"""
+    s = _snapshot(max_age_s=0)
+    return {**_meta(s), 'file': str(s.path), 'size_mb': round(Path(s.path).stat().st_size / 1e6, 1)}
+
+
+# ---------------- 高层：读 ----------------
+
+@mcp.tool()
+@_guard
+def get_empire_summary(country_id: str | None = None, max_age_s: float | None = None) -> dict:
+    """帝国概况：政体、思潮、资源库存、月收支、实力、政策等。country_id 省略 = 玩家。"""
+    s = _snapshot(_default_age(max_age_s))
+    return {**_meta(s), **s.empire_summary(country_id)}
+
+
+@mcp.tool()
+@_guard
+def list_countries(include_non_default: bool = False, max_age_s: float | None = None) -> dict:
+    """银河里的国家列表（默认只列正常帝国，不含野怪/堕落帝国等特殊类型）。"""
+    s = _snapshot(_default_age(max_age_s))
+    return {**_meta(s), 'countries': s.list_countries(include_non_default)}
+
+
+@mcp.tool()
+@_guard
+def list_planets(country_id: str | None = None, max_age_s: float | None = None) -> dict:
+    """某国拥有的星球。country_id 省略 = 玩家。"""
+    s = _snapshot(_default_age(max_age_s))
+    cid, _ = s.country(country_id)
+    return {**_meta(s), 'country_id': cid, 'planets': s.planets_of(cid)}
+
+
+@mcp.tool()
+@_guard
+def list_fleets(country_id: str | None = None, include_stations: bool = False, max_age_s: float | None = None) -> dict:
+    """某国的舰队（默认不含恒星基地、采矿站、研究站）。country_id 省略 = 玩家。"""
+    s = _snapshot(_default_age(max_age_s))
+    cid, _ = s.country(country_id)
+    return {**_meta(s), 'country_id': cid, 'fleets': s.fleets_of(cid, include_stations)}
+
+
+@mcp.tool()
+@_guard
+def query_gamestate(path: str = '', max_chars: int = 4000, max_age_s: float | None = None) -> str:
+    """按点分路径下钻原始 gamestate，如 "country.0.budget.current_month.balance"。
+    path 为空时列出顶层键。超长会被截断成键列表。"""
+    return _snapshot(_default_age(max_age_s)).query(path, max_chars)
+
+
+@mcp.tool()
+@_guard
+def get_planet(planet_id: str, max_age_s: float | None = None) -> dict:
+    """我方一颗星球的内部情况：规划、总督、稳定度、犯罪、住房、区划、建筑、岗位、人口组、建造队列。
+    planet_id 来自 list_planets。"""
+    s = _snapshot(_default_age(max_age_s))
+    return {**_meta(s), **s.planet_detail(planet_id)}
+
+
+@mcp.tool()
+@_guard
+def get_research(max_age_s: float | None = None) -> dict:
+    """科研：三个方向当前可选的科技（三选一）、积累的研究点、自动研究开关、已研究数量。"""
+    s = _snapshot(_default_age(max_age_s))
+    return {**_meta(s), **s.research()}
+
+
+@mcp.tool()
+@_guard
+def get_events(max_age_s: float | None = None) -> dict:
+    """我方的事件与通知消息（标题已本地化）。"""
+    s = _snapshot(_default_age(max_age_s))
+    return {**_meta(s), **s.events()}
+
+
+@mcp.tool()
+@_guard
+def get_diplomacy(max_age_s: float | None = None) -> dict:
+    """外交：与我方有接触记录的国家（信任、威胁、是否接壤、相对军力），以及涉及我方的战争 / 联邦 / 停战。"""
+    s = _snapshot(_default_age(max_age_s))
+    return {**_meta(s), **s.diplomacy()}
+
+
+# ---------------- 脚本文档 ----------------
+
+@mcp.tool()
+@_guard
+def search_script_docs(query: str, kind: str = 'all', scope: str | None = None, limit: int = 25) -> dict:
+    """检索游戏自带的脚本文档（1143 个效果 effect、1171 个触发器 trigger、102 个作用域 scope）。
+    query：空格分隔的关键词，须同时出现在名字或说明里，如 "fleet move"、"resource"。
+    kind：all / effect / trigger / scope；scope：只看支持该作用域的条目，如 country、fleet、planet。
+    写 exec_effect 之前先在这里确认名字和用法，不要凭记忆写脚本。"""
+    return docs.search(query, kind, scope, max(1, min(limit, 100)))
+
+
+@mcp.tool()
+@_guard
+def get_script_doc(name: str, kind: str = 'all') -> dict:
+    """取某个效果 / 触发器 / 作用域的完整文档（用法示例 + 支持的作用域）。"""
+    return docs.get(name, kind)
+
+
+# ---------------- 玩家指令（命令层回放，需要管道模式 + M3.2 版 DLL） ----------------
+
+def _player_cmd(op: str, **fields) -> dict:
+    if config.TRIGGER != 'pipe':
+        raise ToolError('玩家指令只在管道模式（STELLARIS_TRIGGER=pipe）下可用')
+    r = PipeClient().request(op, **fields)
+    if not r.get('ok'):
+        raise ToolError(f"桥接没有执行：{r.get('error')}")
+    return {'accepted': bool(r.get('game_ok')), 'message': r.get('output', '')}
+
+
+@mcp.tool()
+@_guard
+def set_research(tech_key: str) -> dict:
+    """选一项研究（和在科技界面点选完全一样）。tech_key 必须是 get_research 返回的 options 里的 key，
+    如 "tech_lasers_2"。accepted=false 表示游戏拒绝（不在当前选项里等）。"""
+    return _player_cmd('research', tech=tech_key)
+
+
+@mcp.tool()
+@_guard
+def list_outpost_targets(max_jumps: int = 2, max_age_s: float | None = None) -> dict:
+    """可以修前哨的候选星系：从我方星系沿超空间航道 max_jumps 跳以内、还没有恒星基地的星系。
+    能否真的修（是否已勘测、是否被占、资源够不够）以 build_outpost 时游戏的检查为准。"""
+    s = _snapshot(_default_age(max_age_s))
+    return {**_meta(s), 'targets': s.outpost_targets(max(1, min(int(max_jumps), 5)))}
+
+
+@mcp.tool()
+@_guard
+def build_outpost(fleet_id: str, system_id: str) -> dict:
+    """命令建造船去目标星系修前哨（和在界面上点"建恒星基地"再选星系完全一样，正常扣合金和影响力）。
+    fleet_id 是建造船所在舰队（list_fleets 里 class=shipclass_constructor），system_id 来自 list_outpost_targets。"""
+    return _player_cmd('build_outpost', fleet_id=int(fleet_id), system_id=int(system_id))
+
+
+_SCIENCE_OPTIONS = {
+    'explore': 'AUTOMATION_EXPLORE',                        # 勘探
+    'survey': 'AUTOMATION_SURVEY',                          # 勘测星系
+    'anomalies': 'AUTOMATION_ANOMALIES',                    # 调查异常
+    'special_projects': 'AUTOMATION_COMPLETE_SPECIAL_PROJECTS',  # 完成特殊项目
+    'digsites': 'AUTOMATION_DIGSITES',                      # 考古发掘
+}
+
+
+@mcp.tool()
+@_guard
+def automate_science_ship(fleet_id: str, options: list[str] | None = None) -> dict:
+    """让科学船自动探索（和面板上点 Automate 完全一样）。fleet_id 来自 list_fleets（class=shipclass_science_ship）。
+    options 可选：explore（勘探）、survey（勘测星系）、anomalies（调查异常）、special_projects（完成特殊项目）、
+    digsites（考古发掘）；默认 explore + survey（与游戏面板默认一致）。开启后 list_fleets 里 order=automate_fleet_order。"""
+    opts = options or ['explore', 'survey']
+    bad = [o for o in opts if o not in _SCIENCE_OPTIONS]
+    if bad:
+        raise ToolError(f'未知选项 {bad}，可选：{list(_SCIENCE_OPTIONS)}')
+    # 只允许科学船：【已验证】游戏的合法性检查不拦军舰，军舰开了会挂着自动化指令原地不动
+    s = _snapshot(_default_age(None))
+    mine = {f['fleet_id']: f['class'] for f in s.fleets_of(s.player_country_id(), include_stations=True)}
+    if str(fleet_id) not in mine:
+        raise ToolError(f'舰队 {fleet_id} 不是我方舰队（快照日期 {s.date}）')
+    if mine[str(fleet_id)] != 'shipclass_science_ship':
+        raise ToolError(f'舰队 {fleet_id} 是 {mine[str(fleet_id)]}，只能对科学船开启自动探索')
+    return _player_cmd('automate_fleet', fleet_id=int(fleet_id),
+                       options=','.join(_SCIENCE_OPTIONS[o] for o in opts))
+
+
+def main() -> None:
+    mcp.run('stdio')
+
+
+if __name__ == '__main__':
+    main()

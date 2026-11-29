@@ -1,0 +1,273 @@
+#include "actions.h"
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstring>
+
+#include "game.h"
+#include "log.h"
+#include "scan.h"
+#include "signatures.h"
+
+namespace bridge::actions {
+namespace {
+
+using AllocFn = void*(__fastcall*)(size_t);
+using PostCommandFn = uint64_t(__fastcall*)(void* cmd, uint8_t force);
+using GetPlayerFn = void*(__fastcall*)(void* mgr);
+using CanResearchFn = uint8_t(__fastcall*)(void* tech_status, void* tech, uint8_t);
+using ValidateFn = uint8_t(__fastcall*)(void* cmd, uint8_t);
+using CloneFn = void*(__fastcall*)(void* cmd);
+using VCheckFn = uint8_t(__fastcall*)(void* cmd, uint8_t);
+using VDeleteFn = void(__fastcall*)(void* cmd, uint32_t);
+using MakeSettingsFn = void*(__fastcall*)(void* unused, uint32_t fleet_id, void* panel_model);
+
+struct {
+    // 公共
+    AllocFn alloc = nullptr;
+    PostCommandFn post = nullptr;
+    // 研究
+    void** player_mgr = nullptr;      // 全局变量地址（存的是指针）
+    GetPlayerFn get_player = nullptr;
+    const void* research_vtbl = nullptr;
+    void** country_tbl = nullptr;
+    void** default_country = nullptr;
+    CanResearchFn can_research = nullptr;
+    void** tech_db = nullptr;
+    // 前哨
+    const void* outpost_vtbl = nullptr;
+    const void* outpost_kind = nullptr;  // rdata 常量对象（建造类型 = 恒星基地）
+    // 自动化
+    const void* automation_vtbl = nullptr;
+    void** automation_default_settings = nullptr;
+    ValidateFn automation_validate = nullptr;
+    CloneFn automation_clone = nullptr;
+    MakeSettingsFn make_settings = nullptr;
+} G;
+
+bool g_ready_research = false, g_ready_outpost = false, g_ready_automation = false;
+
+uint8_t* find_one(const char* name, const char* pat) {
+    int hits = 0;
+    uint8_t* p = scan::find(scan::main_text(), pat, &hits);
+    bridge::log::write("sig %s: %d hit(s)", name, hits);
+    return hits == 1 ? p : nullptr;
+}
+
+// 命令对象公共头（0x20 字节），照游戏代码：+8 -1, +0xc 0, +0x10 0xffff0000, +0x14 u16 0, +0x16 u8 0, +0x18 0
+void fill_header(uint8_t* c, const void* vtbl) {
+    memset(c, 0, 0x20);
+    *reinterpret_cast<const void**>(c) = vtbl;
+    *reinterpret_cast<int32_t*>(c + 0x08) = -1;
+    *reinterpret_cast<uint32_t*>(c + 0x10) = 0xffff0000u;
+}
+
+// 国家表查找（照研究命令构造代码 0x10f55a0 一段）
+void* lookup_country(uint32_t cid) {
+    auto* tbl = static_cast<uint8_t*>(*G.country_tbl);
+    if (tbl) {
+        uint32_t idx = cid & 0xffffff;
+        if (idx < *reinterpret_cast<uint32_t*>(tbl + 0x20)) {
+            auto* base = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+            auto* slot = *reinterpret_cast<uint8_t**>(base + idx * 16ull + 8);
+            if (slot && *reinterpret_cast<uint32_t*>(slot + 0x20) == cid) return slot;
+        }
+    }
+    return *G.default_country;
+}
+
+// 科技数据库线性扫描（布局来自控制台 research_technology 的内联查找 0xfd8494 一段）：
+// db+0x70 条目数组（每格 64 字节），格数 = [db+0x7c] + 1 + byte[db+0x80]；条目 +4 状态字节（0xff=空），
+// +0x18 MSVC std::string 键（+0x28 size，+0x30 cap），+0x38 科技对象指针；科技对象 byte[+0x71] != 0 视为无效。
+void* find_tech_raw(const char* key, size_t klen) {
+    auto* db = static_cast<uint8_t*>(*G.tech_db);
+    if (!db) return nullptr;
+    auto* base = *reinterpret_cast<uint8_t**>(db + 0x70);
+    int64_t n = static_cast<int64_t>(*reinterpret_cast<int32_t*>(db + 0x7c)) + 1 + db[0x80];
+    if (!base || n <= 0 || n > (1 << 20)) return nullptr;
+    for (int64_t i = 0; i < n; ++i) {
+        uint8_t* e = base + i * 64;
+        if (e[4] == 0xff) continue;
+        uint64_t size = *reinterpret_cast<uint64_t*>(e + 0x28);
+        uint64_t cap = *reinterpret_cast<uint64_t*>(e + 0x30);
+        if (size != klen) continue;
+        const char* data = cap >= 16 ? *reinterpret_cast<const char**>(e + 0x18) : reinterpret_cast<const char*>(e + 0x18);
+        if (memcmp(data, key, klen) != 0) continue;
+        auto* tech = *reinterpret_cast<uint8_t**>(e + 0x38);
+        return (tech && tech[0x71] == 0) ? tech : nullptr;
+    }
+    return nullptr;
+}
+
+// ---- 原始实现（不能有带析构的 C++ 对象，放进 __try） ----
+int research_raw(const char* key, size_t klen, char* msg, size_t cap) {
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p) { snprintf(msg, cap, "no player"); return 0; }
+        uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
+        void* tech = find_tech_raw(key, klen);
+        if (!tech) { snprintf(msg, cap, "unknown technology"); return 0; }
+        auto* country = static_cast<uint8_t*>(lookup_country(cid));
+        if (!G.can_research(country + 0x1aa0, tech, 0)) {
+            snprintf(msg, cap, "game says this technology cannot be researched now (not one of the current options?)");
+            return 0;
+        }
+        auto* c = static_cast<uint8_t*>(G.alloc(0x30));
+        fill_header(c, G.research_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = cid;
+        *reinterpret_cast<void**>(c + 0x28) = tech;
+        G.post(c, 0);
+        snprintf(msg, cap, "research command posted (country %u)", cid);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+int outpost_raw(uint32_t fleet_id, uint32_t system_id, char* msg, size_t cap) {
+    __try {
+        auto* c = static_cast<uint8_t*>(G.alloc(0x40));
+        fill_header(c, G.outpost_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fleet_id;
+        *reinterpret_cast<const void**>(c + 0x28) = G.outpost_kind;
+        *reinterpret_cast<int32_t*>(c + 0x30) = 3;
+        *reinterpret_cast<int32_t*>(c + 0x34) = -1;
+        *reinterpret_cast<uint32_t*>(c + 0x38) = system_id;
+        c[0x3c] = 0x0a;  // 【录制所得】UI 对象 +0x70 的值；含义未明
+        c[0x3d] = 0;     // 修饰键状态（录制为 0）
+        c[0x3e] = 0;
+        void** vt = *reinterpret_cast<void***>(c);
+        auto check = reinterpret_cast<VCheckFn>(vt[0x40 / 8]);
+        if (!check(c, 0)) {
+            reinterpret_cast<VDeleteFn>(vt[0])(c, 1);
+            snprintf(msg, cap, "game rejected the outpost order (wrong ship / system not valid / cannot afford?)");
+            return 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "build-outpost command posted (fleet %u -> system %u)", fleet_id, system_id);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+// 照 0x139c440 辅助函数：伪造面板模型 → sub_139c140 造设置对象 → 栈上组装命令 → validate → clone → PostCommand。
+// 命令字段（由 validate 函数 0xb58bc0 反推）：+0x20 指令模式，+0x24 国家 ID（须等于舰队所有者 fleet+0x448），+0x28 舰队 ID，
+// +0x30 设置对象（vtbl[0x38] / vtbl[0xa0] 会被调用，所以不能用全局默认值）。
+int automation_raw(uint32_t fleet_id, const char* const* opts, int n_opts, int32_t mode, uint16_t flags, char* msg,
+                   size_t cap) {
+    alignas(16) uint8_t strs[16 * game::kPdxStringSize];
+    int made = 0;
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p) { snprintf(msg, cap, "no player"); return 0; }
+        uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
+
+        for (; made < n_opts && made < 16; ++made) game::pdx_string_make(strs + made * game::kPdxStringSize, opts[made]);
+        alignas(16) uint8_t model[0x50];
+        memset(model, 0, sizeof model);
+        *reinterpret_cast<uint16_t*>(model + 0x30) = flags;
+        *reinterpret_cast<void**>(model + 0x40) = strs;
+        *reinterpret_cast<int32_t*>(model + 0x48) = made;  // cap
+        *reinterpret_cast<int32_t*>(model + 0x4c) = made;  // count
+        void* settings = G.make_settings(nullptr, fleet_id, model);
+        for (int i = 0; i < made; ++i) game::pdx_string_free(strs + i * game::kPdxStringSize);
+        made = 0;
+        if (!settings) { snprintf(msg, cap, "could not build automation settings"); return 0; }
+
+        alignas(16) uint8_t c[0x40];
+        fill_header(c, G.automation_vtbl);
+        *reinterpret_cast<int32_t*>(c + 0x20) = mode;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = cid;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = fleet_id;
+        *reinterpret_cast<void**>(c + 0x30) = settings;
+        *reinterpret_cast<uint64_t*>(c + 0x38) = 0;
+        if (!G.automation_validate(c, 0)) {
+            snprintf(msg, cap, "game rejected the automation order (not our fleet / wrong ship type / no valid option?)");
+            return 0;
+        }
+        void* heap = G.automation_clone(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "fleet automation command posted (fleet %u, %d option(s), mode %d)", fleet_id, n_opts, mode);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+bool finish(int rc, const char* msg, std::string& out, const char* what) {
+    out = msg;
+    bridge::log::write("action %s -> rc=%d %s", what, rc, msg);
+    return rc == 1;
+}
+
+}  // namespace
+
+bool init() {
+    using namespace sig;
+    if (uint8_t* a = find_one("ResearchBuilder", kResearchBuilder)) {
+        G.player_mgr = reinterpret_cast<void**>(scan::rel32(a + kRbPlayerMgr));
+        G.get_player = reinterpret_cast<GetPlayerFn>(scan::rel32(a + kRbGetPlayer));
+        G.research_vtbl = scan::rel32(a + kRbVtbl);
+        G.country_tbl = reinterpret_cast<void**>(scan::rel32(a + kRbCountryTbl));
+        G.default_country = reinterpret_cast<void**>(scan::rel32(a + kRbDefaultCountry));
+        G.can_research = reinterpret_cast<CanResearchFn>(scan::rel32(a + kRbCanResearch));
+        G.alloc = reinterpret_cast<AllocFn>(scan::rel32(a + kRbAlloc));
+        G.post = reinterpret_cast<PostCommandFn>(scan::rel32(a + kRbPost));
+    }
+    if (uint8_t* t = find_one("TechDb", kTechDb)) G.tech_db = reinterpret_cast<void**>(scan::rel32(t + kTdGlobal));
+    g_ready_research = G.get_player && G.tech_db && G.alloc && G.post;
+
+    if (uint8_t* o = find_one("OutpostBuilder", kOutpostBuilder)) {
+        G.outpost_vtbl = scan::rel32(o + kObVtbl);
+        G.outpost_kind = scan::rel32(o + kObKind);
+    }
+    g_ready_outpost = G.outpost_vtbl && G.alloc && G.post;
+
+    if (uint8_t* m = find_one("AutomationBuilder", kAutomationBuilder)) {
+        G.automation_vtbl = scan::rel32(m + kAbVtbl);
+        G.automation_default_settings = reinterpret_cast<void**>(scan::rel32(m + kAbDefaultSettings));
+        G.automation_validate = reinterpret_cast<ValidateFn>(scan::rel32(m + kAbValidate));
+        G.automation_clone = reinterpret_cast<CloneFn>(scan::rel32(m + kAbClone));
+    }
+    if (uint8_t* h = find_one("AutomationHelper", kAutomationHelper))
+        G.make_settings = reinterpret_cast<MakeSettingsFn>(scan::rel32(h + kAhMakeSettings));
+    g_ready_automation = G.automation_vtbl && G.automation_validate && G.automation_clone && G.make_settings &&
+                         G.get_player && G.post;
+
+    bridge::log::write("actions ready: research=%d outpost=%d automation=%d", g_ready_research, g_ready_outpost,
+                       g_ready_automation);
+    return g_ready_research || g_ready_outpost || g_ready_automation;
+}
+
+const void* automation_vtbl() { return G.automation_vtbl; }
+
+bool research(const std::string& key, std::string& out) {
+    if (!g_ready_research) { out = "research action not available (signature missing)"; return false; }
+    char msg[256];
+    return finish(research_raw(key.c_str(), key.size(), msg, sizeof msg), msg, out, "research");
+}
+
+bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, int32_t mode, uint16_t flags,
+                    std::string& out) {
+    if (!g_ready_automation) { out = "automation action not available (signature missing)"; return false; }
+    if (options.empty() || options.size() > 16) { out = "need 1..16 automation options"; return false; }
+    const char* opts[16];
+    for (size_t i = 0; i < options.size(); ++i) opts[i] = options[i].c_str();
+    char msg[256];
+    return finish(automation_raw(fleet_id, opts, static_cast<int>(options.size()), mode, flags, msg, sizeof msg), msg, out,
+                  "automate_fleet");
+}
+
+bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out) {
+    if (!g_ready_outpost) { out = "outpost action not available (signature missing)"; return false; }
+    char msg[256];
+    return finish(outpost_raw(fleet_id, system_id, msg, sizeof msg), msg, out, "build_outpost");
+}
+
+}  // namespace bridge::actions

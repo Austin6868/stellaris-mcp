@@ -1,0 +1,22 @@
+; 代理 version.dll 的导出表：名字和序号与 C:\Windows\System32\version.dll 一致（2026-11-29 本机实测导出表）。
+; 前 13 个和后 2 个走汇编跳板（proxy_stubs.asm），跳到真实 version.dll 里的同名函数；
+; VerLanguageNameA/W 在系统 version.dll 里本身就是转发到 KERNEL32，这里照抄。
+LIBRARY version
+EXPORTS
+  GetFileVersionInfoA          = proxy_GetFileVersionInfoA          @1
+  GetFileVersionInfoByHandle   = proxy_GetFileVersionInfoByHandle   @2
+  GetFileVersionInfoExA        = proxy_GetFileVersionInfoExA        @3
+  GetFileVersionInfoExW        = proxy_GetFileVersionInfoExW        @4
+  GetFileVersionInfoSizeA      = proxy_GetFileVersionInfoSizeA      @5
+  GetFileVersionInfoSizeExA    = proxy_GetFileVersionInfoSizeExA    @6
+  GetFileVersionInfoSizeExW    = proxy_GetFileVersionInfoSizeExW    @7
+  GetFileVersionInfoSizeW      = proxy_GetFileVersionInfoSizeW      @8
+  GetFileVersionInfoW          = proxy_GetFileVersionInfoW          @9
+  VerFindFileA                 = proxy_VerFindFileA                 @10
+  VerFindFileW                 = proxy_VerFindFileW                 @11
+  VerInstallFileA              = proxy_VerInstallFileA              @12
+  VerInstallFileW              = proxy_VerInstallFileW              @13
+  VerLanguageNameA             = KERNEL32.VerLanguageNameA          @14
+  VerLanguageNameW             = KERNEL32.VerLanguageNameW          @15
+  VerQueryValueA               = proxy_VerQueryValueA               @16
+  VerQueryValueW               = proxy_VerQueryValueW               @17

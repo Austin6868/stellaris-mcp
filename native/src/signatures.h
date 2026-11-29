@@ -1,0 +1,135 @@
+#pragma once
+// AOB（Array of Bytes）特征码集中放这里。禁止写死偏移。
+// 目标游戏版本：Stellaris v4.6.0（Corona Borealis，buildid 26639410）。版本一变，所有特征码都要重新验证：
+//   .venv\Scripts\python tools\re\make_sig.py <stellaris.exe> <起始RVA> <结束RVA>
+#include <cstdint>
+
+namespace bridge::sig {
+
+// ---------------------------------------------------------------------------------------------
+// 锚点：ConsoleExecuteString —— 游戏里"把一个 C 字符串当控制台命令执行"的代码段
+// （v4.6.0 中位于 RVA 0x1cd5a4a，所在函数 0x1cd59d0；静态分析得出，2026-11-29）。
+// 这段代码依次调用：赋值字符串 → 按空格切分 → 释放字符串 → 取控制台管理器 → 执行 → 析构参数列表。
+// 下面所有函数地址都从锚点里的 call / lea 的 rel32 解出来（字段偏移相对锚点起点，由 make_sig.py 输出）。
+// 在 v4.6.0 的 .text 中唯一匹配。
+// ---------------------------------------------------------------------------------------------
+inline constexpr const char* kConsoleExecAnchor =
+    "48 8D 4D EF E8 ?? ?? ?? ?? 90 48 8D 35 ?? ?? ?? ?? 48 89 75 D7 48 89 7D DF 48 89 7D E7 C7 45 67 03 00 00 00 "
+    "41 B0 20 48 8D 55 D7 48 8D 4D EF E8 ?? ?? ?? ?? 90 48 83 7D 17 10 72 ?? 83 7D EF 01 74 ?? 48 8B 4D FF E8 ?? "
+    "?? ?? ?? 66 0F 6F 05 ?? ?? ?? ?? F3 0F 7F 45 0F C6 45 FF 00 E8 ?? ?? ?? ?? 4C 8D 45 D7 48 8D 55 1F 48 8B C8 "
+    "E8 ?? ?? ?? ?? 48 83 7D 4F 10 72 ?? 83 7D 27 01 74 ?? 48 8B 4D 37 E8 ?? ?? ?? ?? 84 DB 75 ?? 48 8B 1D ?? ?? "
+    "?? ?? 48 8B 8B 10 01 00 00 48 83 C1 38 48 8B 01 FF 50 78 C6 43 60 00 48 89 75 D7 48 8D 4D D7 E8 ?? ?? ?? ?? "
+    "48 8B 4D DF 48 85 C9 74 ?? E8 ?? ?? ?? ??";
+
+// rel32 字段相对锚点起点的偏移
+inline constexpr int kFieldStrAssign = 0x05;   // call  sub_173dd0  PdxString::assign(this, const char*, size_t)
+inline constexpr int kFieldTokVtbl = 0x0d;     // lea   rdata 0x24d3270  参数列表（token list）的虚表
+inline constexpr int kFieldTokenize = 0x30;    // call  sub_172dc0  Tokenize(const PdxString*, TokenList*, char sep)
+inline constexpr int kFieldStrFree = 0x47;     // call  sub_1d1c5d0 释放字符串堆内存（游戏自己的分配器）
+inline constexpr int kFieldGetManager = 0x5d;  // call  sub_1837c0  取控制台管理器单例（为空时创建）
+inline constexpr int kFieldExecute = 0x6d;     // call  sub_1cf6920 执行一条已切分的命令 —— 即 ConsoleExecuteLine 核心
+inline constexpr int kFieldStrFree2 = 0x83;    // call  sub_1d1c5d0（同 kFieldStrFree，用于交叉校验）
+inline constexpr int kFieldTokDtor = 0xb0;     // call  sub_173220  参数列表析构
+inline constexpr int kFieldTokFree = 0xbe;     // call  sub_21da1ac 释放参数列表的数据数组
+
+// 钩子目标（Execute）开头 15 字节：三条 mov [rsp+x], reg，无 rip 相对寻址，可原样搬进跳板。
+// 挂钩前逐字节比对，不一致就不挂。
+inline constexpr uint8_t kExecutePrologue[15] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+                                                 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18};
+
+// ---------------------------------------------------------------------------------------------
+// PostCommand（v4.6.0 RVA 0x68d690）：所有玩家命令对象的统一投递入口，600 处调用 / 515 个函数（2026-11-29 静态分析）。
+// void PostCommand(Command* cmd, bool force)：
+//   取当前玩家国家；force=false 时先调 cmd->vtbl[0xb0]（命令自检）和国家权限检查；通过后经会话对象 +0x140 → vtbl[0x70]
+//   → sub_1c0bd90(session, cmd) 入队（联机同步）；未被接收则 cmd->vtbl[0](cmd, 1) 销毁。命令对象所有权交给队列。
+// 命令对象公共头（0x20 字节，见控制台 peace 命令的构造代码 0xfe0c41）：+0 vtbl，+8 int -1，+0xc int，+0x10 0xffff0000，
+//   +0x14 u16 0，+0x16 u8 0，+0x18 int；各命令自己的字段从 +0x20 开始。
+inline constexpr const char* kPostCommand =
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 0F B6 EA 48 8B F9 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 "
+    "0F B6 35 ?? ?? ?? ?? 40 88 74 24 28 C6 05 ?? ?? ?? ?? 01 C6 44 24 29 01 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 8B "
+    "05 ?? ?? ?? ?? 4D 85 C0 74 ?? 8B 50 5C 8B C2 25 FF FF FF 00 41 3B 40 20 73 ?? 8B C8 48 03 C9 49 8B 40 18 48 8B 5C "
+    "C8 08 48 85 DB 74 ?? 39 53 20 74 ?? 48 8B 1D ?? ?? ?? ?? 40 88 35 ?? ?? ?? ?? 40 84 ED 75 ?? 48 8B 07 48 8B CF FF "
+    "90 B0 00 00 00";
+// 开头 15 字节：mov [rsp+8],rbx / mov [rsp+10h],rbp / mov [rsp+18h],rsi
+inline constexpr uint8_t kPostCommandPrologue[15] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
+                                                     0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
+
+// ---------------------------------------------------------------------------------------------
+// EnqueueCommand（v4.6.0 RVA 0x1c0bd90）：命令真正入队的地方。bool Enqueue(Session* s, Command* cmd)
+//   会写 cmd+8 = s+0x94（发送方玩家编号）、cmd+0x12 = min(s+0x6c, 0x7fff)，再调 s+0x60 → vtbl[0x28](cmd)。
+//   PostCommand 只是它 13 个调用方之一；【已验证】科学船"自动化"按钮不经过 PostCommand，所以录制钩在这里。
+inline constexpr const char* kEnqueueCommand =
+    "48 89 5C 24 08 57 48 83 EC 20 48 83 79 60 00 48 8B DA 48 8B F9 74 ?? 48 85 D2 74 ?? 80 B9 08 0A 00 00 00 75 ?? "
+    "80 B9 10 0A 00 00 00 75 ?? 48 8B 02 48 8B CA FF 50 78 84 C0 75 ?? 48 8B 03 48 8B CB FF 50 58 84 C0 74 ?? 8B 87 "
+    "94 00 00 00 B9 FF 7F 00 00 89 43 08 48 8B D3 8B 47 6C 3B C1 66 0F 4C C8 66 89 4B 12 48 8B 4F 60 48 8B 01 FF 50 28";
+// mov [rsp+8],rbx / push rdi / sub rsp,20h / cmp qword [rcx+60h],0
+inline constexpr uint8_t kEnqueuePrologue[15] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
+                                                 0xEC, 0x20, 0x48, 0x83, 0x79, 0x60, 0x00};
+
+// ---------------------------------------------------------------------------------------------
+// 玩家命令构造代码（录制 + 静态分析，2026-11-29，v4.6.0）。字段偏移相对各自特征码起点，均由 make_sig.py 输出。
+
+// 选研究：UI 研究按钮处理函数 0x10f5510 内的一段（锚点 0x10f554e）。命令 0x30 字节：+0x20 国家 ID，+0x28 科技对象指针。
+inline constexpr const char* kResearchBuilder =
+    "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 BB FF FF FF FF 74 ?? 8B 58 20 C7 44 24 28 FF FF FF FF 33 ED 89 6C 24 "
+    "2C C7 44 24 30 00 00 FF FF 66 89 6C 24 34 40 88 6C 24 36 89 6C 24 38 4C 8D 3D ?? ?? ?? ?? 4C 89 7C 24 20 89 5C 24 "
+    "40 48 89 7C 24 48 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 8B C3 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 "
+    "18 48 8B 4C C8 08 48 85 C9 74 ?? 39 59 20 74 ?? 48 8B 0D ?? ?? ?? ?? 48 81 C1 A0 1A 00 00 45 33 C0 48 8B D7 E8 ?? "
+    "?? ?? ?? 84 C0 74 ?? B9 30 00 00 00 E8 ?? ?? ?? ?? 48 89 44 24 70 C7 40 08 FF FF FF FF 89 68 0C C7 40 10 00 00 FF "
+    "FF 66 C7 40 14 00 00 C6 40 16 00 89 68 18 4C 89 38 89 58 20 48 89 78 28 33 D2 48 8B C8 E8 ?? ?? ?? ??";
+inline constexpr int kRbPlayerMgr = 0x03;       // mov rcx,[rip+]  全局：玩家管理器（0x3340908）
+inline constexpr int kRbGetPlayer = 0x08;       // call sub_302220 取当前玩家（+0x20 = 国家 ID）
+inline constexpr int kRbVtbl = 0x40;            // lea r15, 研究命令虚表（0x2573238）
+inline constexpr int kRbCountryTbl = 0x55;      // mov rdx,[rip+]  全局：国家表（0x3340f38）
+inline constexpr int kRbDefaultCountry = 0x85;  // mov rcx,[rip+]  全局：查不到时的默认国家（0x333ee98）
+inline constexpr int kRbCanResearch = 0x97;     // call sub_8f9b10(country+0x1aa0, tech, 0) 能否研究
+inline constexpr int kRbAlloc = 0xa5;           // call sub_21da170 游戏的 operator new
+inline constexpr int kRbPost = 0xdc;            // call PostCommand（0x68d690）
+
+// 科技数据库：控制台 research_technology 的内联查找（锚点 0xfd84d3）
+inline constexpr const char* kTechDb =
+    "4C 8B 05 ?? ?? ?? ?? 41 8B 48 7C 49 8B 50 70 41 0F B6 80 80 00 00 00 FF C1 03 C8 48 63 D9 48 C1 E3 06 48 03 DA "
+    "80 7B 04 FF 74 ?? 48 8B 4B 38 80 79 71 00 74 ??";
+inline constexpr int kTdGlobal = 0x03;  // mov r8,[rip+]  全局：科技数据库（0x333e580）
+
+// 建前哨：建造船"建恒星基地"后选目标的处理函数 0x1160580（锚点 0x1160594）。
+// 命令 0x40 字节：+0x20 舰队 ID，+0x28 建造类型常量，+0x30 3，+0x34 -1，+0x38 目标星系 ID，+0x3c UI 字节，+0x3d/+0x3e 修饰键
+inline constexpr const char* kOutpostBuilder =
+    "48 8B FA 48 8B F1 B9 40 00 00 00 E8 ?? ?? ?? ?? 48 8B D8 48 89 44 24 40 4C 8B 05 ?? ?? ?? ?? 49 8B 88 00 01 00 00 "
+    "4C 8B 01 41 FF 50 38 0F B6 E8 48 8B 0D ?? ?? ?? ?? 48 8B 89 00 01 00 00 48 8B 11 FF 52 28 0F B6 D0 44 0F B6 46 70 "
+    "48 85 FF B9 FF FF FF FF 74 ?? 8B 4F 08 48 8B 46 10 8B 00 C7 43 08 FF FF FF FF 45 33 D2 44 89 53 0C C7 43 10 00 00 "
+    "FF FF 66 44 89 53 14 44 88 53 16 44 89 53 18 4C 8D 0D ?? ?? ?? ?? 4C 89 0B 89 43 20 48 8D 05 ?? ?? ?? ?? 48 89 43 "
+    "28 C7 43 30 03 00 00 00 C7 43 34 FF FF FF FF 89 4B 38 44 88 43 3C 88 53 3D 40 88 6B 3E 48 8B 03 4C 8B 40 40 48 8D "
+    "05 ?? ?? ?? ?? 33 D2 48 8B CB 4C 3B C0 75 ?? E8 ?? ?? ?? ?? EB ?? 41 FF D0 48 8B CB 84 C0 75 ?? 48 8B 03 BA 01 00 "
+    "00 00 FF 10 EB ?? 33 D2 E8 ?? ?? ?? ??";
+inline constexpr int kObVtbl = 0x84;  // lea r9, 前哨命令虚表（0x259add0）
+inline constexpr int kObKind = 0x91;  // lea rax, 建造类型常量对象（0x2513780）
+
+// 舰队自动化：科学船"Automate"按钮的辅助函数 0x139c440（锚点 0x139c4a1）。命令在栈上组装后 validate → clone → PostCommand。
+// 字段：+0x20 指令模式（sub_1152bb0：0/1/2，录制为 2），+0x24 自动化类型 ID（科学船 0），+0x28 舰队 ID，+0x30 设置对象指针
+inline constexpr const char* kAutomationBuilder =
+    "C7 44 24 28 FF FF FF FF 45 33 C0 44 89 44 24 2C C7 44 24 30 00 00 FF FF 66 44 89 44 24 34 44 88 44 24 36 44 89 44 "
+    "24 38 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 89 54 24 40 48 85 FF 75 ?? C7 44 24 44 FF FF FF FF EB ?? 8B 47 20 89 44 "
+    "24 44 48 85 C9 75 ?? C7 44 24 48 FF FF FF FF EB ?? 8B 41 30 89 44 24 48 48 8B 05 ?? ?? ?? ?? 48 85 F6 48 0F 45 C6 "
+    "48 89 44 24 50 33 D2 48 8D 4C 24 20 E8 ?? ?? ?? ?? 84 C0 74 ?? 48 8D 4C 24 20 E8 ?? ?? ?? ?? 48 8B C8 33 D2 E8 ?? "
+    "?? ?? ??";
+inline constexpr int kAbVtbl = 0x2b;             // lea rax, 自动化命令虚表（0x259a230）
+inline constexpr int kAbDefaultSettings = 0x67;  // mov rax,[rip+]  全局：默认自动化设置（0x333ef58）
+inline constexpr int kAbValidate = 0x7f;         // call sub_b58bc0(&cmd, 0)
+inline constexpr int kAbClone = 0x8d;            // call sub_b65bd0(&cmd) → 堆上副本
+
+// 同一辅助函数开头（锚点 0x139c44b）：call sub_139c140(rcx 未用, edx = 舰队 ID, r8 = 自动化面板模型) → 新建的设置对象（0x78 字节）。
+// 面板模型布局（2026-11-29 录制 + 静态分析）：+0x00 CVector B（data +0x08，count +0x14），+0x18 CVector A（data +0x20，count +0x2c），
+// +0x30 u16（录制为 3），+0x32 u8（仅 fleet+0x1280==0xe 分支用），+0x38 CVector C = 勾选项字符串（data +0x40，count +0x4c，
+// 元素 0x30 字节 PdxString，如 "AUTOMATION_EXPLORE" / "AUTOMATION_SURVEY"）。B、A 录制时为空。
+inline constexpr const char* kAutomationHelper =
+    "48 83 EC 60 41 8B D8 48 8B FA 4D 8B C1 8B D3 E8 ?? ?? ?? ?? 48 8B F0 E8 ?? ?? ?? ?? 8B D0 4C 8B 05 ?? ?? ?? ?? 4D 85 "
+    "C0 74 ?? 8B C3 25 FF FF FF 00 41 3B 40 20 73 ?? 8B C8 48 03 C9 49 8B 40 18 48 8B 4C C8 08 48 85 C9 74 ?? 39 59 30 74 "
+    "?? 48 8B 0D ?? ?? ?? ??";
+inline constexpr int kAhMakeSettings = 0x10;  // call sub_139c140
+
+// TODO(RE) M3：主线程每帧调用的函数（tick），必须和控制台执行在同一线程。
+// M2 日志会记下控制台执行时的 TID，再拿它和候选（DX9 Present / EndScene）比对。
+inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)
+
+}  // namespace bridge::sig

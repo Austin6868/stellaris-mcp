@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# 编译产物（含注入用的 version.dll——按约定不分发二进制）
+native/build/
+*.dll
+*.exe
+*.obj
+*.pdb
+
+# Claude Code 运行时文件
+.claude/scheduled_tasks.lock
+.claude/settings.local.json
+
+# 游戏存档 / dump 不进仓库（体积大，且是本地游戏数据）
+*.sav
+*.sav.txt

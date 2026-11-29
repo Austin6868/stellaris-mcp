@@ -1,0 +1,83 @@
+"""M3 命名管道客户端：\\\\.\\pipe\\stellaris_mcp_bridge，JSON lines，一问一答。"""
+from __future__ import annotations
+
+import itertools
+import json
+import threading
+import time
+
+PIPE_NAME = r'\\.\pipe\stellaris_mcp_bridge'
+
+
+class BridgeError(RuntimeError):
+    pass
+
+
+class PipeClient:
+    def __init__(self, name: str = PIPE_NAME, connect_timeout: float = 5.0):
+        self.name = name
+        self.connect_timeout = connect_timeout
+        self._f = None
+        self._ids = itertools.count(1)
+        self._lock = threading.Lock()
+
+    def _connect(self) -> None:
+        deadline = time.time() + self.connect_timeout
+        last = None
+        while time.time() < deadline:
+            try:
+                self._f = open(self.name, 'r+b', buffering=0)
+                return
+            except OSError as e:  # 管道不存在（游戏没开 / DLL 没装）或正忙（只允许 1 个客户端）
+                last = e
+                time.sleep(0.1)
+        raise BridgeError(f'连不上 {self.name}：游戏没开、DLL 没装，或另一个客户端正占着管道（{last}）')
+
+    def close(self) -> None:
+        if self._f:
+            try:
+                self._f.close()
+            finally:
+                self._f = None
+
+    def request(self, op: str, **fields) -> dict:
+        """每次请求单独连接、用完即断：旧版 DLL 只允许 1 个客户端，长连接会把别的会话（另一个 MCP 服务器、测试脚本）挡在外面。"""
+        with self._lock:
+            self._connect()
+            try:
+                rid = next(self._ids)
+                msg = json.dumps({'id': rid, 'op': op, **fields}, ensure_ascii=True) + '\n'
+                self._f.write(msg.encode('ascii'))
+                resp = json.loads(self._readline())
+            finally:
+                self.close()
+            if resp.get('id') != rid:
+                raise BridgeError(f'响应 id 不匹配：{resp}')
+            return resp
+
+    def _readline(self) -> str:
+        buf = bytearray()
+        while True:
+            b = self._f.read(4096)
+            if not b:
+                raise OSError('pipe closed')
+            buf += b
+            if buf.endswith(b'\n'):
+                return buf.decode('utf-8')
+
+    # ---- 便捷封装 ----
+    def ping(self) -> dict:
+        return self.request('ping')
+
+    def exec_console(self, line: str, timeout_ms: int = 15000) -> dict:
+        return self.request('exec_console', line=line, timeout_ms=timeout_ms)
+
+    # ---- 玩家命令（命令层回放，DLL M3.2）：game_ok = 游戏自己的合法性检查是否通过 ----
+    def research(self, tech: str) -> dict:
+        return self.request('research', tech=tech)
+
+    def build_outpost(self, fleet_id: int, system_id: int) -> dict:
+        return self.request('build_outpost', fleet_id=int(fleet_id), system_id=int(system_id))
+
+    def automate_fleet(self, fleet_id: int, **kw) -> dict:
+        return self.request('automate_fleet', fleet_id=int(fleet_id), **kw)

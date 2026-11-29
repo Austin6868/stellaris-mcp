@@ -1,0 +1,558 @@
+"""从 gamestate dump 里做按需查询 + 摘要。输出永远是小 dict，绝不把整段 gamestate 丢给模型。
+
+战争迷雾（fog=True，默认）：大臣只能看到玩家帝国按游戏规则能看到的东西。
+- 只列已接触的国家（玩家 relations_manager 里 contact=yes）；未接触的国家不出现，连数量也不给。
+- 已接触的他国只给外交界面级信息：国名、类型、政体、思潮、理念、与我方关系、相对军力档位。不给库存、收支、政策、精确实力。
+- 他国星球、舰队、内政：拒绝。query_gamestate 只能下钻我方自己的对象。
+注意：迷雾只管"看到什么"；控制台作弊命令（cash 等）不归它管。
+
+数据结构说明（v4.6.0，2026-11-29 对真实 dump 核对过）：
+- country.capital / owned_planets / 星系 colonies 里是【殖民地 ID】（colony 表的键），不是星球 ID；星球自己有 colony 字段指过去。
+- 人口数（num_pops / pop_group.size / 岗位 workforce）是游戏内部数值（4.x 人口组制，地球开局 5200），与界面显示的换算未核实。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .clausewitz import GamestateFile
+from .localisation import render, table
+
+
+class FogError(PermissionError):
+    """战争迷雾拒绝：玩家帝国按游戏规则看不到这条信息。"""
+
+
+def _f(x, default=None):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_list(x) -> list:
+    if x is None:
+        return []
+    if isinstance(x, list):
+        return list(x)
+    return [x]
+
+
+def _resources(d) -> dict[str, float]:
+    if not isinstance(d, dict):
+        return {}
+    return {k: round(_f(v, 0.0), 2) for k, v in d.items() if _f(v) is not None}
+
+
+def _loc(key: str | None, *prefixes: str) -> str | None:
+    """本地化一个 key；可以给几个前缀依次尝试（如岗位 'civilian' → 'job_civilian'）。查不到返回原 key。"""
+    if not key:
+        return key
+    t = table()
+    for p in ('',) + prefixes:
+        v = t.get(p + key)
+        if v:
+            return v
+    return key
+
+
+def _power_bucket(theirs: float | None, ours: float | None) -> str | None:
+    """相对实力档位（迷雾模式下替代精确数字）。"""
+    if theirs is None or ours is None or ours <= 0:
+        return None
+    r = theirs / ours
+    if r >= 2.0:
+        return '远强于我'
+    if r >= 1.2:
+        return '略强于我'
+    if r > 0.83:
+        return '与我相当'
+    if r > 0.5:
+        return '略弱于我'
+    return '远弱于我'
+
+
+class Snapshot:
+    def __init__(self, path: str | Path, fog: bool = True):
+        self.gs = GamestateFile.load(path)
+        self.path = Path(path)
+        self.fog = fog
+
+    # ---------------- 基础 ----------------
+    @property
+    def date(self) -> str | None:
+        return self.gs.scalar('date')
+
+    def player_country_id(self) -> str | None:
+        for entry in _as_list(self.gs.section('player')):
+            if isinstance(entry, dict) and 'country' in entry:
+                return entry['country']
+        return None
+
+    def countries(self) -> dict:
+        return self.gs.section('country')
+
+    def _section(self, key: str) -> dict:
+        try:
+            v = self.gs.section(key)
+        except KeyError:
+            return {}
+        return v if isinstance(v, dict) else {}
+
+    def country(self, cid: str | None) -> tuple[str, dict]:
+        cid = str(cid or self.player_country_id())
+        c = self.countries().get(cid)
+        if not isinstance(c, dict):
+            raise KeyError(f'没有 id={cid} 的国家')
+        return cid, c
+
+    def _relations(self, cid: str) -> list[dict]:
+        _, c = self.country(cid)
+        return [r for r in _as_list((c.get('relations_manager') or {}).get('relation')) if isinstance(r, dict)]
+
+    def known_country_ids(self) -> set[str]:
+        """玩家已接触的国家（含玩家自己）。"""
+        pid = self.player_country_id()
+        known = {pid}
+        for r in self._relations(pid):
+            if r.get('contact') == 'yes' and r.get('country'):
+                known.add(str(r['country']))
+        return known
+
+    def _require_own(self, cid: str, what: str) -> None:
+        if self.fog and cid != self.player_country_id():
+            raise FogError(f'战争迷雾：看不到他国的{what}（只能查询我方）')
+
+    def _require_known(self, cid: str) -> None:
+        if self.fog and cid not in self.known_country_ids():
+            raise FogError('战争迷雾：没有与这个国家接触过，无从知晓')
+
+    def _system_name(self, sid) -> str | None:
+        s = self._section('galactic_object').get(str(sid))
+        return render(s.get('name')) if isinstance(s, dict) else None
+
+    def _leader_name(self, lid) -> str | None:
+        ld = self._section('leaders').get(str(lid))
+        if not isinstance(ld, dict):
+            return None
+        n = ld.get('name')
+        return render(n.get('full_names') if isinstance(n, dict) and 'full_names' in n else n)
+
+    def _colony_to_planet(self) -> dict[str, str]:
+        if not hasattr(self, '_c2p'):
+            self._c2p = {str(p['colony']): pid for pid, p in (self._section('planets').get('planet') or {}).items()
+                         if isinstance(p, dict) and p.get('colony')}
+        return self._c2p
+
+    def _military_power(self, cid: str) -> float | None:
+        return _f(self.countries().get(cid, {}).get('military_power'))
+
+    # ---------------- 帝国概况 ----------------
+    def empire_summary(self, cid: str | None = None) -> dict:
+        cid, c = self.country(cid)
+        pid = self.player_country_id()
+        gov = c.get('government') or {}
+        base = {
+            'country_id': cid,
+            'name': render(c.get('name')),
+            'date': self.date,
+            'is_player': cid == pid,
+            'type': c.get('type'),
+            'government': gov.get('type'),
+            'authority': gov.get('authority'),
+            'civics': _as_list(gov.get('civics')),
+            'origin': gov.get('origin'),
+            'ethics': _as_list((c.get('ethos') or {}).get('ethics')),
+        }
+        if cid != pid:
+            self._require_known(cid)
+            if self.fog:
+                base['military_power_vs_us'] = _power_bucket(self._military_power(cid), self._military_power(pid))
+                base['_fog'] = '迷雾模式：他国只显示外交界面级信息'
+                return base
+        budget = (c.get('budget') or {}).get('current_month') or {}
+        econ = ((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources')
+        fleets = self.fleets_of(cid, include_stations=True, _skip_fog=True)
+        policies = {p.get('policy'): p.get('selected') for p in _as_list(c.get('active_policies')) if isinstance(p, dict)}
+        base.update({
+            'stockpile': _resources(econ),
+            'monthly_balance': {k: v for k, v in _resources(_flatten_budget(budget.get('balance'))).items() if v},
+            'military_power': _f(c.get('military_power')),
+            'tech_power': _f(c.get('tech_power')),
+            'victory_rank': c.get('victory_rank'),
+            'naval_capacity_used': c.get('used_naval_capacity'),
+            'empire_size': c.get('empire_size'),
+            'pops_internal': c.get('num_sapient_pops'),
+            'num_planets': len(self.planets_of(cid, _skip_fog=True)),
+            'num_military_fleets': sum(1 for f in fleets if f['class'] == 'shipclass_military'),
+            'num_fleets_all': len(fleets),
+            'ruler': self._leader_name(c.get('ruler')),
+            'policies': policies,
+            'next_election': c.get('next_election'),
+            '_notes': 'pops_internal 是游戏内部人口数值；num_fleets_all 含科研船、工程船、恒星基地和各类空间站',
+        })
+        return base
+
+    def list_countries(self, include_non_default: bool = False) -> list[dict]:
+        out = []
+        pid = self.player_country_id()
+        known = self.known_country_ids() if self.fog else None
+        ours = self._military_power(pid)
+        for cid, c in self.countries().items():
+            if not isinstance(c, dict):
+                continue
+            if known is not None and cid not in known:
+                continue
+            ctype = c.get('type')
+            if not include_non_default and ctype != 'default':
+                continue
+            row = {'country_id': cid, 'name': render(c.get('name')), 'type': ctype, 'is_player': cid == pid}
+            if self.fog and cid != pid:
+                row['military_power_vs_us'] = _power_bucket(_f(c.get('military_power')), ours)
+            else:
+                row.update({'military_power': _f(c.get('military_power')), 'tech_power': _f(c.get('tech_power')),
+                            'victory_rank': c.get('victory_rank')})
+            out.append(row)
+        return out
+
+    # ---------------- 星球 ----------------
+    def planets_of(self, cid: str, _skip_fog: bool = False) -> list[dict]:
+        if not _skip_fog:
+            self._require_own(cid, '星球')
+        planets = self._section('planets').get('planet') or {}
+        colonies = self._section('colony')
+        out = []
+        for pid, p in planets.items():
+            if isinstance(p, dict) and p.get('owner') == str(cid):
+                col = colonies.get(str(p.get('colony'))) or {}
+                out.append({'planet_id': pid, 'name': render(p.get('name')),
+                            'class': _loc(p.get('planet_class')), 'size': p.get('planet_size'),
+                            'system': self._system_name((p.get('coordinate') or {}).get('origin')),
+                            'designation': _loc(col.get('final_designation')),
+                            'stability': _f(col.get('stability')),
+                            'pops_internal': col.get('num_pops')})
+        return out
+
+    def planet_detail(self, planet_id: str) -> dict:
+        p = (self._section('planets').get('planet') or {}).get(str(planet_id))
+        if not isinstance(p, dict):
+            raise KeyError(f'没有 id={planet_id} 的星球')
+        owner = p.get('owner')
+        if self.fog and owner != self.player_country_id():
+            raise FogError('战争迷雾：只能查看我方星球的内部情况')
+        col = self._section('colony').get(str(p.get('colony'))) or {}
+        districts = self._section('districts')
+        buildings = self._section('buildings')
+        jobs = self._section('pop_jobs')
+        groups = self._section('pop_groups')
+        species = self._section('species_db')
+
+        d_list = []
+        for did in _as_list(col.get('districts')):
+            d = districts.get(str(did))
+            if isinstance(d, dict):
+                d_list.append({'type': _loc(d.get('type')), 'level': d.get('level')})
+        b_list = []
+        for bid in _as_list(col.get('buildings_cache')):
+            b = buildings.get(str(bid))
+            if isinstance(b, dict):
+                b_list.append(_loc(b.get('type')))
+        j_list = []
+        for jid in _as_list(col.get('pop_jobs')):
+            j = jobs.get(str(jid))
+            if not isinstance(j, dict):
+                continue
+            wf, mx = _f(j.get('workforce'), -1), _f(j.get('max_workforce'), -1)
+            if wf > 0 or mx > 0:
+                j_list.append({'job': _loc(j.get('type'), 'job_'), 'workforce': wf, 'max_workforce': mx if mx >= 0 else None})
+        g_list = []
+        for gid in _as_list(col.get('pop_groups')):
+            g = groups.get(str(gid))
+            if not isinstance(g, dict):
+                continue
+            key = g.get('key') or {}
+            sp = species.get(str(key.get('species'))) or {}
+            g_list.append({'species': render(sp.get('name')), 'stratum': key.get('category'),
+                           'size_internal': _f(g.get('size')), 'happiness': _f(g.get('happiness')),
+                           'growth_last_month': _f(g.get('last_month_growth'))})
+
+        queue_id = str(p.get('build_queue')) if p.get('build_queue') else None
+        q_list = []
+        if queue_id:
+            items = (self._section('construction').get('item_mgr') or {}).get('items') or {}
+            for it in items.values():
+                if isinstance(it, dict) and str(it.get('queue')) == queue_id:
+                    what = {k: v for k, v in it.items() if k.startswith('buildable_')}
+                    q_list.append({'what': json.dumps(what, ensure_ascii=False)[:200],
+                                   'progress': f"{it.get('progress')}/{it.get('progress_needed')}",
+                                   'cost': _resources(it.get('resources'))})
+        return {
+            'planet_id': str(planet_id), 'name': render(p.get('name')),
+            'class': _loc(p.get('planet_class')), 'size': p.get('planet_size'),
+            'system': self._system_name((p.get('coordinate') or {}).get('origin')),
+            'designation': _loc(col.get('final_designation')),
+            'governor': self._leader_name(col.get('governor')),
+            'stability': _f(col.get('stability')), 'crime': _f(col.get('crime')),
+            'free_amenities_internal': _f(col.get('free_amenities')),
+            'housing_internal': {'used': _f(col.get('housing_usage')), 'total': _f(col.get('total_housing'))},
+            'pops_internal': _f(col.get('num_pops')),
+            'districts': d_list, 'buildings': b_list, 'jobs': j_list, 'pop_groups': g_list,
+            'build_queue': q_list,
+            '_notes': '*_internal 为游戏内部数值（4.x 人口组制），与界面显示的换算未核实',
+        }
+
+    # ---------------- 舰队 ----------------
+    _STATION_CLASSES = {'shipclass_starbase', 'shipclass_mining_station', 'shipclass_research_station',
+                        'shipclass_observation_station'}
+
+    def fleets_of(self, cid: str, include_stations: bool = False, _skip_fog: bool = False) -> list[dict]:
+        if not _skip_fog:
+            self._require_own(cid, '舰队')
+        _, c = self.country(cid)
+        fleets = self._section('fleet')
+        out = []
+        for ref in _as_list((c.get('fleets_manager') or {}).get('owned_fleets')):
+            fid = ref.get('fleet') if isinstance(ref, dict) else ref
+            f = fleets.get(str(fid))
+            if not isinstance(f, dict):
+                continue
+            cls = f.get('ship_class')
+            if cls in self._STATION_CLASSES and not include_stations:
+                continue
+            mm = f.get('movement_manager') or {}
+            loc = (mm.get('coordinate') or {}).get('origin')
+            order = f.get('current_order')
+            order_name = next(iter(order), None) if isinstance(order, dict) and order else None
+            sub = None
+            if order_name and isinstance(order.get(order_name), dict):
+                so = order[order_name].get('sub_order')
+                sub = next(iter(so), None) if isinstance(so, dict) and so else None
+            dest = ((mm.get('target') or {}).get('coordinate') or {}).get('origin')
+            out.append({'fleet_id': fid, 'name': render(f.get('name')), 'class': cls,
+                        'ships': len(_as_list(f.get('ships'))),
+                        'military_power': _f(f.get('military_power')),
+                        'system': self._system_name(loc),
+                        # 【已验证】自动化 = automate_fleet_order，修前哨 = build_orbital_station_order；None = 无指令
+                        'order': order_name, 'sub_order': sub,
+                        'heading_to': self._system_name(dest) if dest not in (None, '4294967295') else None})
+        return out
+
+    # ---------------- 领土 / 前哨目标 ----------------
+    def owned_system_ids(self) -> set[str]:
+        """我方拥有的星系 = 我方恒星基地舰队所在的星系（避开 starbase_mgr 结构未核实的问题）。"""
+        pid = self.player_country_id()
+        _, c = self.country(pid)
+        fleets = self._section('fleet')
+        out = set()
+        for ref in _as_list((c.get('fleets_manager') or {}).get('owned_fleets')):
+            fid = ref.get('fleet') if isinstance(ref, dict) else ref
+            f = fleets.get(str(fid))
+            if isinstance(f, dict) and f.get('ship_class') == 'shipclass_starbase':
+                sid = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+                if sid is not None:
+                    out.add(str(sid))
+        return out
+
+    def outpost_targets(self, max_jumps: int = 2) -> list[dict]:
+        """从我方星系沿超空间航道 BFS，列出 max_jumps 跳以内、还没有恒星基地的星系。
+        能不能真的修（是否已勘测、是否被别人占、钱够不够）以游戏的检查为准。"""
+        go = self._section('galactic_object')
+        owned = self.owned_system_ids()
+        dist = {s: 0 for s in owned}
+        frontier = list(owned)
+        while frontier:
+            nxt = []
+            for sid in frontier:
+                if dist[sid] >= max_jumps:
+                    continue
+                for h in _as_list((go.get(sid) or {}).get('hyperlane')):
+                    t = str(h.get('to')) if isinstance(h, dict) else None
+                    if t and t not in dist:
+                        dist[t] = dist[sid] + 1
+                        nxt.append(t)
+            frontier = nxt
+        out = []
+        for sid, d in sorted(dist.items(), key=lambda x: (x[1], x[0])):
+            if d == 0:
+                continue
+            g = go.get(sid) or {}
+            starbases = [x for x in _as_list(g.get('starbases')) if x not in (None, '4294967295')]
+            if starbases:
+                continue
+            out.append({'system_id': sid, 'name': render(g.get('name')), 'jumps': d,
+                        'planets': len(_as_list(g.get('planet'))), 'star_class': g.get('star_class')})
+        return out
+
+    # ---------------- 科研 ----------------
+    def research(self) -> dict:
+        _, c = self.country(None)
+        ts = c.get('tech_status') or {}
+        areas = ('physics', 'society', 'engineering')
+        alts = ts.get('alternatives') or {}
+        points = _as_list(ts.get('stored_techpoints'))
+        out = {
+            'researched_count': len(_as_list(ts.get('technology'))),
+            'stored_points': {a: _f(points[i]) for i, a in enumerate(areas) if i < len(points)},
+            'auto_research': {a: ts.get(f'auto_researching_{a}') == 'yes' for a in areas},
+            'options': {a: [{'key': k, 'name': _loc(k)} for k in _as_list(alts.get(a))] for a in areas},
+        }
+        # 【已验证 2026-11-29】在研项目在 tech_status.<area>_queue = { { technology=... date=... } }；没选时没有这个键
+        current = {}
+        for a in areas:
+            q = [x for x in _as_list(ts.get(f'{a}_queue')) if isinstance(x, dict)]
+            current[a] = [{'key': x.get('technology'), 'name': _loc(x.get('technology')), 'since': x.get('date')}
+                          for x in q] or None
+        out['current'] = current
+        return out
+
+    # ---------------- 事件与消息 ----------------
+    def events(self) -> dict:
+        pid = self.player_country_id()
+        ev = []
+        for e in _as_list(self._section_any('player_event')):
+            if isinstance(e, dict) and str(e.get('country')) == pid:
+                eid = e.get('event')
+                ev.append({'event': eid, 'title': _loc(f'{eid}.name') if eid else None, 'date': e.get('date'),
+                           'scope': (e.get('scope') or {}).get('type')})
+        msgs = []
+        for m in _as_list(self._section_any('message')):
+            if isinstance(m, dict) and str(m.get('receiver')) == pid:
+                msgs.append({'type': m.get('type'), 'text': _loc(m.get('localization')), 'date': m.get('date'),
+                             'until': m.get('end')})
+        return {'date': self.date, 'player_events': ev, 'messages': msgs,
+                '_notes': '【未验证】player_event 是否等于"正在等待抉择的弹窗"尚未确认（目前只见过开局的 advisor.1，日期还在未来）'}
+
+    def _section_any(self, key: str):
+        try:
+            return self.gs.section(key)
+        except KeyError:
+            return None
+
+    # ---------------- 外交 ----------------
+    def diplomacy(self) -> dict:
+        pid = self.player_country_id()
+        ours = self._military_power(pid)
+        rels = []
+        for r in self._relations(pid):
+            cid = str(r.get('country'))
+            other = self.countries().get(cid) or {}
+            row = {'country_id': cid, 'name': render(other.get('name')), 'type': other.get('type'),
+                   'contact': r.get('contact') == 'yes', 'communications': r.get('communications') == 'yes',
+                   'trust': _f(r.get('trust')), 'threat': _f(r.get('threat')),
+                   'shared_rivals': _f(r.get('shared_rivals')),
+                   'borders': r.get('border_range') not in (None, '2147483647'),
+                   'military_power_vs_us': _power_bucket(self._military_power(cid), ours)}
+            # 其他标量字段（条约、意见等，开局存档里还没出现过）原样带上，避免漏信息
+            extra = {k: v for k, v in r.items() if isinstance(v, str) and k not in
+                     ('owner', 'country', 'contact', 'communications', 'trust', 'threat', 'shared_rivals', 'border_range')}
+            if extra:
+                row['other_fields'] = extra
+            rels.append(row)
+        return {
+            'date': self.date,
+            'relations': rels,
+            # 【未验证】战争 / 联邦 / 停战的结构：开局存档里这些段都是空的，先只报告是否有涉及我方的条目
+            'wars_involving_us': self._entries_mentioning('war', pid),
+            'federations_involving_us': self._entries_mentioning('federation', pid),
+            'truces_involving_us': self._entries_mentioning('truce', pid),
+            '_notes': '只列与我方有关系记录的国家；关系字段之外的条约/战争结构未在存档里见过，按原文透传',
+        }
+
+    def _entries_mentioning(self, section: str, cid: str) -> list:
+        sec = self._section_any(section)
+        if not isinstance(sec, dict):
+            return []
+        out = []
+        for k, v in sec.items():
+            if isinstance(v, dict) and _mentions_country(v, cid):
+                out.append({'id': k, 'raw': json.dumps(v, ensure_ascii=False, default=str)[:600]})
+        return out
+
+    # ---------------- 原始下钻 ----------------
+    def query(self, path: str, max_chars: int = 4000) -> str:
+        """通用下钻：path 用点分隔，如 "country.0.budget.current_month.balance"。"""
+        parts = [p for p in path.split('.') if p]
+        if not parts:
+            return json.dumps({'top_level_keys': self.gs.keys()}, ensure_ascii=False)
+        if self.fog:
+            self._check_query_fog(parts)
+        node = self.gs.section(parts[0])
+        for p in parts[1:]:
+            if isinstance(node, dict):
+                node = node[p]
+            elif isinstance(node, list):
+                node = node[int(p)]
+            else:
+                raise KeyError(p)
+        return _summarize(node, max_chars)
+
+    def _check_query_fog(self, parts: list[str]) -> None:
+        pid = self.player_country_id()
+        sec = parts[0]
+        oid = parts[1] if len(parts) > 1 else None
+        if sec in ('date', 'name', 'version'):
+            return
+        if oid is None:
+            raise FogError('战争迷雾：不能整段浏览，请指定我方对象的 id（如 country.<我方id>.xxx）')
+        if sec == 'country' and oid == pid:
+            return
+        if sec == 'planets' and oid == 'planet' and len(parts) > 2:
+            p = (self._section('planets').get('planet') or {}).get(parts[2]) or {}
+            if p.get('owner') == pid:
+                return
+        if sec == 'colony':
+            planet = (self._section('planets').get('planet') or {}).get(self._colony_to_planet().get(oid, ''), {})
+            if planet.get('owner') == pid:
+                return
+        if sec == 'fleet':
+            _, c = self.country(pid)
+            mine = {str(r.get('fleet') if isinstance(r, dict) else r)
+                    for r in _as_list((c.get('fleets_manager') or {}).get('owned_fleets'))}
+            if oid in mine:
+                return
+        if sec == 'leaders':
+            ld = self._section('leaders').get(oid) or {}
+            if ld.get('country') == pid:
+                return
+        raise FogError(f'战争迷雾：{sec}.{oid} 不是我方对象，不能下钻')
+
+
+def _mentions_country(node, cid: str, depth: int = 0) -> bool:
+    if depth > 6:
+        return False
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ('country', 'owner', 'leader', 'members', 'attackers', 'defenders') and \
+                    (v == cid or (isinstance(v, list) and cid in v)):
+                return True
+            if _mentions_country(v, cid, depth + 1):
+                return True
+    elif isinstance(node, list):
+        return any(_mentions_country(x, cid, depth + 1) for x in node)
+    return False
+
+
+def _flatten_budget(balance) -> dict:
+    """budget.balance 是 {来源: {资源: 数值}}，按资源求和。"""
+    total: dict[str, float] = {}
+    if not isinstance(balance, dict):
+        return total
+    for src in balance.values():
+        if isinstance(src, dict):
+            for k, v in src.items():
+                fv = _f(v)
+                if fv is not None:
+                    total[k] = total.get(k, 0.0) + fv
+    return total
+
+
+def _summarize(node, max_chars: int) -> str:
+    s = json.dumps(node, ensure_ascii=False, default=str)
+    if len(s) <= max_chars:
+        return s
+    if isinstance(node, dict):
+        preview = {k: (v if isinstance(v, str) else f'<{type(v).__name__} len={len(v)}>') for k, v in node.items()}
+        s = json.dumps({'_truncated': True, '_num_keys': len(node), 'keys': preview}, ensure_ascii=False)
+    elif isinstance(node, list):
+        s = json.dumps({'_truncated': True, '_len': len(node), 'head': node[:20]}, ensure_ascii=False, default=str)
+    return s[:max_chars] + ('…' if len(s) > max_chars else '')

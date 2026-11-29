@@ -1,0 +1,27 @@
+#pragma once
+// 玩家命令回放（命令层）：照抄游戏 UI 构造命令对象的代码，经 PostCommand 投递。
+// 构造方式全部来自录制 + 静态分析（2026-11-29，v4.6.0，见 signatures.h / CLAUDE.md）。
+// 所有函数【只能在主线程调用】（经 mainthread::run_task），全程 SEH 保护；游戏自己的合法性检查不通过就拒绝。
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace bridge::actions {
+
+bool init();  // 解特征码（DllMain 里调用）；失败的动作会在调用时报"未就绪"
+
+// 选研究：tech_key 如 "tech_lasers_2"。返回 true = 命令已投递；out 写结果说明 / 拒绝原因
+bool research(const std::string& tech_key, std::string& out);
+
+// 开启舰队自动化（和面板上点 Automate 一样）。options 为勾选项内部名，如 AUTOMATION_EXPLORE / AUTOMATION_SURVEY /
+// AUTOMATION_ANOMALIES / AUTOMATION_COMPLETE_SPECIAL_PROJECTS / AUTOMATION_DIGSITES。mode 录制为 2，flags 录制为 3。
+bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, int32_t mode, uint16_t flags,
+                    std::string& out);
+
+// 建造船在目标星系修前哨（恒星基地）
+bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out);
+
+// 录制器用：自动化命令的虚表地址（未解析时为 nullptr）
+const void* automation_vtbl();
+
+}  // namespace bridge::actions

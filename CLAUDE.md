@@ -1,0 +1,358 @@
+# Stellaris MCP Bridge（聊天治国）
+
+## 目标
+通过逆向 Stellaris（群星）Windows 版，注入一个 DLL，把游戏的控制台/效果脚本执行能力暴露给外部，
+再包一层 MCP（Model Context Protocol）服务器，让 Claude 能通过对话查询帝国状态、下达治国指令。
+
+## 硬约束
+- 只用于**单机自定义局**：非铁人模式（Ironman），不联机。不需要考虑校验和、成就、OOS（Out of Sync，联机不同步）。
+- 不公开分发注入用的二进制（EULA 风险）。
+- 平台：Windows x64，Steam 版。开发期在 Steam → 属性 → 测试版（Betas）锁定游戏版本，防止自动更新导致地址失效。
+
+## 核心思路
+**不逆向游戏逻辑本身，只逆向"控制台命令执行"这一个入口。**
+控制台 / `run` 命令最终都会调用引擎内部"解析并执行一段效果脚本"的函数。钩住它，
+就等于拿到整套效果脚本语言作为写接口（set_policy、declare_war、舰队 queue_actions、建造、外交……），
+不需要逐个逆向游戏函数。
+
+## 架构
+```
+Claude ⇄ MCP Server (Python, FastMCP) ⇄ named pipe / localhost TCP (JSON lines) ⇄ 注入 DLL ⇄ 游戏主线程
+```
+
+### 1. 注入层（C++，`native/`）
+- **加载方式**：代理 DLL（proxy DLL），伪装成游戏实际导入的系统库（候选 `version.dll` / `winmm.dll` / `dinput8.dll`）。
+  具体选哪个要先用 `dumpbin /imports stellaris.exe` 或 Process Monitor 确认，**不要假设**。
+  代理 DLL 需要把原函数转发到 System32 下的真实 DLL。
+- **Hook 库**：MinHook 或 safetyhook。
+- **地址定位**：一律用 AOB（Array of Bytes）特征码扫描，**禁止写死偏移**。特征码集中放在 `native/src/signatures.h`，未知的先留占位并标 `TODO(RE)`。
+- **需要钩/调用的目标**（全部待逆向）：
+  1. `ConsoleExecuteLine`：控制台执行一整行输入的顶层函数。起步阶段直接调它，等价于替玩家敲命令。
+  2. `ExecuteEffectScript`：`run` 命令内部"解析 + 在某 scope 执行效果"的函数。拿到后可以绕过文件直接喂字符串。
+  3. 主线程每帧调用的函数（tick），用于在安全线程上执行队列里的指令。
+- **线程模型（最关键，崩溃高发区）**：
+  - IPC 线程**只负责入队**，绝不直接调用任何游戏函数。
+  - 在 tick 钩子里由主线程出队执行，结果回写给 IPC 线程。
+  - 选哪个函数做 tick：先用 x64dbg 在控制台执行函数上下断点，手敲一条命令，记录命中时的 TID（线程 ID）；
+    tick 钩子必须跑在同一个线程上。常见候选是渲染的 Present，但**必须先验证线程一致**。
+- **IPC**：命名管道（named pipe），协议为 JSON lines：
+  - 请求 `{"id": 1, "op": "exec_console", "line": "cash 1000"}`
+  - 响应 `{"id": 1, "ok": true, "output": "..."}`
+- **日志**：写到游戏目录下的 `mcp_bridge.log`，DLL 加载、特征码命中与否、每条指令的执行结果都要记录。
+
+### 2. MCP 层（Python，`mcp_server/`）
+- 用 FastMCP。连接注入 DLL 的命名管道。
+- **底层工具**：`exec_console(line)`、`exec_effect(script, country_id)`、`pause()`、`unpause()`、`save(name)`。
+- **高层工具**（由服务端翻译成效果脚本）：`get_empire_summary`、`list_planets`、`list_fleets`、`set_policy`、
+  `declare_war`、`move_fleet`、`set_research` 等。所有国家相关工具带可选 `country_id` 参数，
+  以后可以让多个帝国各接一个 LLM（配合控制台 `play <id>` / 观察者模式）。
+- **读状态**：先不逆向内存。执行 `save` 生成新存档 → 解析存档（`.sav` 是 zip，里面的 `gamestate` 是 Clausewitz 明文格式）。
+  后期存档有几十 MB，**绝不能整份喂给模型**：工具必须做成按需查询 + 摘要。
+
+### 3. 玩法形态
+单机局里用户扮演"皇帝"，游戏每月 / 每年暂停一次开"朝会"，在 Claude 里议事、下旨，执行后继续。
+不追求实时微操。
+
+**理想 UX（用户原话）**：能在游戏和聊天之间切来切去，"大臣"就是一个画中画（picture-in-picture）的聊天框。
+- 短期：游戏用无边框窗口，Claude 桌面版用 PowerToys Always On Top（Win+Ctrl+T）钉在最上层。
+- 长期：DLL 注入后，借游戏自带的 ImGui（exe 里有 `imgui show` 相关字符串）把聊天框直接画进游戏。
+- 对 M0 的约束：按键桥接执行时会短暂抢焦点，执行完必须把焦点还给原窗口；**SendInput 只会发给前台窗口**，所以每个键之前都要确认前台仍是游戏（见 M0 踩坑）。
+
+## M0（不注入）—— 已跑通 2026-11-29
+```
+Claude ⇄ MCP Server (Python, mcp 2.x MCPServer, stdio)
+          ├─ 写：写 Documents/.../mcp_cmd.txt → SendInput 敲 ` + "run mcp_cmd.txt" + Enter + ` → 焦点还原
+          ├─ 回执：命令文件末尾追加 effect log = "mcp_ack_<nonce>"，在 logs/game.log 里等这行（还能拿到游戏日期）
+          ├─ 报错：执行前后 logs/error.log 的增量
+          └─ 读：debug_dumpgamestate mcp → save games/dump_mcp.sav.txt → 按顶层段懒解析
+```
+- 代码：`mcp_server/stellaris_mcp/`（`keyboard.py` 按键、`console.py` 执行器、`clausewitz.py` 解析器、
+  `gamestate.py` 查询、`localisation.py` 名字渲染、`server.py` MCP 工具）。
+- 工具：`exec_console` / `exec_effect` / `eval_text` / `pause` / `unpause` / `refresh_state` /
+  `get_empire_summary` / `list_countries` / `list_planets` / `list_fleets` / `query_gamestate`。
+- 注册：项目根目录 `.mcp.json`（Claude Code 在本目录开会话时加载）。venv 在 `.venv/`。
+- 测试：`.venv\Scripts\python tests\e2e_stdio.py`（真实 stdio 客户端驱动运行中的游戏，5 项检查）。
+  前提：游戏开着非铁人局、**控制台关着**、玩家是 country 0。会给这局加 123 能量。
+- 实测性能：每次控制台执行约 1.5–1.7 秒；导出 + 解析快照约 2.6–3.3 秒（开局规模）；连续 10 次 effect 10/10 成功。
+- mcp 2.x 注意：`FastMCP` 已改名为 `from mcp.server.mcpserver import MCPServer`；`CallToolResult.is_error`（不是 `isError`）。
+
+### M0 踩坑与已验证结论
+- **控制台开关状态未知**：` 是开/关切换。控制台本来开着时，第一下会把它关掉，后面的字被当成游戏快捷键（空格 = 暂停/继续，
+  实测把游戏取消了暂停）。回执超时就报错、不自动重试。注入版没有这个问题。
+- **焦点会被抢走**：有一次按键敲进了 Claude 聊天框并被回车发送。现在每个键之前都检查前台窗口，不是游戏就立刻中止（`FocusLost`）。
+- **error.log 和 game.log 都会对完全相同的行去重**：同样的错误 / 同样的 log 文本第二次不再写入。
+  对策：`exec_effect` 改走 `effect_file <一次性文件名>`（报错带文件名，每次唯一，还支持多行、行号准确）；
+  `eval_text` 给每条 log 加一次性前缀。
+- **`effect log = "..."` 支持本地化命令**：`[Root.GetName]` / `[This.GetName]` 能求值，输出到 game.log，
+  是不用 dump 的轻量读通道。`[This.GetID]`、`[This.GetResourceStockpile.energy]` 输出为空。
+- **`play` / `observe` 延迟生效**：同一批（同一个 run 文件）里 `play 2` 后面的 effect 仍作用于旧国家，紧跟的 `play 0` 也被吞掉，
+  最后停在了 `play 2`。单独一批执行就正常。执行器现在禁止把它们和其他命令混在同一批。
+- **`play <n>` 的 n = country ID 的低 24 位**：`play 2` → country `16777218`（`0x01000002`，Kazam Mosaic）；`play 1` → country `1`。
+  → `country_id` 支持可以做成三次独立调用：`play <id & 0xFFFFFF>` → effect → `play <原国家>`（约 5 秒，未实现）。
+- **存档里的星球 ID 异常**：`country.capital` / `owned_planets` / 星系 `colonies` 都是 `2264924160`（`0x87000000`），
+  而 planets 表里这个键对应的是恒星 Sol，地球的键是 `3`（`owner=0`）。原因不明，查询一律以星球自身的 `owner` 字段为准。TODO：后期存档再核对。
+- **dump 文件没有结束标记**（最后一行是普通键值），所以靠"大小连续两次不变"判断写完。dump 是否同步写盘仍未验证。
+- `run` 文件末尾的空行会被当成一条空命令，回显 `Unknown command`；现在写文件时末尾不加换行。
+
+### 手动触发模式（2026-11-29 加，用户批准）
+- 开关：环境变量 `STELLARIS_TRIGGER=manual`（默认 `keyboard`）；超时 `STELLARIS_ACK_TIMEOUT`（manual 默认 120 秒）。
+- manual 模式下程序只写 `mcp_cmd.txt` + 提示音，等 game.log 回执；由皇帝在游戏里触发 `run mcp_cmd.txt`。
+- 写操作（exec_effect / exec_console / pause）在同一批末尾追加 `debug_dumpgamestate mcp`，一次触发同时执行 + 刷新快照；
+  读工具在 manual 模式下默认直接用现有快照（dump 文件 mtime 变了就自动重载），不会为了读去要求按键。
+- **防重放**：每批结束（成功 / 超时 / 出错）都把 `mcp_cmd.txt` 重置成 `effect log = "mcp_idle"`，迟按、多按不会重复执行上一批。
+- 导出不再先删旧文件：记下旧 mtime/size，等它变化且大小稳定；失败时旧快照保留。
+- 触发器：`tools/trigger_hotkey.py`（Python，F9，无需安装，只在 Stellaris 前台时生效）；`tools/stellaris_trigger.ahk`（AHK v2，未验证，本机没装 AHK）。
+
+### 按键注入的可靠性问题（未解决）
+- **SendInput 发给群星（SDL 窗口，类名 `SDL_app`）的键会丢**，尤其是一段时间没输入后的第一个 `：控制台没打开，
+  后面的 `run mcp_cmd.txt` 被当成快捷键 → 实测打开过星系搜索框、切到银河地图、把游戏窗口最小化。
+  F9 触发器实测：3 次里第 1 次丢键、第 2 次成功、第 3 次失焦中止。之前键盘模式连续 10/10 成功只是运气。
+- **游戏内修饰键卡住**：游戏漏收 Shift/Ctrl/Alt 的松开事件后，以为一直按着，` 不再开关控制台（补按一下 Shift/Ctrl 就好）。
+  已加：每次序列前补发修饰键松开事件；`focus()` 不再把绕焦点用的 Alt 敲给游戏；按键按住 80ms。改后仍丢过一次键。
+- **游戏里有输入框拿着焦点时**（星系搜索、改名等），` 会被当成字符输进去，控制台打不开。
+- ↑ 能调出控制台历史，但历史可能是一条输错的命令（实测调出 `run mcp_cmd.txte`），所以触发器每次完整敲命令。
+- 结论：**人亲手按键是可靠的**（电脑操控发的键也一直可靠，按住时间更长）；程序合成按键不可靠。根治靠注入（M1–M3）。
+- Claude 桌面窗口被钉成置顶（topmost）时，键盘模式的抢焦点更容易出问题。
+- 试玩会话的 cwd 必须是 `stellaris-mcp`，否则项目 `.mcp.json` 不会被加载。
+
+## M1（代理 DLL）—— 已完成 2026-11-29
+- 代码：`native/`。`src/dllmain.cpp`（加载 System32 真 version.dll + 日志）、`src/proxy_stubs.asm`（每个导出一条
+  `jmp [g_real+i*8]`，与签名无关，未公开的 `GetFileVersionInfoByHandle` 也能透传）、`src/version.def`（17 个导出，
+  名字和序号照抄本机系统 DLL；`VerLanguageNameA/W` 照系统做法转发到 KERNEL32）、`src/log.cpp`、`src/signatures.h`（M2 占位）。
+- 构建：`native\build.cmd`（VS 2022 Build Tools 自带的 CMake + Ninja，Release x64，静态 CRT，产物只依赖 KERNEL32）。
+- 测试：`native\build\proxy_test.exe <version.dll> <文件...>`，通过代理和系统 DLL 读版本信息逐字节对比。
+- 部署：`powershell -ExecutionPolicy Bypass -File native\deploy.ps1 install|uninstall|status`（游戏运行时拒绝操作；
+  只覆盖 / 删除带 `mcp_bridge M1` 标记的 DLL，不会误删别的 mod 加载器）。注意 PS 5.1 脚本要带 UTF-8 BOM。
+- 实测：游戏进程同时加载了 `Stellaris\VERSION.dll`（代理）和 `system32\version.dll`（真），正常进主菜单，
+  `CloseMainWindow` 正常退出，`mcp_bridge.log` 记录 attached → 15/15 exports resolved → detached (process exit)。
+- 已知：DllMain 里 LoadLibrary 真 DLL（非微软推荐但实践通用），如出现加载死锁再改懒加载。
+- 现象：直接运行 exe 启动时游戏窗口会最小化，需要手动还原（与 DLL 无关，M1 前就这样）。
+
+## M2（控制台执行入口）—— 已完成 2026-11-29（v4.6.0）
+**怎么找到的**（`tools/re/pe_tools.py` + Capstone，纯静态）：`"Unknown command"` 只被一处代码引用 → 所在函数
+`sub_1cf6920` 里还有 `"Console not available in multiplayer or ironman mode."`、`"Command available only for developers."`、
+`"Console Error - command has missing action."` → 它就是命令分发器；它的调用方之一是 `run` 的处理函数（引用 `"Couldn't find file."`），
+另一个调用方 `sub_1cd59d0` 是"把 C 字符串当控制台命令执行"的完整模板（下称 ConsoleExecuteString）。
+
+**调用链（v4.6.0 RVA，仅供对照；代码里一律用特征码解析）**：
+| RVA | 作用 | 签名（x64 fastcall） |
+|---|---|---|
+| `0x173dd0` | PdxString 赋值 | `void(PdxString* self, const char* s, size_t len)` |
+| `0x172dc0` | 按分隔符切分 | `void(PdxString* src, TokenList* out, char sep)` |
+| `0x1837c0` | 取控制台管理器单例（全局 `.data 0x3382028`，为空时 new 0xb0） | `void*()` |
+| `0x1cf6920` | **执行一条已切分的命令（ConsoleExecuteLine 核心）** | `void*(void* mgr, ExecResult* out, TokenList* tokens)` |
+| `0x173220` | TokenList 析构 | `void(TokenList*)` |
+| `0x1d1c5d0` | 释放字符串堆内存 | `void(void*)` |
+| `0x21da1ac` | 释放 TokenList 数据数组（jmp 到 0x1d1c5d0） | `void(void*)` |
+| `0x24d3270` | TokenList 虚表（.rdata） | — |
+
+**数据布局（已运行时验证：能正确读出玩家敲的命令和结果文本）**：
+- `PdxString`（0x30）：`+0 int kind`（释放时 `kind==1` 表示不拥有内存）、`+0x10` MSVC `std::string`（SSO 16 字节 / 堆指针，`+0x20` size，`+0x28` cap，cap≥16 在堆上）。初始化：全 0，cap=15。
+- `TokenList`（0x18）：`{vtbl, PdxString* data, int cap, int count}`。
+- `ExecResult`（约 0x38）：`+0 uint8 ok`、`+8 PdxString 结果文本`（就是控制台显示的那行，含颜色控制符如 `H`）。
+
+**实现**：`native/src/game.cpp`。一个锚点特征码（`signatures.h::kConsoleExecAnchor`，194 字节，v4.6.0 唯一匹配）解出全部 8 个地址；
+`Execute` 开头 15 字节（三条 `mov [rsp+x],reg`）逐字节比对后，手写 14 字节绝对跳转钩子 + 跳板（未用 MinHook）。
+`exec_line()` 照抄 ConsoleExecuteString 流程，全程 SEH 保护。
+
+**运行时验证**（`mcp_bridge.log`）：
+```
+sig ConsoleExecAnchor: 1 hit(s) / anchor at rva 0x1cd5a4a / resolved: ... crosscheck=ok / Execute hook installed.
+console exec [tid 20836]: "help effect" -> ok=1 "effect [{effect script}] - execute effect"
+M2 selftest exec_line("cash 1000"): call_ok=1 ok=1 text="United Nations of Earth gets 1000 HEnergy Credits!"
+```
+游戏内能量 200 → 1.2K。**控制台执行线程 = 20836 = DllMain 被加载时的线程 = 游戏主线程。**
+
+**对 M3 的意义**：
+- 结果文本能直接拿到 → IPC 响应里的 `output` 不用再读 error.log / game.log。
+- tick 候选：既然控制台跑在主线程，最省事的方案可能是子类化游戏窗口过程（`SetWindowLongPtr(GWLP_WNDPROC)`），
+  IPC 线程 `PostMessage(WM_APP+n)`，由窗口过程在主线程上出队执行——前提是**窗口由主线程创建、消息由主线程泵**，需先验证
+  （窗口过程里记 TID，与 20836 比对）。不行再找 DX9 Present。
+
+## M3（命名管道 + 主线程队列）—— 已完成 2026-11-29
+- **主线程执行方式：子类化游戏窗口过程**，不找 tick 函数。IPC 线程入队后 `PostMessage(RegisterWindowMessage("stellaris_mcp_bridge_exec"))`，
+  窗口过程（主线程泵消息时调用）出队执行。【已验证】游戏窗口（类名 `SDL_app`）由主线程创建：owner tid == 加载 DLL 的线程 == 控制台执行线程；
+  挂之前会校验，不一致就拒绝挂。代码：`native/src/mainthread.cpp`。
+- **超时语义**：IPC 等待默认 15 秒；主线程还没取走的请求超时后标记作废，之后不会再执行；已经开始执行的则等它做完再返回
+  （不会出现"执行了却报超时"）。
+- **管道**：`\\.\pipe\stellaris_mcp_bridge`，JSON lines，单客户端，`PIPE_REJECT_REMOTE_CLIENTS` + 默认 ACL
+  （本机以同一用户运行的任何程序都能经它执行控制台命令——单机自定义局可接受）。代码：`native/src/ipc.cpp`、`json_lite.cpp`（自写极简 JSON，无第三方依赖）。
+  - `{"id":1,"op":"exec_console","line":"cash 1000","timeout_ms":15000}` → `{"id":1,"ok":true,"game_ok":true,"tid":28108,"ms":12.0,"output":"..."}`
+  - `{"id":2,"op":"ping"}` → `{"id":2,"ok":true,"bridge":"M3","main_tid":28108,"dispatcher_ready":true}`
+  - `ok` = 主线程确实执行了；`game_ok` = 游戏自己的状态字节（未知命令 / 不在游戏中为 false）；`output` = 控制台结果文本
+    （**只有最后一行**：`trigger` 只返回 `Trigger returned: TRUE`，tooltip 那行是另外打印的，拿不到）。颜色控制符是 `\x11`+字母。
+- Python 客户端：`mcp_server/stellaris_mcp/pipe.py`；MCP 服务器默认 `STELLARIS_TRIGGER=pipe`（键盘 / 手动模式保留为备用）。
+- 验收（`tests/m3_pipe_test.py`）：主菜单里 `cash 1000` → `game_ok=false "No valid Player"`、未知命令 → `Unknown command`；
+  进局后 `cash 1000` → `game_ok=true "United Nations of Earth gets 1000 Energy Credits!"`；
+  **游戏运行（非暂停）时连发 100 条 effect：0 失败，全部在主线程，游戏保持响应。**
+- 延迟：暂停时每条 4–12 ms；**运行中 p50 315 ms**（推测窗口在后台时主线程泵消息变慢，未深究）。
+- MCP 端到端（`tests/e2e_stdio.py`，pipe 模式）5/5 通过：写操作约 0.7 s（主要是等 game.log 回执拿日期），刷新快照约 1.7 s，全程不碰键盘。
+- 注意：语法错误的效果脚本控制台照样返回 `Executing effect script.`，错误只在 error.log 里 → 仍要收集 error.log 增量。
+
+## M5（部分）：四个新查询 + 战争迷雾 —— 2026-11-29
+- 新工具：`get_planet(planet_id)`（规划、总督、稳定度、犯罪、住房、区划、建筑、岗位、人口组、建造队列）、`get_research`（三方向三选一、
+  研究点、自动研究）、`get_events`（player_event + message，标题已本地化）、`get_diplomacy`（有关系记录的国家：信任 / 威胁 / 接壤 / 相对军力；
+  涉及我方的战争 / 联邦 / 停战原文透传）。代码：`mcp_server/stellaris_mcp/gamestate.py`。
+- **战争迷雾**（`STELLARIS_FOG`，默认 on）：只认已接触国家（玩家 `relations_manager.relation` 里 `contact=yes`）；他国只给外交界面级信息，
+  实力只给相对档位（远强 / 略强 / 相当 / 略弱 / 远弱）；他国星球 / 舰队 / 内政、`query_gamestate` 下钻非我方对象一律抛 `FogError`。
+  迷雾只管信息，控制台作弊命令不归它管。`intel_level`（590 项数组）索引方式未弄清，**没有用来判断**。
+- 已核对的存档事实：
+  - **ID 谜团解开**：`country.capital` / `owned_planets` / 星系 `colonies` 存的是**殖民地 ID**（colony 表的键），星球自身的 `colony` 字段指向它；
+    planets 表里同名键 `2264924160` 是恒星 Sol 纯属不同表编号碰巧相同。
+  - 殖民地 → `districts`（type / level）、`buildings_cache` → `buildings`（type）、`pop_jobs`（type / workforce / max_workforce，-1 = 无）、
+    `pop_groups`（key.species / key.category=阶层 / size / happiness）。人口类数值是内部数值（地球开局 5200），与界面换算未核实，字段名统一加 `_internal`。
+  - 建造队列：星球 `build_queue` = 队列 ID；`construction.item_mgr.items[*].queue` 指向它。
+  - 解析器重复键没问题（`relation={..} relation={..}` → Repeated）。开局只有 1 条 relation（country 22 = 海盗 Privateers）。
+  - `economy_power` 所有国家都是 1.0（本版本不用），已从输出去掉。
+- **未验证（等游戏里出现再核对）**：在研科技的字段名（开局没选研究时存档里没有）；player_event 是否等于"待抉择弹窗"；战争 / 联邦 / 停战 / 条约的结构。
+- **管道单客户端问题**：M3 版 DLL 只允许 1 个客户端，而 Python 客户端原先是长连接 → 大臣会话的 MCP 服务器一直占着管道，别的会话 / 测试脚本连不上。
+  已修：客户端改为每次请求连接、用完即断；DLL 改为 `PIPE_UNLIMITED_INSTANCES` + 每客户端一个线程（命令仍进同一个主线程队列）。新 DLL 需重启游戏才生效。
+- 注意：已在运行的 MCP 服务器进程用的是它启动时的旧代码；改了 Python 代码后要在那个会话里 `/mcp` → Reconnect（或开新会话）才生效。
+- 已验证（新 DLL）：1 个长连接客户端 + 4 个并发短连接客户端同时请求，全部成功；`tests/e2e_stdio.py` 10/10 通过（含迷雾拒绝）。
+- **mcp 2.x 会把工具里普通异常的文字藏起来**（模型只看到 "Error executing tool X"）。`server.py` 的 `_guard` 统一处理：
+  迷雾拒绝 → 正常返回 `{"denied": true, "reason": ...}`；管道 / 控制台 / 参数 / 找不到对象 → `ToolError`（原文透传）；其他异常保持原样（真 bug）。
+- 测试坑：bash heredoc 里写 `r'\\.\pipe\...'` 会被吃掉一个反斜杠，测试脚本请用 `stellaris_mcp.pipe.PIPE_NAME` 常量。
+
+## 命令层（玩家指令录制 + 回放）—— 2026-11-29
+**为什么**：选研究、自动探索、修前哨、建造、外交提案等 UI 操作在脚本里没有对应效果（effects.log 里只有 finish_research /
+create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为联机同步，所有玩家操作都封装成命令对象，统一入队。
+
+**入口（v4.6.0，特征码在 `native/src/signatures.h`）**：
+- `PostCommand`（0x68d690，600 处调用 / 515 个函数）：`void(Command*, bool force)`。取当前玩家国家；force=false 时调 cmd->vtbl[0xb0] 和
+  国家权限检查；通过后入队，未接收则销毁。命令对象所有权交给队列。
+- `EnqueueCommand`（0x1c0bd90）：真正入队，写 cmd+8 = 发送方玩家编号、cmd+0x12 = 时间戳。PostCommand 只是它 13 个调用方之一。
+- 命令对象公共头 0x20 字节：+0 vtbl，+8 -1，+0xc 0，+0x10 0xffff0000，+0x14 u16 0，+0x16 u8 0，+0x18 0；各命令字段从 +0x20 起。
+- 线索来源：exe 字符串 `"Posted Peace Offer Command"`（控制台 peace 命令投递命令的代码）、`commands_*.cpp` 断言路径。
+  `"No more commands allowed!"` 那条是 hotjoin 的日志，不是入口（走过弯路）。
+
+**录制器**（`native/src/commands.cpp`）：钩 EnqueueCommand，默认关闭；IPC `record_commands {on,max}` 打开，`recent_commands {max}` 取回
+（虚表 RVA、6 层调用栈 RVA、对象前 0x80 字节）。录到 0x80 字节里后半段常是堆残留，字段含义要回到构造代码（调用栈 frames[1]）里看。
+首轮录制样本存在 `tools/re/recorded_commands_2026-11-29.txt`。
+
+**已录到的命令类（vtbl RVA → 含义 → 构造代码）**：
+| vtbl | 含义 | 构造处 |
+|---|---|---|
+| 0x259aa38 | 舰队移动 | 0x1056f35 |
+| 0x2573238 | **选研究** | 0x10f5510（锚点 0x10f554e） |
+| 0x259add0 | **修前哨（建恒星基地）** | 0x1160580（锚点 0x1160594） |
+| 0x259a230 | 舰队自动化 | 0x139c440（锚点 0x139c4a1） |
+| 0x258bc70 | 选择事件选项（首次接触问候等） | 0x9f38ff 附近 |
+| 0x2589d00 | 未知，弹窗时自动产生 | 0x3c41ef |
+
+**已实现的回放（DLL `native/src/actions.cpp`，IPC op，主线程执行，SEH 保护，游戏自己的合法性检查不通过就拒绝）**：
+- `research {tech}`：0x30 字节命令，+0x20 国家 ID（sub_302220(玩家管理器)+0x20），+0x28 科技对象指针。
+  科技指针：线性扫描科技数据库（全局 0x333e580：+0x70 条目数组、64 字节一格、格数 [+0x7c]+1+byte[+0x80]、+4 状态 0xff=空、
+  +0x18 std::string 键、+0x38 科技指针、科技 byte[+0x71]!=0 无效）。投递前调 sub_8f9b10(国家+0x1aa0, 科技, 0) 检查能否研究。
+  【已验证】未知科技 → 拒绝；不在当前三选一 → 游戏拒绝；合法 → 存档出现 `tech_status.<area>_queue`。
+- `build_outpost {fleet_id, system_id}`：0x40 字节命令，+0x20 舰队 ID，+0x28 建造类型常量（rdata 0x2513780），+0x30 3，+0x34 -1，
+  +0x38 星系 ID，+0x3c 0x0a（录制所得，UI 对象 +0x70，含义未明），+0x3d/+0x3e 0。投递前调 cmd->vtbl[0x40] 检查。
+  【已验证】在自家星系修 / 用科学船修 → 游戏拒绝；建造船 → 舰队出现 `build_orbital_station_order`，合金 200→110（正常扣费）。
+- `automate_fleet {fleet_id, options, mode, flags}`：【已验证】科学船开启后面板显示 "Fleet Automation Idle"，跑几天后
+  `current_order = automate_fleet_order → survey_planet_order`，自己开往邻近星系勘测。做法（照 0x139c440）：
+  1. 伪造自动化面板模型：+0x30 u16 flags（录制为 3），+0x38 起 CVector（data +0x40，count +0x4c）= 勾选项 PdxString 数组；
+     其余两个 CVector（+0x00 / +0x18）为空（录制时也为空）。
+  2. `sub_139c140(未用, 舰队ID, &模型)` 让游戏自己造设置对象（0x78 字节，vtbl 0x25b37f0；+0x58 为勾选项 TokenList，+0x70 u16）。
+  3. 栈上组装命令：+0x20 指令模式 2，**+0x24 国家 ID**（validate 0xb58bc0 要求等于舰队所有者 fleet+0x448），+0x28 舰队 ID，
+     **+0x30 设置对象**（validate 会调它的 vtbl[0x38] / vtbl[0xa0]，全局默认值过不了）。
+  4. `sub_b58bc0(&cmd,0)` validate → `sub_b65bd0(&cmd)` 复制到堆 → PostCommand。
+  - 勾选项内部名（录制 + exe 字符串）：`AUTOMATION_EXPLORE`（勘探）、`AUTOMATION_SURVEY`（勘测星系）、`AUTOMATION_ANOMALIES`（调查异常）、
+    `AUTOMATION_COMPLETE_SPECIAL_PROJECTS`（完成特殊项目）、`AUTOMATION_DIGSITES`（考古发掘）；另有 `AUTOMATION_MINING_STATIONS` 等（建造船用，未测）。
+  - 【坑】游戏的 validate 不拦军舰：给军舰开会挂上 automate_fleet_order 但原地不动。MCP 工具层限定只能对科学船开。
+  - 【坑】录制器转储的对象在命令执行后很快被释放复用，事后用 ReadProcessMemory 读不到——要在录制当下解码。
+  - 走过的弯路：一开始把 +0x24 当成"自动化类型 ID"、把 +0x30 当成全局默认设置，validate 一直拒绝；读 validate 的反汇编才纠正。
+- MCP 工具：`set_research`、`list_outpost_targets`（从我方恒星基地所在星系沿超空间航道 BFS）、`build_outpost`、
+  `automate_science_ship`。`list_fleets` 新增 `order / sub_order / heading_to`（舰队当前指令）。
+- 顺带确认：存档里在研科技字段 = `tech_status.physics_queue / society_queue / engineering_queue`。
+- 脚本文档检索：`search_script_docs` / `get_script_doc`（`mcp_server/stellaris_mcp/docs.py`，解析 logs/script_documentation，
+  1142 效果 / 1170 触发器 / 102 作用域，游戏每次启动自动重新生成）。
+- DLL 控制台输出缓冲从 2048 提到 64 KB（`help` 全量列表原先会被截断）。控制台命令目录工具还没做。
+
+## 里程碑
+- [x] **M0**：不注入，键盘触发 `run` + game.log 回执 + gamestate dump 解析 + MCP 工具，端到端跑通。
+- [x] **M1**：代理 DLL 被游戏加载，写一行日志。游戏正常运行、正常退出。（2026-11-29 完成，见下）
+- [x] **M2**：特征码找到 `ConsoleExecuteLine`，DLL 里硬编码调用 `cash 1000`，游戏内资源真的增加。（2026-11-29 完成，纯静态分析 + 运行时日志验证，未用 x64dbg）
+- [x] **M3**：命名管道 + 主线程队列。外部 Python 脚本发 `cash 1000` 能生效，连续发 100 条不崩。（2026-11-29 完成，见下）
+- [ ] **M4**：MCP 服务器包好底层工具，Claude Desktop / Claude Code 能调用。
+- [ ] **M5**：存档解析 + 高层查询工具（帝国概况、星球、舰队、外交关系）。
+- [ ] **M6**：高层指令工具 + "朝会"工作流。
+- [ ] （可选）找到 `ExecuteEffectScript`，替换 M2 的整行执行方式。
+
+## 逆向笔记（由用户补充）
+> 2026-11-29 静态检查（只读，未改游戏文件）。安装目录：`D:\SteamLibrary\steamapps\common\Stellaris`。
+> 标【静态】= 只在 exe 字符串/PE 结构里看到，行为未在游戏内验证；标【已验证】= 游戏内实测过。
+
+- 游戏版本：**v4.6.0（Corona Borealis，3d1a）**，Steam buildid `26639410`（来源：`launcher-settings.json`、`appmanifest_281990.acf`）。
+  - ⚠️ 尚未在 Steam 测试版（Betas）锁定版本。TODO：看有没有 4.6 分支可选。
+- exe 是否被 SteamStub 加壳：**否**。无 `.bind` 段，入口点 RVA `0x21DA0E4` 位于 `.text`。ImageBase `0x140000000`，无延迟导入（delay import）。
+- 渲染 API：**DX9【已验证】**（2026-11-29 用 4.6.0 启动，`logs/system.log` 全部为 `gfx_dx9.cpp`；`settings.txt` 中 `graphics.renderer=1`）。
+  - exe 同时导入 d3d9 / d3d11（`D3D11CreateDevice`）/ dxgi / OPENGL32，渲染后端是运行时选的；换设置后需重新确认。
+  - 直接运行 `stellaris.exe -gdpr-compliant`（工作目录设为游戏根目录）可以绕过启动器启动，已验证可用。
+- 代理 DLL 选用：**`version.dll`**（首选）。
+  - exe 只导入 3 个函数：`GetFileVersionInfoSizeA` / `GetFileVersionInfoA` / `VerQueryValueA`；不在 KnownDLLs 中，可被 exe 目录劫持。
+  - 备选 `winmm.dll`（导入 21 个函数，wave*/time*）。
+  - 排除：`dinput8.dll`（exe 未导入）、`dbghelp.dll`（游戏目录自带一份）。
+- `ConsoleExecuteLine` 特征码 / 调用约定 / 参数：TODO(RE)
+  - 线索【静态】：exe 中有 `consolecmdmanager`、`consolecmdimpl`、`CConsoleCmd::SResult` 符号片段，命令处理函数可能返回带输出文本的 `SResult`（待确认）。
+  - 控制台 UI 控件名：`console_wnd` / `console_edit` / `console_text` / `console_list` / `console_history`。
+- 控制台线程 TID 与候选 tick 函数：TODO(RE)（若确认 DX9，候选为 `IDirect3DDevice9::Present` / `EndScene`，仍需验证线程一致）
+- `run` 命令在群星中是否存在、行为：**存在【已验证】**，从 `Documents/Paradox Interactive/Stellaris/` 根目录读取文件，逐行当控制台命令执行（详见下方实测结果）。
+
+### 控制台命令清单【静态】（exe 命令表附近字符串，文件偏移约 `0x25C0000`–`0x25CB000`）
+| 命令 | 帮助文本 / 参数 | 用途 |
+|---|---|---|
+| `effect` | "execute effect"，`{effect script}` | 写接口主力，内联效果脚本 → 可选里程碑 `ExecuteEffectScript` 可能不需要 |
+| `effect_file` | "execute effects from a file" | M0 文件中转 |
+| `trigger` / `trigger_file` | "test trigger script"，`{trigger script}` | 读状态（不经存档） |
+| `evaluate_scripted_value` | "Evaluates the given scripted value" | 读数值 |
+| `run` | 执行文件里的命令列表 | M0 文件中转 |
+| `play` | `<COUNTRY INDEX>`，"Set player" | 切换操控国家 |
+| `observe` | "Switch to observer mode" | 观察者模式 |
+| `game_paused` | `<true/false>`，"Toggles/Sets the game paused state" | `pause()` / `unpause()` |
+| `speed` | `<speed>`，"Sets the game speed" | |
+| `debug_dumpgamestate` | `<filename suffix>`，"Dump Gamestate data save as text file" | 读状态，可能替代 `save` |
+| `event` | `[from] [<scope type>] ID`，"Executes an event" | |
+
+- **未找到控制台 `save` 命令**（唯一的 `"save"` 命中是主菜单 UI 字符串）。MCP 层的 `save(name)` 要改用 `debug_dumpgamestate` 或其他方式。
+- 效果执行的控制台输出【静态】：`Executing effect script.` / `The effect is empty. Check error log.`；trigger 为 `Executing trigger script`。
+  → 脚本错误写到 `Documents/Paradox Interactive/Stellaris/logs/error.log`，M3 可先读 `error.log` 取报错，不一定要钩打印函数。
+
+### 游戏内实测结果【已验证】（2026-11-29，v4.6.0，新开非铁人局，联合国 UNE，2200.01.01，暂停状态）
+`` ` `` 键可以打开控制台。以下控制台输出均为原文。
+
+| 命令 | 结果 |
+|---|---|
+| `help effect` | `effect [{effect script}]` / `- execute effect` |
+| `help debug_dumpgamestate` | `debug_dumpgamestate [<filename suffix>]` / `- Dump Gamestate data save as text file` |
+| `help game_paused` | `game_paused [<true/false>]` / `- Toggles/Sets the game paused state` |
+| `effect add_resource = { energy = 100 }` | ✅ 能量 200→300。输出 `Effect description:` / `Resources: 100.00` / `Executing effect script.`。作用于当前操控的国家 |
+| `effect add_resource = { foo }`（故意写错） | 控制台**不报错**，只输出空的 `Effect description:` + `Executing effect script.`；错误写在 `logs/error.log`：`[effect.cpp:483]: Error: "Unexpected token: foo, near line: 1" in file: "" near line: 1` |
+| `trigger has_country_flag = nonexistent_flag_xyz` | 输出 `Trigger tooltip:` + 条件描述 + `Trigger returned: FALSE` + `Executing trigger script` |
+| `trigger resource_stockpile_compare = { resource = energy value > 250 }` | `Energy Credits stockpile (300.00) must be greater than 250.00` + `Trigger returned: TRUE`。**tooltip 里带实际数值**，可以当轻量读接口 |
+| `debug_dumpgamestate mcptest` | 控制台显示 `Dump written: ./dump_mcptest.sav.txt`，但文件实际在 `Documents/Paradox Interactive/Stellaris/save games/dump_mcptest.sav.txt`。**明文 Clausewitz 格式、未压缩、纯 ASCII**；开局 14 MB、约 98.8 万行，约 2 秒内写完。顶层键包含 `date` / `player` / `species_db` / `planets` / `country` / `fleet`，头部有 `cheated_on_save=yes` |
+| `run mcp_run_test.txt`（文件内容 `effect add_resource = { minerals = 7 }`） | ✅ 矿物 200→207。从 **`Documents/Paradox Interactive/Stellaris/`** 根目录读取。回显 `effect ... -> Executing effect script.`，随后多出一行 `-> Unknown command`（疑似文件末尾空行被当成空命令，待确认） |
+| `effect_file mcp_effect_test.txt`（文件内容 `add_resource = { food = 11 }`） | ✅ 食物 200→211。同样从 Documents 根目录读取；文件内容是**裸效果脚本**，不带 `effect` 前缀 |
+| `game_paused false` / `game_paused true` | ✅ `Toggled paused state to false` / `... to true`，底部 Paused 标识随之变化 |
+| `play 1` → `play 0` | ✅ `You are now playing Obbhan Galactic Confederacy` → `You are now playing United Nations of Earth`，能切回去 |
+
+**结论与对设计的影响：**
+- 写接口：`effect` 一行内联脚本就够用，可选里程碑「找 `ExecuteEffectScript`」可以删掉。
+- 读接口有两档：轻量查询用 `trigger`（解析 `Trigger returned:` 和 tooltip 里的数值）；全量快照用 `debug_dumpgamestate`（明文，不用解 zip）。MCP 层的 `save(name)` 改成 `dump_gamestate(suffix)`。
+- 错误回传：脚本错误只进 `error.log`，执行前记下文件偏移，执行后读新增的行即可。
+- **M0 可行**：外部程序写 `Documents/.../xxx.txt`，再触发控制台 `run xxx.txt` 或 `effect_file xxx.txt`，不需要注入。
+- 还没验证：`debug_dumpgamestate` 是否同步（命令返回时文件是否已写完）；游戏运行中（非暂停）连续执行命令是否稳定；不用 `play`、直接指定国家 id 执行 effect 的写法。
+- 测试残留：`Documents/.../mcp_run_test.txt`、`mcp_effect_test.txt`、`save games/dump_mcptest.sav.txt`（可留作 M5 解析器的样本）。
+
+逆向切入点：在 Ghidra 里搜控制台命令名字符串（如 `"cash"`、`"run"`），P 社的命令通常以"名字字符串 + 处理函数"的形式注册成表，
+顺交叉引用找到注册表，再从 `run` 的处理函数往下跟。
+
+## 工具链
+- 静态分析：Ghidra / IDA Free；动态调试：x64dbg；辅助：Cheat Engine、ReClass.NET
+- 构建：CMake + MSVC（x64），C++20；依赖：MinHook（或 safetyhook）、nlohmann/json
+- Python 3.12（`.venv/`），`mcp` 2.3.0（`MCPServer`，即原 FastMCP）
+
+## 给 Claude 的工作约定
+- 和用户全程用中文沟通。专有名词后面括号注明英文，缩写写出全称。
+- **不要编造函数地址、偏移、特征码、调用约定。** 不知道的一律留占位并标 `TODO(RE)`，然后告诉用户需要在 x64dbg / Ghidra 里做什么来确认。
+- 需要用户手动做的逆向步骤，给出具体、可执行的操作清单（在哪下断点、搜什么字符串、看哪个寄存器）。
+- 每个里程碑先跑通最小可用版本，再加功能。
+- 用户偏好直接的反馈：方案有问题直接说，不用客气。

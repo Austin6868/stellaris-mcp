@@ -94,8 +94,8 @@ def _meta(s: Snapshot) -> dict:
 #    这样修 bug / 改逻辑不用重连 MCP。server.py 自身（工具注册）不能热加载——新增 / 删改工具仍需重连。
 # 2) 工具列表刷新：【已验证】桌面应用自动重启了服务器进程，但客户端仍缓存旧工具清单（11 个）。
 #    所以每个服务器进程第一次被调用时，主动发一次 notifications/tools/list_changed，让客户端重新拉取。
-_RELOAD_ORDER = ['config', 'clausewitz', 'localisation', 'keyboard', 'pipe', 'console', 'gamestate', 'docs',
-                 'actions_registry']
+_RELOAD_ORDER = ['config', 'clausewitz', 'localisation', 'keyboard', 'pipe', 'console', 'events_db', 'gamestate',
+                 'docs', 'actions_registry']
 _PKG_DIR = Path(__file__).resolve().parent
 _mtimes: dict[str, float] = {}
 _tools_announced = False

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from .clausewitz import GamestateFile
@@ -379,9 +380,49 @@ class Snapshot:
             starbases = [x for x in _as_list(g.get('starbases')) if x not in (None, '4294967295')]
             if starbases:
                 continue
+            done, total = self.survey_progress(sid)
             out.append({'system_id': sid, 'name': render(g.get('name')), 'jumps': d,
-                        'planets': len(_as_list(g.get('planet'))), 'star_class': g.get('star_class')})
+                        'planets': total, 'surveyed_planets': done, 'fully_surveyed': total > 0 and done == total,
+                        'star_class': g.get('star_class')})
         return out
+
+    def survey_progress(self, system_id: str) -> tuple[int, int]:
+        """我方已勘测的星球数 / 星系星球总数（按星球的 surveyed_by 字段）。
+        【注意】母星系的 surveyed_by 记录不全（开局即视为已勘测），只适合判断外部星系。"""
+        pid = self.player_country_id()
+        planets = self._section('planets').get('planet') or {}
+        ids = _as_list((self._section('galactic_object').get(str(system_id)) or {}).get('planet'))
+        done = sum(1 for p in ids if pid in [str(x) for x in _as_list((planets.get(str(p)) or {}).get('surveyed_by'))])
+        return done, len(ids)
+
+    def outpost_precheck(self, fleet_id: str, system_id: str) -> dict:
+        """修前哨前的预检。blockers = 基本确定会被游戏拒绝的原因；warnings = 可能有问题。最终以游戏检查为准。"""
+        pid = self.player_country_id()
+        blockers, warnings = [], []
+        mine = {f['fleet_id']: f for f in self.fleets_of(pid, include_stations=True, _skip_fog=True)}
+        f = mine.get(str(fleet_id))
+        if not f:
+            blockers.append(f'舰队 {fleet_id} 不是我方舰队')
+        elif f['class'] != 'shipclass_constructor':
+            blockers.append(f"舰队 {fleet_id} 是 {f['class']}，只有建造船能修前哨")
+        elif f.get('order'):
+            warnings.append(f"建造船正在执行 {f['order']}，新命令会替换当前指令")
+        g = self._section('galactic_object').get(str(system_id))
+        if not isinstance(g, dict):
+            blockers.append(f'没有星系 {system_id}')
+        else:
+            if [x for x in _as_list(g.get('starbases')) if x not in (None, '4294967295')]:
+                blockers.append(f"{render(g.get('name'))} 已经有恒星基地（被占了）")
+            done, total = self.survey_progress(str(system_id))
+            if total and done < total:
+                blockers.append(f"{render(g.get('name'))} 还没勘测完（{done}/{total} 颗星球）——按游戏规则通常要先勘测，以游戏检查为准")
+        stock = self.empire_summary(pid).get('stockpile', {})
+        if stock.get('alloys', 0) < 90:
+            warnings.append(f"合金 {stock.get('alloys')}，修前哨通常要约 90（实际按距离等浮动）")
+        if stock.get('influence', 0) < 75:
+            warnings.append(f"影响力 {stock.get('influence')}，修前哨通常要约 75（实际按距离等浮动）")
+        return {'fleet_id': str(fleet_id), 'system_id': str(system_id), 'snapshot_date': self.date,
+                'likely_ok': not blockers, 'blockers': blockers, 'warnings': warnings}
 
     # ---------------- 科研 ----------------
     def research(self) -> dict:
@@ -407,20 +448,40 @@ class Snapshot:
 
     # ---------------- 事件与消息 ----------------
     def events(self) -> dict:
+        """当前挂着的事件弹窗 + 通知消息。
+        【已验证 2026-11-29】真实触发日期在关联的 EVENT_MESSAGE_TYPE 消息里（message.event = player_event.id）；
+        player_event.date 比触发日期晚整 27 个月（3 个样本一致，疑似自动关闭期限）。
+        【推断，待核对】player_event = 当前打开着的事件弹窗，处理掉后从存档消失。"""
+        from . import events_db  # 延迟导入：随热加载更新
         pid = self.player_country_id()
+        msgs_raw = [m for m in _as_list(self._section_any('message'))
+                    if isinstance(m, dict) and str(m.get('receiver')) == pid]
+        by_event = {str(m['event']): m for m in msgs_raw if m.get('event') is not None}
         ev = []
         for e in _as_list(self._section_any('player_event')):
-            if isinstance(e, dict) and str(e.get('country')) == pid:
-                eid = e.get('event')
-                ev.append({'event': eid, 'title': _loc(f'{eid}.name') if eid else None, 'date': e.get('date'),
-                           'scope': (e.get('scope') or {}).get('type')})
+            if not isinstance(e, dict) or str(e.get('country')) != pid:
+                continue
+            key = e.get('event')
+            d = events_db.get(key) if key else None
+            m = by_event.get(str(e.get('id')))
+            fired = m.get('date') if m else _minus_months(e.get('date'), 27)
+            ev.append({
+                'popup_id': e.get('id'), 'event': key,
+                'title': (d or {}).get('title') or (_strip_fmt(m.get('text')) if m and m.get('text') else key),
+                'kind': (d or {}).get('kind', 'unknown'), 'kind_reason': (d or {}).get('kind_reason'),
+                'options': [o['text'] for o in (d or {}).get('options', [])],
+                'fired_on': fired, 'fired_on_inferred': m is None, 'expires': e.get('date'),
+                'scope': (e.get('scope') or {}).get('type'),
+            })
         msgs = []
-        for m in _as_list(self._section_any('message')):
-            if isinstance(m, dict) and str(m.get('receiver')) == pid:
-                msgs.append({'type': m.get('type'), 'text': _loc(m.get('localization')), 'date': m.get('date'),
-                             'until': m.get('end')})
-        return {'date': self.date, 'player_events': ev, 'messages': msgs,
-                '_notes': '【未验证】player_event 是否等于"正在等待抉择的弹窗"尚未确认（目前只见过开局的 advisor.1，日期还在未来）'}
+        for m in msgs_raw:
+            text = _strip_fmt(m.get('text')) if m.get('text') else _loc(m.get('localization') or m.get('type'))
+            msgs.append({'type': m.get('type'), 'text': text, 'date': m.get('date'), 'until': m.get('end'),
+                         'event_popup_id': m.get('event')})
+        return {'date': self.date, 'open_popups': ev, 'messages': msgs,
+                '_notes': 'open_popups = 当前打开着、等皇帝处理的事件窗口；kind: decision 要抉择 / notification、'
+                          'likely_notification 只有确认按钮 / maybe_decision 选项带条件以游戏内为准 / hidden 不弹窗。'
+                          'options 是事件定义里的全部选项（带条件的可能不显示）。'}
 
     def _section_any(self, key: str):
         try:
@@ -515,6 +576,30 @@ class Snapshot:
             if ld.get('country') == pid:
                 return
         raise FogError(f'战争迷雾：{sec}.{oid} 不是我方对象，不能下钻')
+
+
+_FMT_RE = re.compile('\x11.|§.')
+
+
+def _strip_fmt(s: str | None) -> str | None:
+    """去掉游戏文本里的颜色控制符（\\x11X 或 §X）。"""
+    return _FMT_RE.sub('', s) if isinstance(s, str) else s
+
+
+def _minus_months(date: str | None, months: int) -> str | None:
+    try:
+        y, m, d = (int(x) for x in str(date).split('.'))
+    except (ValueError, AttributeError):
+        return None
+    total = y * 12 + (m - 1) - months
+    return f'{total // 12}.{total % 12 + 1:02d}.{d:02d}'
+
+
+def date_key(date: str | None) -> tuple:
+    try:
+        return tuple(int(x) for x in str(date).split('.'))
+    except (ValueError, AttributeError):
+        return (0, 0, 0)
 
 
 def _mentions_country(node, cid: str, depth: int = 0) -> bool:

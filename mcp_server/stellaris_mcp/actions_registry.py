@@ -39,6 +39,45 @@ def _ping(ctx) -> dict:
     return ctx.pipe().ping()
 
 
+@action('events_since', '自上次查询以来的新事件弹窗 / 新消息（带游标，轮询时用它，只返回新东西）',
+        params={'cursor': '上次返回的 next_cursor；第一次不传，返回当前全部', 'max_age_s': '快照最大陈旧秒数，默认 0（现导出）'})
+def _events_since(ctx, cursor: str | None = None, max_age_s: float = 0) -> dict:
+    """游标是无状态的字符串："<日期>|<已见过的键,…>"。同一日期内靠键去重，跨日期靠日期比较。
+    键：弹窗 = "p:<popup_id>:<event>"，消息 = "m:<type>:<event_popup_id>:<text 前 40 字>"。"""
+    from .gamestate import date_key
+    s = ctx.snapshot(max_age_s)
+    ev = s.events()
+    since_date, seen = '0.01.01', set()
+    if cursor and '|' in cursor:
+        since_date, keys = cursor.split('|', 1)
+        seen = {k for k in keys.split(',') if k}
+
+    def is_new(date, key):
+        dk, sk = date_key(date), date_key(since_date)
+        return dk > sk or (dk == sk and key not in seen)
+
+    new_popups = [p for p in ev['open_popups']
+                  if is_new(p['fired_on'], f"p:{p['popup_id']}:{p['event']}")]
+    new_msgs = [m for m in ev['messages']
+                if is_new(m['date'], f"m:{m['type']}:{m['event_popup_id']}:{(m['text'] or '')[:40]}")]
+    # 下一个游标：取本次看到的最新日期，记下该日期的所有键
+    all_items = [(p['fired_on'], f"p:{p['popup_id']}:{p['event']}") for p in ev['open_popups']] + \
+                [(m['date'], f"m:{m['type']}:{m['event_popup_id']}:{(m['text'] or '')[:40]}") for m in ev['messages']]
+    latest = max([d for d, _ in all_items] + [since_date], key=date_key)
+    keys = {k for d, k in all_items if date_key(d) == date_key(latest)}
+    if date_key(latest) == date_key(since_date):
+        keys |= seen
+    return {'snapshot_date': s.date, 'new_popups': new_popups, 'new_messages': new_msgs,
+            'still_open_popups': len(ev['open_popups']),
+            'next_cursor': f"{latest}|{','.join(sorted(k.replace(',', ';') for k in keys))}"}
+
+
+@action('check_outpost', '修前哨前的预检：为什么能 / 不能修（船型、归属、勘测、已有基地、资源）',
+        params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID'})
+def _check_outpost(ctx, fleet_id: str, system_id: str) -> dict:
+    return ctx.snapshot().outpost_precheck(str(fleet_id), str(system_id))
+
+
 @action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令', params={'include_stations': '是否包含空间站，默认 false'})
 def _fleet_orders(ctx, include_stations: bool = False) -> dict:
     s = ctx.snapshot()

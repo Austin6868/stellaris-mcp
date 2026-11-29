@@ -267,6 +267,19 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   1142 效果 / 1170 触发器 / 102 作用域，游戏每次启动自动重新生成）。
 - DLL 控制台输出缓冲从 2048 提到 64 KB（`help` 全量列表原先会被截断）。控制台命令目录工具还没做。
 
+## 事件与前哨改进（2026-11-29，大臣试玩反馈）
+- `events_db.py`：扫 `<游戏>/events/*.txt` 建 "事件 id → 位置" 索引（10725 个，0.16 s），按需切出事件块解析：类型、标题、选项文本。
+  分类：hide_window → hidden；≥2 个无条件选项 → decision；1 个 → notification；全带条件且多数是同一按钮的帝国类型变体
+  （如 progress.2.a / .a.mech）→ likely_notification；其余 → maybe_decision。本地化会展开 `$key$` 并去掉 `§X` / `£icon£`。
+- `get_events` 改为 `open_popups`（kind / options / fired_on / expires）+ `messages`。【已验证】EVENT_MESSAGE_TYPE 消息的 `event`
+  字段 = player_event 的 `id`，消息 `date` = 真实触发日期，消息 `text` 已渲染（带  颜色码）；player_event.date 比触发日期晚 27 个月
+  （3 个样本）。【推断，待核对】player_event 处理掉后会从存档消失。
+- `run_action events_since {cursor}`：无状态游标 "<日期>|<已见键>"，只返回新弹窗 / 新消息（已验证第二次调用返回 0 条）。
+- `list_outpost_targets` 增加 `surveyed_planets / planets / fully_surveyed`（按星球 surveyed_by；母星系记录不全）。
+- `run_action check_outpost {fleet_id, system_id}`：blockers（非建造船 / 非我方 / 已有基地 / 未勘测完）+ warnings（资源、正忙）。
+  "未勘测完不能修"按游戏规则推断，未在未勘测星系实测。
+- 主动推送（DLL 钩事件弹窗）未做：需要改 DLL → 要么重启游戏（先存档），要么先做 DLL 热更换（加载器 + 可卸载核心）。
+
 ## MCP 服务器运维：热加载 + 工具列表刷新（2026-11-29）
 - **问题**：每个 Claude 会话启动时拉起自己的 MCP 服务器进程，之后一直用当时加载的代码；改了代码要重连。桌面应用的 /mcp 详情页
   只有开关，没有 Reconnect 按钮；项目 .mcp.json 的服务器按规定只能由用户本人重连，别的会话不能代劳。

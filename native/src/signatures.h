@@ -128,6 +128,19 @@ inline constexpr const char* kAutomationHelper =
     "?? 48 8B 0D ?? ?? ?? ??";
 inline constexpr int kAhMakeSettings = 0x10;  // call sub_139c140
 
+// ---------------------------------------------------------------------------------------------
+// 事件弹窗：按玩家事件开弹窗的工厂函数 sub_a3fcd0（v4.6.0），按 event_window_type 构造 CEventWindow / CDiplomaticEventWindow 等。
+// 怎么找到的：CEventWindow 构造函数里 std::function<lambda_2> 的虚表（RTTI 名 "<lambda_2>@?1???0CEventWindow@@QEAA@AEAVCInGameIdler@@
+// PEBVCEventHandle@@..."）→ 构造函数 sub_11ad480 → 它的调用方（还引用字符串 "EventWindow"）。
+// 调用方：sub_3c3cd0（同一函数里还会投递录制器见过的 0x2589d00 命令）、sub_3beda0。4 个参数，无栈参数（只用到 r9 的 home 槽）。
+inline constexpr const char* kEventWindowFactory =
+    "48 89 5C 24 08 4C 89 4C 24 20 44 88 44 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC 00 01 00 00 "
+    "4C 8B F1 C7 44 24 50 00 00 00 00 4C 8B 62 08 49 8B 3C 24 4C 8D 6A 10 44 0F B6 BA 8C 01 00 00 44 88 7D 6F 8B B2 80 "
+    "01 00 00 89 75 DF 80 BF AD 06 00 00 00 0F 85 ?? ?? ?? ?? 80 BF B3 06 00 00 00 0F 85 ?? ?? ?? ??";
+// mov [rsp+8],rbx / mov [rsp+20h],r9 / mov [rsp+18h],r8b —— 三条完整指令，无 rip 相对寻址
+inline constexpr uint8_t kEventWindowFactoryPrologue[15] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x4C, 0x89, 0x4C,
+                                                            0x24, 0x20, 0x44, 0x88, 0x44, 0x24, 0x18};
+
 // TODO(RE) M3：主线程每帧调用的函数（tick），必须和控制台执行在同一线程。
 // M2 日志会记下控制台执行时的 TID，再拿它和候选（DX9 Present / EndScene）比对。
 inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)

@@ -6,6 +6,7 @@
 
 #include "actions.h"
 #include "commands.h"
+#include "events.h"
 #include "game.h"
 #include "hook.h"
 #include "ipc.h"
@@ -38,12 +39,13 @@ extern "C" __declspec(dllexport) int bridge_core_init(const bridge::LoaderApi* a
     bool game_ok = bridge::game::init();
     bool cmd_ok = game_ok && bridge::commands::init();
     bool act_ok = game_ok && bridge::actions::init();
+    bool ev_ok = game_ok && bridge::events::init();
     char status[256];
     snprintf(status, sizeof status,
              "{\"core_build\":\"%s %s\",\"loader_build\":\"%s\",\"console_hook\":%s,\"command_recorder\":%s,"
-             "\"actions\":%s}",
+             "\"actions\":%s,\"event_hook\":%s}",
              __DATE__, __TIME__, api->loader_build, game_ok ? "true" : "false", cmd_ok ? "true" : "false",
-             act_ok ? "true" : "false");
+             act_ok ? "true" : "false", ev_ok ? "true" : "false");
     bridge::ipc::set_status_json(status);
     bridge::ipc::set_reload_hook(api->request_reload);
     if (game_ok) {
@@ -57,6 +59,7 @@ extern "C" __declspec(dllexport) int bridge_core_init(const bridge::LoaderApi* a
 extern "C" __declspec(dllexport) int bridge_core_shutdown() {
     bridge::log::write("bridge_core shutdown requested");
     bridge::mainthread::begin_stop();
+    bridge::events::begin_stop();  // 唤醒正在 wait_events 的管道线程
     bool ipc_ok = bridge::ipc::stop(3000);
     // 拆钩子、还原窗口过程：在主线程上做（被钩的函数只在主线程跑，这样不会有人正好执行到一半）
     bool main_ok = false;

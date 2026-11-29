@@ -11,6 +11,7 @@
 
 #include "actions.h"
 #include "commands.h"
+#include "events.h"
 #include "json_lite.h"
 #include "log.h"
 #include "mainthread.h"
@@ -104,6 +105,15 @@ std::string handle(const std::string& line) {
         auto mx = req.find("max");
         int max = (mx != req.end() && mx->second.kind == json::Value::Number) ? static_cast<int>(mx->second.num) : 20;
         return "{\"id\":" + id + ",\"ok\":true,\"commands\":" + commands::recent_json(max) + "}";
+    }
+    if (op->second.str == "wait_events") {
+        // 长轮询：{after_seq, timeout_ms}。最多等 60 秒；热更换时立刻返回（stopping=true）
+        double after = num(req, "after_seq", 0);
+        double tmo = num(req, "timeout_ms", 25000);
+        if (tmo < 0) tmo = 0;
+        if (tmo > 60000) tmo = 60000;
+        return "{\"id\":" + id + ",\"ok\":true," +
+               events::wait_json(static_cast<uint64_t>(after < 0 ? 0 : after), static_cast<unsigned>(tmo)).substr(1);
     }
     if (op->second.str == "game_info") {
         auto r = mainthread::run_task([](std::string& out) { return actions::game_info(out); }, 15000);

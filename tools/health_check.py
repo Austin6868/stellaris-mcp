@@ -45,8 +45,14 @@ class Checker:
 
         # 2. 核心各部件就绪
         st = self.c.status().get('status', {})
-        for k in ('console_hook', 'command_recorder', 'actions'):
+        for k in ('console_hook', 'command_recorder', 'actions', 'event_hook'):
             self.record(f'core component: {k}', st.get(k) is True, f'{k}={st.get(k)}')
+        # 事件长轮询：timeout 0 必须立刻返回固定结构（不依赖当前有没有事件）
+        t0 = time.time()
+        w = self.c.wait_events(after_seq=2**53, timeout_ms=0)
+        self.record('wait_events returns immediately with fixed shape',
+                    w.get('ok') is True and isinstance(w.get('boot'), int) and w.get('events') == []
+                    and w.get('stopping') is False and time.time() - t0 < 2.0, json.dumps(w))
 
         # 3. 控制台：固定文本
         r = self.c.exec_console('help run')

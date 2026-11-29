@@ -80,6 +80,11 @@ class PipeClient:
         """只读：game_ok=true 表示在一局游戏里（output "in game (player country N)"），主菜单为 "no game"。"""
         return self.request('game_info')
 
+    def wait_events(self, after_seq: int = 0, timeout_ms: int = 25000) -> dict:
+        """长轮询事件弹窗：返回 {boot, last_seq, stopping, events:[{seq, player_event_id, key, repeat, readable, tick_ms}]}。
+        boot 变了（核心热更换过）就把 after_seq 归零。"""
+        return self.request('wait_events', after_seq=int(after_seq), timeout_ms=int(timeout_ms))
+
     def reload_core(self) -> dict:
         """异步：加载器停掉当前核心、加载 bridge_core.dll 的新副本。管道会短暂断开（约 1 秒）。"""
         return self.request('reload_core')

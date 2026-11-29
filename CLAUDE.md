@@ -278,7 +278,25 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - `list_outpost_targets` 增加 `surveyed_planets / planets / fully_surveyed`（按星球 surveyed_by；母星系记录不全）。
 - `run_action check_outpost {fleet_id, system_id}`：blockers（非建造船 / 非我方 / 已有基地 / 未勘测完）+ warnings（资源、正忙）。
   【已验证】"未勘测完不能修"：大臣两次对未勘测星系下 build_outpost 都被游戏拒绝。
-- 主动推送（DLL 钩事件弹窗）未做。DLL 热更换已就绪（见下），改核心不用重启游戏。
+- 主动推送：已做，见下方"事件弹窗推送"。
+
+## 事件弹窗推送（2026-11-29）
+**钩点**：按玩家事件开弹窗的工厂函数 `sub_a3fcd0`（v4.6.0；特征码 `signatures.h::kEventWindowFactory`，代码 `native/src/events.cpp`）。
+- 怎么找到的：exe 里没有 `CEventWindow` 本身的 RTTI，但有它构造函数里 lambda 的 RTTI 名（`<lambda_2>@?1???0CEventWindow@@QEAA@AEAVCInGameIdler@@
+  PEBVCEventHandle@@...`）→ 该 lambda 的 `target_type` 小函数（无 .pdata 的叶子函数）→ 它所在的 `std::function` 虚表 → 唯一引用虚表的
+  函数 = `CEventWindow` 构造函数 `sub_11ad480` → 调用方 `sub_a3fcd0`（还引用字符串 "EventWindow"，按 event_window_type 选窗口类）。
+- 签名：`void*(UI 管理器, 玩家事件记录*, bool, void*)`，无栈参数（函数只访问到 r9 的 home 槽）。
+- 【已验证】记录 +0x180 u32 = 存档 `player_event.id`；记录 +0x08 → 指针 → 事件定义对象，定义对象 +0x20 = 事件 ID 的 MSVC std::string。
+  读档时游戏为待处理弹窗重新开窗，钩子读到 `player_event 2 key="story.1"`，与导出存档里的 `player_event={ id=2 event="story.1" }` 一致。
+  （+0x20 这个偏移最初来自 `show_sound for event %s…` / `attempting to fire %s scope event %s…` 两处报错日志的参数。）
+- 调用方有两个：`sub_3c3cd0`（同一函数里还投递录制器见过的 0x2589d00 命令）和 `sub_3beda0`。日志 / 返回里带 `caller_rva` 区分。
+  **未验证**：游戏运行中新触发的事件走哪个调用方（要让局面跑起来才能看到，等第一次实战事件时核对 `mcp_bridge.log` 的 `event popup` 行）。
+- 只记录、原样调用原函数，不改游戏行为。同一编号重复开窗（读档、从事件列表点开）标 `repeat: true`。
+- 管道 op `wait_events {after_seq, timeout_ms≤60000}` 长轮询 → `{boot, last_seq, stopping, events:[{seq, player_event_id, key, repeat,
+  readable, caller_rva, tick_ms}]}`。`boot` 每次加载核心都变（seq 从 1 重数）；热更换时正在等的请求立刻返回 `stopping: true`。
+- 给大臣用：`tools/watch_events.py`（常驻，每个新弹窗打一行 JSON，补上标题 / 类型 / 选项；配 Claude Code 的 Monitor 工具，每行唤醒一次会话）；
+  `--once` 等到下一批就退出（配后台命令）。【已验证】跨热更换不误报、不重复。
+- 只推送事件弹窗；左侧通知消息（勘测完成等）仍靠 `run_action events_since` 读存档。
 
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
@@ -304,7 +322,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道新 op：`status`（核心各部件是否就绪 + 构建时间）、`reload_core`、`game_info`（只读：玩家国家能否在国家表里查到 → 是否在一局游戏里；
   主菜单里玩家管理器也存在，研究 op 区分不了）；`ping` 增加 `bridge:"M4"`、`core_build`、`reloadable`。
 
-**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：16 项，每项固定期望值，只判 PASS / FAIL / SKIP，
+**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：18 项（加了事件钩子后），每项固定期望值，只判 PASS / FAIL / SKIP，
 全部只读或必然被游戏拒绝（不存在的科技、不存在的舰队 ID 4294967290）。主菜单里 4 项游戏内检查 SKIP。
 - 【坑】主菜单里执行 `effect` 会在游戏内部访问冲突（被 SEH 兜住）——"是否在游戏中"必须先用 `game_info` 判断，不能拿 effect 试。
 - 【坑】`cash 0` 在两边都返回 `No valid Resource`（先校验数额），不能当探针。

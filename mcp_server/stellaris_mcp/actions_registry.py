@@ -145,3 +145,78 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False) -> dic
     r = pipe.answer_event(pid, idx, force=bool(force))
     chosen = next((o for o in all_opts if o['index'] == idx), None)
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'event': view['event'], 'option': chosen}
+
+
+# ---------------- 传统：查询 / 采纳（命令层，和界面点"采纳"一样：游戏检查 + 扣凝聚力） ----------------
+
+def _tradition_categories(game_dir) -> list[dict]:
+    """读游戏定义 common/tradition_categories/*.txt：类别 → 采纳项 / 完成奖励 / 单项列表（按文件顺序）。"""
+    from .clausewitz import parse_bytes
+    out = []
+    for f in sorted((game_dir / 'common' / 'tradition_categories').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(d, dict):
+            continue
+        for key, body in d.items():
+            if not isinstance(body, dict) or 'adoption_bonus' not in body:
+                continue
+            trs = body.get('traditions')
+            trs = list(trs) if isinstance(trs, (list, tuple)) else ([trs] if isinstance(trs, str) else [])
+            out.append({'category': key, 'adopt': body.get('adoption_bonus'), 'finish': body.get('finish_bonus'),
+                        'traditions': [t for t in trs if isinstance(t, str)]})
+    return out
+
+
+def _tr_name(key: str | None) -> str | None:
+    from .events_db import _loc
+    return _loc(key) if key else None
+
+
+@action('get_traditions', '传统概况（只读）：当前凝聚力、已采纳的传统树和单项、现在能采纳的（游戏自己判断，含是否付得起）。'
+        '花费数字游戏内部计算、暂未读出；can_adopt=false 时 reason 给出游戏的拒绝原因类别',
+        params={'max_age_s': '快照最大陈旧秒数，默认 0（现导出）', 'all': '是否列出所有类别（含不能采纳的），默认 false'})
+def _get_traditions(ctx, max_age_s: float = 0, all: bool = False) -> dict:  # noqa: A002
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    adopted = c.get('traditions')
+    adopted = list(adopted) if isinstance(adopted, (list, tuple)) else ([adopted] if isinstance(adopted, str) else [])
+    res = c.get('modules', {}).get('standard_economy_module', {}).get('resources', {})
+    cats = _tradition_categories(ctx.config.GAME_DIR)
+    candidates = []
+    for cat in cats:
+        if cat['adopt'] in adopted:
+            candidates += [t for t in cat['traditions'] if t not in adopted]
+        else:
+            candidates.append(cat['adopt'])
+    can = ctx.pipe().can_adopt_traditions(candidates).get('results', {}) if candidates else {}
+    trees, available = [], []
+    for cat in cats:
+        in_tree = cat['adopt'] in adopted
+        if in_tree:
+            done = [t for t in cat['traditions'] if t in adopted]
+            nxt = [{'key': t, 'name': _tr_name(t), 'can_adopt': can.get(t, {}).get('can')}
+                   for t in cat['traditions'] if t not in adopted]
+            trees.append({'category': cat['category'], 'name': _tr_name(cat['category']),
+                          'adopted': [{'key': t, 'name': _tr_name(t)} for t in done],
+                          'remaining': nxt, 'finished': cat['finish'] in adopted})
+            available += [x for x in nxt if x['can_adopt']]
+        else:
+            r = can.get(cat['adopt'], {})
+            if r.get('can') or all:
+                available.append({'key': cat['adopt'], 'name': _tr_name(cat['category']), 'kind': 'adopt_tree',
+                                  'can_adopt': r.get('can'), 'reason': None if r.get('can') else r.get('reason')})
+    return {'date': s.date if hasattr(s, 'date') else None, 'unity': float(res.get('unity', 0) or 0),
+            'adopted_trees': trees, 'available_now': available,
+            'note': '采纳整棵树 = adopt_tradition 传 tree 的 key（tr_xxx_adopt）；树里单项传各自的 key。'}
+
+
+@action('adopt_tradition', '【会改动游戏，须皇帝在本会话批准】采纳传统——和界面点"采纳"完全一样（游戏检查、扣凝聚力）。'
+        'tradition = tr_xxx_adopt（采纳整棵树）或树里单项（如 tr_discovery_to_boldly_go）；dry_run=true 只问能不能采纳',
+        params={'tradition': '传统内部名（get_traditions 里的 key）', 'dry_run': '只检查不执行，默认 false'})
+def _adopt_tradition(ctx, tradition: str, dry_run: bool = False) -> dict:
+    r = ctx.pipe().adopt_tradition(str(tradition).strip(), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'tradition': tradition,
+            'name': _tr_name(str(tradition).strip()), 'dry_run': bool(dry_run)}

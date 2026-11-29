@@ -1,4 +1,5 @@
 #include "actions.h"
+#include "commands.h"
 
 #include <windows.h>
 
@@ -22,6 +23,7 @@ using CloneFn = void*(__fastcall*)(void* cmd);
 using VCheckFn = uint8_t(__fastcall*)(void* cmd, uint8_t);
 using VDeleteFn = void(__fastcall*)(void* cmd, uint32_t);
 using MakeSettingsFn = void*(__fastcall*)(void* unused, uint32_t fleet_id, void* panel_model);
+using CanAdoptFn = uint8_t(__fastcall*)(void* tradition, void* country, uint8_t, uint8_t);
 
 struct {
     // 公共
@@ -44,9 +46,13 @@ struct {
     ValidateFn automation_validate = nullptr;
     CloneFn automation_clone = nullptr;
     MakeSettingsFn make_settings = nullptr;
+    // 传统
+    const void* tradition_vtbl = nullptr;
+    CanAdoptFn can_adopt = nullptr;
+    void** tradition_db = nullptr;
 } G;
 
-bool g_ready_research = false, g_ready_outpost = false, g_ready_automation = false;
+bool g_ready_research = false, g_ready_outpost = false, g_ready_automation = false, g_ready_tradition = false;
 
 uint8_t* find_one(const char* name, const char* pat) {
     int hits = 0;
@@ -215,6 +221,53 @@ int automation_raw(uint32_t fleet_id, const char* const* opts, int n_opts, int32
     }
 }
 
+// 传统类型按名字查找（照控制台 activate_tradition 的查找循环）。只读。
+void* find_tradition_raw(const char* key, size_t klen) {
+    auto* db = static_cast<uint8_t*>(*G.tradition_db);
+    if (!db) return nullptr;
+    int n = *reinterpret_cast<int*>(db + 0x64);
+    auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+    if (!arr || n <= 0 || n > 10000) return nullptr;
+    for (int i = 0; i < n; ++i) {
+        uint8_t* t = arr[i];
+        if (!t) continue;
+        uint64_t size = *reinterpret_cast<uint64_t*>(t + 0x30);
+        uint64_t cap = *reinterpret_cast<uint64_t*>(t + 0x38);
+        if (size != klen) continue;
+        const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
+        if (memcmp(s, key, klen) != 0) continue;
+        return t[0x71] == 0 ? t : nullptr;
+    }
+    return nullptr;
+}
+
+// 1 = 已投递（dry_run 时 = 游戏说能采纳），0 = 拒绝，-1 = 异常
+int tradition_raw(const char* key, size_t klen, bool dry_run, char* msg, size_t cap) {
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p) { snprintf(msg, cap, "no player"); return 0; }
+        uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
+        void* t = find_tradition_raw(key, klen);
+        if (!t) { snprintf(msg, cap, "unknown tradition"); return 0; }
+        void* country = lookup_country(cid);
+        if (!G.can_adopt(t, country, 1, 0)) {
+            snprintf(msg, cap, "game says this tradition cannot be adopted now (already adopted / tree not adopted / not enough unity / not allowed)");
+            return 0;
+        }
+        if (dry_run) { snprintf(msg, cap, "can adopt"); return 1; }
+        auto* c = static_cast<uint8_t*>(G.alloc(0x30));
+        fill_header(c, G.tradition_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = cid;
+        *reinterpret_cast<void**>(c + 0x28) = t;
+        G.post(c, 0);
+        snprintf(msg, cap, "adopt-tradition command posted (country %u)", cid);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
 bool finish(int rc, const char* msg, std::string& out, const char* what) {
     out = msg;
     bridge::log::write("action %s -> rc=%d %s", what, rc, msg);
@@ -255,9 +308,21 @@ bool init() {
     g_ready_automation = G.automation_vtbl && G.automation_validate && G.automation_clone && G.make_settings &&
                          G.get_player && G.post;
 
-    bridge::log::write("actions ready: research=%d outpost=%d automation=%d", g_ready_research, g_ready_outpost,
-                       g_ready_automation);
-    return g_ready_research || g_ready_outpost || g_ready_automation;
+    if (uint8_t* ta = find_one("TraditionAdopt", kTraditionAdopt)) {
+        G.tradition_vtbl = scan::rel32(ta + kTaVtbl);
+        G.can_adopt = reinterpret_cast<CanAdoptFn>(scan::rel32(ta + kTaCanAdopt));
+    }
+    {
+        int hits = 0;  // 两个控制台处理函数里各有一段，引用同一个全局，取第一处
+        uint8_t* d = scan::find(scan::main_text(), kTraditionDb, &hits);
+        bridge::log::write("sig TraditionDb: %d hit(s)", hits);
+        if (d) G.tradition_db = reinterpret_cast<void**>(scan::rel32(d + kTdbGlobal));
+    }
+    g_ready_tradition = G.tradition_vtbl && G.can_adopt && G.tradition_db && G.get_player && G.alloc && G.post;
+
+    bridge::log::write("actions ready: research=%d outpost=%d automation=%d tradition=%d", g_ready_research,
+                       g_ready_outpost, g_ready_automation, g_ready_tradition);
+    return g_ready_research || g_ready_outpost || g_ready_automation || g_ready_tradition;
 }
 
 const void* automation_vtbl() { return G.automation_vtbl; }
@@ -272,6 +337,18 @@ bool game_info(std::string& out) {
     else snprintf(msg, sizeof msg, "exception");
     out = msg;
     return rc == 1;
+}
+
+bool adopt_tradition(const std::string& key, bool dry_run, std::string& out) {
+    if (!g_ready_tradition) { out = "tradition action not available (signature missing)"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = tradition_raw(key.c_str(), key.size(), dry_run, msg, sizeof msg);
+    if (rc == 1 && !dry_run && !(commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.tradition_vtbl)) {
+        snprintf(msg, sizeof msg, "posted but the game did not enqueue it (rejected by PostCommand checks)");
+        rc = 0;
+    }
+    return finish(rc, msg, out, dry_run ? "can_adopt_tradition" : "adopt_tradition");
 }
 
 bool research(const std::string& key, std::string& out) {

@@ -321,6 +321,23 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 健康检查加了两项（不存在的弹窗被拒、list_popups 结构），共 20 项。
 - `core_build` 改为核心 DLL 的链接时间（UTC，PE 头 TimeDateStamp）：原来用 `__DATE__/__TIME__`，只有那个源文件重编译才变。
 
+## 采纳传统（2026-11-29，大臣转达皇帝需求）
+- **怎么找到的**：RTTI 里有 `<lambda_1>@?7??OnClickTraditionAdopt@CTraditionsView@@…` → 它的 `_Do_call` 跳到 `sub_12f5740`
+  （确认框"TRADITION_ADOPT_CONFIRM"的回调）= 真正的采纳：`sub_516900(传统, 国家, 1, 0)` 能否采纳 → 0x30 字节命令（虚表 0x251e0b0；
+  +0x20 国家 ID，+0x28 传统对象）→ PostCommand。
+- **+0x28 是传统类型（单项），不是类别**：执行函数（虚表槽 0x48 = `sub_7928a0`）`sub_515330` 算花费 → `sub_8dc7f0` 扣资源 →
+  `sub_81db10(国家, 国家+0x3488, 传统)`，后者把 传统+0x88（所属类别）加进已采纳类别、传统本身加进已采纳传统。
+  所以"采纳整棵树" = 采纳 `tr_xxx_adopt`；树里单项走同一个命令。AI（`sub_cd0fd0`）也只用这一个命令。
+- 控制台 `activate_tradition` 直接调 `sub_81db10`，不扣凝聚力 = 作弊，不用。它的按名查找给出了传统数据库：全局 0x333e490，
+  +0x58 指针数组、+0x64 条数，每项 +0x20 名字、+0x71 非 0 无效（特征码 `kTraditionDb`，两处命中取第一处）。
+- 【已验证，dry-run】`tr_discovery_adopt` / `tr_expansion_adopt` 可采纳；树没采纳时 `tr_discovery_to_boldly_go` 被拒；
+  `tr_discovery_finish` 被拒；不存在的名字被拒；飞升路线类别（基因、合成等）被拒。界面"采纳"按钮（`sub_12f9780`，"tradition_adopt_button"）
+  是否可点也是 `sub_516900` 决定，推测它含"付不付得起"，**未验证**（凝聚力不够的情况还没遇到）。
+- 成功判定：投递后入队计数变了、且最后入队的是这个虚表。
+- 管道 op：`adopt_tradition {tradition, dry_run}`、`can_adopt_traditions {keys: "a,b,c"}`（只读批量）。
+  MCP：`run_action get_traditions`（凝聚力、已采纳的树 / 单项、现在能采纳的）/ `run_action adopt_tradition {tradition, dry_run}`（**会改动游戏**）。
+- 未做：下一项的花费数字（`sub_515330` 往一个资源容器里写，容器布局见执行函数，未逆向）；存档里没采纳时 `traditions` 字段整段省略。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。
@@ -345,7 +362,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道新 op：`status`（核心各部件是否就绪 + 构建时间）、`reload_core`、`game_info`（只读：玩家国家能否在国家表里查到 → 是否在一局游戏里；
   主菜单里玩家管理器也存在，研究 op 区分不了）；`ping` 增加 `bridge:"M4"`、`core_build`、`reloadable`。
 
-**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：20 项（加了事件钩子、弹窗选项后），每项固定期望值，只判 PASS / FAIL / SKIP，
+**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：21 项（加了事件钩子、弹窗选项、传统后），每项固定期望值，只判 PASS / FAIL / SKIP，
 全部只读或必然被游戏拒绝（不存在的科技、不存在的舰队 ID 4294967290）。主菜单里 4 项游戏内检查 SKIP。
 - 【坑】主菜单里执行 `effect` 会在游戏内部访问冲突（被 SEH 兜住）——"是否在游戏中"必须先用 `game_info` 判断，不能拿 effect 试。
 - 【坑】`cash 0` 在两边都返回 `No valid Resource`（先校验数额），不能当探针。

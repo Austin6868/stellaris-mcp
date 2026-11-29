@@ -115,6 +115,49 @@ std::string handle(const std::string& line) {
         return "{\"id\":" + id + ",\"ok\":true," +
                events::wait_json(static_cast<uint64_t>(after < 0 ? 0 : after), static_cast<unsigned>(tmo)).substr(1);
     }
+    if (op->second.str == "can_adopt_traditions") {
+        // 只读批量：{keys: "a,b,c"} → {results: {key: {can, reason}}}，一次主线程任务里逐个问游戏（sub_516900）
+        auto k = req.find("keys");
+        if (k == req.end() || k->second.kind != json::Value::String)
+            return error_response(id, "can_adopt_traditions needs string 'keys' (comma separated)");
+        std::vector<std::string> keys;
+        size_t pos = 0;
+        const std::string& csv = k->second.str;
+        while (pos <= csv.size() && keys.size() < 256) {
+            size_t c = csv.find(',', pos);
+            std::string one = csv.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
+            if (!one.empty()) keys.push_back(one);
+            if (c == std::string::npos) break;
+            pos = c + 1;
+        }
+        std::string results;
+        auto r = mainthread::run_task(
+            [&keys, &results](std::string& out) {
+                results = "{";
+                for (size_t i = 0; i < keys.size(); ++i) {
+                    std::string why;
+                    bool can = actions::adopt_tradition(keys[i], true, why);
+                    results += (i ? "," : "") + json::quote(keys[i]) + ":{\"can\":" + (can ? "true" : "false") +
+                               ",\"reason\":" + json::quote(why) + "}";
+                }
+                results += "}";
+                out = "ok";
+                return true;
+            },
+            15000);
+        if (!r.executed) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"results\":" + results + "}";
+    }
+    if (op->second.str == "adopt_tradition") {
+        auto t = req.find("tradition");
+        if (t == req.end() || t->second.kind != json::Value::String || t->second.str.empty())
+            return error_response(id, "adopt_tradition needs string 'tradition' (e.g. tr_discovery_adopt)");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        std::string key = t->second.str;
+        auto r = mainthread::run_task([key, dry](std::string& out) { return actions::adopt_tradition(key, dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "answer_event") {
         bool has_pid = false, has_idx = false;
         double pid = num(req, "player_event_id", -1, &has_pid);

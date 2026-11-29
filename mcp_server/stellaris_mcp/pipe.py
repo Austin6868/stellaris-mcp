@@ -85,6 +85,15 @@ class PipeClient:
         boot 变了（核心热更换过）就把 after_seq 归零。"""
         return self.request('wait_events', after_seq=int(after_seq), timeout_ms=int(timeout_ms))
 
+    def adopt_tradition(self, tradition: str, dry_run: bool = False) -> dict:
+        """采纳传统（和界面点"采纳"一样，游戏检查 + 扣凝聚力）。tr_xxx_adopt = 采纳整棵树；树里单项同理。
+        dry_run=True 只问游戏能不能采纳（game_ok），不投递、不改动游戏。"""
+        return self.request('adopt_tradition', tradition=tradition, dry_run=bool(dry_run))
+
+    def can_adopt_traditions(self, keys: list[str]) -> dict:
+        """只读批量：{results: {key: {can, reason}}}（游戏自己的"能否采纳"判断，和界面采纳按钮是否可点同一个函数）。"""
+        return self.request('can_adopt_traditions', keys=','.join(keys))
+
     def list_popups(self) -> dict:
         """当前开着的事件弹窗（读游戏内存，只读）：popups=[{player_event_id, n_options, key, shown_options|null}]。
         shown_options = 游戏界面实际显示的选项序号（本核心钩到过它开窗才有，否则 null）。"""

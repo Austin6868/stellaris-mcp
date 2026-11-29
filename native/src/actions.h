@@ -21,6 +21,10 @@ bool research(const std::string& tech_key, std::string& out);
 bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, int32_t mode, uint16_t flags,
                     std::string& out);
 
+// 采纳传统（和传统界面点"采纳"一样：游戏检查 + 扣凝聚力）。key 如 tr_discovery_adopt（= 采纳整棵树）或树里单项
+// tr_discovery_to_boldly_go。dry_run = 只问游戏能不能采纳，不投递。
+bool adopt_tradition(const std::string& key, bool dry_run, std::string& out);
+
 // 建造船在目标星系修前哨（恒星基地）
 bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out);
 

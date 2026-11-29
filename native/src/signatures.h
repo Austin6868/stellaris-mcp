@@ -163,6 +163,31 @@ inline constexpr const char* kEventChooseOption =
 inline constexpr int kEcoPlayerMgr = 0x3a;  // mov rcx,[rip+]  全局：玩家管理器（0x3340908）
 inline constexpr int kEcoVtbl = 0x7f;       // lea rcx, 选项命令虚表（0x258bc70）
 
+// 采纳传统：传统界面确认框的回调 sub_12f5740（CTraditionsView::OnClickTraditionAdopt 的 lambda_1 → 它）。
+// 命令 0x30 字节（虚表 0x251e0b0）：+0x20 国家 ID，+0x28 【传统类型】对象指针（不是类别）。执行函数（虚表槽 0x48 = sub_7928a0）
+// 先 sub_515330 算花费、sub_8dc7f0 扣资源，再 sub_81db10(国家, 国家+0x3488, 传统)——它把 传统+0x88（所属类别）加进已采纳类别、
+// 把传统本身加进已采纳传统。所以"采纳整棵树" = 采纳该树的 tr_xxx_adopt 这一项，树里单项走同一个命令。
+// 投递前调 sub_516900(传统, 国家, 1, 0) 检查能否采纳（命令自己的 vtbl[0x40] 校验 sub_792830 也是它）。
+inline constexpr const char* kTraditionAdopt =
+    "48 89 5C 24 10 48 89 6C 24 18 56 57 41 56 48 83 EC 50 48 8B FA C6 81 F4 03 00 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? "
+    "?? ?? C7 44 24 28 FF FF FF FF 33 F6 89 74 24 2C C7 44 24 30 00 00 FF FF 66 89 74 24 34 40 88 74 24 36 89 74 24 38 "
+    "4C 8D 35 ?? ?? ?? ?? 4C 89 74 24 20 48 85 C0 BB FF FF FF FF 74 ?? 8B 58 20 89 5C 24 40 48 89 7C 24 48 48 8B 15 ?? "
+    "?? ?? ?? 48 85 D2 74 ?? 8B C3 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 48 8B 54 C8 08 48 85 D2 74 "
+    "?? 39 5A 20 74 ?? 48 8B 15 ?? ?? ?? ?? 45 33 C9 41 B0 01 48 8B CF E8 ?? ?? ?? ?? 84 C0 74 ?? B9 30 00 00 00 E8 ?? "
+    "?? ?? ?? 48 89 44 24 70 C7 40 08 FF FF FF FF 89 70 0C C7 40 10 00 00 FF FF 66 C7 40 14 00 00 C6 40 16 00 89 70 18 "
+    "4C 89 30 89 58 20 48 89 78 28 33 D2 48 8B C8 E8 ?? ?? ?? ?? 90";
+inline constexpr int kTaVtbl = 0x4f;      // lea r14, 采纳传统命令虚表（0x251e0b0）
+inline constexpr int kTaCanAdopt = 0xaf;  // call sub_516900(传统, 国家, 1, 0) 能否采纳
+
+// 传统类型数据库：控制台 activate_tradition 处理函数 sub_1012b20 里的按名查找（另一个控制台处理函数 0x1012e74 有同一段，取第一处）。
+// 全局 0x333e490 → +0x58 指针数组、+0x64 条数；每项 +0x20 名字 std::string，+0x71 非 0 = 无效。
+inline constexpr const char* kTraditionDb =
+    "83 7A 14 00 0F 8E ?? ?? ?? ?? 48 8B 72 08 48 8B 05 ?? ?? ?? ?? 33 DB 44 8B 70 64 45 85 F6 7E ?? 4C 8B 60 58 4C 8B "
+    "4E 20 4C 89 8D B8 00 00 00 4C 8B 6E 28 66 0F 1F 84 00 00 00 00 00 48 63 C3 49 8B 3C C4 48 8D 56 10 49 83 FD 10 72 "
+    "?? 48 8B 56 10 4C 8B 47 30 48 8D 4F 20 48 83 79 18 10 72 ?? 48 8B 09 4D 3B C1 75 ?? E8 ?? ?? ?? ?? 85 C0 74 ?? 4C "
+    "8B 8D B8 00 00 00 FF C3 41 3B DE 7D ?? EB ?? 80 7F 71 00 74 ?? 48 8B 3D ?? ?? ?? ??";
+inline constexpr int kTdbGlobal = 0x11;  // mov rax,[rip+]  全局：传统类型数据库（0x333e490）
+
 // TODO(RE) M3：主线程每帧调用的函数（tick），必须和控制台执行在同一线程。
 // M2 日志会记下控制台执行时的 TID，再拿它和候选（DX9 Present / EndScene）比对。
 inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)

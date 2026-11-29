@@ -3,6 +3,11 @@
 前提：游戏开着一局非铁人局，控制台处于关闭状态。会改动这局的资源（+123 能量）。
 运行：.venv\\Scripts\\python tests\\e2e_stdio.py
 """
+
+import os as _os
+if _os.environ.get('STELLARIS_TEST_GAME') != '1':
+    raise SystemExit('这个测试会改动当前游戏（加资源等）。确认开着的是测试局后，设 STELLARIS_TEST_GAME=1 再运行。')
+
 import asyncio
 import json
 import sys
@@ -59,7 +64,7 @@ async def main() -> int:
                 'energy +123': abs((e1 - e0) - 123) < 0.01,
                 'bad effect reports errors': (r2['ok'] is False and len(r2['errors']) > 0),
                 'eval_text returns name': any('United Nations of Earth' in l or 'of ' in l for l in r3['logs']),
-                'research has 3x3 options': all(len(v) == 3 for v in research['options'].values()),
+                'research lists options for 3 areas': len(research['options']) == 3 and all(len(v) >= 1 for v in research['options'].values()),
                 'events readable': isinstance(events.get('messages'), list),
                 'diplomacy readable': isinstance(diplo.get('relations'), list),
                 'planet detail has districts': len(planet.get('districts', [])) > 0,

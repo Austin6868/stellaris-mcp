@@ -267,6 +267,21 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   1142 效果 / 1170 触发器 / 102 作用域，游戏每次启动自动重新生成）。
 - DLL 控制台输出缓冲从 2048 提到 64 KB（`help` 全量列表原先会被截断）。控制台命令目录工具还没做。
 
+## MCP 服务器运维：热加载 + 工具列表刷新（2026-11-29）
+- **问题**：每个 Claude 会话启动时拉起自己的 MCP 服务器进程，之后一直用当时加载的代码；改了代码要重连。桌面应用的 /mcp 详情页
+  只有开关，没有 Reconnect 按钮；项目 .mcp.json 的服务器按规定只能由用户本人重连，别的会话不能代劳。
+- **观察**：结束服务器进程后，桌面应用会在下次调用时自动重启它（新代码生效），但客户端**仍缓存旧的工具清单**（11 个）。
+- **解决**（`server.py::_guard`）：
+  - 每个服务器进程第一次被调用时发 `notifications/tools/list_changed`（`ctx.session.send_tool_list_changed()`；
+    注意 `Context.notify_tools_changed()` 走的是 mcp 2.x 的订阅总线，不是经典通知）。
+  - 每次调用前检查本包模块修改时间，变了就按依赖顺序 `importlib.reload` 并重绑 server.py 里的名字 → 改逻辑无需重连。
+    `server.py` 本身（工具注册）不能热加载：新增 / 删改工具后要结束服务器进程，让应用自动重启 + 发通知刷新清单。
+  - 工具函数经 `_guard` 变成 async 包装（注入 `mcp_ctx: Context`，SDK 不允许以下划线开头的参数名），同步函数放线程里跑。
+  - 验证：`tests/notify_reload_test.py`（收到 ToolListChangedNotification 且只发一次；改模块 mtime 后调用正常）。
+- **测试安全**：`tests/e2e_stdio.py`、`tests/m3_pipe_test.py` 会改动游戏（加资源），必须设 `STELLARIS_TEST_GAME=1` 才运行。
+  （教训：曾在用户的干净试玩局上跑了 e2e，加了 123 能量，已用 -123 扣回。）
+- 重启游戏用 `tools/launch_game.py`（从后台启动时游戏会最小化、位置不定；窗口模式和分辨率本身存在 pdx_settings.txt）。
+
 ## 里程碑
 - [x] **M0**：不注入，键盘触发 `run` + game.log 回执 + gamestate dump 解析 + MCP 工具，端到端跑通。
 - [x] **M1**：代理 DLL 被游戏加载，写一行日志。游戏正常运行、正常退出。（2026-11-29 完成，见下）

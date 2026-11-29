@@ -88,21 +88,93 @@ def _meta(s: Snapshot) -> dict:
     return {'snapshot_date': s.date, 'snapshot_age_s': round(age, 1)}
 
 
+# ---------------- 热加载 + 工具列表刷新 ----------------
+# 1) 热加载：每次调用工具前检查本包各模块的修改时间，变了就按依赖顺序 importlib.reload，并更新本模块引用的名字。
+#    这样修 bug / 改逻辑不用重连 MCP。server.py 自身（工具注册）不能热加载——新增 / 删改工具仍需重连。
+# 2) 工具列表刷新：【已验证】桌面应用自动重启了服务器进程，但客户端仍缓存旧工具清单（11 个）。
+#    所以每个服务器进程第一次被调用时，主动发一次 notifications/tools/list_changed，让客户端重新拉取。
+_RELOAD_ORDER = ['config', 'clausewitz', 'localisation', 'keyboard', 'pipe', 'console', 'gamestate', 'docs']
+_PKG_DIR = Path(__file__).resolve().parent
+_mtimes: dict[str, float] = {}
+_tools_announced = False
+
+
+def _scan_mtimes() -> dict[str, float]:
+    out = {}
+    for name in _RELOAD_ORDER:
+        try:
+            out[name] = (_PKG_DIR / f'{name}.py').stat().st_mtime
+        except OSError:
+            pass
+    return out
+
+
+def _maybe_reload() -> None:
+    global _mtimes, console, _snap, _snap_mtime
+    cur = _scan_mtimes()
+    if not _mtimes:
+        _mtimes = cur
+        return
+    if cur == _mtimes:
+        return
+    import importlib
+    import sys as _sys
+    pkg = __package__
+    for name in _RELOAD_ORDER:
+        mod = _sys.modules.get(f'{pkg}.{name}')
+        if mod is not None:
+            importlib.reload(mod)
+    g = globals()
+    from . import config as _config, console as _console, docs as _docs, gamestate as _gamestate, pipe as _pipe
+    g.update(config=_config, docs=_docs, ConsoleError=_console.ConsoleError, GameConsole=_console.GameConsole,
+             dump_path=_console.dump_path, FogError=_gamestate.FogError, Snapshot=_gamestate.Snapshot,
+             BridgeError=_pipe.BridgeError, PipeClient=_pipe.PipeClient)
+    console = _console.GameConsole()
+    _snap, _snap_mtime = None, None
+    _mtimes = cur
+
+
 def _guard(fn):
-    """统一处理预期内的失败（mcp 2.x 会把普通异常的文字藏起来，只给模型一句 "Error executing tool"）：
-    - 战争迷雾拒绝 → 正常返回 {"denied": true, "reason": ...}，模型能明确知道"此事不可知"；
+    """统一入口：热加载 → （首次）通知客户端刷新工具列表 → 在线程里跑同步的工具函数 → 统一处理预期内的失败。
+    失败处理（mcp 2.x 会把普通异常的文字藏起来，只给模型一句 "Error executing tool"）：
+    - 战争迷雾拒绝 → 正常返回 {"denied": true, "reason": ...}；
     - 管道 / 控制台 / 参数 / 找不到对象 → ToolError，原文透传给模型；
     - 其他异常 → 原样抛出（真正的 bug，只记在服务器日志里）。"""
-    @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
+    import inspect
+
+    import anyio
+    from mcp.server.mcpserver import Context
+
+    def run_sync(*args, **kwargs):
+        _maybe_reload()
         try:
             return fn(*args, **kwargs)
-        except FogError as e:
+        except globals()['FogError'] as e:
             denied = {'denied': True, 'reason': str(e)}
             return json.dumps(denied, ensure_ascii=False) if fn.__annotations__.get('return') == 'str' else denied
-        except (ConsoleError, BridgeError, ValueError, KeyError, OSError) as e:
+        except (globals()['ConsoleError'], globals()['BridgeError'], ValueError, KeyError, OSError) as e:
             msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
             raise ToolError(f'{type(e).__name__}: {msg}') from e
+
+    @functools.wraps(fn)
+    async def wrapper(*args, mcp_ctx: Context, **kwargs):
+        global _tools_announced
+        if not _tools_announced:
+            _tools_announced = True
+            try:
+                await mcp_ctx.session.send_tool_list_changed()
+            except Exception:  # 通知失败不影响本次调用
+                pass
+        return await anyio.to_thread.run_sync(functools.partial(run_sync, *args, **kwargs))
+
+    # 让 SDK 看到"原参数 + 一个 Context 参数"（Context 参数由 SDK 注入，不出现在工具的参数 schema 里）
+    sig = inspect.signature(fn, eval_str=True)
+    params = list(sig.parameters.values()) + [
+        inspect.Parameter('mcp_ctx', inspect.Parameter.KEYWORD_ONLY, annotation=Context)]
+    wrapper.__signature__ = sig.replace(parameters=params)
+    wrapper.__annotations__ = {**{k: v.annotation for k, v in sig.parameters.items()}, 'mcp_ctx': Context,
+                               'return': sig.return_annotation}
+    del wrapper.__wrapped__  # 否则 inspect.signature 会穿透到原函数，看不到 ctx 参数
     return wrapper
 
 

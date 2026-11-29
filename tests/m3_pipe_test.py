@@ -3,6 +3,11 @@
 前提：游戏开着一局非铁人局（M3 版 version.dll 已装）。会改动这局的资源。
 运行：.venv\\Scripts\\python tests\\m3_pipe_test.py
 """
+
+import os as _os
+if _os.environ.get('STELLARIS_TEST_GAME') != '1':
+    raise SystemExit('这个测试会改动当前游戏（加资源等）。确认开着的是测试局后，设 STELLARIS_TEST_GAME=1 再运行。')
+
 import re
 import sys
 import time

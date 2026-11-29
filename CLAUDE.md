@@ -315,6 +315,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `answer_event {player_event_id, option_index, force}`。默认只允许选界面显示的选项；不知道显示哪些时拒绝，须 `force`（游戏自己的校验照样生效）。
 - MCP：`run_action list_popups`（带标题、选项文本）/ `run_action answer_event {player_event_id, option: 序号或名字片段, force}`。
   answer_event **会改动游戏**，大臣须在本会话得到皇帝批准。
+- 【已验证】大臣经皇帝批准，对 story.1（2 号弹窗，界面显示 xenophile / egalitarian 两项）执行
+  `answer_event {player_event_id: 2, option: 8, force: true}` → ok；随后 list_popups 里 2 号消失；
+  研究候选出现 tech_hyper_drive_2，与 egalitarian 选项的 `add_tech_option_or_research_effect` 一致。
 - 健康检查加了两项（不存在的弹窗被拒、list_popups 结构），共 20 项。
 - `core_build` 改为核心 DLL 的链接时间（UTC，PE 头 TimeDateStamp）：原来用 `__DATE__/__TIME__`，只有那个源文件重编译才变。
 

@@ -188,6 +188,14 @@ inline constexpr const char* kTraditionDb =
     "8B 8D B8 00 00 00 FF C3 41 3B DE 7D ?? EB ?? 80 7F 71 00 74 ?? 48 8B 3D ?? ?? ?? ??";
 inline constexpr int kTdbGlobal = 0x11;  // mov rax,[rip+]  全局：传统类型数据库（0x333e490）
 
+// 传统类别对本国是否适用（类别的 potential 条件，含 DLC 要求如 has_paragon_dlc）：sub_50ef20(类别, 国家)。
+// 没有 potential 时直接返回 true。传统类别选择界面（0x14250c5）逐个类别跳过已采纳的、再用它过滤——sub_516900 不查这一项
+// （2026-11-29 实测：蜂巢 / 机械专用树和缺 DLC 的树 sub_516900 都说能采纳）。类别 = 传统 +0x88（sub_81db10 也这么取）。
+inline constexpr const char* kTraditionCategoryPotential =
+    "48 89 5C 24 10 55 56 57 48 8D AC 24 10 FF FF FF 48 81 EC F0 01 00 00 48 8B F9 33 DB 89 9D 10 01 00 00 38 59 71 0F "
+    "85 ?? ?? ?? ?? 39 99 0C 01 00 00 75 ?? B0 01 E9 ?? ?? ?? ?? 48 8D 72 18 48 8B 06 48 8B CE FF 50 08 84 C0 0F 84 ?? ?? "
+    "?? ??";
+
 // TODO(RE) M3：主线程每帧调用的函数（tick），必须和控制台执行在同一线程。
 // M2 日志会记下控制台执行时的 TID，再拿它和候选（DX9 Present / EndScene）比对。
 inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)

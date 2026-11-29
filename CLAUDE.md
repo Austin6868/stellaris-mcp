@@ -334,6 +334,12 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `tr_discovery_finish` 被拒；不存在的名字被拒；飞升路线类别（基因、合成等）被拒。界面"采纳"按钮（`sub_12f9780`，"tradition_adopt_button"）
   是否可点也是 `sub_516900` 决定，推测它含"付不付得起"，**未验证**（凝聚力不够的情况还没遇到）。
 - 成功判定：投递后入队计数变了、且最后入队的是这个虚表。
+- 【已验证，实采】大臣经皇帝批准采纳 `tr_discovery_adopt`：凝聚力 956.27 → 656.27（扣 300），get_traditions 里出现 tradition_discovery；
+  树里第一排 to_boldly_go / science_division 变为可采纳，其余（要前置）不可。
+- **【坑】`sub_516900` 不查类别的 potential（含 DLC 要求）**：第一版把蜂巢 / 机械专用树和缺 DLC 的树都报成可采纳（大臣发现）。
+  界面的类别选择列表（`0x14250c5`）是另用 `sub_50ef20(类别, 国家)` 过滤的（特征码 `kTraditionCategoryPotential`）；现在采纳前先调它，
+  类别 = 传统 +0x88。【已验证】34 个类别的结果与各自 potential 一致：缺 Paragon / Grand Archive / Nemesis / Federations /
+  Apocalypse+Overlord 的树、gestalt 专用树都判为不适用；飞升树 potential 满足但 `sub_516900` 拒绝（要先拿飞升天赋）。
 - 管道 op：`adopt_tradition {tradition, dry_run}`、`can_adopt_traditions {keys: "a,b,c"}`（只读批量）。
   MCP：`run_action get_traditions`（凝聚力、已采纳的树 / 单项、现在能采纳的）/ `run_action adopt_tradition {tradition, dry_run}`（**会改动游戏**）。
 - 未做：下一项的花费数字（`sub_515330` 往一个资源容器里写，容器布局见执行函数，未逆向）；存档里没采纳时 `traditions` 字段整段省略。

@@ -24,6 +24,7 @@ using VCheckFn = uint8_t(__fastcall*)(void* cmd, uint8_t);
 using VDeleteFn = void(__fastcall*)(void* cmd, uint32_t);
 using MakeSettingsFn = void*(__fastcall*)(void* unused, uint32_t fleet_id, void* panel_model);
 using CanAdoptFn = uint8_t(__fastcall*)(void* tradition, void* country, uint8_t, uint8_t);
+using CategoryPotentialFn = uint8_t(__fastcall*)(void* category, void* country);
 
 struct {
     // 公共
@@ -50,6 +51,7 @@ struct {
     const void* tradition_vtbl = nullptr;
     CanAdoptFn can_adopt = nullptr;
     void** tradition_db = nullptr;
+    CategoryPotentialFn category_potential = nullptr;
 } G;
 
 bool g_ready_research = false, g_ready_outpost = false, g_ready_automation = false, g_ready_tradition = false;
@@ -250,6 +252,11 @@ int tradition_raw(const char* key, size_t klen, bool dry_run, char* msg, size_t 
         void* t = find_tradition_raw(key, klen);
         if (!t) { snprintf(msg, cap, "unknown tradition"); return 0; }
         void* country = lookup_country(cid);
+        void* category = *reinterpret_cast<void**>(static_cast<uint8_t*>(t) + 0x88);
+        if (category && !G.category_potential(category, country)) {
+            snprintf(msg, cap, "tradition tree not available to this empire (its potential / DLC requirement is not met)");
+            return 0;
+        }
         if (!G.can_adopt(t, country, 1, 0)) {
             snprintf(msg, cap, "game says this tradition cannot be adopted now (already adopted / tree not adopted / not enough unity / not allowed)");
             return 0;
@@ -318,7 +325,10 @@ bool init() {
         bridge::log::write("sig TraditionDb: %d hit(s)", hits);
         if (d) G.tradition_db = reinterpret_cast<void**>(scan::rel32(d + kTdbGlobal));
     }
-    g_ready_tradition = G.tradition_vtbl && G.can_adopt && G.tradition_db && G.get_player && G.alloc && G.post;
+    if (uint8_t* cp = find_one("TraditionCategoryPotential", kTraditionCategoryPotential))
+        G.category_potential = reinterpret_cast<CategoryPotentialFn>(cp);
+    g_ready_tradition = G.tradition_vtbl && G.can_adopt && G.tradition_db && G.category_potential && G.get_player &&
+                        G.alloc && G.post;
 
     bridge::log::write("actions ready: research=%d outpost=%d automation=%d tradition=%d", g_ready_research,
                        g_ready_outpost, g_ready_automation, g_ready_tradition);

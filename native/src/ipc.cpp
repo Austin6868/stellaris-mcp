@@ -66,9 +66,9 @@ std::string handle(const std::string& line) {
         bool ready = mainthread::ensure_installed();
         char buf[256];
         snprintf(buf, sizeof buf,
-                 "{\"id\":%s,\"ok\":true,\"bridge\":\"M4\",\"core_build\":\"%s %s\",\"main_tid\":%lu,"
+                 "{\"id\":%s,\"ok\":true,\"bridge\":\"M4\",\"core_build\":\"%s\",\"main_tid\":%lu,"
                  "\"dispatcher_ready\":%s,\"reloadable\":%s}",
-                 id.c_str(), __DATE__, __TIME__, mainthread::main_thread_id(), ready ? "true" : "false",
+                 id.c_str(), bridge::log::module_build_stamp(), mainthread::main_thread_id(), ready ? "true" : "false",
                  g_reload ? "true" : "false");
         return buf;
     }
@@ -114,6 +114,24 @@ std::string handle(const std::string& line) {
         if (tmo > 60000) tmo = 60000;
         return "{\"id\":" + id + ",\"ok\":true," +
                events::wait_json(static_cast<uint64_t>(after < 0 ? 0 : after), static_cast<unsigned>(tmo)).substr(1);
+    }
+    if (op->second.str == "answer_event") {
+        bool has_pid = false, has_idx = false;
+        double pid = num(req, "player_event_id", -1, &has_pid);
+        double idx = num(req, "option_index", -1, &has_idx);
+        if (!has_pid || !has_idx || pid < 0) return error_response(id, "answer_event needs numbers 'player_event_id' and 'option_index'");
+        auto f = req.find("force");
+        bool force = f != req.end() && f->second.kind == json::Value::Bool && f->second.b;
+        uint32_t p = static_cast<uint32_t>(pid);
+        int i = static_cast<int>(idx);
+        auto r = mainthread::run_task([p, i, force](std::string& out) { return events::answer(p, i, force, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "list_popups") {
+        std::string popups;
+        auto r = mainthread::run_task([&popups](std::string& out) { popups = events::popups_json(); out = "ok"; return true; }, 15000);
+        if (!r.executed) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"popups\":" + popups + "}";
     }
     if (op->second.str == "game_info") {
         auto r = mainthread::run_task([](std::string& out) { return actions::game_info(out); }, 15000);

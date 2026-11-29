@@ -85,6 +85,17 @@ class PipeClient:
         boot 变了（核心热更换过）就把 after_seq 归零。"""
         return self.request('wait_events', after_seq=int(after_seq), timeout_ms=int(timeout_ms))
 
+    def list_popups(self) -> dict:
+        """当前开着的事件弹窗（读游戏内存，只读）：popups=[{player_event_id, n_options, key, shown_options|null}]。
+        shown_options = 游戏界面实际显示的选项序号（本核心钩到过它开窗才有，否则 null）。"""
+        return self.request('list_popups')
+
+    def answer_event(self, player_event_id: int, option_index: int, force: bool = False) -> dict:
+        """替玩家点事件选项（游戏自己的函数，和界面点按钮一样）。option_index = 事件定义里全部选项的绝对序号。
+        game_ok=true 表示选项命令已入队。【会改动游戏】"""
+        return self.request('answer_event', player_event_id=int(player_event_id), option_index=int(option_index),
+                            force=bool(force))
+
     def reload_core(self) -> dict:
         """异步：加载器停掉当前核心、加载 bridge_core.dll 的新副本。管道会短暂断开（约 1 秒）。"""
         return self.request('reload_core')

@@ -90,11 +90,20 @@ class Checker:
             r = self.c.build_outpost(NO_SUCH_ID, NO_SUCH_ID)
             self.record('build_outpost: bogus fleet rejected', r.get('ok') and r.get('game_ok') is False
                         and str(r.get('output', '')).startswith('game rejected the outpost order'), repr(r.get('output')))
+            r = self.c.answer_event(NO_SUCH_ID, 0)
+            self.record('answer_event: bogus popup rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == f'no open popup with player_event_id {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.list_popups()
+            pops = r.get('popups')
+            self.record('list_popups returns well-formed list', r.get('ok') is True and isinstance(pops, list) and all(
+                isinstance(p.get('player_event_id'), int) and isinstance(p.get('n_options'), int) and p['n_options'] >= 0
+                and isinstance(p.get('key'), str) and p['key'] for p in pops), json.dumps(r)[:300])
             r = self.c.automate_fleet(NO_SUCH_ID)
             self.record('automate_fleet: bogus fleet rejected', r.get('ok') and r.get('game_ok') is False
                         and str(r.get('output', '')).startswith('game rejected the automation order'), repr(r.get('output')))
         else:
             for n in ('research: unknown tech rejected', 'build_outpost: bogus fleet rejected',
+                      'answer_event: bogus popup rejected', 'list_popups returns well-formed list',
                       'automate_fleet: bogus fleet rejected'):
                 self.record(n, None, 'not in game')
 

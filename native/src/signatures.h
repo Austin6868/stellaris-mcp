@@ -141,6 +141,28 @@ inline constexpr const char* kEventWindowFactory =
 inline constexpr uint8_t kEventWindowFactoryPrologue[15] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x4C, 0x89, 0x4C,
                                                             0x24, 0x20, 0x44, 0x88, 0x44, 0x24, 0x18};
 
+// 事件弹窗的选项按钮：sub_11aedf0(ctx, int 选项序号, option*)，只被 sub_11b23e0 的循环调用——循环对事件定义的【全部】选项
+// （定义 +0x620：+8 数据、+0x14 条数、每格 16 字节、+0 为选项指针）逐个做条件判断 sub_b27a30，通过才调它建按钮，
+// 序号是全部选项里的绝对序号。钩它 = 直接观察界面上实际显示了哪些选项。
+inline constexpr const char* kEventOptionButton =
+    "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 41 54 41 55 41 56 41 57 48 8D 6C 24 F0 48 81 EC 10 01 00 00 4D 8B "
+    "E0 44 8B FA 48 8B F1 48 8B 41 08 8B 10 48 8D 4D 80 E8 ?? ?? ?? ?? 4C 8B C0 45 33 ED 44 89 6C 24 20 4C 89 6C 24 28 "
+    "48 C7 44 24 48 0F 00 00 00 48 C7 44 24 40 0D 00 00 00 F2 0F 10 05 ?? ?? ?? ?? F2 0F 11 44 24 30";
+inline constexpr uint8_t kEventOptionButtonPrologue[15] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+                                                           0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18};
+
+// 选择事件选项：sub_9f3820(玩家事件记录*, int 选项序号)——界面点选项按钮（sub_11b0e10）调的就是它。
+// 自己构造命令（虚表 0x258bc70；+0x20 事件定义 +8、+0x24 选项序号、+0x28 玩家事件编号、+0x2c 玩家编号、+0x30 作用域副本），
+// 调 sub_aa6f40 校验 → sub_9fb1b0 复制到堆 → PostCommand。序号 < 0 走另一种命令（0x258bbb8，未研究，不用）。
+// 界面找记录的方法（sub_11b0e10）：玩家管理器（全局 0x3340908）+0x180 = 记录指针数组，+0x18c = 条数，逐条比对记录 +0x180 编号。
+inline constexpr const char* kEventChooseOption =
+    "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 55 41 56 41 57 48 8D AC 24 40 FF FF FF 48 81 EC C0 01 00 00 8B FA 48 "
+    "8B D9 48 83 79 08 00 0F 84 ?? ?? ?? ?? 48 8D 71 10 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 FF 0F 88 ?? ?? ?? ?? 44 "
+    "8B 40 48 8B 93 80 01 00 00 48 8B 43 08 C7 44 24 28 FF FF FF FF 33 DB 89 5C 24 2C C7 44 24 30 00 00 FF FF 66 89 5C "
+    "24 34 88 5C 24 36 89 5C 24 38 48 8D 0D ?? ?? ?? ?? 48 89 4C 24 20";
+inline constexpr int kEcoPlayerMgr = 0x3a;  // mov rcx,[rip+]  全局：玩家管理器（0x3340908）
+inline constexpr int kEcoVtbl = 0x7f;       // lea rcx, 选项命令虚表（0x258bc70）
+
 // TODO(RE) M3：主线程每帧调用的函数（tick），必须和控制台执行在同一线程。
 // M2 日志会记下控制台执行时的 TID，再拿它和候选（DX9 Present / EndScene）比对。
 inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)

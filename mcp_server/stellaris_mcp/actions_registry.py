@@ -84,3 +84,64 @@ def _fleet_orders(ctx, include_stations: bool = False) -> dict:
     return {'snapshot_date': s.date,
             'fleets': [{k: f[k] for k in ('fleet_id', 'name', 'class', 'order', 'sub_order', 'heading_to')}
                        for f in s.fleets_of(s.player_country_id(), include_stations=bool(include_stations))]}
+
+
+# ---------------- 事件弹窗：列出 / 替皇帝选选项（DLL 读游戏内存 + 调游戏自己的"点选项"函数） ----------------
+
+def _popup_view(p: dict) -> dict:
+    from . import events_db
+    d = None
+    try:
+        d = events_db.get(p['key']) if p.get('key') else None
+    except Exception:  # noqa: BLE001
+        d = None
+    texts = [o.get('text') for o in d['options']] if d and len(d.get('options', [])) == p['n_options'] else []
+    shown = p.get('shown_options')
+    prefix = f"{p['key']}.option."
+    opts = []
+    for i, k in enumerate(p.get('option_keys', [])):
+        opts.append({'index': i, 'key': k[len(prefix):] if k.startswith(prefix) else k,
+                     'text': texts[i] if i < len(texts) else None,
+                     'shown': (i in shown) if isinstance(shown, list) else None})
+    return {'player_event_id': p['player_event_id'], 'event': p['key'],
+            'title': d.get('title') if d else None, 'kind': d.get('kind') if d else None,
+            'shown_known': isinstance(shown, list),
+            'options': [o for o in opts if o['shown']] if isinstance(shown, list) else opts}
+
+
+@action('list_popups', '当前开着的事件弹窗（直接读游戏内存，不导出存档，只读）。每个选项带 index（answer_event 用）、内部名、文本；'
+        'shown_known=true 时只列游戏界面实际显示的选项，false 时列全部（含各思潮变体，界面只显示其中一部分）')
+def _list_popups(ctx) -> dict:
+    r = ctx.pipe().list_popups()
+    if not r.get('ok'):
+        raise RuntimeError(r.get('error') or r)
+    return {'popups': [_popup_view(p) for p in r.get('popups', [])]}
+
+
+@action('answer_event', '【会改动游戏，须皇帝在本会话批准】替皇帝点事件弹窗的选项——调用游戏自己的"点选项"函数，和在界面上点按钮完全一样'
+        '（游戏照常校验、弹窗随之关闭）。默认只允许选界面实际显示的选项；弹窗是在本核心加载前就开着的（shown_known=false），'
+        '须先由皇帝确认界面上显示的是哪个选项，再传 force=true。',
+        params={'player_event_id': 'list_popups 返回的 player_event_id',
+                'option': '选项 index（整数），或选项内部名 / 文本里的一段（必须唯一匹配）',
+                'force': '跳过"界面是否显示"检查（游戏自己的校验照样生效），默认 false'})
+def _answer_event(ctx, player_event_id: int, option, force: bool = False) -> dict:
+    pipe = ctx.pipe()
+    pops = {p['player_event_id']: p for p in pipe.list_popups().get('popups', [])}
+    pid = int(player_event_id)
+    if pid not in pops:
+        raise ValueError(f'没有开着的弹窗 player_event_id={pid}（当前：{sorted(pops)}）')
+    view = _popup_view(pops[pid])
+    all_opts = _popup_view({**pops[pid], 'shown_options': None})['options']
+    if isinstance(option, int) or (isinstance(option, str) and option.strip().lstrip('-').isdigit()):
+        idx = int(option)
+    else:
+        q = str(option).strip().lower()
+        hits = [o for o in all_opts if q in (o['key'] or '').lower() or q in (o['text'] or '').lower()]
+        if view['shown_known']:
+            hits = [o for o in hits if o['shown']] or hits
+        if len(hits) != 1:
+            raise ValueError(f'选项 "{option}" 匹配到 {len(hits)} 个：{[(o["index"], o["key"]) for o in hits]}；请用 index')
+        idx = hits[0]['index']
+    r = pipe.answer_event(pid, idx, force=bool(force))
+    chosen = next((o for o in all_opts if o['index'] == idx), None)
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'event': view['event'], 'option': chosen}

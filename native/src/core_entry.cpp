@@ -33,7 +33,7 @@ extern "C" __declspec(dllexport) int bridge_core_init(const bridge::LoaderApi* a
                            bridge::kLoaderAbi);
         return 0;
     }
-    bridge::log::write("==== bridge_core attached (core built %s %s, loader built %s)", __DATE__, __TIME__,
+    bridge::log::write("==== bridge_core attached (core built %s, loader built %s)", bridge::log::module_build_stamp(),
                        api->loader_build);
     bridge::mainthread::set_main_thread_id(api->main_tid);
     bool game_ok = bridge::game::init();
@@ -42,9 +42,9 @@ extern "C" __declspec(dllexport) int bridge_core_init(const bridge::LoaderApi* a
     bool ev_ok = game_ok && bridge::events::init();
     char status[256];
     snprintf(status, sizeof status,
-             "{\"core_build\":\"%s %s\",\"loader_build\":\"%s\",\"console_hook\":%s,\"command_recorder\":%s,"
+             "{\"core_build\":\"%s\",\"loader_build\":\"%s\",\"console_hook\":%s,\"command_recorder\":%s,"
              "\"actions\":%s,\"event_hook\":%s}",
-             __DATE__, __TIME__, api->loader_build, game_ok ? "true" : "false", cmd_ok ? "true" : "false",
+             bridge::log::module_build_stamp(), api->loader_build, game_ok ? "true" : "false", cmd_ok ? "true" : "false",
              act_ok ? "true" : "false", ev_ok ? "true" : "false");
     bridge::ipc::set_status_json(status);
     bridge::ipc::set_reload_hook(api->request_reload);

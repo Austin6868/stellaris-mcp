@@ -10,8 +10,8 @@
 默认：游标存在 %TEMP%\\stellaris_mcp_watch_events_cursor.json。重启监听时若核心没换过，就从上次读到的地方接着报
 （重启间隙里出现的弹窗不会漏）；第一次运行或核心换过，只报启动之后的。
 
-每行格式：{"type":"event_popup","player_event_id":2,"event":"story.1","title":"...","kind":"maybe_decision",
-           "options":["..."],"repeat":false}
+每行格式：{"type":"event_popup","player_event_id":2,"event":"story.1","title":"...","kind":"maybe_decision","shown_known":true,
+           "options":[{"index":8,"text":"..."}],"repeat":false}   （shown_known=true 时只列界面实际显示的选项）
 另有 {"type":"bridge", "status":"down"|"up"} 表示管道断开 / 恢复（游戏退出、核心热更换）。
 "repeat": true = 同一个弹窗被重新打开（读档、玩家从事件列表点开），默认不打印。
 """
@@ -39,7 +39,15 @@ def describe(ev: dict) -> dict:
     if d:
         out['title'] = d.get('title')
         out['kind'] = d.get('kind')
-        out['options'] = [o.get('text') or o.get('key') for o in d.get('options', [])]
+        opts = [{'index': i, 'text': o.get('text') or o.get('key')} for i, o in enumerate(d.get('options', []))]
+        shown = ev.get('shown_options')
+        if isinstance(shown, list) and shown:
+            # 游戏界面实际显示的选项（DLL 钩建按钮观察到的）；index 直接给 run_action answer_event 用
+            out['options'] = [o for o in opts if o['index'] in shown]
+            out['shown_known'] = True
+        else:
+            out['options'] = opts  # 不知道界面显示哪些：列全部（含各思潮变体）
+            out['shown_known'] = False
     return out
 
 

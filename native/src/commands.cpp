@@ -126,7 +126,15 @@ void dump_automation_settings(const uint8_t* cmd) {
     }
 }
 
+std::atomic<uint64_t> g_enq_count{0};
+std::atomic<const void*> g_last_vtbl{nullptr};
+
 uint8_t __fastcall enqueue_detour(void* session, void* cmd) {
+    if (cmd) {
+        void* vt = nullptr;
+        if (safe_copy(&vt, cmd, sizeof vt)) g_last_vtbl = vt;
+        ++g_enq_count;
+    }
     if (g_on.load(std::memory_order_relaxed) && cmd) {
         if (g_budget.fetch_sub(1) > 0) {
             Record r{};
@@ -175,6 +183,9 @@ bool init() {
         hook::install("EnqueueCommand", e, sig::kEnqueuePrologue, reinterpret_cast<void*>(&enqueue_detour)));
     return g_enqueue_orig != nullptr;
 }
+
+uint64_t enqueue_count() { return g_enq_count.load(); }
+const void* last_enqueued_vtbl() { return g_last_vtbl.load(); }
 
 void set_recording(bool on, int max) {
     g_budget = on ? (max > 0 ? max : 50) : 0;

@@ -290,13 +290,33 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   读档时游戏为待处理弹窗重新开窗，钩子读到 `player_event 2 key="story.1"`，与导出存档里的 `player_event={ id=2 event="story.1" }` 一致。
   （+0x20 这个偏移最初来自 `show_sound for event %s…` / `attempting to fire %s scope event %s…` 两处报错日志的参数。）
 - 调用方有两个：`sub_3c3cd0`（同一函数里还投递录制器见过的 0x2589d00 命令）和 `sub_3beda0`。日志 / 返回里带 `caller_rva` 区分。
-  **未验证**：游戏运行中新触发的事件走哪个调用方（要让局面跑起来才能看到，等第一次实战事件时核对 `mcp_bridge.log` 的 `event popup` 行）。
+  【已验证】游戏运行中新触发的事件走 `sub_3c3cd0`（caller `0x3c4146`；2200 年勘测事件 action.94 / precursor.2000）。
 - 只记录、原样调用原函数，不改游戏行为。同一编号重复开窗（读档、从事件列表点开）标 `repeat: true`。
 - 管道 op `wait_events {after_seq, timeout_ms≤60000}` 长轮询 → `{boot, last_seq, stopping, events:[{seq, player_event_id, key, repeat,
   readable, caller_rva, tick_ms}]}`。`boot` 每次加载核心都变（seq 从 1 重数）；热更换时正在等的请求立刻返回 `stopping: true`。
 - 给大臣用：`tools/watch_events.py`（常驻；游标存 %TEMP%，监听重启后从上次读到处接着报，重启间隙不漏；每个新弹窗打一行 JSON，补上标题 / 类型 / 选项；配 Claude Code 的 Monitor 工具，每行唤醒一次会话）；
   `--once` 等到下一批就退出（配后台命令）。【已验证】跨热更换不误报、不重复。
 - 只推送事件弹窗；左侧通知消息（勘测完成等）仍靠 `run_action events_since` 读存档。
+
+## 替皇帝选事件选项（2026-11-29，大臣转达皇帝需求）
+- **游戏自己的"点选项"函数** `sub_9f3820(玩家事件记录*, int 选项序号)`（特征码 `kEventChooseOption`）：界面点按钮（`sub_11b0e10`）调的就是它。
+  内部构造选项命令（虚表 0x258bc70：+0x20 事件定义 +8、+0x24 选项序号、+0x28 玩家事件编号、+0x2c 玩家编号、+0x30 作用域副本）→
+  `sub_aa6f40` 校验 → `sub_9fb1b0` 复制到堆 → PostCommand。函数本身不返回结果，所以用录制器的入队钩子判断：调用前后入队计数变了、
+  且最后入队的虚表是选项命令 → 视为成功（`commands::enqueue_count / last_enqueued_vtbl`，不论录制开关都计数）。
+- **找记录**（照 `sub_11b0e10`）：玩家管理器（全局 0x3340908）+0x180 = 记录指针数组、+0x18c = 条数，比对记录 +0x180 编号。
+  【已验证】读出 2 / 3 / 4 号弹窗 = story.1 / action.94 / precursor.2000，与存档和推送一致。
+- **选项序号 = 事件定义里全部选项的绝对序号**：`sub_11b23e0` 循环事件定义 +0x620（+8 数据、+0x14 条数、每格 16 字节、+0 选项指针）的全部选项，
+  每个都 `inc` 序号，只有通过条件判断 `sub_b27a30` 的才调 `sub_11aedf0` 建按钮，按钮记的就是这个绝对序号。
+  【已验证】选项对象 +0x130 = `"<事件ID>.option.<选项名>"` std::string；story.1 的 11 个选项顺序与事件文件（events_db）逐一对应。
+- **界面实际显示哪些选项**：钩 `sub_11aedf0`（建按钮），在工厂函数执行期间把序号记到当前弹窗名下；推送和 `list_popups` 里给 `shown_options`。
+  **未验证**：建按钮是否发生在工厂函数调用之内（Setup 若推迟执行，日志会出现 "built outside the popup factory"，`shown_options` 为 null）。
+  当前开着的弹窗如果是本核心加载前打开的，也是 null。
+- 管道 op：`list_popups`（只读：编号、事件 ID、选项数、选项内部名、`shown_options`、`def_addr`）；
+  `answer_event {player_event_id, option_index, force}`。默认只允许选界面显示的选项；不知道显示哪些时拒绝，须 `force`（游戏自己的校验照样生效）。
+- MCP：`run_action list_popups`（带标题、选项文本）/ `run_action answer_event {player_event_id, option: 序号或名字片段, force}`。
+  answer_event **会改动游戏**，大臣须在本会话得到皇帝批准。
+- 健康检查加了两项（不存在的弹窗被拒、list_popups 结构），共 20 项。
+- `core_build` 改为核心 DLL 的链接时间（UTC，PE 头 TimeDateStamp）：原来用 `__DATE__/__TIME__`，只有那个源文件重编译才变。
 
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
@@ -322,7 +342,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道新 op：`status`（核心各部件是否就绪 + 构建时间）、`reload_core`、`game_info`（只读：玩家国家能否在国家表里查到 → 是否在一局游戏里；
   主菜单里玩家管理器也存在，研究 op 区分不了）；`ping` 增加 `bridge:"M4"`、`core_build`、`reloadable`。
 
-**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：18 项（加了事件钩子后），每项固定期望值，只判 PASS / FAIL / SKIP，
+**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：20 项（加了事件钩子、弹窗选项后），每项固定期望值，只判 PASS / FAIL / SKIP，
 全部只读或必然被游戏拒绝（不存在的科技、不存在的舰队 ID 4294967290）。主菜单里 4 项游戏内检查 SKIP。
 - 【坑】主菜单里执行 `effect` 会在游戏内部访问冲突（被 SEH 兜住）——"是否在游戏中"必须先用 `game_info` 判断，不能拿 effect 试。
 - 【坑】`cash 0` 在两边都返回 `No valid Resource`（先校验数额），不能当探针。

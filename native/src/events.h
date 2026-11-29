@@ -18,4 +18,12 @@ void begin_stop();  // 热更换前：唤醒所有正在 wait 的管道线程，
 // 客户端发现 boot 变了就该把 after_seq 归零（seq 从 1 重新数）。
 std::string wait_json(uint64_t after_seq, unsigned timeout_ms);
 
+// 替玩家选事件选项（和界面点按钮走同一个游戏函数 sub_9f3820）。index = 事件定义里全部选项的绝对序号。
+// 默认只允许选界面上实际显示的选项（本核心钩到过这个弹窗开窗才知道）；force 跳过这条检查（游戏自己的校验照样生效）。
+// 返回 true = 选项命令已入队。【只能在主线程调用】
+bool answer(uint32_t player_event_id, int index, bool force, std::string& out);
+
+// 当前开着的弹窗：[{player_event_id, n_options, key, shown_options|null}]。【只能在主线程调用】
+std::string popups_json();
+
 }  // namespace bridge::events

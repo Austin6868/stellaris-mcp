@@ -1,9 +1,11 @@
-#include "log.h"
+﻿#include "log.h"
 
 #include <windows.h>
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstdint>
+#include <ctime>
 
 namespace bridge::log {
 namespace {
@@ -55,6 +57,25 @@ void write(const char* fmt, ...) {
         CloseHandle(h);
     }
     ReleaseSRWLockExclusive(&g_lock);
+}
+
+}  // namespace bridge::log
+
+namespace bridge::log {
+
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+const char* module_build_stamp() {
+    static char buf[32] = {};
+    if (!buf[0]) {
+        auto* base = reinterpret_cast<const uint8_t*>(&__ImageBase);
+        auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + __ImageBase.e_lfanew);
+        __time64_t t = nt->FileHeader.TimeDateStamp;
+        tm g{};
+        _gmtime64_s(&g, &t);
+        strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &g);
+    }
+    return buf;
 }
 
 }  // namespace bridge::log

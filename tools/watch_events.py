@@ -6,7 +6,9 @@
 用法（venv python）：
   tools/watch_events.py              # 常驻：每个新弹窗一行（给 Claude Code 的 Monitor 工具用，每行唤醒一次会话）
   tools/watch_events.py --once       # 等到下一批新弹窗就打印并退出（给后台命令用，退出时唤醒会话）
-  tools/watch_events.py --include-open  # 启动时把本核心已记录的弹窗也报一遍（默认只报启动之后的）
+  tools/watch_events.py --include-open  # 启动时把本核心已记录的弹窗全报一遍
+默认：游标存在 %TEMP%\\stellaris_mcp_watch_events_cursor.json。重启监听时若核心没换过，就从上次读到的地方接着报
+（重启间隙里出现的弹窗不会漏）；第一次运行或核心换过，只报启动之后的。
 
 每行格式：{"type":"event_popup","player_event_id":2,"event":"story.1","title":"...","kind":"maybe_decision",
            "options":["..."],"repeat":false}
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -38,6 +41,23 @@ def describe(ev: dict) -> dict:
         out['kind'] = d.get('kind')
         out['options'] = [o.get('text') or o.get('key') for o in d.get('options', [])]
     return out
+
+
+CURSOR = Path(tempfile.gettempdir()) / 'stellaris_mcp_watch_events_cursor.json'
+
+
+def load_cursor() -> dict | None:
+    try:
+        return json.loads(CURSOR.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def save_cursor(boot, seq: int) -> None:
+    try:
+        CURSOR.write_text(json.dumps({'boot': boot, 'seq': seq}), encoding='utf-8')
+    except OSError:
+        pass
 
 
 def emit(obj: dict) -> None:
@@ -66,20 +86,23 @@ def main() -> int:
             # 第一次连上，或核心热更换过（seq 从头数）
             first = boot is None
             boot = r.get('boot')
-            if first and '--include-open' not in sys.argv:
-                after = r.get('last_seq', 0)
-                continue
-            after = 0
-            if not first:
-                continue  # 新核心：重新从 0 开始等（新核心只会记录换核心之后的弹窗）
+            if not first or '--include-open' in sys.argv:
+                after = 0  # 运行中核心换过（新核心只记录换核心之后的弹窗，全是新的），或要求从头报
+            else:
+                saved = load_cursor()
+                if saved and saved.get('boot') == boot and saved.get('seq', 0) <= r.get('last_seq', 0):
+                    after = saved['seq']  # 同一个核心：从上次读到的地方接着报（监听重启的间隙里来的弹窗不会漏）
+                else:
+                    after = r.get('last_seq', 0)  # 第一次运行 / 核心换过：只报启动之后的
+                    save_cursor(boot, after)
         new = [e for e in r.get('events', []) if e.get('seq', 0) > (after or 0)]
-        after = max([after or 0] + [e['seq'] for e in new])
         shown = 0
         for e in new:
-            if e.get('repeat') and not show_repeat:
-                continue
-            emit(describe(e))
-            shown += 1
+            if not (e.get('repeat') and not show_repeat):
+                emit(describe(e))
+                shown += 1
+            after = e['seq']
+            save_cursor(boot, after)  # 打印之后才推进游标：被杀掉时宁可重报一条，也不漏
         if once and shown:
             return 0
 

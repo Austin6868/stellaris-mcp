@@ -294,7 +294,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 只记录、原样调用原函数，不改游戏行为。同一编号重复开窗（读档、从事件列表点开）标 `repeat: true`。
 - 管道 op `wait_events {after_seq, timeout_ms≤60000}` 长轮询 → `{boot, last_seq, stopping, events:[{seq, player_event_id, key, repeat,
   readable, caller_rva, tick_ms}]}`。`boot` 每次加载核心都变（seq 从 1 重数）；热更换时正在等的请求立刻返回 `stopping: true`。
-- 给大臣用：`tools/watch_events.py`（常驻，每个新弹窗打一行 JSON，补上标题 / 类型 / 选项；配 Claude Code 的 Monitor 工具，每行唤醒一次会话）；
+- 给大臣用：`tools/watch_events.py`（常驻；游标存 %TEMP%，监听重启后从上次读到处接着报，重启间隙不漏；每个新弹窗打一行 JSON，补上标题 / 类型 / 选项；配 Claude Code 的 Monitor 工具，每行唤醒一次会话）；
   `--once` 等到下一批就退出（配后台命令）。【已验证】跨热更换不误报、不重复。
 - 只推送事件弹窗；左侧通知消息（勘测完成等）仍靠 `run_action events_since` 读存档。
 

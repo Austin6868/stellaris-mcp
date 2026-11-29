@@ -278,6 +278,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
     `server.py` 本身（工具注册）不能热加载：新增 / 删改工具后要结束服务器进程，让应用自动重启 + 发通知刷新清单。
   - 工具函数经 `_guard` 变成 async 包装（注入 `mcp_ctx: Context`，SDK 不允许以下划线开头的参数名），同步函数放线程里跑。
   - 验证：`tests/notify_reload_test.py`（收到 ToolListChangedNotification 且只发一次；改模块 mtime 后调用正常）。
+- 【实测】桌面应用**不理会** tools/list_changed：已开着的会话工具清单不会刷新，只能由用户在 /mcp 列表里把 stellaris 的 ✓ 关掉再打开
+  （详情页没有 Reconnect 按钮）。所以新能力一律加到 `actions_registry.py`，经固定工具 `list_actions` / `run_action` 暴露，
+  该模块随热加载生效，工具清单不再变化。【已验证】服务器运行中往注册表追加操作，下一次 run_action 直接可用。
 - **测试安全**：`tests/e2e_stdio.py`、`tests/m3_pipe_test.py` 会改动游戏（加资源），必须设 `STELLARIS_TEST_GAME=1` 才运行。
   （教训：曾在用户的干净试玩局上跑了 e2e，加了 123 能量，已用 -123 扣回。）
 - 重启游戏用 `tools/launch_game.py`（从后台启动时游戏会最小化、位置不定；窗口模式和分辨率本身存在 pdx_settings.txt）。

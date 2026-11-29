@@ -12,7 +12,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import config, docs
+from . import actions_registry, config, docs
 from .console import ConsoleError, GameConsole, dump_path
 from .gamestate import FogError, Snapshot
 from .pipe import BridgeError, PipeClient
@@ -30,6 +30,7 @@ INSTRUCTIONS = """你连接的是一局正在运行的《群星》（Stellaris�
   set_research（从 get_research 的 options 里选）、build_outpost（目标用 list_outpost_targets 查）、
   automate_science_ship（科学船自动探索）。list_fleets 的 order / sub_order 显示每支舰队正在执行的指令。
   优先用这些，而不是用 exec_effect 里不扣资源的"作弊"效果（create_starbase、set_surveyed、finish_research 之类）。
+- 扩展操作：list_actions 列出、run_action 执行。新能力会先加在这里（不需要重连），遇到上面没有的需求先看 list_actions。
 - 限制：所有写操作只作用于玩家当前国家（country_id 还不支持）。
 """ + (
     """- 【战争迷雾】开启：你只能知道玩家帝国按游戏规则能知道的事。未接触的国家不存在于你的认知里；
@@ -93,7 +94,8 @@ def _meta(s: Snapshot) -> dict:
 #    这样修 bug / 改逻辑不用重连 MCP。server.py 自身（工具注册）不能热加载——新增 / 删改工具仍需重连。
 # 2) 工具列表刷新：【已验证】桌面应用自动重启了服务器进程，但客户端仍缓存旧工具清单（11 个）。
 #    所以每个服务器进程第一次被调用时，主动发一次 notifications/tools/list_changed，让客户端重新拉取。
-_RELOAD_ORDER = ['config', 'clausewitz', 'localisation', 'keyboard', 'pipe', 'console', 'gamestate', 'docs']
+_RELOAD_ORDER = ['config', 'clausewitz', 'localisation', 'keyboard', 'pipe', 'console', 'gamestate', 'docs',
+                 'actions_registry']
 _PKG_DIR = Path(__file__).resolve().parent
 _mtimes: dict[str, float] = {}
 _tools_announced = False
@@ -125,10 +127,11 @@ def _maybe_reload() -> None:
         if mod is not None:
             importlib.reload(mod)
     g = globals()
-    from . import config as _config, console as _console, docs as _docs, gamestate as _gamestate, pipe as _pipe
+    from . import actions_registry as _ar, config as _config, console as _console, docs as _docs, gamestate as _gamestate
+    from . import pipe as _pipe
     g.update(config=_config, docs=_docs, ConsoleError=_console.ConsoleError, GameConsole=_console.GameConsole,
              dump_path=_console.dump_path, FogError=_gamestate.FogError, Snapshot=_gamestate.Snapshot,
-             BridgeError=_pipe.BridgeError, PipeClient=_pipe.PipeClient)
+             BridgeError=_pipe.BridgeError, PipeClient=_pipe.PipeClient, actions_registry=_ar)
     console = _console.GameConsole()
     _snap, _snap_mtime = None, None
     _mtimes = cur
@@ -388,6 +391,45 @@ def automate_science_ship(fleet_id: str, options: list[str] | None = None) -> di
         raise ToolError(f'舰队 {fleet_id} 是 {mine[str(fleet_id)]}，只能对科学船开启自动探索')
     return _player_cmd('automate_fleet', fleet_id=int(fleet_id),
                        options=','.join(_SCIENCE_OPTIONS[o] for o in opts))
+
+
+# ---------------- 通用操作入口（工具清单固定，新能力加在 actions_registry.py 里，热加载生效） ----------------
+
+class _ActionCtx:
+    """传给注册表里操作函数的上下文（每次调用时取 server 的最新全局，热加载后也正确）。"""
+    @property
+    def config(self):
+        return globals()['config']
+
+    @property
+    def console(self):
+        return globals()['console']
+
+    def snapshot(self, max_age_s: float | None = None):
+        return _snapshot(_default_age(max_age_s))
+
+    def pipe(self):
+        return globals()['PipeClient']()
+
+
+@mcp.tool()
+@_guard
+def list_actions() -> dict:
+    """列出 run_action 可用的扩展操作（名字、说明、参数）。新能力会先出现在这里，不需要重连 MCP。"""
+    reg = globals()['actions_registry'].REGISTRY
+    return {'actions': [{'name': a.name, 'description': a.description, 'params': a.params} for a in reg.values()]}
+
+
+@mcp.tool()
+@_guard
+def run_action(name: str, params: dict | None = None) -> dict:
+    """执行一个扩展操作。name 来自 list_actions；params 是参数字典（没有参数就省略）。"""
+    reg = globals()['actions_registry'].REGISTRY
+    a = reg.get(name)
+    if a is None:
+        raise ToolError(f'没有操作 {name!r}；先用 list_actions 看有哪些')
+    result = a.fn(_ActionCtx(), **(params or {}))
+    return result if isinstance(result, dict) else {'result': result}
 
 
 def main() -> None:

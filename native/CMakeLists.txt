@@ -10,11 +10,23 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 静态 CRT：DLL 不依赖 vcruntime140.dll 等运行库，放进游戏目录即可用
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# 代理 DLL：输出名必须是 version.dll（游戏 exe 导入的就是 VERSION.dll）
+# M4：加载器 version.dll（输出名必须是 version.dll——游戏 exe 导入的就是 VERSION.dll）。
+# 只做导出转发 + 加载 / 热更换核心，尽量不改；它变了才需要重启游戏。
 add_library(version SHARED
+  src/loader.cpp
+  src/log.cpp
+  src/proxy_stubs.asm
+  src/version.def
+)
+target_compile_definitions(version PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(version PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8>)
+set_target_properties(version PROPERTIES OUTPUT_NAME "version")
+
+# M4：核心 bridge_core.dll —— 全部游戏逻辑，可在游戏运行中热更换（native\deploy.ps1 core）
+add_library(bridge_core SHARED
   src/actions.cpp
   src/commands.cpp
-  src/dllmain.cpp
+  src/core_entry.cpp
   src/game.cpp
   src/hook.cpp
   src/ipc.cpp
@@ -22,13 +34,10 @@ add_library(version SHARED
   src/log.cpp
   src/mainthread.cpp
   src/scan.cpp
-  src/proxy_stubs.asm
-  src/version.def
 )
-target_compile_definitions(version PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_definitions(bridge_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 # C4201：匿名 union（游戏字符串布局要用）
-target_compile_options(version PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8 /wd4201>)
-set_target_properties(version PROPERTIES OUTPUT_NAME "version")
+target_compile_options(bridge_core PRIVATE /W4 /utf-8 /wd4201)
 
 # 转发正确性测试：加载构建出的 version.dll，和系统 version.dll 的结果逐项对比
 add_executable(proxy_test tests/proxy_test.cpp)

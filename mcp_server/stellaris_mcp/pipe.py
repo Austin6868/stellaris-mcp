@@ -72,6 +72,18 @@ class PipeClient:
     def exec_console(self, line: str, timeout_ms: int = 15000) -> dict:
         return self.request('exec_console', line=line, timeout_ms=timeout_ms)
 
+    # ---- M4 热更换 / 状态 ----
+    def status(self) -> dict:
+        return self.request('status')
+
+    def game_info(self) -> dict:
+        """只读：game_ok=true 表示在一局游戏里（output "in game (player country N)"），主菜单为 "no game"。"""
+        return self.request('game_info')
+
+    def reload_core(self) -> dict:
+        """异步：加载器停掉当前核心、加载 bridge_core.dll 的新副本。管道会短暂断开（约 1 秒）。"""
+        return self.request('reload_core')
+
     # ---- 玩家命令（命令层回放，DLL M3.2）：game_ok = 游戏自己的合法性检查是否通过 ----
     def research(self, tech: str) -> dict:
         return self.request('research', tech=tech)

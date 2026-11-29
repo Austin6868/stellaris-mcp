@@ -278,7 +278,38 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - `list_outpost_targets` 增加 `surveyed_planets / planets / fully_surveyed`（按星球 surveyed_by；母星系记录不全）。
 - `run_action check_outpost {fleet_id, system_id}`：blockers（非建造船 / 非我方 / 已有基地 / 未勘测完）+ warnings（资源、正忙）。
   【已验证】"未勘测完不能修"：大臣两次对未勘测星系下 build_outpost 都被游戏拒绝。
-- 主动推送（DLL 钩事件弹窗）未做：需要改 DLL → 要么重启游戏（先存档），要么先做 DLL 热更换（加载器 + 可卸载核心）。
+- 主动推送（DLL 钩事件弹窗）未做。DLL 热更换已就绪（见下），改核心不用重启游戏。
+
+## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
+**结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
+复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。
+全部游戏逻辑（特征码、钩子、主线程分发、管道、命令回放）都在**核心** `bridge_core.dll`（`core_entry.cpp` 导出 init / shutdown）。
+接口：`native/src/loader_api.h`（`kLoaderAbi = 1`；改了结构要同时升版本号，核心会拒绝不匹配的加载器）。
+**只有改加载器（loader.cpp / proxy_stubs.asm / version.def / loader_api.h）才需要重启游戏。**
+
+**换核心流程**（管道 op `reload_core` → 加载器线程）：
+1. 核心 shutdown：`mainthread::begin_stop`（不再接新任务）→ `ipc::stop(3000)`（`CancelSynchronousIo` 打断各管道线程的阻塞读写，等它们退出）
+   → 主线程上执行最后一个任务：`hook::uninstall_all`（按登记表还原原始字节）+ 撤销窗口子类化 → `fail_pending`（队列里没取走的请求作废）。
+2. 加载器 `Sleep(300)` 让主线程彻底离开旧核心代码 → shutdown 报告安全才 `FreeLibrary` + 删旧副本（不安全就泄漏旧核心、照样加载新的）。
+3. 复制 + 加载新核心 → init 重新解特征码、装钩子、开管道。
+- 【已验证】主菜单 2 次 + 游戏中（暂停）6 次热更换，每次约 0.7 秒上线、健康检查全过；其中 1 次是真改了代码（新增 `game_info`）。
+- 【已验证】4 个客户端连续请求时热更换 3 次：2112 成功、3 个失败（每次热更换 1 个：恰好卡在换核心瞬间的请求，客户端收到连接断开 `OSError`）。
+  客户端**不自动重试**（写操作的回执丢了再重试可能执行两次），由调用方决定。
+- 已知残余风险：其他线程恰好执行到被钩函数开头 15 字节时卸钩会出问题；两个钩子（控制台 Execute、EnqueueCommand）都只在主线程上被调用，
+  卸钩又在主线程上做，实际不会发生。
+
+**工具**：
+- `native\build.cmd` → `.venv\Scripts\python tools\reload_core.py`（复制核心 → 请求热更换 → 等 ping 的 `core_build` 上线 → 跑健康检查；`--no-copy` 只重载）。
+- `deploy.ps1 install`（加载器 + 核心，游戏必须退出）/ `core`（只换核心文件，游戏运行中也行）/ `uninstall`（连运行副本一起删）/ `status`。
+- 管道新 op：`status`（核心各部件是否就绪 + 构建时间）、`reload_core`、`game_info`（只读：玩家国家能否在国家表里查到 → 是否在一局游戏里；
+  主菜单里玩家管理器也存在，研究 op 区分不了）；`ping` 增加 `bridge:"M4"`、`core_build`、`reloadable`。
+
+**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：16 项，每项固定期望值，只判 PASS / FAIL / SKIP，
+全部只读或必然被游戏拒绝（不存在的科技、不存在的舰队 ID 4294967290）。主菜单里 4 项游戏内检查 SKIP。
+- 【坑】主菜单里执行 `effect` 会在游戏内部访问冲突（被 SEH 兜住）——"是否在游戏中"必须先用 `game_info` 判断，不能拿 effect 试。
+- 【坑】`cash 0` 在两边都返回 `No valid Resource`（先校验数额），不能当探针。
+- 存档：控制台没有 save 命令；游戏存档对话框默认勾"保存到云端"，云存档本地 `save games/` 里**没有文件**。重启前要存本地档（取消勾选）。
+- 从后台读档 / 启动时游戏窗口会被最小化，用 `tools/launch_game.py --place-only` 还原。
 
 ## MCP 服务器运维：热加载 + 工具列表刷新（2026-11-29）
 - **问题**：每个 Claude 会话启动时拉起自己的 MCP 服务器进程，之后一直用当时加载的代码；改了代码要重连。桌面应用的 /mcp 详情页
@@ -303,7 +334,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - [x] **M1**：代理 DLL 被游戏加载，写一行日志。游戏正常运行、正常退出。（2026-11-29 完成，见下）
 - [x] **M2**：特征码找到 `ConsoleExecuteLine`，DLL 里硬编码调用 `cash 1000`，游戏内资源真的增加。（2026-11-29 完成，纯静态分析 + 运行时日志验证，未用 x64dbg）
 - [x] **M3**：命名管道 + 主线程队列。外部 Python 脚本发 `cash 1000` 能生效，连续发 100 条不崩。（2026-11-29 完成，见下）
-- [ ] **M4**：MCP 服务器包好底层工具，Claude Desktop / Claude Code 能调用。
+- [x] **M4**：MCP 服务器包好底层工具，Claude Desktop / Claude Code 能调用。（M0 起就有；桥接版本号 M4 另指 DLL 热更换，2026-11-29 完成，见上）
 - [ ] **M5**：存档解析 + 高层查询工具（帝国概况、星球、舰队、外交关系）。
 - [ ] **M6**：高层指令工具 + "朝会"工作流。
 - [ ] （可选）找到 `ExecuteEffectScript`，替换 M2 的整行执行方式。

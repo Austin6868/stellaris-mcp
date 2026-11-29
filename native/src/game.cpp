@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "game.h"
+#include "hook.h"
 #include "log.h"
 #include "scan.h"
 #include "signatures.h"
@@ -157,39 +158,6 @@ uint64_t __fastcall execute_detour(void* manager, ExecResult* out, TokenList* to
     return r;
 }
 
-bool install_hook(uint8_t* target, void* detour, ExecuteFn* trampoline_out) {
-    if (memcmp(target, sig::kExecutePrologue, sizeof sig::kExecutePrologue) != 0) {
-        char got[64] = {};
-        for (int i = 0; i < 15; ++i) snprintf(got + i * 3, 4, "%02X ", target[i]);
-        bridge::log::write("ERROR: Execute prologue mismatch, hook NOT installed. got: %s", got);
-        return false;
-    }
-    // 跳板：原 15 字节 + jmp [rip+0] → target+15
-    auto* tramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-    if (!tramp) return false;
-    memcpy(tramp, target, 15);
-    const uint8_t jmp_abs[6] = {0xFF, 0x25, 0, 0, 0, 0};
-    memcpy(tramp + 15, jmp_abs, 6);
-    uint64_t back = reinterpret_cast<uint64_t>(target + 15);
-    memcpy(tramp + 21, &back, 8);
-
-    // 原入口：jmp [rip+0] → detour，再补 1 个 nop 凑满 15 字节
-    uint8_t patch[15];
-    memcpy(patch, jmp_abs, 6);
-    uint64_t to = reinterpret_cast<uint64_t>(detour);
-    memcpy(patch + 6, &to, 8);
-    patch[14] = 0x90;
-
-    DWORD old;
-    if (!VirtualProtect(target, 15, PAGE_EXECUTE_READWRITE, &old)) return false;
-    memcpy(target, patch, 15);
-    VirtualProtect(target, 15, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), target, 15);
-    FlushInstructionCache(GetCurrentProcess(), tramp, 64);
-    *trampoline_out = reinterpret_cast<ExecuteFn>(tramp);
-    return true;
-}
-
 }  // namespace
 
 bool init() {
@@ -227,8 +195,9 @@ bool init() {
         (unsigned long long)rva(g.tok_dtor), (unsigned long long)rva(g.tok_free), cross ? "ok" : "FAIL");
     if (!cross) return false;
 
-    if (!install_hook(exec_target, reinterpret_cast<void*>(&execute_detour), &g.original)) return false;
-    bridge::log::write("Execute hook installed.");
+    g.original = reinterpret_cast<ExecuteFn>(
+        hook::install("Execute", exec_target, sig::kExecutePrologue, reinterpret_cast<void*>(&execute_detour)));
+    if (!g.original) return false;
     return true;
 }
 

@@ -3,7 +3,9 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <atomic>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,6 +17,9 @@
 
 namespace bridge::ipc {
 namespace {
+
+void (*g_reload)() = nullptr;  // 加载器提供的"请求热更换"
+std::string g_status;             // 核心初始化时生成的状态 JSON
 
 std::string id_field(const std::map<std::string, json::Value>& req) {
     auto it = req.find("id");
@@ -58,9 +63,12 @@ std::string handle(const std::string& line) {
 
     if (op->second.str == "ping") {
         bool ready = mainthread::ensure_installed();
-        char buf[160];
-        snprintf(buf, sizeof buf, "{\"id\":%s,\"ok\":true,\"bridge\":\"M3\",\"main_tid\":%lu,\"dispatcher_ready\":%s}",
-                 id.c_str(), mainthread::main_thread_id(), ready ? "true" : "false");
+        char buf[256];
+        snprintf(buf, sizeof buf,
+                 "{\"id\":%s,\"ok\":true,\"bridge\":\"M4\",\"core_build\":\"%s %s\",\"main_tid\":%lu,"
+                 "\"dispatcher_ready\":%s,\"reloadable\":%s}",
+                 id.c_str(), __DATE__, __TIME__, mainthread::main_thread_id(), ready ? "true" : "false",
+                 g_reload ? "true" : "false");
         return buf;
     }
     if (op->second.str == "exec_console") {
@@ -96,6 +104,10 @@ std::string handle(const std::string& line) {
         auto mx = req.find("max");
         int max = (mx != req.end() && mx->second.kind == json::Value::Number) ? static_cast<int>(mx->second.num) : 20;
         return "{\"id\":" + id + ",\"ok\":true,\"commands\":" + commands::recent_json(max) + "}";
+    }
+    if (op->second.str == "game_info") {
+        auto r = mainthread::run_task([](std::string& out) { return actions::game_info(out); }, 15000);
+        return task_response(id, r);
     }
     if (op->second.str == "research") {
         auto t = req.find("tech");
@@ -139,6 +151,14 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task([=](std::string& out) { return actions::build_outpost(fid, sid, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "reload_core") {
+        if (!g_reload) return error_response(id, "this bridge has no loader (not M4); restart the game to upgrade");
+        g_reload();  // 异步：加载器在自己的线程里停掉本核心、换新核心；本连接随后会被关闭
+        return "{\"id\":" + id + ",\"ok\":true,\"reloading\":true}";
+    }
+    if (op->second.str == "status") {
+        return "{\"id\":" + id + ",\"ok\":true,\"status\":" + (g_status.empty() ? std::string("{}") : g_status) + "}";
+    }
     return error_response(id, "unknown op: " + op->second.str);
 }
 
@@ -174,10 +194,16 @@ void serve_client(HANDLE pipe) {
     }
 }
 
-// 每个客户端一个线程；命令最终都进 mainthread 的同一个队列（线程安全），由主线程按顺序执行
+// 每个客户端一个线程；命令最终都进 mainthread 的同一个队列（线程安全），由主线程按顺序执行。
+// M4：线程句柄都记下来，stop() 时用 CancelSynchronousIo 打断阻塞的 ConnectNamedPipe / ReadFile 并等它们退出。
+std::atomic<bool> g_stop{false};
+std::mutex g_tm;
+HANDLE g_accept_thread = nullptr;
+std::vector<HANDLE> g_client_threads;
+
 DWORD WINAPI client_thread(LPVOID param) {
     HANDLE pipe = static_cast<HANDLE>(param);
-    serve_client(pipe);
+    if (!g_stop) serve_client(pipe);
     FlushFileBuffers(pipe);
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
@@ -187,8 +213,8 @@ DWORD WINAPI client_thread(LPVOID param) {
 DWORD WINAPI thread_main(LPVOID) {
     bridge::log::write("ipc thread started, pipe %ls (multi-client)", kPipeName);
     // 等游戏窗口建好再挂主线程分发器（加载期间可能要几十秒）；没建好也照样开管道，ping 会报告 dispatcher_ready=false
-    for (int i = 0; i < 240 && !mainthread::ensure_installed(); ++i) Sleep(500);
-    for (;;) {
+    for (int i = 0; i < 240 && !g_stop && !mainthread::ensure_installed(); ++i) Sleep(500);
+    while (!g_stop) {
         HANDLE pipe = CreateNamedPipeW(kPipeName, PIPE_ACCESS_DUPLEX,
                                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                        PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, nullptr);
@@ -198,30 +224,65 @@ DWORD WINAPI thread_main(LPVOID) {
             continue;
         }
         BOOL connected = ConnectNamedPipe(pipe, nullptr) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
-        if (!connected) {
+        if (!connected || g_stop) {
             CloseHandle(pipe);
             continue;
         }
         HANDLE t = CreateThread(nullptr, 0, client_thread, pipe, 0, nullptr);
         if (t) {
-            CloseHandle(t);
+            std::lock_guard lk(g_tm);
+            // 顺手清掉已经结束的线程句柄
+            for (auto it = g_client_threads.begin(); it != g_client_threads.end();) {
+                if (WaitForSingleObject(*it, 0) == WAIT_OBJECT_0) {
+                    CloseHandle(*it);
+                    it = g_client_threads.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            g_client_threads.push_back(t);
         } else {
             bridge::log::write("ERROR: CreateThread(client) failed, GetLastError=%lu", GetLastError());
             DisconnectNamedPipe(pipe);
             CloseHandle(pipe);
         }
     }
+    bridge::log::write("ipc accept thread exiting");
+    return 0;
 }
 
 }  // namespace
 
 void start() {
-    HANDLE t = CreateThread(nullptr, 0, thread_main, nullptr, 0, nullptr);
-    if (t) {
-        CloseHandle(t);
-    } else {
-        bridge::log::write("ERROR: CreateThread(ipc) failed, GetLastError=%lu", GetLastError());
-    }
+    g_stop = false;
+    g_accept_thread = CreateThread(nullptr, 0, thread_main, nullptr, 0, nullptr);
+    if (!g_accept_thread) bridge::log::write("ERROR: CreateThread(ipc) failed, GetLastError=%lu", GetLastError());
 }
+
+bool stop(unsigned timeout_ms) {
+    g_stop = true;
+    std::vector<HANDLE> all;
+    {
+        std::lock_guard lk(g_tm);
+        all = g_client_threads;
+        g_client_threads.clear();
+    }
+    if (g_accept_thread) all.push_back(g_accept_thread);
+    // 打断阻塞中的同步 I/O；对可能还没进入阻塞的线程多打几次
+    ULONGLONG t0 = GetTickCount64();
+    bool done = all.empty();
+    while (!done && GetTickCount64() - t0 < timeout_ms) {
+        for (HANDLE h : all) CancelSynchronousIo(h);
+        DWORD n = static_cast<DWORD>(all.size());
+        done = WaitForMultipleObjects(n, all.data(), TRUE, 100) == WAIT_OBJECT_0;
+    }
+    for (HANDLE h : all) CloseHandle(h);
+    g_accept_thread = nullptr;
+    bridge::log::write("ipc stopped (%zu thread(s)) %s", all.size(), done ? "cleanly" : "-- TIMEOUT, some threads still alive");
+    return done;
+}
+
+void set_reload_hook(void (*fn)()) { g_reload = fn; }
+void set_status_json(const std::string& json) { g_status = json; }
 
 }  // namespace bridge::ipc

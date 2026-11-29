@@ -1,0 +1,62 @@
+"""热更换核心：复制新的 bridge_core.dll → 经管道请求 reload_core → 等新核心上线 → 跑健康检查。
+
+用法：.venv\\Scripts\\python tools\\reload_core.py            # 用 native\\build\\bridge_core.dll
+      .venv\\Scripts\\python tools\\reload_core.py --no-copy  # 不复制，只重载游戏目录里已有的 bridge_core.dll
+退出码：0 = 新核心上线且健康检查通过。
+"""
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'mcp_server'))
+from stellaris_mcp.config import GAME_DIR  # noqa: E402
+from stellaris_mcp.pipe import BridgeError, PipeClient  # noqa: E402
+
+
+def main() -> int:
+    if '--no-copy' not in sys.argv:
+        # 等价于 deploy.ps1 core：运行中加载的是 bridge_core.live<tick>.dll 副本，原文件没被锁，可以直接覆盖
+        src = ROOT / 'native' / 'build' / 'bridge_core.dll'
+        loader = GAME_DIR / 'version.dll'
+        if not src.exists():
+            print(f'没找到构建产物 {src}，先运行 native\\build.cmd')
+            return 2
+        if not loader.exists() or b'==== mcp_bridge M' not in loader.read_bytes():
+            print('游戏目录里没有本项目的加载器，先退出游戏、deploy.ps1 install')
+            return 2
+        shutil.copyfile(src, GAME_DIR / 'bridge_core.dll')
+        print(f'已复制核心 -> {GAME_DIR / "bridge_core.dll"}')
+    before = PipeClient().ping()
+    print('before:', before.get('core_build'))
+    if not before.get('reloadable'):
+        print('当前桥接不支持热更换（不是 M4 加载器），需要先退出游戏、deploy install、重启一次。')
+        return 2
+    print('reload_core ->', PipeClient().reload_core())
+    t0 = time.time()
+    after = None
+    while time.time() - t0 < 30:
+        time.sleep(0.5)
+        try:
+            p = PipeClient(connect_timeout=1.0).ping()
+        except (BridgeError, OSError):
+            continue  # 换核心期间管道短暂不存在
+        if p.get('ok') and p.get('dispatcher_ready'):
+            after = p
+            break
+    if not after:
+        print('30 秒内新核心没上线；看 mcp_bridge.log')
+        return 3
+    print(f"after : {after.get('core_build')}  ({time.time() - t0:.1f}s)")
+    if after.get('core_build') == before.get('core_build'):
+        print('注意：core_build 没变（如果这次没改代码属正常）')
+    sys.stdout.flush()
+    hc = subprocess.run([sys.executable, str(ROOT / 'tools' / 'health_check.py')])
+    return hc.returncode
+
+
+if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    raise SystemExit(main())

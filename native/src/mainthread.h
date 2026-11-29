@@ -33,4 +33,11 @@ Result execute(const std::string& line, unsigned timeout_ms);
 // 超时语义同 execute：未开始的作废，已开始的等它做完。
 Result run_task(std::function<bool(std::string&)> task, unsigned timeout_ms);
 
+// ---- M4 热更换 ----
+void begin_stop();      // 标记停止：不再接管窗口、普通请求一律"未安装"
+// 停止期间仍在主线程上执行最后的收尾任务（拆钩子、还原窗口过程）
+Result run_final_task(std::function<bool(std::string&)> task, unsigned timeout_ms);
+bool remove_subclass();  // 【主线程】还原窗口过程；被别人再次子类化时返回 false（此时不能卸载核心）
+void fail_pending();     // 队列里还没执行的请求全部以"已作废"返回
+
 }  // namespace bridge::mainthread

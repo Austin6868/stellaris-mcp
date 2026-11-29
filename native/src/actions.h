@@ -10,6 +10,9 @@ namespace bridge::actions {
 
 bool init();  // 解特征码（DllMain 里调用）；失败的动作会在调用时报"未就绪"
 
+// 只读：是否在一局游戏里。返回 true = 在游戏中（out = "in game (player country N)"）；主菜单 out = "no game"
+bool game_info(std::string& out);
+
 // 选研究：tech_key 如 "tech_lasers_2"。返回 true = 命令已投递；out 写结果说明 / 拒绝原因
 bool research(const std::string& tech_key, std::string& out);
 

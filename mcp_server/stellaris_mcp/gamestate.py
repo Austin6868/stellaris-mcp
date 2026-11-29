@@ -415,7 +415,7 @@ class Snapshot:
                 blockers.append(f"{render(g.get('name'))} 已经有恒星基地（被占了）")
             done, total = self.survey_progress(str(system_id))
             if total and done < total:
-                blockers.append(f"{render(g.get('name'))} 还没勘测完（{done}/{total} 颗星球）——按游戏规则通常要先勘测，以游戏检查为准")
+                blockers.append(f"{render(g.get('name'))} 还没勘测完（{done}/{total} 颗星球）——游戏规则要求先勘测完（已实测会被拒）")
         stock = self.empire_summary(pid).get('stockpile', {})
         if stock.get('alloys', 0) < 90:
             warnings.append(f"合金 {stock.get('alloys')}，修前哨通常要约 90（实际按距离等浮动）")
@@ -451,7 +451,7 @@ class Snapshot:
         """当前挂着的事件弹窗 + 通知消息。
         【已验证 2026-11-29】真实触发日期在关联的 EVENT_MESSAGE_TYPE 消息里（message.event = player_event.id）；
         player_event.date 比触发日期晚整 27 个月（3 个样本一致，疑似自动关闭期限）。
-        【推断，待核对】player_event = 当前打开着的事件弹窗，处理掉后从存档消失。"""
+        【已验证】player_event = 当前打开着的事件弹窗，处理掉后从存档消失。"""
         from . import events_db  # 延迟导入：随热加载更新
         pid = self.player_country_id()
         msgs_raw = [m for m in _as_list(self._section_any('message'))

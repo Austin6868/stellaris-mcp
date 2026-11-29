@@ -273,11 +273,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   （如 progress.2.a / .a.mech）→ likely_notification；其余 → maybe_decision。本地化会展开 `$key$` 并去掉 `§X` / `£icon£`。
 - `get_events` 改为 `open_popups`（kind / options / fired_on / expires）+ `messages`。【已验证】EVENT_MESSAGE_TYPE 消息的 `event`
   字段 = player_event 的 `id`，消息 `date` = 真实触发日期，消息 `text` 已渲染（带  颜色码）；player_event.date 比触发日期晚 27 个月
-  （3 个样本）。【推断，待核对】player_event 处理掉后会从存档消失。
+  （3 个样本）。【已验证】player_event 处理掉后从存档消失（progress.2 关掉后只剩新的 story.1）。
 - `run_action events_since {cursor}`：无状态游标 "<日期>|<已见键>"，只返回新弹窗 / 新消息（已验证第二次调用返回 0 条）。
 - `list_outpost_targets` 增加 `surveyed_planets / planets / fully_surveyed`（按星球 surveyed_by；母星系记录不全）。
 - `run_action check_outpost {fleet_id, system_id}`：blockers（非建造船 / 非我方 / 已有基地 / 未勘测完）+ warnings（资源、正忙）。
-  "未勘测完不能修"按游戏规则推断，未在未勘测星系实测。
+  【已验证】"未勘测完不能修"：大臣两次对未勘测星系下 build_outpost 都被游戏拒绝。
 - 主动推送（DLL 钩事件弹窗）未做：需要改 DLL → 要么重启游戏（先存档），要么先做 DLL 热更换（加载器 + 可卸载核心）。
 
 ## MCP 服务器运维：热加载 + 工具列表刷新（2026-11-29）

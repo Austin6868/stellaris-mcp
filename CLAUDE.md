@@ -521,6 +521,17 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道 op `diplo_pending`、`diplo_answer {key, accept, dry_run}`；MCP `run_action list_diplomatic_proposals` / `answer_proposal`。健康检查 37 项。
 - 还没做：主动发提案（每种外交行动有各自的工厂函数，如 `sub_1119470`）、宣战 / 和谈。
 
+## 游戏给的拒绝原因（2026-11-30，重要通用技巧）
+- **命令校验（虚表槽 0x40）和各种"能否…"判断函数的第 2 / 3 参是"原因收集对象"= 游戏字符串对象 PdxString（0x30）**：
+  `sub_2d5450(原因, 1)` 换行、`sub_1ce2220(原因, 文本, 长度)` 追加。传一个空 PdxString 进去，校验失败后读出来就是界面 tooltip 的拒绝原因。
+  `game::pdx_string_plain` 去掉颜色控制符（\x11 / § + 字母）、图标（控制符 + 图标名 + 两个非 ASCII 字节，或 £名£），只留 ASCII。
+- 已接入：合并 / 移动 / 建造 / 勘测（fleet.cpp `validate_with_reason`）、天赋 / 法令 / 招募（`sub_7fffd0` 第 3 参）/ 指派 / 外交答复（empire.cpp `g_why`）。
+  【实测】合并 3+837："Merging these fleets would create a fleet that is over our Command Limit of 50."（不是位置问题）；
+  建造船勘测："Requires a Scientist"；重复建站："A Mining Station is already orbiting this planet."；
+  天赋："Requires an empty Ascension Perk Slot. Finish a Tradition group …"。
+- 花费（Python 按游戏文件算）：法令 = resources.cost / upkeep 的 @变量基础值 × (1 + 1% × 超出行政上限的扩张度)；
+  招募 = 50×(等级-1)² + 25×(等级-1) + 100 凝聚力（script_values leader_cost）。`list_edicts` / `list_leaders` 已带上。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

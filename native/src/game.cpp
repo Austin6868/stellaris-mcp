@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 
 #include "game.h"
@@ -208,6 +209,42 @@ void pdx_string_make(void* s, const char* text) {
 }
 
 void pdx_string_free(void* s) { str_release(static_cast<PdxString*>(s)); }
+
+size_t pdx_string_plain(const void* s, char* out, size_t cap) {
+    // 游戏界面文本 → 纯 ASCII：去掉颜色控制符（\x11 + 字母、§ + 字母）、图标（£名字£）；换行变空格；其他非 ASCII 字节变 '?'。
+    // § / £ 可能是 UTF-8 两字节（C2 A7 / C2 A3）或单字节（A7 / A3），都处理。
+    auto* p = static_cast<const uint8_t*>(s);
+    uint64_t size = *reinterpret_cast<const uint64_t*>(p + 0x20);
+    uint64_t scap = *reinterpret_cast<const uint64_t*>(p + 0x28);
+    const auto* t = scap >= 16 ? *reinterpret_cast<const uint8_t* const*>(p + 0x10) : p + 0x10;
+    size_t w = 0;
+    for (uint64_t i = 0; i < size && i < 8000 && w + 1 < cap; ++i) {
+        uint8_t ch = t[i];
+        if (ch == 0xC2 && i + 1 < size && (t[i + 1] == 0xA7 || t[i + 1] == 0xA3)) { ++i; ch = t[i]; }
+        if (ch == 0x11 || ch == 0xA7) { ++i; continue; }
+        if (ch == 0xA3) {  // 图标：跳到下一个 £
+            ++i;
+            while (i < size && t[i] != 0xA3) ++i;
+            continue;
+        }
+        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+        else if (ch < 0x20) {
+            // 其他控制字符 = 图标开头（实测 "<控制符>trigger_no<两个非 ASCII 字节>"）：连图标名和结尾标记一起跳过
+            while (i + 1 < size && (isalnum(t[i + 1]) || t[i + 1] == '_')) ++i;
+            while (i + 1 < size && t[i + 1] >= 0x80) ++i;
+            continue;
+        }
+        else if (ch >= 0x80) ch = '?';
+        if (ch == ' ' && w && out[w - 1] == ' ') continue;
+        out[w++] = static_cast<char>(ch);
+    }
+    while (w && out[w - 1] == ' ') --w;
+    size_t b = 0;
+    while (b < w && out[b] == ' ') ++b;
+    if (b) memmove(out, out + b, w - b);
+    out[w - b] = 0;
+    return w - b;
+}
 
 bool exec_line(const char* line, char* out_text, size_t out_cap, bool* out_ok) {
     if (!g.original) return false;

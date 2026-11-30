@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "commands.h"
+#include "game.h"
 #include "log.h"
 #include "scan.h"
 #include "signatures.h"
@@ -62,6 +63,17 @@ void fill_header(uint8_t* c, const void* vtbl) {
 
 void** vt(void* o) { return *reinterpret_cast<void***>(o); }
 
+// 调游戏校验并取回拒绝原因：校验第 2 参是"原因收集对象"= 游戏字符串对象 PdxString（0x30；sub_2d5450 换行、sub_1ce2220 追加，
+// 同 sub_50ef20 的用法）。原因文本带颜色控制符（\x11 + 字母、§X）和本地化键，这里只去掉控制符。
+bool validate_with_reason(void* cmd, char* why, size_t cap) {
+    alignas(16) uint8_t rs[game::kPdxStringSize];
+    game::pdx_string_make(rs, "");
+    bool ok = reinterpret_cast<ValidateFn>(vt(cmd)[0x40 / 8])(cmd, rs) != 0;
+    game::pdx_string_plain(rs, why, cap);
+    game::pdx_string_free(rs);
+    return ok;
+}
+
 // 舰队所有者在舰队对象 +0x448（舰队自动化命令的校验 sub_b58bc0 就比对这个）
 bool check_fleet(uint32_t fid, uint32_t player, char* msg, size_t cap) {
     uint8_t* f = table_lookup(G.fleet_tbl, fid, 0x30);
@@ -82,8 +94,9 @@ int move_raw(uint32_t fid, uint32_t target, uint8_t ttype, bool append, uint32_t
         *reinterpret_cast<uint32_t*>(c + 0x28) = target;
         c[0x2c] = ttype;
         c[0x40] = append ? 1 : 0;
-        if (!G.move_validate(c, nullptr)) {
-            snprintf(msg, cap, "game rejected moving fleet %u (fleet busy / in combat / cannot move)", fid);
+        char why[300];
+        if (!validate_with_reason(c, why, sizeof why)) {
+            snprintf(msg, cap, "game rejected moving fleet %u: %s", fid, why[0] ? why : "(no reason text)");
             return 0;
         }
         if (dry) { snprintf(msg, cap, "game accepts moving fleet %u to planet %u", fid, target); return 1; }
@@ -108,10 +121,11 @@ int merge_raw(const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, 
         *reinterpret_cast<uint32_t*>(c + 0x20) = player;
         *reinterpret_cast<const void**>(c + 0x28) = G.vec_vtbl;
         G.vec_assign(c + 0x28, 0, ids, n);
-        bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, nullptr) != 0;
+        char why[300];
+        bool ok = validate_with_reason(c, why, sizeof why);
         if (!ok || dry) {
             reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
-            if (!ok) snprintf(msg, cap, "game rejected the merge (different place / not ours / disbanding / upgrading)");
+            if (!ok) snprintf(msg, cap, "game rejected the merge: %s", why[0] ? why : "(no reason text)");
             else snprintf(msg, cap, "game accepts merging %d fleets into %u", n, ids[0]);
             return ok ? 1 : 0;
         }
@@ -138,11 +152,11 @@ int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sy
         *reinterpret_cast<int32_t*>(c + 0x38) = sys;
         c[0x3c] = kind;
         c[0x3d] = append ? 1 : 0;  // 界面填输入状态 vtbl[0x28]（同移动命令 +0x40 的"追加到队列"= Shift）
-        bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, nullptr) != 0;
+        char why[300];
+        bool ok = validate_with_reason(c, why, sizeof why);
         if (!ok || dry) {
             reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
-            if (!ok) snprintf(msg, cap, "game rejected the %s order (wrong ship type / target not valid / not allowed / cannot afford)",
-                              survey ? "survey" : "build");
+            if (!ok) snprintf(msg, cap, "game rejected the %s order: %s", survey ? "survey" : "build", why[0] ? why : "(no reason text)");
             else snprintf(msg, cap, "game accepts this %s order", survey ? "survey" : "build");
             return ok ? 1 : 0;
         }

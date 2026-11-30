@@ -839,6 +839,62 @@ def _active_edicts(c: dict) -> list[str]:
     return out
 
 
+
+_EDICT_COSTS: dict = {}
+
+
+def _edict_costs() -> dict:
+    """法令花费 / 维护费的基础值（common/edicts/*.txt 的 resources.cost / upkeep，@变量按文件解析）。
+    实际值 = 基础值 × value:edict_size_effect = ×(1 + 0.01 × 超出行政上限的扩张度)（common/script_values/00_script_values.txt）。"""
+    if _EDICT_COSTS:
+        return _EDICT_COSTS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'edicts').glob('*.txt')):
+        raw = f.read_bytes()
+        txt = raw.decode('utf-8-sig', errors='ignore')
+        vars_ = {m.group(1): float(m.group(2)) for m in re.finditer(r'^(@\w+)\s*=\s*(-?[\d.]+)', txt, re.M)}
+        try:
+            d = parse_bytes(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(d, dict):
+            continue
+        for k, body in d.items():
+            if not isinstance(body, dict):
+                continue
+            res = body.get('resources') if isinstance(body.get('resources'), dict) else {}
+
+            def amounts(block):
+                out = {}
+                if isinstance(block, dict):
+                    for rk, rv in block.items():
+                        if rk in ('multiplier', 'mult'):
+                            continue
+                        v = vars_.get(rv, rv) if isinstance(rv, str) else rv
+                        try:
+                            out[rk] = float(v)
+                        except (TypeError, ValueError):
+                            out[rk] = rv
+                return out
+
+            length = body.get('length')
+            length = vars_.get(length, length) if isinstance(length, str) else length
+            _EDICT_COSTS[k] = {'cost': amounts(res.get('cost')), 'upkeep_monthly': amounts(res.get('upkeep')),
+                               'length_months': None if str(length) in ('-1', '-1.0') else length}
+    return _EDICT_COSTS
+
+
+def _leader_recruit_cost(level) -> float | None:
+    """招募花费（凝聚力）= 50 × (等级-1)² + 25 × (等级-1) + 100（script_values leader_cost，按基础等级）。"""
+    try:
+        lv = int(level)
+    except (TypeError, ValueError):
+        return None
+    return 50 * (lv - 1) ** 2 + 25 * (lv - 1) + 100
+
+
 @action('list_edicts', '法令（只读，游戏判断）：已启用的、现在对本国开放且能启用的（和界面法令列表同款过滤：potential + 前置），带游戏校验结果。'
         '付不起 / 法令上限满时游戏校验会拒，msg 里能看到',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
@@ -858,9 +914,11 @@ def _list_edicts(ctx, max_age_s: float = 60) -> dict:
         msg = v.get('msg', '')
         if msg.startswith('this edict is not available') or msg == 'unknown edict':
             continue
-        row = {'edict': k, 'name': loc.get(f'edict_{k}') or loc.get(k), 'msg': msg}
+        row = {'edict': k, 'name': loc.get(f'edict_{k}') or loc.get(k), 'msg': msg, **_edict_costs().get(k, {})}
         (avail if v.get('ok') else blocked).append(row)
-    return {'snapshot_date': s.date, 'active': _active_edicts(c), 'can_activate_now': avail,
+    act = [{**e, **_edict_costs().get(e['edict'], {})} for e in _active_edicts(c)]
+    return {'snapshot_date': s.date, 'active': act, 'can_activate_now': avail,
+            'cost_note': '花费 / 维护费是基础值，实际 ×(1 + 1% × 超出行政上限的扩张度)；upkeep_monthly 是每月维护费',
             'shown_but_rejected': blocked,
             'note': '下令：run_action set_edict {edict, activate: true/false}。法令要花影响力 / 能量等，有持续时间或锁定期'}
 
@@ -935,6 +993,7 @@ def _list_leaders(ctx, max_age_s: float = 60) -> dict:
         row = _leader_row(s, lid, l)
         v = res.get(lid) or {}
         row['can_recruit_now'] = bool(v.get('ok'))
+        row['recruit_cost_unity'] = _leader_recruit_cost(l.get('level'))
         if not v.get('ok'):
             row['why_not'] = v.get('msg')
         pool_rows.append(row)

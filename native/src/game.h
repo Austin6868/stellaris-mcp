@@ -17,5 +17,7 @@ bool exec_line(const char* line, char* out_text, size_t out_cap, bool* out_ok);
 constexpr size_t kPdxStringSize = 0x30;
 void pdx_string_make(void* s, const char* text);
 void pdx_string_free(void* s);
+// 读出字符串对象的界面文本，去掉颜色控制符和图标标记，只留 ASCII（用于取校验的拒绝原因）
+size_t pdx_string_plain(const void* s, char* out, size_t cap);
 
 }  // namespace bridge::game

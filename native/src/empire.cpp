@@ -101,9 +101,22 @@ void fill_header(uint8_t* c, const void* vtbl) {
 
 void** vt(void* o) { return *reinterpret_cast<void***>(o); }
 
-// 校验 + （非 dry）克隆投递。rc：1 通过 / 已投递，0 拒绝
+// 游戏给的拒绝原因（最近一次校验）：校验 / 判断函数的"原因收集对象"= 游戏字符串对象 PdxString（2026-11-30 实测合并舰队拿到了
+// "over our Command Limit of 50"）。去掉颜色控制符（\x11 / § + 字母），换行变空格。
+char g_why[400];
+
+void read_reason(uint8_t* rs) { game::pdx_string_plain(rs, g_why, sizeof g_why); }
+
+const char* why_or(const char* fallback) { return g_why[0] ? g_why : fallback; }
+
+// 校验 + （非 dry）克隆投递。rc：1 通过 / 已投递，0 拒绝（原因在 g_why）
 int validate_post(uint8_t* c, bool dry) {
-    if (!reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, nullptr)) return 0;
+    alignas(16) uint8_t rs[game::kPdxStringSize];
+    game::pdx_string_make(rs, "");
+    bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, rs) != 0;
+    read_reason(rs);
+    game::pdx_string_free(rs);
+    if (!ok) return 0;
     if (dry) return 1;
     void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
     if (!heap) return 0;
@@ -121,7 +134,7 @@ int perk_raw(const char* key, size_t klen, uint32_t player, bool dry, char* msg,
         *reinterpret_cast<uint32_t*>(c + 0x20) = player;
         *reinterpret_cast<void**>(c + 0x28) = perk;
         int rc = validate_post(c, dry);
-        if (!rc) snprintf(msg, cap, "game rejected the perk (no free perk slot / requirements not met / already taken)");
+        if (!rc) snprintf(msg, cap, "game rejected the perk: %s", why_or("no free perk slot / requirements not met / already taken"));
         else snprintf(msg, cap, dry ? "game accepts this ascension perk" : "ascension perk picked");
         return rc;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -143,8 +156,8 @@ int edict_raw(const char* key, size_t klen, bool on, uint32_t player, bool dry, 
         int rc = validate_post(c, dry);
         game::pdx_string_free(c + 0x20);
         if (!rc)
-            snprintf(msg, cap, on ? "game rejected activating the edict (not enough resources / edict cap reached / not allowed / already active)"
-                                  : "game rejected cancelling the edict (not active / still in its lock-in period)");
+            snprintf(msg, cap, "game rejected %s the edict: %s", on ? "activating" : "cancelling",
+                     why_or(on ? "not enough resources / edict cap reached / not allowed / already active" : "not active / still locked in"));
         else snprintf(msg, cap, "%s edict %s", dry ? "game accepts" : (on ? "activated" : "cancelled"), on ? "activation" : "cancellation");
         return rc;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -161,9 +174,17 @@ int recruit_raw(uint32_t leader_id, uint32_t player, bool dry, char* msg, size_t
         // sub_7fffd0 的两条拒绝原因（2026-11-30 静态分析）：领袖对象 +0xb80 的 u16 第 11 位 = 培训中（CANNOT_HIRE_LEADER_IN_TRAINING），
         // 否则就是付不起（CANNOT_AFFORD_TO_HIRE）。超出领袖上限不拦（界面只提示加维护费后照样能招）。
         bool training = ((*reinterpret_cast<uint16_t*>(l + 0xb80) >> 11) & 1) != 0;
-        if (!me || !G.can_recruit(me, l, nullptr)) {
-            snprintf(msg, cap, training ? "leader %u is still in training (CANNOT_HIRE_LEADER_IN_TRAINING)"
-                                        : "cannot afford to hire leader %u (CANNOT_AFFORD_TO_HIRE)", leader_id);
+        bool can = false;
+        if (me) {
+            alignas(16) uint8_t rs[game::kPdxStringSize];
+            game::pdx_string_make(rs, "");
+            can = G.can_recruit(me, l, rs) != 0;
+            read_reason(rs);
+            game::pdx_string_free(rs);
+        }
+        if (!can) {
+            snprintf(msg, cap, "%s (%s)", training ? "leader is still in training" : "cannot afford to hire this leader",
+                     why_or(training ? "CANNOT_HIRE_LEADER_IN_TRAINING" : "CANNOT_AFFORD_TO_HIRE"));
             return 0;
         }
         alignas(16) uint8_t c[0x28];
@@ -172,7 +193,7 @@ int recruit_raw(uint32_t leader_id, uint32_t player, bool dry, char* msg, size_t
         *reinterpret_cast<uint32_t*>(c + 0x20) = player;
         *reinterpret_cast<uint32_t*>(c + 0x24) = leader_id;
         int rc = validate_post(c, dry);
-        if (!rc) snprintf(msg, cap, "game rejected recruiting leader %u", leader_id);
+        if (!rc) snprintf(msg, cap, "game rejected recruiting leader %u: %s", leader_id, why_or("?"));
         else snprintf(msg, cap, dry ? "game accepts recruiting leader %u" : "leader %u recruited", leader_id);
         return rc;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -196,7 +217,7 @@ int assign_raw(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target,
         c[0x34] = 1;
         (void)player;
         int rc = validate_post(c, dry);
-        if (!rc) snprintf(msg, cap, "game rejected assigning leader %u (wrong class for this post / not ours / already there / invalid target)", leader_id);
+        if (!rc) snprintf(msg, cap, "game rejected assigning leader %u: %s", leader_id, why_or("wrong class for this post / not ours / already there / invalid target"));
         else snprintf(msg, cap, dry ? "game accepts assigning leader %u" : "leader %u assigned", leader_id);
         return rc;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -261,7 +282,7 @@ int answer_raw(uint64_t key, bool accept, bool dry, char* msg, size_t cap) {
         *reinterpret_cast<uint64_t*>(c + 0x20) = key;
         c[0x28] = accept ? 1 : 0;
         int rc = validate_post(c, dry);
-        if (!rc) snprintf(msg, cap, "game rejected the answer (no such pending proposal / already answered)");
+        if (!rc) snprintf(msg, cap, "game rejected the answer: %s", why_or("no such pending proposal / already answered"));
         else snprintf(msg, cap, "%s %s", dry ? "game accepts" : "posted:", accept ? "accept" : "decline");
         return rc;
     } __except (EXCEPTION_EXECUTE_HANDLER) {

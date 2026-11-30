@@ -801,3 +801,6 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `build kind=building` 参数改为 `zone_id`，并只接受本星球的区域。
 - **舰队姿态（2026-11-30）**：命令 0x259a0c0：+0x20 舰队、+0x24 姿态（0 passive / 1 aggressive / 2 evasive；当前值在舰队 +0x460）。
   存档 fleet_stance 只写非默认值，缺省 = passive。游牧事件给的巡洋舰默认被动 → 在敌方星系停 8 个月不开打。MCP `set_fleet_stance {fleet_ids, stance}`。
+- **入侵目标（2026-11-30）**：`list_invasion_targets {country_id?}`：交战国殖民地，只列我方已探索（galactic_object.discovery 含我方）或当前视野内
+  （我方星系 +1 跳、我方舰队所在星系及相邻）的；守军只在视野内给；每个目标用我方一支运兵舰队对殖民地 dry-run 登陆，返回游戏原话（是否被恒星基地挡）。
+  一个都没有时给出交战国可见边境星系（scout_these_enemy_systems，按离我方舰队的跳数）。存档里恒星基地"瘫痪"看不出来（船体会回满），以登陆校验为准。

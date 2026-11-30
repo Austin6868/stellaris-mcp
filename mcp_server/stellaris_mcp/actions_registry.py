@@ -1896,6 +1896,86 @@ def _upgrade_fleet(ctx, fleet_id, starbase_id=0, append: bool = False, dry_run: 
             'dry_run': bool(dry_run)}
 
 
+@action('list_invasion_targets', '交战国在我方视野内的殖民地（只读）：星球 ID、名字、所在星系、星系主人、对方地面守军（支数 / 血量），'
+        '以及游戏对"现在能不能登陆"的判断（用我方一支运兵舰队 dry-run 登陆，返回游戏原话，比如恒星基地还没打瘫）。'
+        '视野 = 我方星系 + 1 跳、我方舰队所在星系及其相邻星系（和游戏界面能看到的范围大致一致）',
+        params={'country_id': '只看这个交战国（默认全部交战国）'})
+def _list_invasion_targets(ctx, country_id=None) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    _, mine = s.country(me)
+    enemies = set()
+    for r in (mine.get('relations_manager') or {}).get('relation') or []:
+        if isinstance(r, dict) and (r.get('wars') is not None or r.get('hostile') == 'yes'):
+            enemies.add(str(r.get('country')))
+    if country_id is not None:
+        enemies &= {str(int(country_id))}
+    if not enemies:
+        return {'targets': [], 'note': '没有交战国（或给的国家不在交战中）'}
+    G = s._section('galactic_object')
+    seen = set(map(str, _visible_systems(s, 1)))
+    F = s._section('fleet')
+    own_fleets = s.fleets_of(me)
+    for f in own_fleets:
+        loc = ((F.get(str(f['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')
+        if loc is not None:
+            seen.add(str(loc))
+            for h in (G.get(str(loc)) or {}).get('hyperlane') or []:
+                seen.add(str(h.get('to')))
+    transport = next((f['fleet_id'] for f in own_fleets if f.get('class') == 'shipclass_transport'), None)
+    owners = _system_owners(s)
+    A = s._section('army') or {}
+    names = s.countries()
+    pipe = ctx.pipe()
+    out = []
+    for pid, pl in s._section('planets')['planet'].items():
+        if not isinstance(pl, dict) or str(pl.get('owner')) not in enemies or pl.get('colony') is None:
+            continue
+        sysid = str((pl.get('coordinate') or {}).get('origin'))
+        disc = (G.get(sysid) or {}).get('discovery')
+        disc = disc if isinstance(disc, list) else ([disc] if disc is not None else [])
+        # 迷雾：只列我方已探索过（discovery 含我方）或当前视野内的星系里的殖民地；守军只在视野内给
+        if sysid not in seen and me not in map(str, disc):
+            continue
+        col = str(pl['colony'])
+        defenders = [a for a in A.values() if isinstance(a, dict) and str(a.get('colony')) == col and str(a.get('owner')) != me]
+        row = {'planet_id': int(pid), 'name': render(pl.get('name')), 'owner': render((names.get(str(pl.get('owner'))) or {}).get('name')),
+               'controller': pl.get('controller'), 'system_id': int(sysid), 'system': s._system_name(sysid),
+               'system_owner': render((names.get(str(owners.get(sysid))) or {}).get('name')) if owners.get(sysid) else None,
+               'in_sight': sysid in seen}
+        if sysid in seen:
+            row['defenders'] = len(defenders)
+            row['defender_health'] = round(sum(float(a.get('health') or 0) for a in defenders))
+        if transport is not None:
+            r = pipe.request('fleet_land', fleet_id=int(transport), target_id=int(col), dry_run=True)
+            row['can_land_now'] = bool(r.get('game_ok'))
+            row['game_says'] = (r.get('output') or '').replace('game rejected landing: ', '')
+        out.append(row)
+    scout = []
+    if not out:
+        # 一个都看不到：给出边境可见的交战国星系（地图上的国界本来就可见）当侦察方向，按离我方舰队的跳数
+        from collections import deque
+        starts = [str(((F.get(str(f['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin'))
+                  for f in own_fleets if f.get('class') == 'shipclass_military']
+        dist = {x: 0 for x in starts if x != 'None'}
+        q = deque(dist)
+        while q:
+            c = q.popleft()
+            if dist[c] >= 6:
+                continue
+            for h in (G.get(c) or {}).get('hyperlane') or []:
+                n = str(h.get('to'))
+                if n not in dist:
+                    dist[n] = dist[c] + 1
+                    q.append(n)
+        scout = sorted(({'system_id': int(k), 'system': s._system_name(k), 'owner_id': owners.get(k), 'jumps_from_our_fleets': d}
+                        for k, d in dist.items() if owners.get(k) in enemies), key=lambda x: x['jumps_from_our_fleets'])[:12]
+    return {'targets': out, 'checked_with_transport': transport, 'scout_these_enemy_systems': scout,
+            'note': '登陆：land_armies {fleet_id: 运兵舰队, planet_id}。我方陆军总血量要明显高于 defender_health。'
+                    + ('' if transport is not None else '（我方现在没有运兵舰队，can_land_now 没法判断：先 recruit_army / embark_armies）')}
+
+
 @action('land_armies', '【会改动游戏】运兵舰队把陆军登陆到某颗星球——入侵敌方星球，或把陆军送回我方星球（和舰队窗口"登陆陆军"一样，游戏校验）。'
         '入侵前提（游戏原话）：先打瘫该星系的敌方恒星基地；只能对交战国。陆军总血量要压过对方守军才能占领（list_ground_forces 看我方，'
         '对方守军看不到时先少量试探）。dry_run=true 只校验',

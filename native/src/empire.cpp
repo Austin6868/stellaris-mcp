@@ -39,6 +39,8 @@ struct {
     CanRecruitFn can_recruit = nullptr;
     const void* recruit_vtbl = nullptr;
     const void* assign_vtbl = nullptr;
+    const void* answer_vtbl = nullptr;
+    int dl_arr_a = -1, dl_cnt_a = -1, dl_arr_b = -1, dl_cnt_b = -1;  // 国家对象里两张待答复表的偏移
 } G;
 
 uint8_t* table_lookup(void** global, uint32_t id, int id_off) {
@@ -203,6 +205,71 @@ int assign_raw(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target,
     }
 }
 
+struct PendingRow {
+    char list;
+    uint64_t key;
+    int state;
+    uint64_t vt_rva;
+};
+
+// 读两张待答复表（只读内存，SEH 保护）。返回条数，-1 = 不可用
+int pending_rows(PendingRow* rows, int cap) {
+    int emitted = 0;
+    __try {
+        void* me = actions::player_object();
+        if (!me || G.dl_arr_a < 0) return -1;
+        auto* c = static_cast<uint8_t*>(me);
+        const int arrs[2] = {G.dl_arr_a, G.dl_arr_b}, cnts[2] = {G.dl_cnt_a, G.dl_cnt_b}, strides[2] = {48, 16};
+        auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        for (int t = 0; t < 2; ++t) {
+            int n = *reinterpret_cast<int*>(c + cnts[t]);
+            auto* arr = *reinterpret_cast<uint8_t**>(c + arrs[t]);
+            if (n <= 0 || n > 500 || !arr) continue;
+            for (int i = 0; i < n && emitted < cap; ++i) {
+                auto* o = *reinterpret_cast<uint8_t**>(arr + i * strides[t] + 8);
+                if (!o) continue;
+                rows[emitted++] = {t ? 'b' : 'a', *reinterpret_cast<uint64_t*>(o + 0x30), *reinterpret_cast<int*>(o + 0x28),
+                                   reinterpret_cast<uintptr_t>(*reinterpret_cast<void**>(o)) - base};
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return emitted;
+}
+
+std::string pending_raw(uint32_t) {
+    PendingRow rows[64];
+    int n = pending_rows(rows, 64);
+    if (n < 0) return "null";
+    std::string out = "[";
+    for (int i = 0; i < n; ++i) {
+        char buf[200];
+        snprintf(buf, sizeof buf, "%s{\"list\":\"%c\",\"key\":\"%llu\",\"from_country\":%u,\"state\":%d,\"vtbl_rva\":\"0x%llx\"}",
+                 i ? "," : "", rows[i].list, (unsigned long long)rows[i].key, static_cast<uint32_t>(rows[i].key), rows[i].state,
+                 (unsigned long long)rows[i].vt_rva);
+        out += buf;
+    }
+    return out + "]";
+}
+
+int answer_raw(uint64_t key, bool accept, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.answer_vtbl);
+        *reinterpret_cast<uint64_t*>(c + 0x20) = key;
+        c[0x28] = accept ? 1 : 0;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the answer (no such pending proposal / already answered)");
+        else snprintf(msg, cap, "%s %s", dry ? "game accepts" : "posted:", accept ? "accept" : "decline");
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the answer command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -236,6 +303,20 @@ bool init(void*, void* post) {
         G.recruit_vtbl = scan::rel32(p + kLrVtbl);
     }
     if (uint8_t* p = find_first("LeaderAssign", kLeaderAssign, &hits); p && hits == 1) G.assign_vtbl = scan::rel32(p + kLaVtbl);
+    if (uint8_t* p = find_first("DiploAnswer", kDiploAnswer, &hits); p && hits >= 1) G.answer_vtbl = scan::rel32(p + kDaVtbl);
+    if (uint8_t* p = find_first("DiploPending", kDiploPending, &hits); p && hits == 1) {
+        auto* f = static_cast<uint8_t*>(scan::rel32(p + kDpFn));
+        // sub_7cc750 开头：+5 "44 8B 91 disp"（表 A 条数）、+0x1a "48 8B 89 disp"（表 A 数组）、+0x3e "8B 93 disp"（表 B 条数）、
+        // +0x4a "4C 8B 83 disp"（表 B 数组）。字节不符就不启用。
+        if (f[5] == 0x44 && f[6] == 0x8B && f[7] == 0x91 && f[0x1a] == 0x48 && f[0x1b] == 0x8B && f[0x1c] == 0x89 && f[0x3e] == 0x8B &&
+            f[0x3f] == 0x93 && f[0x4a] == 0x4C && f[0x4b] == 0x8B && f[0x4c] == 0x83) {
+            G.dl_cnt_a = *reinterpret_cast<int*>(f + 8);
+            G.dl_arr_a = *reinterpret_cast<int*>(f + 0x1d);
+            G.dl_cnt_b = *reinterpret_cast<int*>(f + 0x40);
+            G.dl_arr_b = *reinterpret_cast<int*>(f + 0x4d);
+        }
+        bridge::log::write("diplomacy pending lists: A +0x%x/+0x%x, B +0x%x/+0x%x", G.dl_arr_a, G.dl_cnt_a, G.dl_arr_b, G.dl_cnt_b);
+    }
     bool ok = G.post && G.perk_vtbl && G.perk_db && G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db;
     bridge::log::write("empire commands ready: %d (perk %d, edict %d)", ok, G.perk_vtbl && G.perk_db,
                        G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db);
@@ -285,6 +366,19 @@ bool assign_leader(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t tar
     int rc = assign_raw(leader_id, type, task, target, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.assign_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("assign_leader %u type %u task %u target %u -> rc=%d %s", leader_id, type, task, target, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+std::string diplo_pending_json(uint32_t player) { return pending_raw(player); }
+
+bool diplo_answer(uint64_t key, bool accept, bool dry, std::string& out) {
+    if (!(G.post && G.answer_vtbl)) { out = "diplomacy answer not available (signature missing)"; return false; }
+    char msg[200];
+    uint64_t before = commands::enqueue_count();
+    int rc = answer_raw(key, accept, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.answer_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("diplo_answer key %llu accept %d -> rc=%d %s", (unsigned long long)key, accept, rc, msg);
     out = msg;
     return rc == 1;
 }

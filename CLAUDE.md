@@ -513,6 +513,14 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 【已验证，实投（大臣）】资源区划、build_station（采矿 / 研究）、survey_system、move_fleet、merge_fleets、recruit_leader、
   assign_leader（科学船）、set_edict 都成功；科学船没有科学家时不会自动勘测（大臣发现）。
 
+## 外交：答复对方提案（2026-11-30，静态分析；**没有样本，实投未测**）
+- 答复命令虚表 0x2596280（0x30 字节）：+0x20 u64 提案键、+0x28 1 接受 / 0 拒绝（界面 `sub_12b1f00` / `sub_12b1f80`；关通知时 `sub_3c1d10` 自动拒绝）。
+- 待答复对象在国家对象的两张表里（`sub_7cc750` 按键查找）：表 A +0x1e00（48 字节一项）/ 条数 +0x1e0c，表 B +0x1dd0（16 字节一项）/ +0x1ddc，
+  每项 +8 对象指针；对象 +0x28 状态（==1 才答复）、+0x30 键（低 32 位 = 对方国家）。偏移运行时从 `sub_7cc750` 指令字节读出。
+- 【已验证】2217 年全部国家两张表都空（AI 之间的提案当场处理，只有等玩家答复的才挂着）；随便编的键被游戏校验拒绝（校验查提案是否存在）。
+- 管道 op `diplo_pending`、`diplo_answer {key, accept, dry_run}`；MCP `run_action list_diplomatic_proposals` / `answer_proposal`。健康检查 37 项。
+- 还没做：主动发提案（每种外交行动有各自的工厂函数，如 `sub_1119470`）、宣战 / 和谈。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

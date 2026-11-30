@@ -19,4 +19,8 @@ bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::stri
 // 指派领袖到岗位：type 1 planet / 2 ship / 3 army / 4 empire …，task 一般 10（none），target = 船 ID / 殖民地 ID 等（见 signatures.h）
 bool assign_leader(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target, uint32_t player, bool dry_run, std::string& out);
 
+// 外交：待答复的对方提案（JSON 数组；不可用时 "null"）、答复（key 来自列表）
+std::string diplo_pending_json(uint32_t player);
+bool diplo_answer(uint64_t key, bool accept, bool dry_run, std::string& out);
+
 }  // namespace bridge::empire

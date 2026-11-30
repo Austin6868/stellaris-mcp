@@ -147,6 +147,10 @@ class Checker:
                                system_id=0, dry_run=True)
             self.record('fleet_target_order: bogus fleet rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.request('diplo_pending')
+            self.record('diplo_pending returns a list', r.get('ok') and isinstance(r.get('pending'), list), json.dumps(r)[:200])
+            r = self.c.request('diplo_answer', key='1', accept=False, dry_run=True)
+            self.record('diplo_answer: bogus key rejected', r.get('ok') and r.get('game_ok') is False, repr(r.get('output')))
             r = self.c.request('fleet_merge', fleet_ids=f'{NO_SUCH_ID},{NO_SUCH_ID - 1}', dry_run=True)
             self.record('fleet_merge: bogus fleets rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
@@ -160,7 +164,8 @@ class Checker:
                       'fleet_merge: bogus fleets rejected', 'starbase_build: bogus starbase rejected',
                       'pick_perk: unknown perk rejected', 'edict: unknown edict rejected',
                       'recruit_leader: bogus leader rejected', 'assign_leader: bogus leader rejected',
-                      'set_designation: bogus planet rejected', 'fleet_target_order: bogus fleet rejected'):
+                      'set_designation: bogus planet rejected', 'fleet_target_order: bogus fleet rejected',
+                      'diplo_pending returns a list', 'diplo_answer: bogus key rejected'):
                 self.record(n, None, 'not in game')
 
         # 6. 录制器开关

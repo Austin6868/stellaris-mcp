@@ -1108,3 +1108,35 @@ def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool
     r = ctx.pipe().request('fleet_target_order', order='survey', fleet_id=int(fleet_id), target_type=3, target_id=-1,
                            system_id=int(system_id), kind=0, append=bool(append), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 外交：答复对方发来的提案（命令层，和外交答复窗口点"接受 / 拒绝"一样） ----------------
+
+@action('list_diplomatic_proposals', '对方发来、等我方答复的外交提案（只读，直接读游戏内存）。每条带 key（answer_proposal 用）和对方国家。'
+        '【未验证】还没遇到过真实提案，字段含义（list a / b、state）待第一次出现时核对',
+        params={})
+def _list_diplomatic_proposals(ctx) -> dict:
+    from .localisation import render
+    r = ctx.pipe().request('diplo_pending')
+    rows = r.get('pending')
+    if rows is None:
+        return {'available': False, 'note': '读不到（特征码缺失或不在游戏中）'}
+    names = {}
+    try:
+        s = ctx.snapshot(300)
+        for cid, c in s.countries().items():
+            if isinstance(c, dict):
+                names[str(cid)] = render(c.get('name'))
+    except Exception:  # noqa: BLE001
+        pass
+    for row in rows:
+        row['from_name'] = names.get(str(row.get('from_country')))
+    return {'available': True, 'pending': rows,
+            'note': '答复：run_action answer_proposal {key, accept: true/false}。不答复的提案到期会自动作废'}
+
+
+@action('answer_proposal', '【会改动游戏】答复对方的外交提案——和外交答复窗口点"接受 / 拒绝"一样（游戏校验提案是否还在）',
+        params={'key': 'list_diplomatic_proposals 里的 key（字符串）', 'accept': 'true 接受 / false 拒绝', 'dry_run': '只校验，默认 false'})
+def _answer_proposal(ctx, key, accept: bool, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('diplo_answer', key=str(key), accept=bool(accept), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

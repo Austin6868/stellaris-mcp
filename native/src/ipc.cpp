@@ -262,6 +262,24 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::assign_leader(L, Y, K, T, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "diplo_pending") {
+        std::string js;
+        auto r = mainthread::run_task([&](std::string& out) { js = empire::diplo_pending_json(actions::player_country_id()); out = "ok"; return true; },
+                                      15000);
+        if (!r.executed) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"pending\":" + js + "}";
+    }
+    if (op->second.str == "diplo_answer") {
+        auto k = req.find("key");
+        if (k == req.end() || k->second.kind != json::Value::String) return error_response(id, "diplo_answer needs key (string) and accept");
+        uint64_t key = strtoull(k->second.str.c_str(), nullptr, 10);
+        auto a = req.find("accept");
+        bool acc = a != req.end() && a->second.kind == json::Value::Bool && a->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task([=](std::string& out) { return empire::diplo_answer(key, acc, dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "recruit_leader") {
         bool hl = false;
         double lid = num(req, "leader_id", -1, &hl);

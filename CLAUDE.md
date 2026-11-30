@@ -730,7 +730,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   MCP `list_envoys` / `assign_envoy {leader_id, country_id, mission: improve|harm|first_contact | recall}`。dry-run 通过，实投未测。
 - **解雇领袖（2026-11-30，静态）**：命令虚表 0x2572750（0x28）：+0x20 国家、+0x24 领袖；界面投递 sub_10fdb10，校验 sub_78a3c0(&cmd, 原因)，
   执行 sub_78a240（扣解雇花费 → 领袖 +0xb80 |= 0x10 → sub_999510(领袖, 1)）。特征码 `kLeaderDismiss`（界面投递处，唯一）。
-  【已验证 dry-run】闲置科学家 / 使节通过；统治者报 "Can't Dismiss Ruler"。实投未测。管道 op `dismiss_leader {leader_id, dry_run}`；
+  【已验证 dry-run】闲置科学家 / 使节通过；统治者报 "Can't Dismiss Ruler"。【已验证，实投（大臣，2248）】两个使节 + 科学家 Manon Pelletier 都 "leader dismissed"；解雇花费待大臣报。
+  统治者（元首）指派到舰队被游戏拒绝（2248，Renata Perez → fleet 2200），符合预期。管道 op `dismiss_leader {leader_id, dry_run}`；
   MCP `dismiss_leader`（Python 另拦统治者 / 非我方）。**维护费**（inline_scripts/paragon/leader_base_upkeep）= 凝聚力 2 × 等级 × 修正，
   **使节不付维护费**（can_be_envoy）；`list_leaders` 带 `unity_upkeep_base` / `idle` / `is_ruler`。2248 年核对：基础值 20 / 28 / 14 ≈ 预算 16 / 23.8 / 14。
 - **首次接触（2026-11-30，存档核对）**：存档顶层 `first_contacts.contacts.<编号> = {owner, country, location(星系), leader, status

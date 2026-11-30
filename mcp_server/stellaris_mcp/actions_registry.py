@@ -536,34 +536,69 @@ def _habitability_guess(species: dict, planet_class: str) -> str:
     return '不同气候（差）'
 
 
+def _our_species(s) -> dict:
+    """我方星球上有人口的物种 {物种 ID: 人口内部数}（pop_groups 的 key.species）。"""
+    P = s._section('planets')['planet']
+    C = s._section('colony') or {}
+    G = s._section('pop_groups') or {}
+    me = str(s.player_country_id())
+    out = {}
+    for p in P.values():
+        if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None:
+            col = C.get(str(p['colony'])) or {}
+            gids = col.get('pop_groups') or []
+            for gid in (gids if isinstance(gids, list) else [gids]):
+                g = G.get(str(gid)) or {}
+                sp = str((g.get('key') or {}).get('species'))
+                out[sp] = out.get(sp, 0) + float(g.get('size') or 0)
+    return out
+
+
 @action('list_colony_targets', '现在能殖民的星球（只读，游戏校验 + 界面把关）：已勘测、本国能殖民、不在扩张计划里、可达。'
-        '用创始物种和本国殖民船设计逐个 dry-run。带离我方星系的跳数、宜居度粗估（按物种偏好和气候组，以游戏界面为准）',
-        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
-def _list_colony_targets(ctx, max_age_s: float = 60) -> dict:
+        '按物种逐个 dry-run（默认创始物种；species=all 把我方所有有人口的物种都过一遍）。带离我方星系的跳数、'
+        '每个物种的宜居度粗估（按物种偏好和气候组，以游戏界面为准）',
+        params={'species': '物种 ID，或 all（我方所有有人口的物种），默认创始物种', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
+    from .localisation import render
     s = ctx.snapshot(max_age_s)
     _, c = s.country(None)
-    species = int(c.get('founder_species_ref') or 0)
+    founder = str(c.get('founder_species_ref') or 0)
+    ours = _our_species(s)
+    if species is None:
+        sp_ids = [founder]
+    elif str(species).lower() == 'all':
+        sp_ids = sorted(ours, key=lambda k: -ours[k]) or [founder]
+    else:
+        sp_ids = [str(int(species))]
     designs = _colonizer_designs(s)
     if not designs:
         return {'targets': [], 'note': '本国没有殖民船设计'}
     planets = s.gs.section('planets')['planet']
     cands = [pid for pid, p in planets.items() if isinstance(p, dict) and str(p.get('planet_class', '')).startswith('pc_')
              and p.get('owner') is None and p.get('colony') is None]
-    res = ctx.pipe().build_dry_batch('colonize', cands, species_id=species, design_id=designs[0], starbase_id=0).get('results', {})
-    sp = s._section('species_db').get(str(species)) or {}
+    sdb = s._section('species_db')
     dist = _visible_systems(s, 30)
-    out = []
-    for pid in cands:
-        if (res.get(str(pid)) or {}).get('ok'):
-            p = planets[pid]
-            sysid = str((p.get('coordinate') or {}).get('origin'))
-            out.append({'planet_id': int(pid), 'name': _planet_label(p), 'planet_class': p.get('planet_class'),
-                        'size': p.get('planet_size'), 'habitability_guess': _habitability_guess(sp, p.get('planet_class')),
-                        'system_id': sysid, 'system': s._system_name(sysid), 'jumps_from_our_systems': dist.get(sysid)})
-    out.sort(key=lambda x: (x['jumps_from_our_systems'] if isinstance(x['jumps_from_our_systems'], int) else 99,
-                            -int(x['size'] or 0)))
-    return {'species_id': species, 'colony_ship_design': designs[0], 'targets': out,
-            'note': '下令：run_action colonize {planet_id}（默认创始物种、本国殖民船设计、恒星基地 0，规划方向自动）'}
+    by_planet = {}
+    for sp in sp_ids:
+        res = ctx.pipe().build_dry_batch('colonize', cands, species_id=int(sp), design_id=designs[0], starbase_id=0).get('results', {})
+        spd = sdb.get(sp) or {}
+        for pid in cands:
+            if (res.get(str(pid)) or {}).get('ok'):
+                p = planets[pid]
+                row = by_planet.get(pid)
+                if row is None:
+                    sysid = str((p.get('coordinate') or {}).get('origin'))
+                    row = by_planet[pid] = {'planet_id': int(pid), 'name': _planet_label(p), 'planet_class': p.get('planet_class'),
+                                            'size': p.get('planet_size'), 'system_id': sysid, 'system': s._system_name(sysid),
+                                            'jumps_from_our_systems': dist.get(sysid), 'species_options': []}
+                row['species_options'].append({'species_id': int(sp), 'species': render(spd.get('name')),
+                                               'habitability_guess': _habitability_guess(spd, p.get('planet_class'))})
+    out = sorted(by_planet.values(), key=lambda x: (x['jumps_from_our_systems'] if isinstance(x['jumps_from_our_systems'], int) else 99,
+                                                    -int(x['size'] or 0)))
+    return {'species_checked': [{'species_id': int(sp), 'species': render((sdb.get(sp) or {}).get('name')),
+                                 'pops_internal': ours.get(sp)} for sp in sp_ids],
+            'colony_ship_design': designs[0], 'targets': out,
+            'note': '下令：run_action colonize {planet_id, species_id}（宜居度最好的物种去；规划方向默认自动）'}
 
 
 @action('colonize', '【会改动游戏，须皇帝在本会话批准】殖民——和扩张规划界面点 Colonize 一样：在恒星基地船坞排一艘殖民船'
@@ -1591,6 +1626,33 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
     r = ctx.pipe().request('fleet_land', fleet_id=int(fleet_id), target_id=int(pl['colony']), append=bool(append), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f"on {pl['colony']}", f'on planet {planet_id}'),
             'dry_run': bool(dry_run)}
+
+
+@action('list_claim_targets', '现在能宣称（claim）的星系（只读，游戏逐个校验）：只看离我方星系 max_jumps 跳以内、不是我方的星系。'
+        '宣称花影响力，开战时用来要领土（战争目标），和平时也能挂着。带星系主人和跳数',
+        params={'max_jumps': '最大跳数，默认 6'})
+def _list_claim_targets(ctx, max_jumps: int = 6) -> dict:
+    s = ctx.snapshot(120)
+    own = set(map(str, s.owned_system_ids()))
+    dist = _visible_systems(s, 30)
+    cands = [sid for sid, d in dist.items() if isinstance(d, int) and 0 < d <= int(max_jumps) and str(sid) not in own]
+    res = ctx.pipe().request('build_dry_batch', kind='claim', keys=','.join(map(str, cands))).get('results') or {}
+    out = [{'system_id': int(sid), 'system': s._system_name(sid), 'jumps': dist[sid]} for sid in cands if (res.get(str(sid)) or {}).get('ok')]
+    out.sort(key=lambda x: x['jumps'])
+    reasons = {}
+    for v in res.values():
+        if not v.get('ok'):
+            k = (v.get('msg') or '').replace('game rejected the claim: ', '')[:90]
+            reasons[k] = reasons.get(k, 0) + 1
+    return {'claimable': out, 'checked': len(cands), 'rejected_reasons': reasons,
+            'note': '宣称：run_action claim_system {system_id}（花影响力；花费以游戏界面为准，工具暂未读出）'}
+
+
+@action('claim_system', '【会改动游戏】宣称一个星系——和星系界面点"宣称"一样（花影响力，游戏校验）。战时宣称的星系才能在和约里要走',
+        params={'system_id': '星系 ID（list_claim_targets 里的）', 'dry_run': '只校验，默认 false'})
+def _claim_system(ctx, system_id, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('claim', system_id=int(system_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 
 @action('build_defense_platform', '【未完成，dry-run 会被拒】在恒星基地造防御平台（走恒星基地建造队列，和"防御"页签一样）。'

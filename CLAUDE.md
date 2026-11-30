@@ -748,3 +748,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   【已验证 dry-run】Chiril 殖民地 → "Hostile Starbase in Chiril prevents planetary invasion."；地球殖民地 → 通过。
   管道 op `fleet_land {fleet_id, target_id(=殖民地), append, dry_run}`；MCP `land_armies {fleet_id, planet_id}`（Python 换成殖民地 ID，限运兵舰队）。
   界面"Deploy In Orbit"勾着时招的陆军直接进轨道成运兵舰队，所以上船命令（CMoveArmyToOrbitCommand 0x25ac438）暂时没做。
+- **宣称星系（2026-11-30，静态分析）**：命令虚表 0x2571430（0x30）：+0x20 国家、+0x24 星系 ID、+0x28 1、+0x2c 玩家管理器 +0xc0；校验槽 0x40 = sub_794410(&cmd,1,原因)
+  带原因（"Cannot claim systems we haven't visited or don't have intel on." / "Can only claim systems inside the borders of known empires." /
+  "Cannot claim your own systems."）。【已验证 dry-run】Chiril 母星系可宣称。实投未测；花费没读出。管道 op `claim`、`build_dry_batch kind=claim`；
+  MCP `list_claim_targets {max_jumps}` / `claim_system`。
+- `list_colony_targets {species: id|all}`：按物种逐个 dry-run（我方有人口的物种从 pop_groups 取）。2248 年两种物种都 0 个目标（游戏全拒：不宜居 / 不在领土内）。
+- 海军容量 143 → 107：经济政策两个选项只改岗位的消费品 / 合金产出（00_policies.txt），不碰海军容量；economic_policy_military 旗标只被银河议会决议引用。真正原因未查。

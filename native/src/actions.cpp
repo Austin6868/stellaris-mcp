@@ -426,6 +426,7 @@ static void* player_object_raw() {
     }
 }
 void* player_object() { return player_object_raw(); }
+void* player_manager() { return G.player_mgr ? *G.player_mgr : nullptr; }
 void** resource_db_global() { return G.resource_db; }
 
 static int player_stockpile_raw(int64_t* stock, char (*names)[32], int cap) {

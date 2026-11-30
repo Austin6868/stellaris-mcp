@@ -30,6 +30,7 @@ struct {
     void*(__fastcall* alloc)(size_t) = nullptr;
     const void* perk_vtbl = nullptr;
     const void* policy_vtbl = nullptr;
+    const void* claim_vtbl = nullptr;
     void** policy_db = nullptr;
     void** perk_db = nullptr;
     const void* edict_on_vtbl = nullptr;
@@ -198,6 +199,25 @@ bool name_is(uint8_t* t, const char* key, size_t klen) {
     if (size != klen) return false;
     const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
     return memcmp(s, key, klen) == 0;
+}
+
+int claim_raw(uint32_t system_id, uint32_t player, uint32_t pm_c0, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.claim_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = system_id;
+        *reinterpret_cast<int32_t*>(c + 0x28) = 1;
+        *reinterpret_cast<uint32_t*>(c + 0x2c) = pm_c0;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the claim: %s", why_or("not enough influence / not claimable"));
+        else snprintf(msg, cap, dry ? "game accepts claiming system %u" : "claimed system %u", system_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the claim command");
+        return -1;
+    }
 }
 
 int policy_raw(const char* pol, size_t plen, const char* opt, size_t olen, uint32_t player, bool dry, char* msg, size_t cap) {
@@ -429,6 +449,7 @@ bool init(void* alloc, void* post) {
     G.post = reinterpret_cast<PostFn>(post);
     int hits = 0;
     if (uint8_t* p = find_first("PerkCmd", kPerkCmd, &hits); p && hits == 1) G.perk_vtbl = scan::rel32(p + kPcVtbl);
+    if (uint8_t* p = find_first("ClaimCmd", kClaimCmd, &hits); p && hits == 1) G.claim_vtbl = scan::rel32(p + kClaimVtbl);
     if (uint8_t* p = find_first("PolicyCmd", kPolicyCmd, &hits); p && hits == 1) G.policy_vtbl = scan::rel32(p + kPolicyCmdVtbl);
     if (uint8_t* p = find_first("PolicyDb", kPolicyDb, &hits); p && hits == 1)
         G.policy_db = reinterpret_cast<void**>(scan::rel32(p + kPolicyDbGlobal));
@@ -542,6 +563,19 @@ bool policy_names(std::string& out) {
     policy_names_raw(buf, sizeof buf);
     out = buf;
     return true;
+}
+
+bool claim_system(uint32_t system_id, uint32_t player, bool dry, std::string& out) {
+    void* pm = actions::player_manager();
+    if (!(G.post && G.claim_vtbl && pm)) { out = "claims not available (signature missing)"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    uint32_t c0 = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(pm) + 0xc0);
+    int rc = claim_raw(system_id, player, c0, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.claim_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("claim system %u -> rc=%d %s", system_id, rc, msg);
+    out = msg;
+    return rc == 1;
 }
 
 bool set_policy(const std::string& pol, const std::string& opt, uint32_t player, bool dry, std::string& out) {

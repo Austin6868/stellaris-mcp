@@ -176,6 +176,8 @@ std::string handle(const std::string& line) {
                         ok = planet_build::starbase_build(kind == "sb_module" ? 0 : kind == "sb_building" ? 1 : 2, sid, keys[i],
                                                           zid == 0xffffffffu ? 0 : static_cast<int>(zid), me, true, msg);
                     else if (kind == "perk") ok = empire::pick_perk(keys[i], me, true, msg);
+                    else if (kind == "claim")
+                        ok = empire::claim_system(static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), me, true, msg);
                     else if (kind == "policy") {
                         // 键 = "政策:选项"
                         auto colon = keys[i].find(':');
@@ -364,6 +366,16 @@ std::string handle(const std::string& line) {
         uint32_t L = static_cast<uint32_t>(lid);
         auto r = mainthread::run_task([=](std::string& out) { return empire::recruit_leader(L, actions::player_country_id(), dry, out); },
                                       15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "claim") {
+        bool hs = false;
+        double sid = num(req, "system_id", -1, &hs);
+        if (!hs || sid < 0) return error_response(id, "claim needs system_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t S = static_cast<uint32_t>(sid);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::claim_system(S, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "policy_names") {

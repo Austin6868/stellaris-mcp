@@ -39,6 +39,8 @@ void* game_alloc_fn();
 void* post_command_fn();
 uint32_t player_country_id();
 void* player_object();
+// 玩家管理器对象（全局 0x3340908 指向的）
+void* player_manager();
 void** resource_db_global();  // 资源数据库全局（0x333e858）的地址，没解析到为 nullptr  // sub_302220(玩家管理器) 的返回值（+0x20 = 国家 ID）
 
 // 玩家国家库存（定点 ×100000）+ 资源名，按资源数据库顺序；返回资源种数（0 = 失败）

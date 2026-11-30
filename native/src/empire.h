@@ -8,6 +8,8 @@ namespace bridge::empire {
 bool init(void* alloc, void* post);
 
 // 选飞升天赋（key = common/ascension_perks 的键，如 ap_technological_ascendancy）
+// 宣称星系（花影响力，战争时用来要求领土）
+bool claim_system(uint32_t system_id, uint32_t player, bool dry_run, std::string& out);
 // 全部政策和选项名："policy:opt1,opt2,;policy2:…;"
 bool policy_names(std::string& out);
 // 改政策：policy = 政策键（economic_policy …），option = 选项键（economic_policy_military …）。游戏校验含冷却

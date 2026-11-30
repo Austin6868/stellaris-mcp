@@ -461,6 +461,14 @@ inline constexpr const char* kPerkCmd =
 inline constexpr int kPcVtbl = 0x22;
 inline constexpr const char* kPerkDb = "4C 8B 2D ?? ?? ?? ?? 4C 89 6D 80 48 8D 05 ?? ?? ?? ??";
 inline constexpr int kPdGlobal = 0x03;
+// 宣称星系（2026-11-30，静态分析）：命令虚表 0x2571430（0x30，NUM_CLAIMS / VALUE），界面 sub_11a7c10：+0x20 国家 ID、+0x24 星系 ID
+//   （星系表 0x3341100，项 +8 = ID；界面取窗口 +0x330）、+0x28 宣称次数 1、+0x2c 玩家管理器 +0xc0。校验槽 0x40 = sub_794130 →
+//   sub_794410(&cmd, 1, 原因)；界面用 sub_794410(&cmd, 1, 0) + sub_79a120 复制。撤销宣称是 0x2571378（CANNOT_REMOVE_CLAIMS_*，没做）。
+inline constexpr const char* kClaimCmd =
+    "C7 44 24 28 FF FF FF FF 33 D2 89 54 24 2C C7 44 24 30 00 00 FF FF 66 89 54 24 34 88 54 24 36 89 54 24 38 48 8D 0D ?? ?? ?? ?? "
+    "48 89 4C 24 20 48 85 C0 75 0A C7 44 24 40 FF FF FF FF EB 07 8B 40 20 89 44 24 40 48 85 DB 75 0A C7 44 24 44 FF FF FF FF EB 07 "
+    "8B 43 08 89 44 24 44 C7 44 24 48 01 00 00 00";
+inline constexpr int kClaimVtbl = 38;
 // 政策（2026-11-30，录制界面改经济政策 balanced → military + 读确认回调 sub_11a42b0）：命令虚表 0x2571d88，0x38 字节，
 //   +0x20 政策对象（政策库 0x333e268 的项，+0x20 名字）、+0x28 选项对象（政策 +0x320 指针数组 / +0x328 容量 / +0x32c 个数，选项 +0x20 名字）、+0x30 国家 ID。
 //   界面不校验直接 new 0x38 填好投递；校验槽 0x40 = sub_78c2d0（政策 / 选项 potential、选项 allow、sub_802fe0 能否改 = 冷却），不收集原因。

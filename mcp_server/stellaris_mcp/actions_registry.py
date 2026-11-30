@@ -362,12 +362,24 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
 
 @action('market', '【dry_run=false 时会改动游戏，须皇帝在本会话批准】在内部市场买卖资源，货币是贸易值（trade）。'
         'lots = 手数：矿物 / 食物 / 能量 / 消费品每手 100，合金每手 25。dry_run=true 只问游戏能不能成交（不花钱）。'
-        '价格会随每次买卖上涨 / 下跌，界面上 +100 矿物约 130～150 贸易值（2203 年）',
+        '返回 trade_cost / trade_gain（含 30% 手续费，卖出实得可能向下取整）和 trade_per_unit；价格随每次买卖浮动',
         params={'resource': 'minerals / food / energy / alloys / consumer_goods …', 'lots': '手数（1～1000）',
                 'side': 'buy 或 sell', 'dry_run': '只检查，默认 false'})
 def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) -> dict:
     side = str(side).lower()
     if side not in ('buy', 'sell'):
         raise ValueError('side 只能是 buy / sell')
+    import re
     r = ctx.pipe().market_trade(str(resource), int(lots), sell=(side == 'sell'), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = r.get('output') or ''
+    res = {'ok': bool(r.get('game_ok')), 'output': out, 'dry_run': bool(dry_run)}
+    m = re.search(r'\((\d+) units\)', out)
+    if m:
+        res['units'] = int(m.group(1))
+    m = re.search(r'(cost|gain) ([0-9.]+) trade', out)
+    if m:
+        res['trade_' + m.group(1)] = float(m.group(2))  # 含 30% 市场手续费；卖出实得可能向下取整
+    m = re.search(r'\(([0-9.]+) per unit', out)
+    if m:
+        res['trade_per_unit'] = float(m.group(1))
+    return res

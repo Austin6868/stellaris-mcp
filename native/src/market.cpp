@@ -19,6 +19,7 @@ using AllocFn = void*(__fastcall*)(size_t);
 using PostFn = uint64_t(__fastcall*)(void* cmd, uint8_t force);
 using CheckFn = uint8_t(__fastcall*)(void* market, void* resource_ref, int lots, void* unused);
 using CloneFn = void*(__fastcall*)(void* cmd);
+using PriceFn = void*(__fastcall*)(void* market, int64_t* out, int64_t amount_fixed, void* resource_ref, uint8_t buying);
 
 struct {
     AllocFn alloc = nullptr;
@@ -31,6 +32,7 @@ struct {
     CheckFn can_buy = nullptr;
     CheckFn can_sell = nullptr;
     CloneFn clone_sell = nullptr;
+    PriceFn price = nullptr;  // sub_a04f20：成交总价（贸易值，定点 ×100000）
 } G;
 bool g_ready = false;
 
@@ -83,9 +85,21 @@ int trade_raw(const char* key, size_t klen, int lots, bool sell, uint32_t player
                      sell ? "sell" : "buy", lots, static_cast<int>(klen), key, lots * lot);
             return 0;
         }
+        // 报价：游戏自己的 sub_a04f20（买入检查里就是用它算总价再和贸易值比）。
+        char q[200] = "";
+        if (G.price) {
+            alignas(16) int64_t out[8] = {};
+            int64_t amount = static_cast<int64_t>(lots) * *reinterpret_cast<int64_t*>(res + 0x190);
+            // 最后一个参数 = 是否计入市场手续费（30%）。【已验证】买：报价 145.60 = 实扣 145.60；卖：标志 1 报 69.58 / 69.16，
+            // 实得都是 69.00（卖出所得似乎向下取整到整数）；标志 0 是不扣手续费的毛价（99.40 / 98.80），不用。
+            G.price(market, out, amount, c + 0x20, 1);
+            double total = out[0] / 100000.0;
+            snprintf(q, sizeof q, "; %s %.2f trade%s (%.3f per unit, incl. market fee)", sell ? "gain" : "cost", total,
+                     sell ? " (actual gain may round down to a whole number)" : "", lots * lot > 0 ? total / (lots * lot) : 0.0);
+        }
         if (dry) {
-            snprintf(msg, cap, "game accepts: %s %d lot(s) of %.*s (%.0f units)", sell ? "sell" : "buy", lots,
-                     static_cast<int>(klen), key, lots * lot);
+            snprintf(msg, cap, "game accepts: %s %d lot(s) of %.*s (%.0f units)%s", sell ? "sell" : "buy", lots,
+                     static_cast<int>(klen), key, lots * lot, q);
             return 1;
         }
         void* heap;
@@ -96,8 +110,8 @@ int trade_raw(const char* key, size_t klen, int lots, bool sell, uint32_t player
             memcpy(heap, c, 0x40);
         }
         G.post(heap, 0);
-        snprintf(msg, cap, "%s %d lot(s) of %.*s (%.0f units) posted", sell ? "sell" : "buy", lots, static_cast<int>(klen), key,
-                 lots * lot);
+        snprintf(msg, cap, "%s %d lot(s) of %.*s (%.0f units) posted%s", sell ? "sell" : "buy", lots, static_cast<int>(klen),
+                 key, lots * lot, q);
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
@@ -117,6 +131,11 @@ bool init(void* alloc, void* post, void** resource_db) {
         G.buy_vtbl = scan::rel32(b + kMbVtbl);
         G.ref_vtbl = scan::rel32(b + kMbRefVtbl);
         G.can_buy = reinterpret_cast<CheckFn>(scan::rel32(b + kMbCheck));
+        // sub_a05790 +0xa4：call sub_a04f20（先核对字节：E8 call，前面是 mov byte [rsp+20h],1 / mov r9,rbx / lea rdx,[rsp+30h] / mov rcx,rbp）
+        auto* f = reinterpret_cast<uint8_t*>(G.can_buy);
+        static const uint8_t expect[] = {0xC6, 0x44, 0x24, 0x20, 0x01, 0x4C, 0x8B, 0xCB, 0x48, 0x8D, 0x54, 0x24, 0x30, 0x48, 0x8B, 0xCD, 0xE8};
+        if (memcmp(f + 0x94, expect, sizeof expect) == 0) G.price = reinterpret_cast<PriceFn>(scan::rel32(f + 0xa5));
+        bridge::log::write("market price function: %s", G.price ? "resolved" : "NOT resolved (bytes differ)");
     }
     if (uint8_t* s = find_one("MarketSell", kMarketSell)) {
         G.sell_vtbl = scan::rel32(s + kMsVtbl);
@@ -132,7 +151,7 @@ bool init(void* alloc, void* post, void** resource_db) {
 bool trade(const std::string& resource, int lots, bool sell, bool dry, std::string& out) {
     if (!g_ready) { out = "market not available (signature missing)"; return false; }
     if (lots <= 0 || lots > 1000) { out = "lots must be 1..1000"; return false; }
-    char msg[256];
+    char msg[400];
     uint64_t before = commands::enqueue_count();
     int rc = trade_raw(resource.c_str(), resource.size(), lots, sell, actions::player_country_id(), dry, msg, sizeof msg);
     if (rc == 1 && !dry) {

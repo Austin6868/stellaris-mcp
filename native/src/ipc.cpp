@@ -220,6 +220,22 @@ std::string handle(const std::string& line) {
             15000);
         return task_response(id, r);
     }
+    if (op->second.str == "build_zone") {
+        bool hp = false, hd = false, hs = false;
+        double pid = num(req, "planet_id", -1, &hp);
+        double did = num(req, "district_id", -1, &hd);
+        double sid = num(req, "slot_id", -1, &hs);
+        auto t = req.find("type");
+        if (!hp || !hd || !hs || t == req.end() || t->second.kind != json::Value::String)
+            return error_response(id, "build_zone needs planet_id, district_id, slot_id, type");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t P = static_cast<uint32_t>(pid), D = static_cast<uint32_t>(did), S = static_cast<uint32_t>(sid);
+        std::string key = t->second.str;
+        auto r = mainthread::run_task([=](std::string& out) { return planet_build::build_zone(P, D, S, key, actions::player_country_id(), dry, out); },
+                                      15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "build_army") {
         bool hp = false;
         double pid = num(req, "planet_id", -1, &hp);

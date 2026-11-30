@@ -418,6 +418,15 @@ inline constexpr int kSbbFn = 19;
 inline constexpr const char* kSbUpgradeMake =
     "41 8B 56 20 4C 8B 88 38 01 00 00 4C 8B C3 48 8D 4C 24 20 E8 ?? ?? ?? ??";
 inline constexpr int kSbuFn = 20;
+// 区域 / 区划专精（zone，2026-11-30 录制：经大臣请求，在 Iflore II 城市区划空槽建 Civilian Industry = zone_factory）：
+//   也是 CAddBuildableToQueueCommand（0x25a2038）。可建造项 0x20 字节：+0 虚表 0x2570878、+8 区域类型（区域库 0x333e840，148 项）、
+//   +0x10 殖民地 ID、+0x14 区划 ID、+0x18 区域槽 ID（存档 districts.zone_slots；槽类型 slot_city_01 等）。命令 +0x2c = 星球建造队列
+//   （游戏自己的组装函数 sub_bd5d00 取 星球子对象 +0xc4）。工业类区域（zone_factory / zone_foundry / zone_industrial）属 urban 组，
+//   只能放进城市区划的槽；4.x 的工厂类建筑要建在这些区域里（往没有对应区域的区划下建筑单 → 游戏校验通过但之后作废，大臣实测丢过两单）。
+inline constexpr const char* kZoneBuildable = "F2 0F 11 40 10 89 48 18 48 8D 0D ?? ?? ?? ?? 48 89 08 48 8D 0D ?? ?? ?? ?? 49 89 0E";
+inline constexpr int kZoneBuildableVtbl = 11;
+inline constexpr const char* kZoneDb = "48 8B 1D ?? ?? ?? ?? 48 85 DB 74 4C 48 81 C3 B0 00 00 00 48 8D 05 B0 1B";
+inline constexpr int kZoneDbGlobal = 3;
 // 招募陆军（2026-11-30，录制界面招募 + 读界面陆军页处理函数 sub_1347050）：也是 CAddBuildableToQueueCommand（虚表 0x25a2038）。
 // 可建造项 0x28 字节，界面自己 new 出来：+0 虚表 0x254b888、+0x08 陆军类型（陆军类型库项，界面 +0xc0）、+0x10 u32 物种 ID
 // （界面 +0xc8，物种表 0x3340f68 项 +0x10；录到 0x56000001 = 创始物种）、+0x18 殖民地 ID（星球子对象 +0xc0）、+0x20 -1。

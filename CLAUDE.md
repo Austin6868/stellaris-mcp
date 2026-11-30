@@ -768,3 +768,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   0x25920c0 互不侵犯、0x2591d70 商业协定、0x2592760 研究协议、0x2591a20 移民条约、0x25902d0 使馆、0x25946d8 求和。
   **key 低 32 位不是发起方**（我方真实发出的求和也是 0），原来的 from_country 字段名是错的，已改为 key_low，另读行动 +0x20 / +0x24 双方。
   大臣 2251 / 2253 看到的 5 份"我方发出"的条约提案不是大臣发的；已验证 dry-run 提案不会留下挂单。最可能是 Qwe'Pulci（使节在改善关系）发来的，未证实。
+- **区域 / 专精（zone，2026-11-30 录制 + 静态）**：经大臣请求，用电脑操控在 Iflore II 城市区划槽 207 建了 Civilian Industry（zone_factory，1000 矿物，360 天）并录下。
+  可建造项 0x20（虚表 0x2570878）：+8 区域类型（区域库 0x333e840）、+0x10 殖民地、+0x14 区划、+0x18 区域槽；队列 = 星球建造队列。
+  存档：colony.districts → districts{type, level, zone_slots} → zone_slots{zone_slot 槽类型, zone} → zones{type, buildings}。
+  **大臣两单工厂 / 铸造厂作废的根因**：下在发电区划 16777296（只有空的 slot_energy），游戏校验通过但区划里没有能放它们的区域。
+  工具 `build kind=building` 现在拦"区划里没有任何区域"的单。MCP `list_zone_slots {planet_id}`（4.9 秒）/ `build_zone`；管道 op `build_zone`。

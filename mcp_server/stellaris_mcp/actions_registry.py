@@ -390,6 +390,13 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
         # 不再限于已有区划行：游戏校验会拒掉这颗星球不能有的区划（2026-11-30 实测）
         r = pipe.build_district(int(planet_id), str(type), dry_run=bool(dry_run))
     elif kind == 'building':
+        # 4.x：建筑要放进区域。区划里一个区域都没有时，游戏校验照样通过、之后单子作废（2026-11 大臣丢过两单），这里拦住
+        _, layout = _planet_zone_layout(ctx.snapshot(120), planet_id)
+        dl = next((d for d in layout if d['district_id'] == int(district_id)), None)
+        if dl is None:
+            raise ValueError(f'星球 {planet_id} 没有区划 {district_id}（用 list_zone_slots 看现有区划）')
+        if not dry_run and not any(sl['zone_type'] for sl in dl['slots']):
+            raise ValueError(f'区划 {district_id}（{dl["district_type"]}）里还没有任何区域，建筑单会作废。先 build_zone，等区域建成再下建筑单')
         r = pipe.build_building(int(planet_id), int(district_id), str(type), dry_run=bool(dry_run))
     elif kind == 'ship':
         designs = _designs_of(ctx.snapshot(60))
@@ -422,6 +429,73 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
             out['output'] = ('游戏接收了命令，但执行时没有进建造队列（多半是同一区划已有建筑在排队、槽位被预占，'
                              '或同类建筑每星球限一座）。没扣资源。等前一单完工再下，或换别的区划')
     return out
+
+
+def _zone_keys(game_dir) -> list[str]:
+    import re
+    keys = []
+    for f in sorted((game_dir / 'common' / 'zones').glob('*.txt')):
+        keys += re.findall(r'^(zone_[A-Za-z0-9_]+)\s*=\s*\{', f.read_text(encoding='utf-8-sig', errors='replace'), re.M)
+    return list(dict.fromkeys(keys))
+
+
+def _planet_zone_layout(s, planet_id) -> tuple[dict, list]:
+    """(星球条目, [{district_id, district_type, level, slots:[{slot_id, slot_type, zone_type|None}]}])。"""
+    P = s._section('planets')['planet'].get(str(int(planet_id)))
+    if not isinstance(P, dict) or P.get('colony') is None:
+        raise ValueError(f'星球 {planet_id} 不存在或没有殖民地')
+    col = s._section('colony')[str(P['colony'])]
+    D = s._section('districts') or {}
+    ZS = s._section('zone_slots') or {}
+    Z = s._section('zones') or {}
+    out = []
+    for did in col.get('districts') or []:
+        d = D.get(str(did)) or {}
+        slots = []
+        for sid in d.get('zone_slots') or []:
+            zs = ZS.get(str(sid)) or {}
+            z = Z.get(str(zs.get('zone'))) if zs.get('zone') is not None else None
+            slots.append({'slot_id': int(sid), 'slot_type': zs.get('zone_slot'),
+                          'zone_type': z.get('type') if isinstance(z, dict) else None})
+        out.append({'district_id': int(did), 'district_type': d.get('type'), 'level': d.get('level'), 'slots': slots})
+    return P, out
+
+
+@action('list_zone_slots', '某颗我方星球的区划和区域槽（只读）：每个区划有哪些槽、槽里建了什么区域（zone，界面叫"专精"），'
+        '空槽现在能建哪些区域（游戏逐个校验，带花费）。4.x 的工厂 / 铸造厂等建筑要建在对应区域里：先 build_zone，再在那个区划 build 建筑',
+        params={'planet_id': '我方星球 ID'})
+def _list_zone_slots(ctx, planet_id) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(60)
+    _, layout = _planet_zone_layout(s, planet_id)
+    keys = _zone_keys(ctx.config.GAME_DIR)
+    loc = table()
+    pipe = ctx.pipe()
+    for d in layout:
+        for sl in d['slots']:
+            if sl['zone_type'] is None:
+                opts = []
+                for k in keys:
+                    r = pipe.request('build_zone', planet_id=int(planet_id), district_id=d['district_id'], slot_id=sl['slot_id'],
+                                     type=k, dry_run=True)
+                    if r.get('game_ok'):
+                        opts.append({'zone': k, 'name': loc.get(k), 'detail': r.get('output')})
+                    elif 'already has a queued construction' in (r.get('output') or ''):
+                        sl['queued'] = True
+                        break
+                sl['can_build'] = opts
+    return {'planet_id': int(planet_id), 'districts': layout,
+            'note': 'zone_factory（Civilian Industry）= 工匠岗位，矿物→消费品；zone_foundry（Heavy Industry）= 合金；zone_industrial（Mixed）= 两者。'
+                    '建：run_action build_zone {planet_id, district_id, slot_id, zone}'}
+
+
+@action('build_zone', '【会改动游戏】在区划的空区域槽上建区域（zone / 专精）——和星球界面点"Specialization Available"一样（游戏校验，扣矿物，约 1000）',
+        params={'planet_id': '我方星球 ID', 'district_id': '区划 ID（list_zone_slots 里的）', 'slot_id': '区域槽 ID',
+                'zone': '区域类型（如 zone_factory / zone_foundry / zone_industrial）', 'dry_run': '只校验，默认 false'})
+def _build_zone(ctx, planet_id, district_id, slot_id, zone: str, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('build_zone', planet_id=int(planet_id), district_id=int(district_id), slot_id=int(slot_id), type=str(zone),
+                           dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 
 def _queued_count(s, kind, planet_id, district_id, btype, starbase_id) -> int:

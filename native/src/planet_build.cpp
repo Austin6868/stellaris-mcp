@@ -1,0 +1,505 @@
+// 星球建造：建区划 / 建建筑（CAddBuildableToQueueCommand）。照界面处理函数 sub_13337d0 / sub_16a36a0 的流程，
+// 全部用游戏自己的函数造对象、校验（sub_bd48f0）、复制、投递；dry_run 只校验。见 signatures.h。
+#include "planet_build.h"
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstring>
+
+#include "actions.h"
+#include "commands.h"
+#include "log.h"
+#include "scan.h"
+#include "signatures.h"
+
+namespace bridge::planet_build {
+namespace {
+
+using AllocFn = void*(__fastcall*)(size_t);
+using PostFn = uint64_t(__fastcall*)(void* cmd, uint8_t force);
+using ValidateFn = uint8_t(__fastcall*)(void* cmd, void* unused);
+using CopyFn = void*(__fastcall*)(void* dst, void* src);
+using ExistingFn = void*(__fastcall*)(void* colony, void* zone, int slot, int category, uint32_t country);
+using MakeCmdFn = void*(__fastcall*)(void* cmd, uint32_t country, void* colony, void* zone, void* btype, void* existing,
+                                    uint8_t replace);
+using OwnerFn = uint32_t*(__fastcall*)(void* self, void* tmp);
+using DeleteFn = void(__fastcall*)(void* self, uint32_t flags);
+using CostCheckFn = uint8_t(__fastcall*)(void* cmd, void* bundle, void* unused);
+using CanBuildFn = uint8_t(__fastcall*)(void* btype, void* player, void* colony, void* zone, void* existing, uint8_t a,
+                                        uint8_t b, void* c);
+using MakeShipBuildableFn = void*(__fastcall*)(void** out, void* spec, void* design_ref);
+using ObjFn = void(__fastcall*)(void* self);
+using SetDesignFn = void(__fastcall*)(void* self, uint32_t design_id);
+
+struct {
+    AllocFn alloc = nullptr;
+    PostFn post = nullptr;
+    ValidateFn validate = nullptr;
+    CopyFn copy = nullptr;
+    ExistingFn existing = nullptr;
+    MakeCmdFn make_building_cmd = nullptr;
+    const void* cmd_vtbl = nullptr;
+    const void* district_vtbl = nullptr;
+    void** planet_tbl = nullptr;
+    void** colony_tbl = nullptr;
+    void** zone_tbl = nullptr;
+    void** district_db = nullptr;
+    void** building_db = nullptr;
+    // 校验函数 sub_bd48f0 内部：sub_bd4d20(&cmd, &资源包, 0) 做真正的检查，并把这一单的花费写进资源包
+    CostCheckFn cost_check = nullptr;
+    CanBuildFn can_build = nullptr;
+    void** resource_db = nullptr;
+    const void* bundle_vtbl = nullptr;
+    // 造船
+    void** starbase_tbl = nullptr;
+    void** design_tbl = nullptr;
+    MakeShipBuildableFn make_ship_buildable = nullptr;
+    const void* dr_tmp_vtbl = nullptr;
+    const void* dr_vtbl = nullptr;
+    ObjFn dr_ctor = nullptr;
+    ObjFn dr_dtor = nullptr;
+    void** dr_global_a = nullptr;
+    void** dr_global_b = nullptr;
+} G;
+bool g_ready_district = false, g_ready_building = false, g_ready_ship = false;
+
+uint8_t* find_one(const char* name, const char* pat, int* hits_out = nullptr) {
+    int hits = 0;
+    uint8_t* p = scan::find(scan::main_text(), pat, &hits);
+    bridge::log::write("sig %s: %d hit(s)", name, hits);
+    if (hits_out) *hits_out = hits;
+    return p;
+}
+
+// 通用 ID 表：表 +0x18 数据、+0x20 条数，每格 16 字节、+8 为对象指针；对象 +id_off 处是完整 ID
+uint8_t* table_lookup(void** global, uint32_t id, int id_off) {
+    auto* tbl = static_cast<uint8_t*>(*global);
+    if (!tbl) return nullptr;
+    uint32_t idx = id & 0xffffff;
+    if (idx >= *reinterpret_cast<uint32_t*>(tbl + 0x20)) return nullptr;
+    auto* base = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+    auto* e = *reinterpret_cast<uint8_t**>(base + idx * 16ull + 8);
+    return (e && *reinterpret_cast<uint32_t*>(e + id_off) == id) ? e : nullptr;
+}
+
+// 数据库按名查找：+0x58 指针数组、+0x64 条数，每项 +0x20 名字 std::string
+uint8_t* db_find(void** global, const char* key, size_t klen) {
+    auto* db = static_cast<uint8_t*>(*global);
+    if (!db) return nullptr;
+    int n = *reinterpret_cast<int*>(db + 0x64);
+    auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+    if (!arr || n <= 0 || n > 20000) return nullptr;
+    for (int i = 0; i < n; ++i) {
+        uint8_t* t = arr[i];
+        if (!t) continue;
+        uint64_t size = *reinterpret_cast<uint64_t*>(t + 0x30);
+        uint64_t cap = *reinterpret_cast<uint64_t*>(t + 0x38);
+        if (size != klen) continue;
+        const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
+        if (memcmp(s, key, klen) == 0) return t;
+    }
+    return nullptr;
+}
+
+bool db_first_name_starts(void** global, const char* prefix) {
+    __try {
+        auto* db = static_cast<uint8_t*>(*global);
+        if (!db) return false;
+        int n = *reinterpret_cast<int*>(db + 0x64);
+        auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+        if (!arr || n <= 0 || n > 20000 || !arr[0]) return false;
+        uint8_t* t = arr[0];
+        uint64_t size = *reinterpret_cast<uint64_t*>(t + 0x30);
+        uint64_t cap = *reinterpret_cast<uint64_t*>(t + 0x38);
+        const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
+        size_t pl = strlen(prefix);
+        return size >= pl && memcmp(s, prefix, pl) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void fill_header(uint8_t* c, const void* vtbl) {
+    memset(c, 0, 0x30);
+    *reinterpret_cast<const void**>(c) = vtbl;
+    *reinterpret_cast<int32_t*>(c + 0x08) = -1;
+    *reinterpret_cast<uint32_t*>(c + 0x10) = 0xffff0000u;
+}
+
+void delete_obj(void* o) {
+    if (o) (*reinterpret_cast<DeleteFn*>(*reinterpret_cast<void***>(o)))(o, 1);
+}
+
+// 星球子对象（句柄解析结果）+ 所有者 + 殖民地 ID + 队列 ID
+struct PlanetInfo {
+    uint8_t* sub;
+    uint32_t owner, colony_id, queue_id;
+};
+
+int planet_info_raw(uint32_t planet_id, PlanetInfo* pi, char* msg, size_t cap) {
+    uint8_t* e = table_lookup(G.planet_tbl, planet_id, 0x18);
+    if (!e) { snprintf(msg, cap, "no such planet %u", planet_id); return 0; }
+    pi->sub = e + 0x20;
+    pi->colony_id = *reinterpret_cast<uint32_t*>(pi->sub + 0xc0);
+    pi->queue_id = *reinterpret_cast<uint32_t*>(pi->sub + 0xc4);
+    uint8_t tmp[16] = {};
+    auto get_owner = reinterpret_cast<OwnerFn>((*reinterpret_cast<void***>(pi->sub))[0x58 / 8]);
+    pi->owner = *get_owner(pi->sub, tmp);
+    if (pi->colony_id == 0xffffffff) { snprintf(msg, cap, "planet %u is not colonized", planet_id); return 0; }
+    return 1;
+}
+
+// 照 sub_bd48f0 造资源包，调 sub_bd4d20：返回游戏的校验结果，并把花费（定点 ×100000，按资源数据库顺序）写进 cost。
+// cost_n = 资源种数（0 = 拿不到花费，此时退回直接调 validate）。
+bool validate_with_cost(uint8_t* cmd, int64_t* cost, int* cost_n) {
+    *cost_n = 0;
+    if (!G.cost_check || !G.resource_db || !G.bundle_vtbl) return G.validate(cmd, nullptr) != 0;
+    auto* db = static_cast<uint8_t*>(*G.resource_db);
+    int n = db ? *reinterpret_cast<int*>(db + 0x64) : 0;
+    if (n <= 0 || n > 64) return G.validate(cmd, nullptr) != 0;
+    alignas(16) int64_t buf[64] = {};
+    alignas(16) uint8_t b[0x40] = {};
+    *reinterpret_cast<void**>(b + 0x00) = b + 0x08;
+    *reinterpret_cast<void**>(b + 0x08) = buf;
+    *reinterpret_cast<int*>(b + 0x10) = n;
+    *reinterpret_cast<int*>(b + 0x14) = n;
+    *reinterpret_cast<void**>(b + 0x18) = b + 0x20;
+    *reinterpret_cast<const void**>(b + 0x20) = G.bundle_vtbl;
+    *reinterpret_cast<void**>(b + 0x28) = buf;
+    *reinterpret_cast<int*>(b + 0x30) = n;
+    bool ok = G.cost_check(cmd, b, nullptr) != 0;
+    for (int i = 0; i < n; ++i) cost[i] = buf[i];
+    *cost_n = n;
+    return ok;
+}
+
+// 把花费和库存写成 "minerals 480.00 (have 85.90)" 这样的说明；shortfall_only = 只列付不起的
+void describe_cost(const int64_t* cost, int n, bool shortfall_only, char* out, size_t cap) {
+    int64_t stock[64];
+    char names[64][32];
+    int sn = actions::player_stockpile(stock, names, 64);
+    size_t used = 0;
+    out[0] = 0;
+    for (int i = 0; i < n && i < sn; ++i) {
+        if (cost[i] <= 0) continue;
+        if (shortfall_only && stock[i] >= cost[i]) continue;
+        int w = snprintf(out + used, cap - used, "%s%s %.2f (have %.2f)", used ? ", " : "", names[i], cost[i] / 100000.0,
+                         stock[i] / 100000.0);
+        if (w < 0 || static_cast<size_t>(w) >= cap - used) break;
+        used += w;
+    }
+}
+
+// rc: 1 = 已投递 / dry_run 时游戏校验通过；0 = 拒绝；-1 = 异常
+int district_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        PlanetInfo pi{};
+        if (!planet_info_raw(planet_id, &pi, msg, cap)) return 0;
+        if (pi.owner != player) { snprintf(msg, cap, "planet %u is not ours (owner %u)", planet_id, pi.owner); return 0; }
+        uint8_t* dtype = db_find(G.district_db, key, klen);
+        if (!dtype) { snprintf(msg, cap, "unknown district type"); return 0; }
+        auto* b = static_cast<uint8_t*>(G.alloc(0x18));
+        *reinterpret_cast<const void**>(b) = G.district_vtbl;
+        *reinterpret_cast<void**>(b + 8) = dtype;
+        *reinterpret_cast<uint32_t*>(b + 0x10) = pi.colony_id;
+        alignas(16) uint8_t c[0x30];
+        fill_header(c, G.cmd_vtbl);
+        *reinterpret_cast<void**>(c + 0x20) = b;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = pi.owner;
+        *reinterpret_cast<uint32_t*>(c + 0x2c) = pi.queue_id;
+        int rc;
+        int64_t cost[64];
+        int cn = 0;
+        char cs[256];
+        if (!validate_with_cost(c, cost, &cn)) {
+            describe_cost(cost, cn, true, cs, sizeof cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            else snprintf(msg, cap, "game rejected the district (no free district slot / not allowed here)");
+            rc = 0;
+        } else if (dry) {
+            describe_cost(cost, cn, false, cs, sizeof cs);
+            snprintf(msg, cap, "game accepts this district order; cost: %s", cs[0] ? cs : "?");
+            rc = 1;
+        } else {
+            void* heap = G.alloc(0x30);
+            G.copy(heap, c);
+            G.post(heap, 0);
+            snprintf(msg, cap, "district queued on planet %u (queue %u)", planet_id, pi.queue_id);
+            rc = 1;
+        }
+        delete_obj(b);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+int building_raw(uint32_t planet_id, uint32_t zone_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg,
+                 size_t cap) {
+    __try {
+        PlanetInfo pi{};
+        if (!planet_info_raw(planet_id, &pi, msg, cap)) return 0;
+        if (pi.owner != player) { snprintf(msg, cap, "planet %u is not ours (owner %u)", planet_id, pi.owner); return 0; }
+        uint8_t* colony = table_lookup(G.colony_tbl, pi.colony_id, 0x10);
+        if (!colony) { snprintf(msg, cap, "colony %u not found", pi.colony_id); return 0; }
+        uint8_t* zone = table_lookup(G.zone_tbl, zone_id, 0x8);
+        if (!zone) { snprintf(msg, cap, "no such zone %u", zone_id); return 0; }
+        uint8_t* btype = db_find(G.building_db, key, klen);
+        if (!btype) { snprintf(msg, cap, "unknown building type"); return 0; }
+        int category = *reinterpret_cast<int*>(btype + 0x1990);
+        void* existing = G.existing(colony, zone, -1, category, pi.owner);
+        // 界面建造列表的过滤（sub_169f320）：不在列表里的不让建
+        if (!G.can_build(btype, actions::player_object(), colony, zone, existing, 1, 0, nullptr)) {
+            snprintf(msg, cap, "building not available in this district (the game's build list would not offer it)");
+            return 0;
+        }
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        G.make_building_cmd(c, pi.owner, colony, zone, btype, existing, 0);
+        void* b = *reinterpret_cast<void**>(c + 0x20);
+        int rc;
+        int64_t cost[64];
+        int cn = 0;
+        if (*reinterpret_cast<const void**>(c) != G.cmd_vtbl || !b) {
+            snprintf(msg, cap, "could not build the order object");
+            rc = 0;
+        } else if (!validate_with_cost(c, cost, &cn)) {
+            char cs[256];
+            describe_cost(cost, cn, true, cs, sizeof cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            else snprintf(msg, cap, "game rejected the building (no suitable free slot in this district / not allowed)");
+            rc = 0;
+        } else if (dry) {
+            char cs[256];
+            describe_cost(cost, cn, false, cs, sizeof cs);
+            snprintf(msg, cap, "game accepts this building order; cost: %s", cs[0] ? cs : "?");
+            rc = 1;
+        } else {
+            void* heap = G.alloc(0x30);
+            G.copy(heap, c);
+            G.post(heap, 0);
+            snprintf(msg, cap, "building queued on planet %u zone %u (queue %u)", planet_id, zone_id,
+                     *reinterpret_cast<uint32_t*>(c + 0x2c));
+            rc = 1;
+        }
+        delete_obj(b);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+// 异常过滤：记下出错指令地址（RVA）和访问地址，便于定位
+uintptr_t g_fault_rva = 0, g_fault_addr = 0;
+int record_fault(EXCEPTION_POINTERS* ep) {
+    auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    auto at = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
+    g_fault_rva = at - base;
+    g_fault_addr = ep->ExceptionRecord->NumberParameters >= 2 ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
+    void* frames[12] = {};
+    USHORT n = RtlCaptureStackBackTrace(0, 12, frames, nullptr);
+    char buf[400];
+    size_t used = 0;
+    for (USHORT i = 0; i < n && used < sizeof buf - 24; ++i) {
+        auto f = reinterpret_cast<uintptr_t>(frames[i]);
+        used += snprintf(buf + used, sizeof buf - used, " 0x%llx", (unsigned long long)(f >= base && f < base + 0x10000000 ? f - base : f));
+    }
+    bridge::log::write("ship_raw fault at rva 0x%llx, stack:%s", (unsigned long long)g_fault_rva, buf);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+int ship_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    int stage = 0;
+    __try {
+        uint8_t* sb = table_lookup(G.starbase_tbl, starbase_id, 0x8);
+        if (!sb) { snprintf(msg, cap, "no such starbase %u", starbase_id); return 0; }
+        if (!table_lookup(G.design_tbl, design_id, 0x10)) { snprintf(msg, cap, "no such ship design %u", design_id); return 0; }
+        // 设计引用对象：照 sub_296fc0 在栈上构造，再用它自己的 vtbl[0x20] 设设计 ID
+        alignas(16) uint8_t d[0x540];
+        memset(d, 0, sizeof d);
+        *reinterpret_cast<const void**>(d) = G.dr_tmp_vtbl;
+        stage = 1;
+        G.dr_ctor(d + 0x10);
+        *reinterpret_cast<void**>(d + 0x520) = *G.dr_global_a;
+        *reinterpret_cast<uint64_t*>(d + 0x528) = 0;
+        *reinterpret_cast<void**>(d + 0x478) = *G.dr_global_b;
+        *reinterpret_cast<const void**>(d) = G.dr_vtbl;
+        *reinterpret_cast<uint64_t*>(d + 0x530) = ~0ull;
+        auto set_design = reinterpret_cast<SetDesignFn>((*reinterpret_cast<void***>(d))[0x20 / 8]);
+        stage = 2;
+        set_design(d, design_id);
+        // 参数 = "建造地点"引用 {u32 ID, u8 类型, u8 标志, u64}：类型 1 星球 / 2 恒星基地 / 3、4 其他（sub_f55ac0 / sub_f55900 解析；
+        // 传 -1 会让算花费时取到空指针而访问冲突——2026-11-29 实测）。从恒星基地造：{恒星基地 ID, 2}。
+        alignas(16) uint8_t spec[0x18] = {};
+        *reinterpret_cast<uint32_t*>(spec) = starbase_id;
+        spec[4] = 2;
+        void* b = nullptr;
+        stage = 3;
+        G.make_ship_buildable(&b, spec, d);
+        stage = 4;
+        int rc;
+        int64_t cost[64];
+        int cn = 0;
+        char cs[256];
+        if (!b) {
+            snprintf(msg, cap, "the game could not make a ship order from this design");
+            rc = 0;
+        } else {
+            alignas(16) uint8_t c[0x30];
+            fill_header(c, G.cmd_vtbl);
+            *reinterpret_cast<void**>(c + 0x20) = b;
+            *reinterpret_cast<uint32_t*>(c + 0x28) = player;
+            *reinterpret_cast<uint32_t*>(c + 0x2c) = *reinterpret_cast<uint32_t*>(sb + 0x884);
+            stage = 5;
+            if (!validate_with_cost(c, cost, &cn)) {
+                stage = 6;
+                describe_cost(cost, cn, true, cs, sizeof cs);
+                if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+                else snprintf(msg, cap, "game rejected the ship (not our starbase / no shipyard / design not buildable here)");
+                rc = 0;
+            } else if (dry) {
+                describe_cost(cost, cn, false, cs, sizeof cs);
+                snprintf(msg, cap, "game accepts this ship order; cost: %s", cs[0] ? cs : "?");
+                rc = 1;
+            } else {
+                void* heap = G.alloc(0x30);
+                G.copy(heap, c);
+                G.post(heap, 0);
+                snprintf(msg, cap, "ship queued at starbase %u (queue %u)", starbase_id, *reinterpret_cast<uint32_t*>(c + 0x2c));
+                rc = 1;
+            }
+            delete_obj(b);
+        }
+        stage = 9;
+        G.dr_dtor(d + 0x10);
+        return rc;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at stage %d, rva 0x%llx, address 0x%llx", stage, (unsigned long long)g_fault_rva,
+                 (unsigned long long)g_fault_addr);
+        return -1;
+    }
+}
+
+bool posted_check(uint64_t before) {
+    return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.cmd_vtbl;
+}
+
+}  // namespace
+
+bool init(void* alloc, void* post) {
+    using namespace sig;
+    G.alloc = reinterpret_cast<AllocFn>(alloc);
+    G.post = reinterpret_cast<PostFn>(post);
+    int hits = 0;
+    if (uint8_t* d = find_one("DistrictBuild", kDistrictBuild, &hits); d && hits == 1) {
+        G.colony_tbl = reinterpret_cast<void**>(scan::rel32(d + kDbColonyTbl));
+        G.district_vtbl = scan::rel32(d + kDbDistrictVtbl);
+        G.cmd_vtbl = scan::rel32(d + kDbCmdVtbl);
+        G.validate = reinterpret_cast<ValidateFn>(scan::rel32(d + kDbValidate));
+        G.copy = reinterpret_cast<CopyFn>(scan::rel32(d + kDbCopy));
+    }
+    if (auto* v = reinterpret_cast<uint8_t*>(G.validate)) {
+        // sub_bd48f0：+0x16 mov rax,[rip+] 资源数据库；+0x7c lea rax,[rip+] 资源包虚表；+0xa2 call sub_bd4d20（先核对指令字节）
+        if (v[0x16] == 0x48 && v[0x17] == 0x8B && v[0x18] == 0x05 && v[0x7c] == 0x48 && v[0x7d] == 0x8D && v[0x7e] == 0x05 &&
+            v[0xa2] == 0xE8) {
+            G.resource_db = reinterpret_cast<void**>(scan::rel32(v + 0x19));
+            G.bundle_vtbl = scan::rel32(v + 0x7f);
+            G.cost_check = reinterpret_cast<CostCheckFn>(scan::rel32(v + 0xa3));
+        }
+        bridge::log::write("build cost check: %s", G.cost_check ? "resolved" : "NOT resolved (bytes differ)");
+    }
+    if (uint8_t* ba = find_one("BuildingAvailable", kBuildingAvailable, &hits); ba && hits == 1)
+        G.can_build = reinterpret_cast<CanBuildFn>(scan::rel32(ba + kBaCanBuild));
+    if (uint8_t* b = find_one("BuildingBuild", kBuildingBuild, &hits); b && hits == 1) {
+        G.zone_tbl = reinterpret_cast<void**>(scan::rel32(b + kBbZoneTbl));
+        G.existing = reinterpret_cast<ExistingFn>(scan::rel32(b + kBbExisting));
+        G.make_building_cmd = reinterpret_cast<MakeCmdFn>(scan::rel32(b + kBbMakeCmd));
+    }
+    if (uint8_t* s1 = find_one("ShipBuild", kShipBuild, &hits); s1 && hits == 1)
+        G.make_ship_buildable = reinterpret_cast<MakeShipBuildableFn>(scan::rel32(s1 + kSbMakeBuildable));
+    if (uint8_t* s2 = find_one("StarbaseTbl", kStarbaseTbl, &hits); s2 && hits == 1)
+        G.starbase_tbl = reinterpret_cast<void**>(scan::rel32(s2 + kStbGlobal));
+    if (uint8_t* s4 = find_one("DesignRefCtor", kDesignRefCtor, &hits); s4 && hits == 1) {
+        G.dr_tmp_vtbl = scan::rel32(s4 + kDrTmpVtbl);
+        G.dr_ctor = reinterpret_cast<ObjFn>(scan::rel32(s4 + kDrCtor));
+        G.dr_global_a = reinterpret_cast<void**>(scan::rel32(s4 + kDrGlobalA));
+        G.dr_global_b = reinterpret_cast<void**>(scan::rel32(s4 + kDrGlobalB));
+        G.dr_vtbl = scan::rel32(s4 + kDrVtbl);
+        G.dr_dtor = reinterpret_cast<ObjFn>(scan::rel32(s4 + kDrDtor));
+    }
+    if (uint8_t* s3 = find_one("DesignTbl", kDesignTbl, &hits); s3 && hits == 1)
+        G.design_tbl = reinterpret_cast<void**>(scan::rel32(s3 + kDtGlobal));
+    if (uint8_t* h = find_one("HandleResolve", kHandleResolve, &hits); h && hits == 1)
+        G.planet_tbl = reinterpret_cast<void**>(scan::rel32(h + kHrPlanetTbl));
+    if (uint8_t* dd = find_one("DistrictDb", kDistrictDb)) {
+        auto** g = reinterpret_cast<void**>(scan::rel32(dd + kDdbGlobal));
+        if (db_first_name_starts(g, "district_")) G.district_db = g;
+    }
+    {
+        // 建筑数据库：遍历"数据库创建"模板的全部命中，选第一项名字以 building_ 开头的
+        scan::Range text = scan::main_text();
+        uint8_t* end = text.begin + text.size;
+        uint8_t* p = text.begin;
+        int n = 0;
+        while (p && p < end && !G.building_db) {
+            int h = 0;
+            scan::Range r{p, static_cast<size_t>(end - p)};
+            uint8_t* m = scan::find(r, kDbCreateTemplate, &h);
+            if (!m) break;
+            ++n;
+            auto** g = reinterpret_cast<void**>(scan::rel32(m + kDctGlobal));
+            if (db_first_name_starts(g, "building_")) G.building_db = g;
+            p = m + 1;
+        }
+        bridge::log::write("building db: scanned %d template hit(s), %s", n, G.building_db ? "found" : "NOT FOUND");
+    }
+    g_ready_district = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.district_vtbl && G.planet_tbl &&
+                       G.district_db;
+    g_ready_building = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.planet_tbl && G.colony_tbl &&
+                       G.zone_tbl && G.existing && G.make_building_cmd && G.building_db && G.can_build;
+    g_ready_ship = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.starbase_tbl && G.design_tbl &&
+                   G.make_ship_buildable && G.dr_tmp_vtbl && G.dr_ctor && G.dr_dtor && G.dr_vtbl && G.dr_global_a &&
+                   G.dr_global_b;
+    bridge::log::write("planet build ready: district=%d building=%d ship=%d", g_ready_district, g_ready_building, g_ready_ship);
+    return g_ready_district || g_ready_building || g_ready_ship;
+}
+
+bool build_district(uint32_t planet_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    if (!g_ready_district) { out = "district building not available (signature missing)"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = district_raw(planet_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    out = msg;
+    if (!dry) bridge::log::write("build_district %u %s%s -> rc=%d %s", planet_id, key.c_str(), dry ? " (dry)" : "", rc, msg);
+    return rc == 1;
+}
+
+bool build_building(uint32_t planet_id, uint32_t zone_id, const std::string& key, uint32_t player, bool dry,
+                    std::string& out) {
+    if (!g_ready_building) { out = "building construction not available (signature missing)"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = building_raw(planet_id, zone_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    out = msg;
+    if (!dry) bridge::log::write("build_building %u zone %u %s%s -> rc=%d %s", planet_id, zone_id, key.c_str(), dry ? " (dry)" : "",
+                       rc, msg);
+    return rc == 1;
+}
+
+bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, std::string& out) {
+    if (!g_ready_ship) { out = "ship building not available (signature missing)"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = ship_raw(starbase_id, design_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    out = msg;
+    if (!dry) bridge::log::write("build_ship starbase %u design %u%s -> rc=%d %s", starbase_id, design_id, dry ? " (dry)" : "", rc, msg);
+    return rc == 1;
+}
+
+}  // namespace bridge::planet_build

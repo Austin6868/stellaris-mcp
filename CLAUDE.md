@@ -350,6 +350,36 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 【坑】补丁脚本里 `open(p,'w').write(open(p).read())` 会先清空文件——actions.cpp 被清空过一次，从 git 恢复。改文件用 Edit 或先读后写。
 - 存档里没采纳时 `traditions` 字段整段省略。
 
+## 星球建造 / 造船（2026-11-29，大臣转达"经济停滞"需求；录制 + 静态分析）
+**统一命令**：4.x 建造系统里建筑、区划、舰船都是 `CAddBuildableToQueueCommand`（虚表 0x25a2038，0x30 字节）：
++0x20 可建造项对象，+0x28 国家 ID，+0x2c 建造队列 ID。校验 `sub_bd48f0(&cmd, 0)`（内部 `sub_bd4d20(&cmd, &资源包, 0)`，
+顺带把这一单的花费写进资源包——工具借它报花费和差额）；复制到堆 `sub_bd4760`；执行 `sub_bd4af0`（日志 "CAddBuildableToQueueCommand id %u adding %s"）。
+另一个虚表 0x251e220 是扩张规划界面用的变种，不用。代码 `native/src/planet_build.cpp`，特征码在 `signatures.h`。
+- 【已验证，录制】经皇帝同意，用电脑操控在地球排了城市区划、研究实验室，在 Sol 排了建造船、科学船：四条命令 +0x28 = 0；
+  星球的 +0x2c = 0x87000001（= 存档地球 `build_queue`），船的 +0x2c = 3（= Sol `shipyard_build_queue`）。
+- **对象表**（都是"+0x18 数据、+0x20 条数、每格 16 字节 +8 指针"的 ID 表）：星球 0x33410d0（项 +0x18 = ID，子对象 = 项 +0x20：
+  +0xc0 殖民地 ID、+0xc4 建造队列、vtbl[0x58] 所有者）；殖民地 0x33410f0（+0x10 = ID）；**区划** 0x33410c0（+8 = ID；
+  界面建建筑时给的"区域"其实是区划 ID，游戏按建筑类型自己挑区划里的区域 / 槽位）；恒星基地 0x3340f98（+8 = ID，
+  +0x880 模块建造队列、+0x884 船坞队列）；舰船设计 0x3340880（+0x10 = ID，+0x50 名字键）。区划类型库 0x333e828、
+  建筑类型库 0x333e7c8（没有唯一引用点，扫"数据库创建"模板、看第一项名字以 building_ 开头选出）、资源库 0x333e858。
+- **区划**（界面 `sub_13337d0`）：可建造项 0x18 字节 {虚表 0x2570718, +8 区划类型, +0x10 殖民地 ID}。
+- **建筑**（界面 `sub_16a36a0`）：`sub_bd5b60(&cmd, 国家, 殖民地, 区划, 建筑类型, 现有建筑, 替换?)`；现有建筑 = `sub_ef3990(…, 槽位 -1, …)` → "无建筑"默认对象。
+  下单前先调界面建造列表的过滤 `sub_4a68d0(建筑类型, 玩家, 殖民地, 区划, 现有建筑, 1, 0, 0)`（列表生成 `sub_169f320`），不在列表里的不让建。
+- **造船**（界面造船列表项 `sub_1742670`，"queuing_ship"）：`sub_bab840(&可建造项, &建造地点, &设计引用)`。
+  设计引用 = 0x538 字节对象（虚表 0x251ecd8，+0x530 设计 ID），照 `sub_296fc0` 在栈上构造（`sub_de87a0` / `sub_1c93d0`），
+  再用它自己的 vtbl[0x20]（`sub_de8b20`）设设计 ID。建造地点 = {u32 ID, u8 类型}：1 星球 / 2 恒星基地 / 3、4 其他（`sub_f55ac0`）。
+- 【坑】`sub_bd6020`（升级恒星基地，第 4 参是下一级 starbase_level）和 `sub_bd6140`（另一类 0x548 可建造项）长得像，但都不是造船；
+  建造地点传 -1 会在算花费时取到空指针。这几次都是访问冲突、被 SEH 兜住（共约 15 次，游戏未崩，健康检查正常）。
+  定位方法：SEH 过滤函数里记异常 RVA + `RtlCaptureStackBackTrace`（过滤函数在栈展开前运行，能拿到完整调用链）。
+- 【坑】校验先查花费：付不起就直接拒，不再说明"本来就不能建"。所以建筑另加界面过滤；区划只允许星球已有的区划行（Python 层拦，TODO(RE)）。
+- 【已验证】花费与界面一致：城市区划 500 矿物、采矿 / 发电 / 农业区划 300、研究实验室 400、建造船 / 科学船 100 合金、
+  殖民船 150 食物 + 150 消费品 + 150 合金、Tsurugi 护卫舰 110 合金。【已验证，实投】工具造科学船：合金 369.89 → 269.89，Sol 队列出现第二艘科学船。
+- 管道 op：`build_district {planet_id, type}`、`build_building {planet_id, zone_id(=区划 ID), type}`、`build_ship {starbase_id, design_id}`（都可 `dry_run`）、
+  `build_dry_batch {kind, keys, planet_id/zone_id/starbase_id}`（只读批量校验）。
+  MCP：`run_action list_build_options` / `list_ship_options`（只读）、`run_action build {kind, …}`（**会改动游戏**）。
+- 【坑】热更换核心会把录制器重置为关闭——录制期间不要热更换（造建造船那一下就是因此没录到）。
+- `core_build` 显示与核心状态多了 `planet_build`。健康检查 25 项。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。
@@ -374,7 +404,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道新 op：`status`（核心各部件是否就绪 + 构建时间）、`reload_core`、`game_info`（只读：玩家国家能否在国家表里查到 → 是否在一局游戏里；
   主菜单里玩家管理器也存在，研究 op 区分不了）；`ping` 增加 `bridge:"M4"`、`core_build`、`reloadable`。
 
-**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：22 项（加了事件钩子、弹窗选项、传统后），每项固定期望值，只判 PASS / FAIL / SKIP，
+**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：25 项（加了事件钩子、弹窗选项、传统、建造后），每项固定期望值，只判 PASS / FAIL / SKIP，
 全部只读或必然被游戏拒绝（不存在的科技、不存在的舰队 ID 4294967290）。主菜单里 4 项游戏内检查 SKIP。
 - 【坑】主菜单里执行 `effect` 会在游戏内部访问冲突（被 SEH 兜住）——"是否在游戏中"必须先用 `game_info` 判断，不能拿 effect 试。
 - 【坑】`cash 0` 在两边都返回 `No valid Resource`（先校验数额），不能当探针。

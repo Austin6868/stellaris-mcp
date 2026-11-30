@@ -12,6 +12,7 @@
 #include "actions.h"
 #include "commands.h"
 #include "events.h"
+#include "planet_build.h"
 #include "json_lite.h"
 #include "log.h"
 #include "mainthread.h"
@@ -114,6 +115,84 @@ std::string handle(const std::string& line) {
         if (tmo > 60000) tmo = 60000;
         return "{\"id\":" + id + ",\"ok\":true," +
                events::wait_json(static_cast<uint64_t>(after < 0 ? 0 : after), static_cast<unsigned>(tmo)).substr(1);
+    }
+    if (op->second.str == "build_dry_batch") {
+        // 只读批量校验：{kind: district|building|ship, planet_id, zone_id, starbase_id, keys: "a,b,c"}（ship 时 keys 为设计 ID）
+        // → {results: {key: {ok, msg}}}。一次主线程任务里逐个调游戏的校验（不投递）。
+        auto k = req.find("kind");
+        auto ks = req.find("keys");
+        if (k == req.end() || k->second.kind != json::Value::String || ks == req.end() || ks->second.kind != json::Value::String)
+            return error_response(id, "build_dry_batch needs kind and keys");
+        std::string kind = k->second.str;
+        uint32_t pid = static_cast<uint32_t>(num(req, "planet_id", -1));
+        uint32_t zid = static_cast<uint32_t>(num(req, "zone_id", -1));
+        uint32_t sid = static_cast<uint32_t>(num(req, "starbase_id", -1));
+        std::vector<std::string> keys;
+        size_t pos = 0;
+        const std::string& csv = ks->second.str;
+        while (pos <= csv.size() && keys.size() < 2000) {
+            size_t c = csv.find(',', pos);
+            std::string one = csv.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
+            if (!one.empty()) keys.push_back(one);
+            if (c == std::string::npos) break;
+            pos = c + 1;
+        }
+        std::string results;
+        auto r = mainthread::run_task(
+            [&](std::string& out) {
+                uint32_t me = actions::player_country_id();
+                results = "{";
+                for (size_t i = 0; i < keys.size(); ++i) {
+                    std::string msg;
+                    bool ok = false;
+                    if (kind == "district") ok = planet_build::build_district(pid, keys[i], me, true, msg);
+                    else if (kind == "building") ok = planet_build::build_building(pid, zid, keys[i], me, true, msg);
+                    else if (kind == "ship") ok = planet_build::build_ship(sid, static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), me, true, msg);
+                    else msg = "unknown kind";
+                    results += (i ? "," : "") + json::quote(keys[i]) + ":{\"ok\":" + (ok ? "true" : "false") + ",\"msg\":" + json::quote(msg) + "}";
+                }
+                results += "}";
+                out = "ok";
+                return true;
+            },
+            30000);
+        if (!r.executed) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"results\":" + results + "}";
+    }
+    if (op->second.str == "build_ship") {
+        bool has_s = false, has_d = false;
+        double sid = num(req, "starbase_id", -1, &has_s);
+        double did = num(req, "design_id", -1, &has_d);
+        if (!has_s || !has_d || sid < 0 || did < 0) return error_response(id, "build_ship needs starbase_id, design_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t s = static_cast<uint32_t>(sid), g = static_cast<uint32_t>(did);
+        auto r = mainthread::run_task(
+            [s, g, dry](std::string& out) { return planet_build::build_ship(s, g, actions::player_country_id(), dry, out); },
+            15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "build_district" || op->second.str == "build_building") {
+        bool is_b = op->second.str == "build_building";
+        bool has_p = false, has_z = false;
+        double pid = num(req, "planet_id", -1, &has_p);
+        double zid = num(req, "zone_id", -1, &has_z);
+        auto t = req.find("type");
+        if (!has_p || pid < 0 || t == req.end() || t->second.kind != json::Value::String || t->second.str.empty() ||
+            (is_b && (!has_z || zid < 0)))
+            return error_response(id, is_b ? "build_building needs planet_id, zone_id, type" : "build_district needs planet_id, type");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t p = static_cast<uint32_t>(pid), z = static_cast<uint32_t>(zid);
+        std::string key = t->second.str;
+        auto r = mainthread::run_task(
+            [is_b, p, z, key, dry](std::string& out) {
+                uint32_t me = actions::player_country_id();
+                return is_b ? planet_build::build_building(p, z, key, me, dry, out)
+                            : planet_build::build_district(p, key, me, dry, out);
+            },
+            15000);
+        return task_response(id, r);
     }
     if (op->second.str == "tradition_cost") {
         std::string cost;

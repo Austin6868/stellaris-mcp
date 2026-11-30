@@ -203,6 +203,115 @@ inline constexpr int kTeResourceDb = 0x56;  // mov rax,[rip+]  全局：资源�
 inline constexpr int kTeBundleVtbl = 0xbf;  // lea rax, 资源包虚表（0x25212c0）
 inline constexpr int kTeCost = 0xe6;        // call sub_515330(&包, 国家, 0) 算花费
 
+// ---------------------------------------------------------------------------------------------
+// 星球建造（2026-11-29，命令录制 + 静态分析）。4.x 建造系统统一：建筑 / 区划 / 舰船都是 CAddBuildableToQueueCommand
+// （虚表 0x25a2038，0x30 字节）：+0x20 可建造项对象，+0x28 国家 ID，+0x2c 建造队列 ID。校验 sub_bd48f0(&cmd, 0)
+// （vtbl[0x40]），执行 sub_bd4af0（日志 "CAddBuildableToQueueCommand id %u adding %s"），复制到堆 sub_bd4760(dst, src)。
+// 【已验证，录制】界面建城市区划 / 研究实验室：+0x28 = 0，+0x2c = 0x87000001 = 存档里地球的 build_queue。
+//
+// 建区划：界面处理函数 sub_13337d0。星球对象 = 句柄解析 sub_de29c0 返回的子对象（表 0x33410d0 的项 +0x20）：
+//   +0xc0 殖民地 ID，+0xc4 建造队列 ID（【已验证】地球：0x87000000 / 0x87000001），vtbl[0x58] 返回所有者国家 ID 的指针。
+//   可建造项 0x18 字节：{虚表 0x2570718, +8 区划类型指针, +0x10 殖民地 ID}。
+inline constexpr const char* kDistrictBuild =
+    "48 89 5C 24 18 55 56 57 48 83 EC 50 48 8B E9 48 8B 89 18 02 00 00 48 8B 89 A0 00 00 00 E8 ?? ?? ?? ?? 48 8B D8 8B "
+    "B0 C0 00 00 00 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 8B C6 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 "
+    "48 8B 4C C8 08 48 85 C9 74 ?? 39 71 10 74 ?? 48 8B 0D ?? ?? ?? ?? 48 8B AD 98 02 00 00 48 8B 89 F8 10 00 00 E8 ?? "
+    "?? ?? ?? 8B B8 C4 00 00 00 48 8B 03 48 8D 54 24 70 48 8B CB FF 50 58 8B 18 B9 18 00 00 00 E8 ?? ?? ?? ?? 48 89 68 "
+    "08 89 70 10 48 8D 0D ?? ?? ?? ?? 48 89 08 C7 44 24 28 FF FF FF FF 33 D2 89 54 24 2C C7 44 24 30 00 00 FF FF 66 89 "
+    "54 24 34 88 54 24 36 89 54 24 38 48 89 44 24 40 89 5C 24 48 89 7C 24 4C 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 48 8D "
+    "4C 24 20 E8 ?? ?? ?? ?? 84 C0 74 ?? B9 30 00 00 00 E8 ?? ?? ?? ?? 48 89 44 24 78 48 8D 54 24 20 48 8B C8 E8 ?? ?? "
+    "?? ?? 90 33 D2 48 8B C8 E8 ?? ?? ?? ??";
+inline constexpr int kDbColonyTbl = 0x2e;      // mov rdx,[rip+]  全局：殖民地表（0x33410f0，项 +0x10 = ID）
+inline constexpr int kDbDistrictVtbl = 0x9f;   // lea rcx, 区划可建造项虚表（0x2570718）
+inline constexpr int kDbCmdVtbl = 0xd9;        // lea rax, CAddBuildableToQueueCommand 虚表（0x25a2038）
+inline constexpr int kDbValidate = 0xe8;       // call sub_bd48f0(&cmd, 0)
+inline constexpr int kDbCopy = 0x108;          // call sub_bd4760(dst, src)
+
+// 建建筑：界面处理函数 sub_16a36a0（区域里的建筑槽）。sub_bd5b60(&cmd, 国家, 殖民地, 区域, 建筑类型, 现有建筑, 替换?)
+// 直接造出整条命令；现有建筑 = sub_ef3990(殖民地, 区域, 槽位, 建筑类型+0x1990, 国家)，槽位 < 0 时返回"无建筑"默认对象。
+// 区域表 0x33410c0（项 +8 = ID）。
+inline constexpr const char* kBuildingBuild =
+    "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 70 48 8B D9 48 8B 89 90 00 00 00 48 8B 89 A0 "
+    "00 00 00 E8 ?? ?? ?? ?? 8B 80 C0 00 00 00 4C 8B 05 ?? ?? ?? ?? 4D 85 C0 74 ?? 8B C8 81 E1 FF FF FF 00 41 3B 48 20 "
+    "73 ?? 8B D1 48 03 D2 49 8B 48 18 48 8B 74 D1 08 48 85 F6 74 ?? 39 46 10 74 ?? 48 8B 35 ?? ?? ?? ?? 48 8B 15 ?? ?? "
+    "?? ?? 48 85 D2 74 ?? 44 8B 83 D4 00 00 00 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 48 8B "
+    "7C C8 08 48 85 FF 74 ?? 44 39 47 08 74 ?? 48 8B 3D ?? ?? ?? ?? 8B 83 D0 00 00 00 48 8B 8B C8 00 00 00 44 8B 89 90 "
+    "19 00 00 44 8B 83 D8 00 00 00 41 83 F8 FF 75 ?? 48 8B 8B 90 00 00 00 44 8B 81 A8 03 00 00 89 44 24 20 48 8B D7 48 "
+    "8B CE E8 ?? ?? ?? ?? 83 BB D8 00 00 00 FF 0F 95 C1 88 4C 24 30 48 89 44 24 28 48 8B 83 C8 00 00 00 48 89 44 24 20 "
+    "4C 8B CF 4C 8B C6 8B 93 D0 00 00 00 48 8D 4C 24 40 E8 ?? ?? ?? ?? 90 33 D2 48 8D 4C 24 40 E8 ?? ?? ?? ?? 84 C0 75 "
+    "?? 32 DB E9 ?? ?? ?? ?? B9 30 00 00 00 E8 ?? ?? ?? ?? 48 89 84 24 90 00 00 00 48 8D 54 24 40 48 8B C8 E8 ?? ?? ?? "
+    "?? 90 33 D2 48 8B C8 E8 ?? ?? ?? ??";
+inline constexpr int kBbZoneTbl = 0x70;       // mov rdx,[rip+]  全局：区域表（0x33410c0）
+inline constexpr int kBbExisting = 0xe7;      // call sub_ef3990
+inline constexpr int kBbMakeCmd = 0x11c;      // call sub_bd5b60
+
+// 建筑能否出现在建造列表里：区域"建造建筑"列表生成函数 sub_169f320 对每个建筑类型调
+// sub_4a68d0(建筑类型, 玩家（sub_302220 返回值）, 殖民地, 区划, 现有建筑, 1, 0, 0)，为假就不列出。
+// 【坑】校验 sub_bd48f0 先查花费，付不起直接拒，不再告诉你"本来就不能建"；而且未确认它是否检查 potential / allow，
+// 所以下建筑单前先调这个过滤。
+inline constexpr const char* kBuildingAvailable =
+    "48 8B 4B 08 4E 8B 34 E1 41 8B 87 A0 03 00 00 41 39 86 90 19 00 00 0F 85 ?? ?? ?? ?? 48 C7 44 24 38 00 00 00 00 C6 44 "
+    "24 30 00 C6 44 24 28 01 48 89 54 24 20 4D 8B CD 4C 8B C6 48 8B 95 88 01 00 00 49 8B CE E8 ?? ?? ?? ??";
+inline constexpr int kBaCanBuild = 0x45;
+
+// 句柄解析 sub_de29c0：句柄第 4 字节 = 类型（0 → 表 0x33410d0 的项 +0x20，即星球子对象；【已验证】地球 = 3 号）。
+inline constexpr const char* kHandleResolve =
+    "48 83 EC 28 48 8B C1 48 C1 E8 20 48 0F BE C0 48 83 C0 01 0F 84 ?? ?? ?? ?? 48 83 F8 01 74 ?? 48 8B 05 ?? ?? ?? ?? "
+    "48 85 C0 74 ?? 8B D1 81 E2 FF FF FF 00 3B 50 20 73 ?? 48 8B 40 18 48 03 D2 48 8B 44 D0 08 48 85 C0 74 ?? 39 48 18 "
+    "74 ?? 48 8B 05 ?? ?? ?? ?? 33 D2 48 8D 48 40 48 85 C0 48 0F 44 CA 48 8B C1 48 83 C4 28 C3 48 8B 05 ?? ?? ?? ?? 48 "
+    "85 C0 74 ?? 8B D1 81 E2 FF FF FF 00 3B 50 20 73 ?? 48 8B 40 18 48 03 D2 48 8B 44 D0 08 48 85 C0 74 ?? 39 48 18 74 "
+    "?? 48 8B 05 ?? ?? ?? ??";
+inline constexpr int kHrPlanetTbl = 0x6d;  // mov rax,[rip+]  全局：星球表（0x33410d0，项 +0x18 = ID，子对象 = 项 +0x20）
+
+// 区划类型数据库（0x333e828）：区划界面 sub_13314c0 里按序号取类型的一段（两处命中，引用同一全局；运行时再核对名字）。
+inline constexpr const char* kDistrictDb =
+    "48 63 87 AC 03 00 00 48 8B 15 ?? ?? ?? ?? 85 C0 78 ?? 3B 42 64 7D ?? 48 8B C8 48 8B 42 58 48 8B 14 C8 EB ?? 48 8B "
+    "15 ?? ?? ?? ??";
+inline constexpr int kDdbGlobal = 0x0a;
+
+// 建筑类型数据库（0x333e7c8）：没有唯一的引用点，用"数据库创建"通用模板（多处命中，每处一个数据库），
+// 运行时逐个看第一项名字，选以 "building_" 开头的那个。
+inline constexpr const char* kDbCreateTemplate =
+    "40 53 48 83 EC 20 48 8B 1D ?? ?? ?? ?? 48 85 DB 74 ?? 48 81 C3 B0 00 00 00 48 8D 05 ?? ?? ?? ?? 48 8B 4B E8 48 89 "
+    "43 E0 C7 43 F4 00 00 00 00 48 85 C9 74 ?? E8 ?? ?? ?? ?? 48 C7 43 E8 00 00 00 00 48 8D 4B E8 E8 ?? ?? ?? ?? 48 8B "
+    "CB E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? B9 18 01 00 00";
+inline constexpr int kDctGlobal = 0x09;
+
+// 造船（【已验证，录制】界面点"科学船"：CAddBuildableToQueueCommand，+0x28 = 0，+0x2c = 3 = Sol 的 shipyard_build_queue）。
+// 真正的处理函数是造船列表项 sub_1742670（"queuing_ship" 音效）：列表项 +0xa8 嵌着一份"设计引用"对象（0x538 字节），
+// sub_bab840(&可建造项, &参数, &设计引用) 造出可建造项；参数 = "建造地点"引用 {u32 ID, u8 类型, u8 标志, u64}（列表项 +0x5e8 起），
+// 类型 1 = 星球（表 0x33410d0）、2 = 恒星基地（表 0x3340f98）、3 = 表 0x3340f90、4 = 表 0x3340fb8（sub_f55ac0 / sub_f55900）；命令 +0x2c = 列表项 +0x5e0 = 恒星基地 +0x884（船坞队列；
+// +0x880 是模块建造队列。【已验证】starbase 0/1/2 的 +0x880/+0x884 = 2/3、6/7、10/11，与存档 build_queue / shipyard_build_queue 一致）。
+// 【坑】sub_bd6020（升级恒星基地）和 sub_bd6140（另一类，可建造项 0x548，sub_9d2b10）都不是造船，拿设计去调会访问冲突。
+inline constexpr const char* kShipBuild =
+    "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E1 48 81 EC A8 00 00 00 48 8B D9 4C 8D 81 A8 00 00 00 8B 81 E8 05 "
+    "00 00 89 45 97 0F B6 81 EC 05 00 00 88 45 9B 0F B6 81 F0 05 00 00 88 45 9F 84 C0 74 ?? 48 8B 81 F8 05 00 00 48 89 45 "
+    "A7 48 8D 55 97 48 8D 4D 6F E8 ?? ?? ?? ?? 90 48 8D 45 67 48 89 45 77 48 8B 45 6F 45 33 F6 4C 89 75 6F 48 89 45 67";
+inline constexpr int kSbMakeBuildable = 0x58;  // call sub_bab840
+// "设计引用"对象（0x538 字节，最终虚表 0x251ecd8：+0x530 设计 ID，vtbl[0x10] 按 ID 查设计表，vtbl[0x20] = 设置设计 ID）。
+// 在栈上构造的标准写法来自 sub_296fc0：先写虚表 0x251ec88、+8 = 0，sub_de87a0(+0x10) 构造主体，+0x520 = *全局 0x333f210，
+// +0x528 = 0，+0x478 = *全局 0x333f3d8，换成虚表 0x251ecd8，+0x530 = -1（qword）；用完 sub_1c93d0(+0x10) 析构主体。
+inline constexpr const char* kDesignRefCtor =
+    "40 53 48 81 EC 60 05 00 00 B9 48 05 00 00 E8 ?? ?? ?? ?? 48 8B D8 48 89 84 24 70 05 00 00 48 8D 05 ?? ?? ?? ?? 48 89 "
+    "44 24 20 48 C7 44 24 28 00 00 00 00 48 8D 4C 24 30 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 89 8C 24 40 05 00 00 48 C7 "
+    "84 24 48 05 00 00 00 00 00 00 48 8B 0D ?? ?? ?? ?? 48 89 8C 24 98 04 00 00 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 48 C7 "
+    "84 24 50 05 00 00 FF FF FF FF 4C 8D 44 24 20 BA FF FF FF FF 48 8B CB E8 ?? ?? ?? ?? 90 48 8D 4C 24 30 E8 ?? ?? ?? ??";
+inline constexpr int kDrTmpVtbl = 0x21;    // lea rax, 临时虚表（0x251ec88）
+inline constexpr int kDrCtor = 0x39;       // call sub_de87a0(+0x10)
+inline constexpr int kDrGlobalA = 0x40;    // mov rcx,[rip+]  → +0x520（0x333f210）
+inline constexpr int kDrGlobalB = 0x5b;    // mov rcx,[rip+]  → +0x478（0x333f3d8）
+inline constexpr int kDrVtbl = 0x6a;       // lea rax, 设计引用虚表（0x251ecd8）
+inline constexpr int kDrDtor = 0x98;       // call sub_1c93d0(+0x10)
+// 恒星基地表 0x3340f98（项 +8 = ID）：取自恒星基地界面 sub_1633040 开头。
+inline constexpr const char* kStarbaseTbl =
+    "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 4C 8B 0D ?? ?? ?? ?? 49 8B F0 48 8B FA 4D 85 C9 74 ?? 8B 51 08 8B C2 25 "
+    "FF FF FF 00 41 3B 41 20 73 ?? 8B C8 49 8B 41 18 48 03 C9 48 8B 5C C8 08 48 85 DB 74 ?? 39 53 08 74 ??";
+inline constexpr int kStbGlobal = 0x12;
+// 舰船设计表 0x3340880（项 +0x10 = 设计 ID，+0x50 名字键；【已验证】1830 = HUMAN1_SHIP_Tsurugi）。按 ID 取设计的小段代码 0x303620。
+inline constexpr const char* kDesignTbl =
+    "BA FF FF FF FF 4C 8B 05 ?? ?? ?? ?? 4C 8B 7C 24 20 48 8B 7C 24 28 48 8B 5C 24 40 4D 85 C0 74 ??";
+inline constexpr int kDtGlobal = 0x08;
+
 // 传统类别对本国是否适用（类别的 potential 条件，含 DLC 要求如 has_paragon_dlc）：sub_50ef20(类别, 国家)。
 // 没有 potential 时直接返回 true。传统类别选择界面（0x14250c5）逐个类别跳过已采纳的、再用它过滤——sub_516900 不查这一项
 // （2026-11-29 实测：蜂巢 / 机械专用树和缺 DLC 的树 sub_516900 都说能采纳）。类别 = 传统 +0x88（sub_81db10 也这么取）。

@@ -393,6 +393,57 @@ bool init() {
 
 const void* automation_vtbl() { return G.automation_vtbl; }
 
+void* game_alloc_fn() { return reinterpret_cast<void*>(G.alloc); }
+void* post_command_fn() { return reinterpret_cast<void*>(G.post); }
+
+static uint32_t player_country_raw() {
+    __try {
+        void* p = G.get_player ? G.get_player(*G.player_mgr) : nullptr;
+        return p ? *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20) : 0xffffffffu;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0xffffffffu;
+    }
+}
+uint32_t player_country_id() { return player_country_raw(); }
+
+static void* player_object_raw() {
+    __try {
+        return G.get_player ? G.get_player(*G.player_mgr) : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+void* player_object() { return player_object_raw(); }
+
+static int player_stockpile_raw(int64_t* stock, char (*names)[32], int cap) {
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p || !G.resource_db) return 0;
+        void* country = lookup_country(*reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20));
+        auto* db = static_cast<uint8_t*>(*G.resource_db);
+        int n = *reinterpret_cast<int*>(db + 0x64);
+        auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+        if (!arr || n <= 0 || n > cap) return 0;
+        auto* holder = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(country) + 0x2f00);
+        auto* stk = holder ? *reinterpret_cast<int64_t**>(holder + 0x30) : nullptr;
+        for (int i = 0; i < n; ++i) {
+            stock[i] = stk ? stk[i] : 0;
+            names[i][0] = 0;
+            uint8_t* r = arr[i];
+            if (!r) continue;
+            uint64_t size = *reinterpret_cast<uint64_t*>(r + 0x30), scap = *reinterpret_cast<uint64_t*>(r + 0x38);
+            if (size == 0 || size >= 32 || size > scap) continue;
+            const char* s = scap >= 16 ? *reinterpret_cast<const char**>(r + 0x20) : reinterpret_cast<const char*>(r + 0x20);
+            memcpy(names[i], s, size);
+            names[i][size] = 0;
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+int player_stockpile(int64_t* stock, char (*names)[32], int cap) { return player_stockpile_raw(stock, names, cap); }
+
 bool game_info(std::string& out) {
     if (!g_ready_research) { out = "game_info not available (signature missing)"; return false; }
     uint32_t cid = 0xffffffff;

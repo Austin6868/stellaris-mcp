@@ -98,6 +98,23 @@ class PipeClient:
         """只读批量：{results: {key: {can, reason}}}（游戏自己的"能否采纳"判断，和界面采纳按钮是否可点同一个函数）。"""
         return self.request('can_adopt_traditions', keys=','.join(keys))
 
+    # ---- 星球建造 / 造船（CAddBuildableToQueueCommand；dry_run=True 只让游戏校验，返回花费，不投递） ----
+    def build_district(self, planet_id: int, district_type: str, dry_run: bool = False) -> dict:
+        return self.request('build_district', planet_id=int(planet_id), type=district_type, dry_run=bool(dry_run))
+
+    def build_building(self, planet_id: int, district_id: int, building_type: str, dry_run: bool = False) -> dict:
+        """district_id = 建筑所在区划（星球 colony.districts 里的 ID；游戏按建筑类型自己选区划里的区域 / 槽位）。"""
+        return self.request('build_building', planet_id=int(planet_id), zone_id=int(district_id), type=building_type,
+                            dry_run=bool(dry_run))
+
+    def build_ship(self, starbase_id: int, design_id: int, dry_run: bool = False) -> dict:
+        return self.request('build_ship', starbase_id=int(starbase_id), design_id=int(design_id), dry_run=bool(dry_run))
+
+    def build_dry_batch(self, kind: str, keys: list, **ids) -> dict:
+        """只读批量校验：kind = district / building / ship；ids：planet_id / zone_id / starbase_id。"""
+        return self.request('build_dry_batch', kind=kind, keys=','.join(str(k) for k in keys),
+                            **{k: int(v) for k, v in ids.items()})
+
     def list_popups(self) -> dict:
         """当前开着的事件弹窗（读游戏内存，只读）：popups=[{player_event_id, n_options, key, shown_options|null}]。
         shown_options = 游戏界面实际显示的选项序号（本核心钩到过它开窗才有，否则 null）。"""

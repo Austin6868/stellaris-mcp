@@ -34,6 +34,7 @@ add_library(bridge_core SHARED
   src/json_lite.cpp
   src/log.cpp
   src/mainthread.cpp
+  src/planet_build.cpp
   src/scan.cpp
 )
 target_compile_definitions(bridge_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)

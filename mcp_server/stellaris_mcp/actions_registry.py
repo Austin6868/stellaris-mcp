@@ -227,3 +227,132 @@ def _adopt_tradition(ctx, tradition: str, dry_run: bool = False) -> dict:
     r = ctx.pipe().adopt_tradition(str(tradition).strip(), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'tradition': tradition,
             'name': _tr_name(str(tradition).strip()), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 星球建造 / 造船（命令层，和界面点按钮一样：游戏校验 + 扣资源） ----------------
+
+def _top_keys(folder) -> list[str]:
+    """游戏定义文件夹里的顶层键（建筑 / 区划类型名）：行首 "名字 = {"。"""
+    import re
+    keys = []
+    for f in sorted(folder.glob('*.txt')):
+        text = f.read_text(encoding='utf-8-sig', errors='ignore')
+        for m in re.finditer(r'^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{', text, re.M):
+            keys.append(m.group(1))
+    return keys
+
+
+def _classify_build(msg: str) -> str:
+    if msg.startswith('game accepts'):
+        return 'ok'
+    if msg.startswith('not enough resources'):
+        return 'unaffordable'
+    return 'not_allowed'
+
+
+def _our_planet(s, planet_id):
+    """返回 (planet_id, planet dict, colony dict)；默认首都。"""
+    _, c = s.country(None)
+    planets = s.gs.section('planets')['planet']
+    cols = s.gs.section('colony')
+    if planet_id is None:
+        cap = str(c.get('capital'))
+        for pid, p in planets.items():
+            if isinstance(p, dict) and str(p.get('colony')) == cap:
+                return int(pid), p, cols.get(cap, {})
+        raise ValueError('找不到首都星球')
+    p = planets.get(str(planet_id))
+    if not isinstance(p, dict):
+        raise ValueError(f'没有星球 {planet_id}')
+    return int(planet_id), p, cols.get(str(p.get('colony')), {})
+
+
+@action('list_build_options', '某颗星球现在能建什么（只读，游戏自己校验）：区划、每个区划里能建的建筑，带花费；'
+        'status = ok（可以建）/ unaffordable（游戏认可但付不起，给出差额）。默认首都',
+        params={'planet_id': '星球 ID，默认首都', 'max_age_s': '快照最大陈旧秒数，默认 60',
+                'include_unaffordable': '是否列出付不起的，默认 true'})
+def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaffordable: bool = True) -> dict:
+    s = ctx.snapshot(max_age_s)
+    pid, planet, colony = _our_planet(s, planet_id)
+    pipe = ctx.pipe()
+    gd = ctx.config.GAME_DIR / 'common'
+    keep = ('ok', 'unaffordable') if include_unaffordable else ('ok',)
+    dsec = s.gs.section('districts')
+    dids = colony.get('districts') or []
+    dids = dids if isinstance(dids, (list, tuple)) else [dids]
+    # 区划只列这颗星球已有的区划行（4.x 每颗星球的区划行固定）。TODO(RE)：游戏的校验先查花费，没确认它是否检查
+    # "这颗星球能不能有这种区划"，所以不拿全部 147 种去试。
+    own_types = sorted({dsec[str(d)].get('type') for d in dids if isinstance(dsec.get(str(d)), dict)} - {None})
+    dres = pipe.build_dry_batch('district', own_types, planet_id=pid).get('results', {}) if own_types else {}
+    districts = [{'type': k, 'status': _classify_build(v['msg']), 'detail': v['msg']}
+                 for k, v in dres.items() if _classify_build(v['msg']) in keep]
+    bkeys = _top_keys(gd / 'buildings')
+    buildings = []
+    for did in dids:
+        dd = dsec.get(str(did))
+        dtype = dd.get('type') if isinstance(dd, dict) else None
+        bres = pipe.build_dry_batch('building', bkeys, planet_id=pid, zone_id=int(did)).get('results', {})
+        for k, v in bres.items():
+            st = _classify_build(v['msg'])
+            if st in keep:
+                buildings.append({'district_id': int(did), 'district_type': dtype, 'building': k, 'status': st,
+                                  'detail': v['msg']})
+    return {'planet_id': pid, 'planet': planet.get('name'), 'districts': districts, 'buildings': buildings,
+            'note': '下单：run_action build {kind:"district", planet_id, type} 或 {kind:"building", planet_id, district_id, type}'}
+
+
+@action('list_ship_options', '某个恒星基地现在能造哪些船（只读，游戏校验）：本国舰船设计，带舰船尺寸、花费。默认恒星基地 0（Sol）',
+        params={'starbase_id': '恒星基地 ID（存档 starbase_mgr.starbases 的键），默认 0', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_ship_options(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    sid = 0 if starbase_id is None else int(starbase_id)
+    coll = c.get('ship_design_collection') or {}
+    ids = coll.get('ship_design') or []
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    sd = s.gs.section('ship_design')
+    res = ctx.pipe().build_dry_batch('ship', ids, starbase_id=sid).get('results', {})
+    out = []
+    for did in ids:
+        d = sd.get(str(did))
+        d = d if isinstance(d, dict) else {}
+        gs = d.get('growth_stages')
+        gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+        name = d.get('name')
+        name = name.get('key') if isinstance(name, dict) else name
+        r = res.get(str(did), {})
+        st = _classify_build(r.get('msg', ''))
+        if st != 'not_allowed':
+            out.append({'design_id': int(did), 'ship_size': gs.get('ship_size'), 'name_key': name, 'status': st,
+                        'detail': r.get('msg')})
+    return {'starbase_id': sid, 'designs': out,
+            'note': 'ship_size：constructor 建造船 / science 科学船 / colonizer 殖民船 / corvette 护卫舰…；'
+                    '下单：run_action build {kind:"ship", starbase_id, design_id}'}
+
+
+@action('build', '【会改动游戏，须皇帝在本会话批准】下建造单——和界面点按钮完全一样（游戏校验、扣资源、进建造队列）。'
+        'kind=district：{planet_id, type}；kind=building：{planet_id, district_id, type}；kind=ship：{starbase_id, design_id}。'
+        'dry_run=true 只校验并返回花费',
+        params={'kind': 'district / building / ship', 'planet_id': '星球 ID', 'district_id': '建筑所在区划 ID',
+                'type': '区划 / 建筑类型名（list_build_options 里的）', 'starbase_id': '恒星基地 ID', 'design_id': '舰船设计 ID',
+                'dry_run': '只校验，默认 false'})
+def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase_id=None,  # noqa: A002
+           design_id=None, dry_run: bool = False) -> dict:
+    pipe = ctx.pipe()
+    if kind == 'district':
+        s = ctx.snapshot(300)
+        _, _, colony = _our_planet(s, int(planet_id))
+        dsec = s.gs.section('districts')
+        dids = colony.get('districts') or []
+        dids = dids if isinstance(dids, (list, tuple)) else [dids]
+        own = {dsec[str(d)].get('type') for d in dids if isinstance(dsec.get(str(d)), dict)}
+        if str(type) not in own:
+            raise ValueError(f'这颗星球没有 {type} 区划行（只能建：{sorted(own - {None})}）')
+        r = pipe.build_district(int(planet_id), str(type), dry_run=bool(dry_run))
+    elif kind == 'building':
+        r = pipe.build_building(int(planet_id), int(district_id), str(type), dry_run=bool(dry_run))
+    elif kind == 'ship':
+        r = pipe.build_ship(0 if starbase_id is None else int(starbase_id), int(design_id), dry_run=bool(dry_run))
+    else:
+        raise ValueError('kind 只能是 district / building / ship')
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

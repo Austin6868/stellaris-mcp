@@ -34,4 +34,13 @@ bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out);
 // 录制器用：自动化命令的虚表地址（未解析时为 nullptr）
 const void* automation_vtbl();
 
+// 给其他模块用：游戏的 operator new / PostCommand、当前玩家国家 ID（0xffffffff = 没有）
+void* game_alloc_fn();
+void* post_command_fn();
+uint32_t player_country_id();
+void* player_object();  // sub_302220(玩家管理器) 的返回值（+0x20 = 国家 ID）
+
+// 玩家国家库存（定点 ×100000）+ 资源名，按资源数据库顺序；返回资源种数（0 = 失败）
+int player_stockpile(int64_t* stock, char (*names)[32], int cap);
+
 }  // namespace bridge::actions

@@ -461,6 +461,16 @@ inline constexpr const char* kPerkCmd =
 inline constexpr int kPcVtbl = 0x22;
 inline constexpr const char* kPerkDb = "4C 8B 2D ?? ?? ?? ?? 4C 89 6D 80 48 8D 05 ?? ?? ?? ??";
 inline constexpr int kPdGlobal = 0x03;
+// 宣战（2026-11-30，静态分析开发者控制台 declare_war 命令 sub_fe0690）：行动 action_declare_war（编号 0x2d7e，通用工厂）+0x20 / +0x24 双方，
+//   战争目标对象 0x20 字节（虚表 0x257cbd8、+8 战争目标类型（库 0x333e160，项 +0x20 名字）、+0x10.. 整数）由 sub_90e0d0(&临时, 类型) 造，
+//   sub_90e140(行动 +0x50, &临时) 拷进行动（只拷 +8..+0x1c，纯数据，无需析构）；校验读 行动 +0x58 = 类型，没有就报 SET_WAR_GOAL_NOT_SET。
+//   【公平】控制台命令在攻方没有该宣战理由（casus belli）时会调 sub_76c740 白送一个——工具不做这一步，由游戏校验决定能不能宣战。
+inline constexpr const char* kWarGoalCtor = "48 8B D6 48 8D 4D B0 E8 ?? ?? ?? ?? 90 48 8B 45 B8 48 8B 98 80 00 00 00";
+inline constexpr int kWgCtorFn = 8;
+inline constexpr const char* kWarGoalAssign = "48 8D 4B 50 48 8D 55 B0 E8 ?? ?? ?? ?? B9 28 00 00 00";
+inline constexpr int kWgAssignFn = 9;
+inline constexpr const char* kWarGoalDb = "4C 8B 3D ?? ?? ?? ?? 45 8B 77 64 45 85 F6";
+inline constexpr int kWgDbGlobal = 3;
 // 宣称星系（2026-11-30，静态分析）：命令虚表 0x2571430（0x30，NUM_CLAIMS / VALUE），界面 sub_11a7c10：+0x20 国家 ID、+0x24 星系 ID
 //   （星系表 0x3341100，项 +8 = ID；界面取窗口 +0x330）、+0x28 宣称次数 1、+0x2c 玩家管理器 +0xc0。校验槽 0x40 = sub_794130 →
 //   sub_794410(&cmd, 1, 原因)；界面用 sub_794410(&cmd, 1, 0) + sub_79a120 复制。撤销宣称是 0x2571378（CANNOT_REMOVE_CLAIMS_*，没做）。

@@ -754,3 +754,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   MCP `list_claim_targets {max_jumps}` / `claim_system`。
 - `list_colony_targets {species: id|all}`：按物种逐个 dry-run（我方有人口的物种从 pop_groups 取）。2248 年两种物种都 0 个目标（游戏全拒：不宜居 / 不在领土内）。
 - 海军容量 143 → 107：经济政策两个选项只改岗位的消费品 / 合金产出（00_policies.txt），不碰海军容量；economic_policy_military 旗标只被银河议会决议引用。真正原因未查。
+- **宣战（2026-11-30，静态分析控制台 declare_war = sub_fe0690）**：action_declare_war（0x2d7e，通用工厂）+ 战争目标：0x20 字节战争目标对象
+  `sub_90e0d0(&临时, 类型)` 造、`sub_90e140(行动+0x50, &临时)` 拷入（纯数据）；类型库 0x333e160（90 种，wg_conquest 等）。
+  **双方要照控制台直接写 +0x20 攻方 / +0x24 目标**——通用 setter vtbl[0xa8]/[0xb0] 的方向对宣战是反的（实测报"对联合国没有宣称理由"）。
+  **公平**：控制台在没有宣战理由时调 sub_76c740 白送一个，工具不做。【已验证 dry-run】对 Qwe'Pulci 用 wg_conquest 通过（我方宣称了它的星系）；
+  Chiril / Zithorian 报停战期到 2255.02.29 / 2254.05.01；缺理由时报游戏原话。实投未测。管道 op `declare_war {target_country, war_goal, dry_run}`；
+  MCP `list_war_options {country_id}` / `declare_war` / `list_truces`（存档 truce 段 + 10 年）。

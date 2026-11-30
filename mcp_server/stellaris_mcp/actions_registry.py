@@ -1521,7 +1521,7 @@ def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> d
     if cid not in s.known_country_ids():
         raise ValueError(f'国家 {cid} 还没接触过（战争迷雾）')
     if action in _DIPLO_BLOCK:
-        raise ValueError(f'{action} 不走这里（宣战要战争目标、贸易协定要条款、使节类是指派），还没做')
+        raise ValueError(f'{action} 不走这里（宣战用 declare_war；贸易协定要条款、使节类用 assign_envoy）')
     r = ctx.pipe().request('diplo_propose', action=str(action), target_country=int(cid), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output') or r.get('error'), 'dry_run': bool(dry_run)}
 
@@ -1626,6 +1626,70 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
     r = ctx.pipe().request('fleet_land', fleet_id=int(fleet_id), target_id=int(pl['colony']), append=bool(append), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f"on {pl['colony']}", f'on planet {planet_id}'),
             'dry_run': bool(dry_run)}
+
+
+_WAR_GOALS_PLAYER = ['wg_conquest', 'wg_subjugation', 'wg_humiliation', 'wg_tribute', 'wg_independence', 'wg_end_threat',
+                     'wg_plunder', 'wg_force_ideology', 'wg_counterattack', 'wg_cleansing', 'wg_absorption', 'wg_assimilation',
+                     'wg_megacorp_subjugate', 'wg_expel_corp', 'wg_hostile_takeover', 'wg_take_galatron', 'wg_impose_ideology',
+                     'wg_ideological_subjugation', 'wg_proxy_war', 'wg_bring_into_the_fold', 'wg_wipe_them_out']
+
+
+@action('list_war_options', '对某国现在能用哪些战争目标宣战（只读，游戏逐个校验，带被拒原因原话：停战期、缺宣战理由等）',
+        params={'country_id': '对方国家 ID（已接触）'})
+def _list_war_options(ctx, country_id) -> dict:
+    s = ctx.snapshot(120)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过')
+    pipe = ctx.pipe()
+    ok, no = [], {}
+    for g in _WAR_GOALS_PLAYER:
+        r = pipe.request('declare_war', target_country=int(cid), war_goal=g, dry_run=True)
+        if r.get('game_ok'):
+            ok.append(g)
+        else:
+            why = (r.get('output') or '').replace('game rejected the proposal: ', '')
+            if why != 'unknown war goal':
+                no[g] = why
+    return {'country_id': int(cid), 'can_declare_with': ok, 'cannot': no,
+            'note': 'wg_conquest = 拿走宣称过的星系（先 claim_system 宣称对方的星系）；wg_subjugation = 附庸；wg_humiliation = 羞辱（要先宣布对手 / 宿敌）。'
+                    '宣战：run_action declare_war {country_id, war_goal}'}
+
+
+@action('declare_war', '【会改动游戏，开战！】用某个战争目标对他国宣战——和外交界面"宣战"一样（游戏校验停战期、宣战理由等；工具不白送宣战理由）',
+        params={'country_id': '对方国家 ID', 'war_goal': '战争目标（list_war_options 里 can_declare_with 的，如 wg_conquest）',
+                'dry_run': '只校验，默认 false'})
+def _declare_war(ctx, country_id, war_goal: str, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过')
+    r = ctx.pipe().request('declare_war', target_country=int(cid), war_goal=str(war_goal), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('list_truces', '我方的停战期（只读）：和谁、从哪天起、类型、到哪天结束（停战期 10 年，defines TRUCE_YEARS）',
+        params={})
+def _list_truces(ctx) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(120)
+    _, c = s.country(None)
+    T = s._section('truce') or {}
+    names = s.countries()
+    out = []
+    for r in (c.get('relations_manager') or {}).get('relation') or []:
+        if isinstance(r, dict) and r.get('truce') is not None:
+            t = T.get(str(r['truce'])) or {}
+            sd = t.get('start_date') or ''
+            end = None
+            try:
+                y, m, d = sd.split('.')
+                end = f'{int(y) + 10}.{m}.{d}'
+            except ValueError:
+                pass
+            out.append({'country_id': r.get('country'), 'country': render((names.get(str(r.get('country'))) or {}).get('name')),
+                        'truce_type': t.get('truce_type'), 'start_date': sd, 'ends': end})
+    return {'snapshot_date': s.date, 'truces': out, 'note': 'ends 按 10 年推算；游戏宣战校验会给出准确的截止日（list_war_options）'}
 
 
 @action('list_claim_targets', '现在能宣称（claim）的星系（只读，游戏逐个校验）：只看离我方星系 max_jumps 跳以内、不是我方的星系。'

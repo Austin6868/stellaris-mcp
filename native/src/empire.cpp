@@ -31,6 +31,9 @@ struct {
     const void* perk_vtbl = nullptr;
     const void* policy_vtbl = nullptr;
     const void* claim_vtbl = nullptr;
+    void(__fastcall* wg_ctor)(void* out, void* type) = nullptr;
+    void(__fastcall* wg_assign)(void* dst, void* src) = nullptr;
+    void** wg_db = nullptr;
     void** policy_db = nullptr;
     void** perk_db = nullptr;
     const void* edict_on_vtbl = nullptr;
@@ -400,7 +403,7 @@ int answer_raw(uint64_t key, bool accept, bool dry, char* msg, size_t cap) {
     }
 }
 
-int propose_raw(int id, bool is_peace, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
+int propose_raw(int id, bool is_peace, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap, void* war_goal = nullptr) {
     __try {
         uint8_t* tc = table_lookup(G.country_tbl, target, 0x20);
         if (!tc) { snprintf(msg, cap, "no such country %u", target); return 0; }
@@ -413,6 +416,16 @@ int propose_raw(int id, bool is_peace, uint32_t target, uint32_t player, bool dr
         // 【2026-11-30 崩溃根因】控制台 peace 只对"求和"行动（0x90 字节）写 +0x64；第一版对所有行动都写，而 embassy 等行动对象
         // 只有 0x50 / 0x68 字节 → 堆越界写，之后存档序列化时访问冲突。只在求和时写。
         if (is_peace) *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(a) + 0x64) = 0;
+        if (war_goal) {
+            // 只对宣战行动（照控制台 declare_war）：行动 +0x50 是 0x20 字节的战争目标对象
+            // 双方照控制台 declare_war 直接写：+0x20 攻方（我方）、+0x24 目标（通用 setter 的方向对宣战是反的：
+            // 实测报 "no Claim Casus Belli on United Nations of Earth"）
+            *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(a) + 0x20) = player;
+            *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(a) + 0x24) = target;
+            alignas(16) uint8_t wg[0x40] = {};
+            G.wg_ctor(wg, war_goal);
+            G.wg_assign(static_cast<uint8_t*>(a) + 0x50, wg);
+        }
         auto* c = static_cast<uint8_t*>(G.alloc(0x28));
         memset(c, 0, 0x28);
         fill_header(c, G.diplo_cmd_vtbl);
@@ -449,6 +462,11 @@ bool init(void* alloc, void* post) {
     G.post = reinterpret_cast<PostFn>(post);
     int hits = 0;
     if (uint8_t* p = find_first("PerkCmd", kPerkCmd, &hits); p && hits == 1) G.perk_vtbl = scan::rel32(p + kPcVtbl);
+    if (uint8_t* p = find_first("WarGoalCtor", kWarGoalCtor, &hits); p && hits == 1)
+        G.wg_ctor = reinterpret_cast<void(__fastcall*)(void*, void*)>(scan::rel32(p + kWgCtorFn));
+    if (uint8_t* p = find_first("WarGoalAssign", kWarGoalAssign, &hits); p && hits == 1)
+        G.wg_assign = reinterpret_cast<void(__fastcall*)(void*, void*)>(scan::rel32(p + kWgAssignFn));
+    if (uint8_t* p = find_first("WarGoalDb", kWarGoalDb, &hits); p && hits == 1) G.wg_db = reinterpret_cast<void**>(scan::rel32(p + kWgDbGlobal));
     if (uint8_t* p = find_first("ClaimCmd", kClaimCmd, &hits); p && hits == 1) G.claim_vtbl = scan::rel32(p + kClaimVtbl);
     if (uint8_t* p = find_first("PolicyCmd", kPolicyCmd, &hits); p && hits == 1) G.policy_vtbl = scan::rel32(p + kPolicyCmdVtbl);
     if (uint8_t* p = find_first("PolicyDb", kPolicyDb, &hits); p && hits == 1)
@@ -563,6 +581,26 @@ bool policy_names(std::string& out) {
     policy_names_raw(buf, sizeof buf);
     out = buf;
     return true;
+}
+
+bool declare_war(uint32_t target, const std::string& war_goal, uint32_t player, bool dry, std::string& out) {
+    if (!(G.wg_ctor && G.wg_assign && G.wg_db && G.action_factory && G.diplo_cmd_vtbl && G.post)) {
+        out = "declare war not available (signature missing)";
+        return false;
+    }
+    int id = action_id("action_declare_war");
+    if (id < 0) { out = "action_declare_war not found"; return false; }
+    uint8_t* wg = db_find(G.wg_db, war_goal.c_str(), war_goal.size());
+    if (!wg) { out = "unknown war goal"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = propose_raw(id, false, target, player, dry, msg, sizeof msg, wg);
+    if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("declare_war %u %s -> rc=%d %s", target, war_goal.c_str(), rc, msg);
+    out = msg;
+    if (rc == 1 && !dry) out = std::string("war declared on country ") + std::to_string(target) + " (" + war_goal + ")";
+    else if (rc == 1) out = std::string("game accepts declaring war on country ") + std::to_string(target) + " with " + war_goal;
+    return rc == 1;
 }
 
 bool claim_system(uint32_t system_id, uint32_t player, bool dry, std::string& out) {

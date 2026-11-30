@@ -368,6 +368,18 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "declare_war") {
+        bool ht = false;
+        double tid = num(req, "target_country", -1, &ht);
+        auto g = req.find("war_goal");
+        if (!ht || tid < 0 || g == req.end() || g->second.kind != json::Value::String) return error_response(id, "declare_war needs target_country, war_goal");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t T = static_cast<uint32_t>(tid);
+        std::string wg = g->second.str;
+        auto r = mainthread::run_task([=](std::string& out) { return empire::declare_war(T, wg, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "claim") {
         bool hs = false;
         double sid = num(req, "system_id", -1, &hs);

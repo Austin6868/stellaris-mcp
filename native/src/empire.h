@@ -32,4 +32,7 @@ int war_count_raw();
 // 只读：本国海军容量上限（定点 ×100000），失败 -1
 int64_t naval_cap_max_raw();
 
+// 求和（界面战争页同款；war_id < 0 = 我方第一场战争）。对方 AI 决定是否接受
+bool offer_peace(int32_t war_id, uint32_t target_country, int32_t term, bool dry_run, std::string& out);
+
 }  // namespace bridge::empire

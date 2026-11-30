@@ -418,6 +418,16 @@ inline constexpr int kSbbFn = 19;
 inline constexpr const char* kSbUpgradeMake =
     "41 8B 56 20 4C 8B 88 38 01 00 00 4C 8B C3 48 8D 4C 24 20 E8 ?? ?? ?? ??";
 inline constexpr int kSbuFn = 20;
+// 招募陆军（2026-11-30）：也是 CAddBuildableToQueueCommand。sub_bd5c40(&cmd, 国家, 殖民地表项, 陆军类型, 区划类型【第 5 参】)
+// → sub_bab740(&可建造项, 殖民地 ID, 陆军类型, 区划类型)，队列 = 星球建造队列（殖民地 +0x10f8 → 星球子对象 +0xc4）。
+// 界面陆军页 sub_13445d0：区划类型按序号从区划库取，取不到用全局 0x333e990 指向的默认项。陆军类型库 0x333e4f8（首项 defense_army）。
+inline constexpr const char* kArmyBuild =
+    "48 8B 35 ?? ?? ?? ?? 48 8B 9B C0 00 00 00 49 8B 01 48 8D 54 24 70 49 8B C9 FF 50 58 48 89 74 24 20 4C 8B CB 4C 8B C7 8B 10 48 8D "
+    "4C 24 30 E8 ?? ?? ?? ??";
+inline constexpr int kAbDefaultDistrict = 0x03;
+inline constexpr int kAbFn = 0x2f;
+inline constexpr const char* kArmyDb = "48 8B 3D ?? ?? ?? ?? 33 F6 48 63 47 64 85 C0 7E ?? 4C 8B E8 48 8B 7F 58";
+inline constexpr int kAdGlobal = 0x03;
 // 防御平台（2026-11-30）：sub_bd6140(&cmd, 国家, 恒星基地表项, (不用), 设计引用【第 5 参，栈上】) → 0x548 可建造项
 // （sub_9d2b10(内存, 恒星基地 ID, 设计引用)），队列 = 恒星基地 +0x880。界面恒星基地"防御"页 sub_1633040（0x16330e7 调用）。
 // 设计引用和造船一样照 sub_296fc0 构造（设计 = ship_size military_station_* 的本国设计）。走船坞（build_ship）会报出离谱的花费。
@@ -532,6 +542,12 @@ inline constexpr int kDcVtbl = 0x3c;
 inline constexpr const char* kAtWarEval =
     "48 83 EC 28 4C 8B C1 48 8B CA E8 ?? ?? ?? ?? 83 B8 ?? ?? ?? ?? 00 0F 95 C0 41 3A 80 20 02 00 00 0F 94 C0";
 inline constexpr int kAwCount = 0x11;
+// 求和（2026-11-30，战争中）：通用工厂造的求和行动缺战争 ID（+0x60），校验报 "We are not at war"。界面战争页 sub_11195f0 用
+// sub_1119470(视图, &命令, 对方国家)：读 视图+0x3d8 = 战争 ID（在战争表 0x3341018 查），sub_ad1000 按战争算条款，造好求和行动
+// （虚表 0x25946d8）装进命令 0x2596110（+0x20 行动）。界面接着：行动 vtbl[0x58](行动, 0, 原因) 校验 → 新命令 +0x20 = 行动 vtbl[0x78]()
+// （克隆）→ PostCommand → 删原件 vtbl[0](行动, 1)。工具伪造一个只有 +0x3d8 的"视图"；+0x3d8 在运行时从 sub_1119470 的指令里读。
+inline constexpr const char* kPeaceBuilder = "48 83 EC 50 48 8B F1 44 8B 81 F0 02 00 00 48 8D 54 24 20 E8 ?? ?? ?? ??";
+inline constexpr int kPbFn = 0x14;
 // 海军容量上限（2026-11-30）：sub_80e540(国家对象, &int64 结果, 0)，顶栏 tooltip（sub_161cb50 "NAVAL_CAPACITY_VAL"）就用它。
 // 存档里只有已用量（used_naval_capacity）；上限是按修正实时算的，不存字段（在国家对象里搜不到 50）。
 inline constexpr const char* kNavalCapMax = "45 33 C0 48 8D 95 90 00 00 00 49 8B CE E8 ?? ?? ?? ?? 4C 8B C8 48 8D 15 ?? ?? ?? ??";

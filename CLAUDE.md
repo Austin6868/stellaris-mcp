@@ -567,6 +567,19 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 海军容量上限现在 85（2227）。
 - `fleet_orders` 带 `leader_id`，科学船没科学家时给 warning（元首换人会把科学家调走，船就停了——大臣发现）。
 
+## 开战后（2231.04.29 Autocracy Chiril 宣战，wg_subjugation）
+- **求和**：通用工厂造的求和行动没有战争 ID（+0x60），校验报 "We are not at war"。改走界面战争页的 `sub_1119470(视图, &命令, 对方)`：
+  伪造只有 +0x3d8（战争 ID）的"视图"，它用 `sub_ad1000` 按战争算条款，造求和行动（0x68 字节，虚表 0x25946d8）；
+  条款 = 行动 +0x64（构造默认 4 = 未选，校验报 "We must choose a Peace Offer!"；0 = 维持现状，1 = 投降类——AI 代码
+  `cmp ecx,1` 后显示 DEMANDING_SURRENDER；2 / 3 校验也过，含义未知）。之后照界面：vtbl[0x58] 校验 → 投克隆（vtbl[0x78]）→ 删原件。
+  战争 ID 从我方国家战争列表（+0x3030 指针，+0x303c 条数）读，是完整 ID（16777217，不是存档 war 段里看到的小编号）。
+  **【坑】校验不查对方是否参战**：对无关的 1 号国家也"通过"——Python 层只允许对主战国。MCP `offer_peace {country_id}` 只开放维持现状。
+  【已验证】dry-run 后导出存档，游戏正常。**实投未测**。
+- **地面防御（只读）** `list_ground_forces`：存档 army 段，`colony` = 所在殖民地、`ship` = 所在运兵船。2233：只有地球有 5 支防御陆军。
+- **招募陆军（未做通，未开放）**：`sub_bd5c40(&cmd, 国家, 殖民地表项, ?, ?)` → `sub_bab740`。我按"第 4 参陆军类型、第 5 参区划类型
+  （默认全局 0x333e990）"传，**校验算花费时在 0x4cdc62 访问冲突**（被 SEH 兜住，游戏没崩）——参数含义理解错了。
+  TODO(RE)：界面陆军页 `sub_13445d0` 里第 4 参来自 UI 项 +0xc0、第 5 参按序号从区划库取；先录制一次界面招募再说。**别再盲试**。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

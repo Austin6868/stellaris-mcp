@@ -48,6 +48,8 @@ struct {
     const void* diplo_cmd_vtbl = nullptr;
     int64_t*(__fastcall* naval_cap_max)(void* country, int64_t* out, void* unused) = nullptr;
     int war_count_off = -1;
+    void*(__fastcall* peace_builder)(void* view, void* out_cmd, uint32_t target) = nullptr;
+    int peace_view_war_off = -1;
 } G;
 
 std::map<std::string, int> g_action_ids;
@@ -426,6 +428,15 @@ bool init(void* alloc, void* post) {
         G.country_tbl = reinterpret_cast<void**>(scan::rel32(p + kDprCountryTbl));
     }
     if (uint8_t* p = find_first("DiploCmd", kDiploCmd, &hits); p && hits == 1) G.diplo_cmd_vtbl = scan::rel32(p + kDcVtbl);
+    if (uint8_t* p = find_first("PeaceBuilder", kPeaceBuilder, &hits); p && hits == 1) {
+        auto* f = static_cast<uint8_t*>(scan::rel32(p + kPbFn));
+        // sub_1119470 +0x38: "8B 93 disp32" = mov edx,[rbx+视图里的战争 ID 偏移]
+        if (f[0x38] == 0x8B && f[0x39] == 0x93) {
+            G.peace_builder = reinterpret_cast<void*(__fastcall*)(void*, void*, uint32_t)>(f);
+            G.peace_view_war_off = *reinterpret_cast<int*>(f + 0x3a);
+        }
+        bridge::log::write("peace builder: %s (view war offset 0x%x)", G.peace_builder ? "ok" : "bytes differ", G.peace_view_war_off);
+    }
     if (uint8_t* p = find_first("AtWarEval", kAtWarEval, &hits); p && hits == 1) G.war_count_off = *reinterpret_cast<int*>(p + kAwCount);
     if (uint8_t* p = find_first("NavalCapMax", kNavalCapMax, &hits); p && hits == 1)
         G.naval_cap_max = reinterpret_cast<int64_t*(__fastcall*)(void*, int64_t*, void*)>(scan::rel32(p + kNcmFn));
@@ -535,6 +546,70 @@ int war_count_raw() {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
+}
+
+namespace {
+int peace_raw(int32_t war_id, uint32_t target, int32_t term, bool dry, char* msg, size_t cap) {
+    __try {
+        auto* me = static_cast<uint8_t*>(actions::player_object());
+        if (!me) { snprintf(msg, cap, "no player"); return 0; }
+        if (war_id < 0) {  // 默认：我方战争列表的第一场（列表数据 = 条数字段前 0xc：+0x3030 指针、+0x303c 条数）
+            int n = *reinterpret_cast<int*>(me + G.war_count_off);
+            auto* arr = *reinterpret_cast<int32_t**>(me + G.war_count_off - 0xc);
+            if (n <= 0 || !arr) { snprintf(msg, cap, "we are not at war"); return 0; }
+            war_id = arr[0];
+        }
+        alignas(16) uint8_t view[0x800];
+        memset(view, 0, sizeof view);
+        *reinterpret_cast<int32_t*>(view + G.peace_view_war_off) = war_id;
+        alignas(16) uint8_t local[0x30];
+        memset(local, 0, sizeof local);
+        G.peace_builder(view, local, target);
+        void* a = *reinterpret_cast<void**>(local + 0x20);
+        if (!a) { snprintf(msg, cap, "the game could not build a peace offer for war %d", war_id); return 0; }
+        // 和谈条款 = 行动 +0x64（构造默认 4 = 未选，界面按钮另选；控制台 peace 写 0）。求和行动 0x68 字节，+0x64 在对象内。
+        if (term >= 0) *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(a) + 0x64) = term;
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        game::pdx_string_make(rs, "");
+        bool ok = reinterpret_cast<uint8_t(__fastcall*)(void*, void*, void*)>(vt(a)[0x58 / 8])(a, nullptr, rs) != 0;
+        read_reason(rs);
+        game::pdx_string_free(rs);
+        int rc = 0;
+        if (!ok) {
+            snprintf(msg, cap, "game rejected the peace offer: %s", why_or("(no reason text)"));
+        } else if (dry) {
+            snprintf(msg, cap, "game accepts offering peace to country %u (war %d)", target, war_id);
+            rc = 1;
+        } else {
+            auto* c = static_cast<uint8_t*>(G.alloc(0x28));
+            memset(c, 0, 0x28);
+            fill_header(c, G.diplo_cmd_vtbl);
+            *reinterpret_cast<void**>(c + 0x20) = reinterpret_cast<void*(__fastcall*)(void*)>(vt(a)[0x78 / 8])(a);
+            G.post(c, 0);
+            snprintf(msg, cap, "peace offer sent to country %u (war %d); they decide", target, war_id);
+            rc = 1;
+        }
+        reinterpret_cast<void(__fastcall*)(void*, uint32_t)>(vt(a)[0])(a, 1);  // 删原件（界面同款）
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the peace offer");
+        return -1;
+    }
+}
+}  // namespace
+
+bool offer_peace(int32_t war_id, uint32_t target, int32_t term, bool dry, std::string& out) {
+    if (!(G.peace_builder && G.peace_view_war_off > 0 && G.war_count_off > 0 && G.diplo_cmd_vtbl && G.alloc && G.post)) {
+        out = "peace offers not available (signature missing)";
+        return false;
+    }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = peace_raw(war_id, target, term, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("offer_peace war %d term %d -> country %u rc=%d %s", war_id, term, target, rc, msg);
+    out = msg;
+    return rc == 1;
 }
 
 }  // namespace bridge::empire

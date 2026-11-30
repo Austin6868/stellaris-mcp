@@ -1358,3 +1358,73 @@ def _build_defense_platform(ctx, starbase_id, ship_size: str = 'military_station
         raise ValueError(f'本国没有 {ship_size} 的设计')
     r = ctx.pipe().request('build_platform', starbase_id=int(starbase_id), design_id=ds[-1], dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'design_id': ds[-1], 'dry_run': bool(dry_run)}
+
+
+@action('offer_peace', '【会改动游戏】向交战主国求和——和战争界面"发送和谈提议"一样（游戏校验，对方 AI 决定接不接受）。'
+        '目前只开放"维持现状"（status quo）；投降类条款含义还没核实（可能等于接受对方战争目标），先不开放',
+        params={'country_id': '对方主战国 ID（list_wars 里 role=primary 的那个）', 'dry_run': '只校验，默认 false'})
+def _offer_peace(ctx, country_id, dry_run: bool = False) -> dict:
+    wars = _list_wars(ctx, 300).get('wars') or []
+    cid = str(int(country_id))
+    ok_targets = set()
+    for w in wars:
+        enemy = w['defenders'] if w['our_side'] == 'attacker' else w['attackers']
+        ok_targets |= {str(x['country_id']) for x in enemy if x.get('role') == 'primary'}
+    if not wars:
+        raise ValueError('快照里我方没有战争（如果刚开战，先刷新快照）')
+    if cid not in ok_targets:
+        raise ValueError(f'只能向交战的对方主战国求和：{sorted(ok_targets)}')
+    r = ctx.pipe().request('offer_peace', target_country=int(cid), term=0, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'term': 'status_quo', 'dry_run': bool(dry_run)}
+
+
+@action('list_ground_forces', '地面防御（只读）：我方每颗星球上的陆军（数量、血量、类型），已经登陆到我方星球的外国陆军，'
+        '以及载在外国舰船上的陆军（运兵舰，按所在星系，只列我方视野内）。招募陆军的工具还没做通',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
+    from collections import defaultdict
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    planets = s._section('planets')['planet']
+    col2planet = {str(p.get('colony')): (pid, p) for pid, p in planets.items()
+                  if isinstance(p, dict) and p.get('colony') is not None}
+    ships = s._section('ships') or {}
+    fleets = s._section('fleet') or {}
+    seen = _visible_systems(s, 1)
+    ours = defaultdict(lambda: {'armies': 0, 'health': 0.0, 'max_health': 0.0, 'types': defaultdict(int)})
+    landed, embarked = [], defaultdict(lambda: {'armies': 0, 'health': 0.0})
+    for aid, a in (s._section('army') or {}).items():
+        if not isinstance(a, dict):
+            continue
+        owner = str(a.get('owner'))
+        hp, mx = float(a.get('health') or 0), float(a.get('max_health') or 0)
+        col = str(a.get('colony')) if a.get('colony') is not None else None
+        if col and col in col2planet:
+            pid, p = col2planet[col]
+            if owner == me:
+                o = ours[pid]
+                o['armies'] += 1
+                o['health'] += hp
+                o['max_health'] += mx
+                o['types'][a.get('type')] += 1
+                o['name'] = _planet_label(p)
+            elif str(p.get('owner')) == me:
+                landed.append({'army_id': aid, 'owner': owner, 'type': a.get('type'), 'health': hp, 'planet_id': int(pid),
+                               'planet': _planet_label(p)})
+        elif a.get('ship') is not None and owner != me:
+            sh = ships.get(str(a.get('ship'))) or {}
+            fl = fleets.get(str(sh.get('fleet'))) or {}
+            sysid = ((fl.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+            if sysid is not None and str(sysid) in seen:
+                key = (owner, str(sh.get('fleet')), str(sysid))
+                embarked[key]['armies'] += 1
+                embarked[key]['health'] += hp
+    return {
+        'snapshot_date': s.date,
+        'our_planets': [{'planet_id': int(pid), 'name': o.get('name'), 'armies': o['armies'], 'health': round(o['health']),
+                         'max_health': round(o['max_health']), 'types': dict(o['types'])} for pid, o in ours.items()],
+        'enemy_landed_on_our_planets': landed,
+        'foreign_armies_in_transports_nearby': [{'owner': k[0], 'fleet_id': k[1], 'system_id': k[2], 'system': s._system_name(k[2]),
+                                                 'armies': v['armies'], 'health': round(v['health'])} for k, v in embarked.items()],
+        'note': '入侵：对方陆军总血量 > 我方星球陆军总血量时容易失守。我方舰队把运兵舰打掉最有效（attack_fleet / move_fleet）',
+    }

@@ -41,6 +41,7 @@ using ReachableFn = uint8_t(__fastcall*)(void* obj);
 using VGetFn = void*(__fastcall*)(void* self);
 using SbSlotMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* type, int slot);
 using SbUpgradeMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* level);
+using ArmyMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* colony, void* army_type, void* district_type);
 using SbPlatformMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* unused, void* design_ref);
 
 struct {
@@ -87,6 +88,9 @@ struct {
     SbSlotMakeFn sb_building = nullptr;
     SbUpgradeMakeFn sb_upgrade = nullptr;
     SbPlatformMakeFn sb_platform = nullptr;
+    ArmyMakeFn army_make = nullptr;
+    void** army_default_district = nullptr;
+    void** army_db = nullptr;
     void** sb_module_db = nullptr;
     void** sb_building_db = nullptr;
     void** sb_level_db = nullptr;
@@ -510,6 +514,55 @@ int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, ui
     }
 }
 
+int army_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        PlanetInfo pi{};
+        if (!planet_info_raw(planet_id, &pi, msg, cap)) return 0;
+        if (pi.owner != player) { snprintf(msg, cap, "planet %u is not ours (owner %u)", planet_id, pi.owner); return 0; }
+        uint8_t* col = table_lookup(G.colony_tbl, pi.colony_id, 0x10);
+        if (!col) { snprintf(msg, cap, "planet %u has no colony", planet_id); return 0; }
+        uint8_t* at = db_find(G.army_db, key, klen);
+        if (!at) { snprintf(msg, cap, "unknown army type"); return 0; }
+        alignas(16) uint8_t c[0x30];
+        fill_header(c, G.cmd_vtbl);
+        G.army_make(c, player, col, at, *G.army_default_district);
+        void* b = *reinterpret_cast<void**>(c + 0x20);
+        int rc;
+        int64_t cost[64];
+        int cn = 0;
+        char cs[256];
+        if (!validate_with_cost(c, cost, &cn)) {
+            describe_cost(cost, cn, true, cs, sizeof cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            else {
+                alignas(16) uint8_t rs[game::kPdxStringSize];
+                char why[300];
+                game::pdx_string_make(rs, "");
+                G.validate(c, rs);
+                game::pdx_string_plain(rs, why, sizeof why);
+                game::pdx_string_free(rs);
+                snprintf(msg, cap, "game rejected the army: %s", why[0] ? why : "(no reason text)");
+            }
+            rc = 0;
+        } else if (dry) {
+            describe_cost(cost, cn, false, cs, sizeof cs);
+            snprintf(msg, cap, "game accepts recruiting this army; cost: %s", cs[0] ? cs : "?");
+            rc = 1;
+        } else {
+            void* heap = G.alloc(0x30);
+            G.copy(heap, c);
+            G.post(heap, 0);
+            snprintf(msg, cap, "army queued on planet %u (queue %u)", planet_id, *reinterpret_cast<uint32_t*>(c + 0x2c));
+            rc = 1;
+        }
+        delete_obj(b);
+        return rc;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at rva 0x%llx", (unsigned long long)g_fault_rva);
+        return -1;
+    }
+}
+
 int platform_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, char* msg, size_t cap) {
     int stage = 0;
     __try {
@@ -738,6 +791,11 @@ bool init(void* alloc, void* post) {
         G.sb_module = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m1 + kSbmFn));
     if (uint8_t* m2 = find_one("SbBuildingMake", kSbBuildingMake, &hits); m2 && hits == 1)
         G.sb_building = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m2 + kSbbFn));
+    if (uint8_t* ab = find_one("ArmyBuild", kArmyBuild, &hits); ab && hits == 1) {
+        G.army_default_district = reinterpret_cast<void**>(scan::rel32(ab + kAbDefaultDistrict));
+        G.army_make = reinterpret_cast<ArmyMakeFn>(scan::rel32(ab + kAbFn));
+    }
+    if (uint8_t* adb = find_one("ArmyDb", kArmyDb, &hits); adb && hits == 1) G.army_db = reinterpret_cast<void**>(scan::rel32(adb + kAdGlobal));
     if (uint8_t* m4 = find_one("SbPlatformMake", kSbPlatformMake, &hits); m4 && hits == 1)
         G.sb_platform = reinterpret_cast<SbPlatformMakeFn>(scan::rel32(m4 + kSbpFn));
     if (uint8_t* m3 = find_one("SbUpgradeMake", kSbUpgradeMake, &hits); m3 && hits == 1)
@@ -880,6 +938,21 @@ bool build_platform(uint32_t starbase_id, uint32_t design_id, uint32_t player, b
     int rc = platform_raw(starbase_id, design_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("build_platform starbase %u design %u -> rc=%d %s", starbase_id, design_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool build_army(uint32_t planet_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    if (!(G.army_make && G.army_db && G.army_default_district && G.colony_tbl && G.planet_tbl && G.cmd_vtbl && G.validate && G.copy &&
+          G.alloc && G.post)) {
+        out = "army recruitment not available (signature missing)";
+        return false;
+    }
+    char msg[320];
+    uint64_t before = commands::enqueue_count();
+    int rc = army_raw(planet_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("build_army planet %u %s -> rc=%d %s", planet_id, key.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

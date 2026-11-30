@@ -176,6 +176,7 @@ std::string handle(const std::string& line) {
                         ok = planet_build::starbase_build(kind == "sb_module" ? 0 : kind == "sb_building" ? 1 : 2, sid, keys[i],
                                                           zid == 0xffffffffu ? 0 : static_cast<int>(zid), me, true, msg);
                     else if (kind == "perk") ok = empire::pick_perk(keys[i], me, true, msg);
+                    else if (kind == "army") ok = planet_build::build_army(pid, keys[i], me, true, msg);
                     else if (kind == "designation") ok = planet_build::set_designation(pid, keys[i], me, true, msg);
                     else if (kind == "recruit")
                         ok = empire::recruit_leader(static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), me, true, msg);
@@ -208,6 +209,19 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task(
             [=](std::string& out) { return planet_build::colonize(P, S, D, B, desig, actions::player_country_id(), dry, out); },
             15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "build_army") {
+        bool hp = false;
+        double pid = num(req, "planet_id", -1, &hp);
+        auto t = req.find("type");
+        if (!hp || pid < 0 || t == req.end() || t->second.kind != json::Value::String) return error_response(id, "build_army needs planet_id, type");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t P = static_cast<uint32_t>(pid);
+        std::string key = t->second.str;
+        auto r = mainthread::run_task([=](std::string& out) { return planet_build::build_army(P, key, actions::player_country_id(), dry, out); },
+                                      15000);
         return task_response(id, r);
     }
     if (op->second.str == "build_platform") {
@@ -308,6 +322,19 @@ std::string handle(const std::string& line) {
         uint32_t T = static_cast<uint32_t>(tgt);
         auto r = mainthread::run_task([=](std::string& out) { return empire::propose(act, T, actions::player_country_id(), dry, out); },
                                       15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "offer_peace") {
+        bool ht = false;
+        double tgt = num(req, "target_country", -1, &ht);
+        double war = num(req, "war_id", -1);
+        int32_t TERM = static_cast<int32_t>(num(req, "term", -1));
+        if (!ht || tgt < 0) return error_response(id, "offer_peace needs target_country (and optional war_id)");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t T = static_cast<uint32_t>(tgt);
+        int32_t W = static_cast<int32_t>(war);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::offer_peace(W, T, TERM, dry, out); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "diplo_answer") {

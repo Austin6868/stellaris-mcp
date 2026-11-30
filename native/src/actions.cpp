@@ -20,7 +20,7 @@ using GetPlayerFn = void*(__fastcall*)(void* mgr);
 using CanResearchFn = uint8_t(__fastcall*)(void* tech_status, void* tech, uint8_t);
 using ValidateFn = uint8_t(__fastcall*)(void* cmd, uint8_t);
 using CloneFn = void*(__fastcall*)(void* cmd);
-using VCheckFn = uint8_t(__fastcall*)(void* cmd, uint8_t);
+using VCheckFn = uint8_t(__fastcall*)(void* cmd, void* reasons);
 using VDeleteFn = void(__fastcall*)(void* cmd, uint32_t);
 using MakeSettingsFn = void*(__fastcall*)(void* unused, uint32_t fleet_id, void* panel_model);
 using CanAdoptFn = uint8_t(__fastcall*)(void* tradition, void* country, uint8_t, uint8_t);
@@ -153,7 +153,7 @@ int research_raw(const char* key, size_t klen, char* msg, size_t cap) {
     }
 }
 
-int outpost_raw(uint32_t fleet_id, uint32_t system_id, char* msg, size_t cap) {
+int outpost_raw(uint32_t fleet_id, uint32_t system_id, bool dry, char* msg, size_t cap) {
     __try {
         auto* c = static_cast<uint8_t*>(G.alloc(0x40));
         fill_header(c, G.outpost_vtbl);
@@ -167,10 +167,22 @@ int outpost_raw(uint32_t fleet_id, uint32_t system_id, char* msg, size_t cap) {
         c[0x3e] = 0;
         void** vt = *reinterpret_cast<void***>(c);
         auto check = reinterpret_cast<VCheckFn>(vt[0x40 / 8]);
-        if (!check(c, 0)) {
+        // 校验第 2 参 = 原因收集对象（PdxString），拿游戏原话
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        char why[300];
+        game::pdx_string_make(rs, "");
+        bool ok = check(c, rs) != 0;
+        game::pdx_string_plain(rs, why, sizeof why);
+        game::pdx_string_free(rs);
+        if (!ok) {
             reinterpret_cast<VDeleteFn>(vt[0])(c, 1);
-            snprintf(msg, cap, "game rejected the outpost order (wrong ship / system not valid / cannot afford?)");
+            snprintf(msg, cap, "game rejected the outpost order: %s", why[0] ? why : "(no reason text)");
             return 0;
+        }
+        if (dry) {
+            reinterpret_cast<VDeleteFn>(vt[0])(c, 1);
+            snprintf(msg, cap, "game accepts the outpost order (fleet %u -> system %u)", fleet_id, system_id);
+            return 1;
         }
         G.post(c, 0);
         snprintf(msg, cap, "build-outpost command posted (fleet %u -> system %u)", fleet_id, system_id);
@@ -328,7 +340,7 @@ int tradition_cost_raw(uint64_t* vals, int64_t* stock, char (*names)[32], int ca
 
 bool finish(int rc, const char* msg, std::string& out, const char* what) {
     out = msg;
-    bridge::log::write("action %s -> rc=%d %s", what, rc, msg);
+    if (what) bridge::log::write("action %s -> rc=%d %s", what, rc, msg);  // dry_run 不记日志
     return rc == 1;
 }
 
@@ -521,10 +533,10 @@ bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, 
                   "automate_fleet");
 }
 
-bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out) {
+bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out, bool dry) {
     if (!g_ready_outpost) { out = "outpost action not available (signature missing)"; return false; }
     char msg[256];
-    return finish(outpost_raw(fleet_id, system_id, msg, sizeof msg), msg, out, "build_outpost");
+    return finish(outpost_raw(fleet_id, system_id, dry, msg, sizeof msg), msg, out, dry ? nullptr : "build_outpost");
 }
 
 }  // namespace bridge::actions

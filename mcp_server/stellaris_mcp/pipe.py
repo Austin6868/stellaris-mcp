@@ -144,8 +144,8 @@ class PipeClient:
     def research(self, tech: str) -> dict:
         return self.request('research', tech=tech)
 
-    def build_outpost(self, fleet_id: int, system_id: int) -> dict:
-        return self.request('build_outpost', fleet_id=int(fleet_id), system_id=int(system_id))
+    def build_outpost(self, fleet_id: int, system_id: int, dry_run: bool = False) -> dict:
+        return self.request('build_outpost', fleet_id=int(fleet_id), system_id=int(system_id), dry_run=bool(dry_run))
 
     def automate_fleet(self, fleet_id: int, **kw) -> dict:
         return self.request('automate_fleet', fleet_id=int(fleet_id), **kw)

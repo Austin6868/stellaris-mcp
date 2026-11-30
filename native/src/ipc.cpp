@@ -568,7 +568,9 @@ std::string handle(const std::string& line) {
             return error_response(id, "build_outpost needs numbers 'fleet_id' and 'system_id'");
         auto fid = static_cast<uint32_t>(fleet);
         auto sid = static_cast<uint32_t>(sys);
-        auto r = mainthread::run_task([=](std::string& out) { return actions::build_outpost(fid, sid, out); }, 15000);
+        auto dd = req.find("dry_run");
+        bool dry = dd != req.end() && dd->second.kind == json::Value::Bool && dd->second.b;
+        auto r = mainthread::run_task([=](std::string& out) { return actions::build_outpost(fid, sid, out, dry); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "reload_core") {

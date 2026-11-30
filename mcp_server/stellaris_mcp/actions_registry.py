@@ -78,12 +78,31 @@ def _check_outpost(ctx, fleet_id: str, system_id: str) -> dict:
     return ctx.snapshot().outpost_precheck(str(fleet_id), str(system_id))
 
 
-@action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令', params={'include_stations': '是否包含空间站，默认 false'})
+@action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令；带领袖。科学船没有科学家时标 warning（不会勘测 / 自动化不动）',
+        params={'include_stations': '是否包含空间站，默认 false'})
 def _fleet_orders(ctx, include_stations: bool = False) -> dict:
     s = ctx.snapshot()
-    return {'snapshot_date': s.date,
-            'fleets': [{k: f[k] for k in ('fleet_id', 'name', 'class', 'order', 'sub_order', 'heading_to')}
-                       for f in s.fleets_of(s.player_country_id(), include_stations=bool(include_stations))]}
+    me = s.player_country_id()
+    fleets_sec = s._section('fleet')
+    # 领袖岗位：location {type: ship, id: 船 ID}（指挥官挂旗舰、科学家挂科学船）
+    by_ship = {}
+    for lid, l in (s._section('leaders') or {}).items():
+        loc = l.get('location') if isinstance(l, dict) else None
+        if isinstance(loc, dict) and loc.get('type') == 'ship' and str(l.get('country')) == str(me):
+            by_ship[str(loc.get('id'))] = (int(lid), l.get('class'))
+    out = []
+    for f in s.fleets_of(me, include_stations=bool(include_stations)):
+        row = {k: f[k] for k in ('fleet_id', 'name', 'class', 'order', 'sub_order', 'heading_to')}
+        ships = (fleets_sec.get(str(f['fleet_id'])) or {}).get('ships') or []
+        ships = ships if isinstance(ships, (list, tuple)) else [ships]
+        lead = next((by_ship[str(x)] for x in ships if str(x) in by_ship), None)
+        row['leader_id'] = lead[0] if lead else None
+        if f['class'] == 'shipclass_science_ship' and not lead:
+            row['warning'] = '没有科学家：不会勘测，自动化也不动。list_leaders 找科学家 → assign_leader'
+        elif f['class'] == 'shipclass_military' and not lead:
+            row['warning'] = '没有指挥官（不影响行动，只是少了加成）'
+        out.append(row)
+    return {'snapshot_date': s.date, 'fleets': out}
 
 
 # ---------------- 事件弹窗：列出 / 替皇帝选选项（DLL 读游戏内存 + 调游戏自己的"点选项"函数） ----------------

@@ -29,7 +29,7 @@ bool adopt_tradition(const std::string& key, bool dry_run, std::string& out);
 bool tradition_cost(std::string& out);
 
 // 建造船在目标星系修前哨（恒星基地）
-bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out);
+bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out, bool dry_run = false);
 
 // 录制器用：自动化命令的虚表地址（未解析时为 nullptr）
 const void* automation_vtbl();

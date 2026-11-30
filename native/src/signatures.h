@@ -312,6 +312,32 @@ inline constexpr const char* kDesignTbl =
     "BA FF FF FF FF 4C 8B 05 ?? ?? ?? ?? 4C 8B 7C 24 20 48 8B 7C 24 28 48 8B 5C 24 40 4D 85 C0 74 ??";
 inline constexpr int kDtGlobal = 0x08;
 
+// ---------------------------------------------------------------------------------------------
+// 市场买卖（2026-11-29，录制 + 静态分析）：市场界面处理函数 sub_1699ad0（界面 +0x13c：0 = 买、1 = 卖；+0x138 = 手数）。
+// 命令 0x40 字节：+0x20 "资源引用"子对象（虚表 0x250e5f0），+0x28 资源类型（资源库 0x333e858 的项），+0x30 0 买 / 1 卖，
+// +0x34 国家 ID，+0x38 手数（每手 = 资源 +0x190，定点 ×100000：矿物 / 食物 / 能量 100，合金 25）。
+// 买：虚表 0x2644500，先 sub_a05790(市场, &资源引用, 手数, 0)；卖：虚表 0x25ab3a0，先 sub_a05c30(…)，再 sub_cf5c20 复制到堆。
+// 市场对象 = 玩家管理器（全局 0x3340908）+0x950。货币是贸易值（trade），不是能量。
+// 【已验证，录制】买 5 手矿物（= 500，界面"已买入矿物 500"，贸易值 −741）、卖 1 手食物（= 100，贸易值 +70）。
+inline constexpr const char* kMarketBuy =
+    "44 8B B3 38 01 00 00 48 8B 83 30 01 00 00 4C 8B A0 18 05 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 "
+    "83 C0 20 EB ?? B8 08 00 00 00 8B 00 C7 45 FF FF FF FF FF 33 DB 89 5D 03 C7 45 07 00 00 FF FF 66 89 5D 0B 88 5D 0D 89 "
+    "5D 0F 4C 8D 2D ?? ?? ?? ?? 4C 89 6D F7 4C 8D 3D ?? ?? ?? ?? 4C 89 7D 17 4C 89 65 1F 89 5D 27 89 45 2B 44 89 75 2F 48 "
+    "8B 05 ?? ?? ?? ?? 4C 8B B0 50 09 00 00 49 8D 4E 08 48 8B 01 FF 50 08 84 C0 0F 84 ?? ?? ?? ?? 39 5D 27 0F 85 ?? ?? ?? "
+    "?? 45 33 C9 44 8B 45 2F 48 8D 55 17 49 8B CE E8 ?? ?? ?? ??";
+inline constexpr int kMbPlayerMgr = 0x18;
+inline constexpr int kMbVtbl = 0x53;
+inline constexpr int kMbRefVtbl = 0x5e;
+inline constexpr int kMbCheck = 0xac;
+inline constexpr const char* kMarketSell =
+    "C7 45 FF FF FF FF FF 33 DB 89 5D 03 C7 45 07 00 00 FF FF 66 89 5D 0B 88 5D 0D 89 5D 0F 48 8D 0D ?? ?? ?? ?? 48 89 4D "
+    "F7 4C 8D 3D ?? ?? ?? ?? 4C 89 7D 17 48 8B 58 08 48 89 5D 1F 44 8B 70 10 44 89 75 27 8B 40 14 89 45 2B 44 89 65 2F 48 "
+    "8B 05 ?? ?? ?? ?? 4C 8B B8 50 09 00 00 49 8D 4F 08 48 8B 01 FF 50 08 84 C0 74 ?? 48 8B 03 48 8B CB FF 50 08 84 C0 74 "
+    "?? 41 83 FE 01 75 ?? 45 33 C9 45 8B C4 48 8D 55 17 49 8B CF E8 ?? ?? ?? ?? 84 C0 74 ?? 48 8D 4D F7 E8 ?? ?? ?? ??";
+inline constexpr int kMsVtbl = 0x20;
+inline constexpr int kMsCheck = 0x8a;
+inline constexpr int kMsClone = 0x97;
+
 // 传统类别对本国是否适用（类别的 potential 条件，含 DLC 要求如 has_paragon_dlc）：sub_50ef20(类别, 国家)。
 // 没有 potential 时直接返回 true。传统类别选择界面（0x14250c5）逐个类别跳过已采纳的、再用它过滤——sub_516900 不查这一项
 // （2026-11-29 实测：蜂巢 / 机械专用树和缺 DLC 的树 sub_516900 都说能采纳）。类别 = 传统 +0x88（sub_81db10 也这么取）。

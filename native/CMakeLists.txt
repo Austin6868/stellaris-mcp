@@ -34,6 +34,7 @@ add_library(bridge_core SHARED
   src/json_lite.cpp
   src/log.cpp
   src/mainthread.cpp
+  src/market.cpp
   src/planet_build.cpp
   src/scan.cpp
 )

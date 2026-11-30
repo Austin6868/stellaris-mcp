@@ -115,6 +115,10 @@ class PipeClient:
         return self.request('build_dry_batch', kind=kind, keys=','.join(str(k) for k in keys),
                             **{k: int(v) for k, v in ids.items()})
 
+    def market_trade(self, resource: str, lots: int, sell: bool = False, dry_run: bool = False) -> dict:
+        """市场买卖（和市场界面点按钮一样，花 / 得贸易值）。lots = 手数（每手：矿物 / 食物 / 能量 100，合金 25）。"""
+        return self.request('market_trade', resource=resource, lots=int(lots), sell=bool(sell), dry_run=bool(dry_run))
+
     def list_popups(self) -> dict:
         """当前开着的事件弹窗（读游戏内存，只读）：popups=[{player_event_id, n_options, key, shown_options|null}]。
         shown_options = 游戏界面实际显示的选项序号（本核心钩到过它开窗才有，否则 null）。"""

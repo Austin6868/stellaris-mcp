@@ -1,0 +1,150 @@
+// 市场买卖。照市场界面处理函数 sub_1699ad0（2026-11-29 录制 + 静态分析，见 signatures.h kMarketBuy / kMarketSell）。
+#include "market.h"
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstring>
+
+#include "actions.h"
+#include "commands.h"
+#include "log.h"
+#include "scan.h"
+#include "signatures.h"
+
+namespace bridge::market {
+namespace {
+
+using AllocFn = void*(__fastcall*)(size_t);
+using PostFn = uint64_t(__fastcall*)(void* cmd, uint8_t force);
+using CheckFn = uint8_t(__fastcall*)(void* market, void* resource_ref, int lots, void* unused);
+using CloneFn = void*(__fastcall*)(void* cmd);
+
+struct {
+    AllocFn alloc = nullptr;
+    PostFn post = nullptr;
+    void** resource_db = nullptr;
+    void** player_mgr = nullptr;  // 全局 0x3340908：玩家管理器，+0x950 = 市场对象
+    const void* buy_vtbl = nullptr;
+    const void* sell_vtbl = nullptr;
+    const void* ref_vtbl = nullptr;  // 命令 +0x20 处"资源引用"子对象的虚表（0x250e5f0）
+    CheckFn can_buy = nullptr;
+    CheckFn can_sell = nullptr;
+    CloneFn clone_sell = nullptr;
+} G;
+bool g_ready = false;
+
+uint8_t* find_one(const char* name, const char* pat) {
+    int hits = 0;
+    uint8_t* p = scan::find(scan::main_text(), pat, &hits);
+    bridge::log::write("sig %s: %d hit(s)", name, hits);
+    return hits == 1 ? p : nullptr;
+}
+
+uint8_t* resource_by_name(const char* key, size_t klen) {
+    auto* db = static_cast<uint8_t*>(*G.resource_db);
+    if (!db) return nullptr;
+    int n = *reinterpret_cast<int*>(db + 0x64);
+    auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+    for (int i = 0; arr && i < n && i < 256; ++i) {
+        uint8_t* r = arr[i];
+        if (!r) continue;
+        uint64_t size = *reinterpret_cast<uint64_t*>(r + 0x30), cap = *reinterpret_cast<uint64_t*>(r + 0x38);
+        if (size != klen) continue;
+        const char* s = cap >= 16 ? *reinterpret_cast<const char**>(r + 0x20) : reinterpret_cast<const char*>(r + 0x20);
+        if (memcmp(s, key, klen) == 0) return r;
+    }
+    return nullptr;
+}
+
+// rc：1 = 已投递 / dry_run 时游戏说能成交；0 = 拒绝；-1 = 异常
+int trade_raw(const char* key, size_t klen, int lots, bool sell, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* res = resource_by_name(key, klen);
+        if (!res) { snprintf(msg, cap, "unknown resource"); return 0; }
+        auto* mgr = static_cast<uint8_t*>(*G.player_mgr);
+        void* market = mgr ? *reinterpret_cast<void**>(mgr + 0x950) : nullptr;
+        if (!market) { snprintf(msg, cap, "no market"); return 0; }
+        double lot = *reinterpret_cast<int64_t*>(res + 0x190) / 100000.0;  // 每手数量（定点 ×100000）
+        // 命令（0x40 字节）：公共头 + {+0x20 资源引用虚表, +0x28 资源类型, +0x30 0=买 / 1=卖, +0x34 国家, +0x38 手数}
+        alignas(16) uint8_t c[0x40];
+        memset(c, 0, sizeof c);
+        *reinterpret_cast<const void**>(c) = sell ? G.sell_vtbl : G.buy_vtbl;
+        *reinterpret_cast<int32_t*>(c + 0x08) = -1;
+        *reinterpret_cast<uint32_t*>(c + 0x10) = 0xffff0000u;
+        *reinterpret_cast<const void**>(c + 0x20) = G.ref_vtbl;
+        *reinterpret_cast<void**>(c + 0x28) = res;
+        *reinterpret_cast<uint32_t*>(c + 0x30) = sell ? 1 : 0;
+        *reinterpret_cast<uint32_t*>(c + 0x34) = player;
+        *reinterpret_cast<int32_t*>(c + 0x38) = lots;
+        bool ok = sell ? G.can_sell(market, c + 0x20, lots, nullptr) : G.can_buy(market, c + 0x20, lots, nullptr);
+        if (!ok) {
+            snprintf(msg, cap, "game refuses: %s %d lot(s) of %.*s (%.0f units) — not enough trade value / stock, or not tradable",
+                     sell ? "sell" : "buy", lots, static_cast<int>(klen), key, lots * lot);
+            return 0;
+        }
+        if (dry) {
+            snprintf(msg, cap, "game accepts: %s %d lot(s) of %.*s (%.0f units)", sell ? "sell" : "buy", lots,
+                     static_cast<int>(klen), key, lots * lot);
+            return 1;
+        }
+        void* heap;
+        if (sell) {
+            heap = G.clone_sell(c);  // 界面卖出分支用 sub_cf5c20 复制到堆
+        } else {
+            heap = G.alloc(0x40);    // 界面买入分支手动分配 0x40 字节再逐字段复制
+            memcpy(heap, c, 0x40);
+        }
+        G.post(heap, 0);
+        snprintf(msg, cap, "%s %d lot(s) of %.*s (%.0f units) posted", sell ? "sell" : "buy", lots, static_cast<int>(klen), key,
+                 lots * lot);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+}  // namespace
+
+bool init(void* alloc, void* post, void** resource_db) {
+    using namespace sig;
+    G.alloc = reinterpret_cast<AllocFn>(alloc);
+    G.post = reinterpret_cast<PostFn>(post);
+    G.resource_db = resource_db;
+    if (uint8_t* b = find_one("MarketBuy", kMarketBuy)) {
+        G.player_mgr = reinterpret_cast<void**>(scan::rel32(b + kMbPlayerMgr));
+        G.buy_vtbl = scan::rel32(b + kMbVtbl);
+        G.ref_vtbl = scan::rel32(b + kMbRefVtbl);
+        G.can_buy = reinterpret_cast<CheckFn>(scan::rel32(b + kMbCheck));
+    }
+    if (uint8_t* s = find_one("MarketSell", kMarketSell)) {
+        G.sell_vtbl = scan::rel32(s + kMsVtbl);
+        G.can_sell = reinterpret_cast<CheckFn>(scan::rel32(s + kMsCheck));
+        G.clone_sell = reinterpret_cast<CloneFn>(scan::rel32(s + kMsClone));
+    }
+    g_ready = G.alloc && G.post && G.resource_db && G.player_mgr && G.buy_vtbl && G.sell_vtbl && G.ref_vtbl && G.can_buy &&
+              G.can_sell && G.clone_sell;
+    bridge::log::write("market ready: %d", g_ready);
+    return g_ready;
+}
+
+bool trade(const std::string& resource, int lots, bool sell, bool dry, std::string& out) {
+    if (!g_ready) { out = "market not available (signature missing)"; return false; }
+    if (lots <= 0 || lots > 1000) { out = "lots must be 1..1000"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = trade_raw(resource.c_str(), resource.size(), lots, sell, actions::player_country_id(), dry, msg, sizeof msg);
+    if (rc == 1 && !dry) {
+        const void* want = sell ? G.sell_vtbl : G.buy_vtbl;
+        if (!(commands::enqueue_count() != before && commands::last_enqueued_vtbl() == want)) {
+            snprintf(msg, sizeof msg, "posted but the game did not enqueue it");
+            rc = 0;
+        }
+        bridge::log::write("market %s %d x %s -> rc=%d %s", sell ? "sell" : "buy", lots, resource.c_str(), rc, msg);
+    }
+    out = msg;
+    return rc == 1;
+}
+
+}  // namespace bridge::market

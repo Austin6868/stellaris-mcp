@@ -380,6 +380,16 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 【坑】热更换核心会把录制器重置为关闭——录制期间不要热更换（造建造船那一下就是因此没录到）。
 - `core_build` 显示与核心状态多了 `planet_build`。健康检查 25 项。
 
+## 市场买卖（2026-11-29，大臣需求第 3 项；录制 + 静态分析）
+- 市场界面处理函数 `sub_1699ad0`（界面 +0x13c：0 买 / 1 卖，+0x138 手数）。命令 0x40 字节：+0x20 "资源引用"子对象（虚表 0x250e5f0）、
+  +0x28 资源类型（资源库 0x333e858 的项，【已验证】与录到的指针一致）、+0x30 0 买 / 1 卖、+0x34 国家、+0x38 **手数**
+  （每手 = 资源 +0x190 定点 ×100000：矿物 / 食物 / 能量 100，合金 25——录到"+500 矿物"时 +0x38 = 5）。
+- 买：虚表 0x2644500，先 `sub_a05790(市场, &资源引用, 手数, 0)`，界面手动分配 0x40 复制；卖：虚表 0x25ab3a0，先 `sub_a05c30`，
+  再 `sub_cf5c20` 复制。市场对象 = 玩家管理器（全局 0x3340908）+0x950。**货币是贸易值（trade），不是能量**。代码 `native/src/market.cpp`。
+- 【已验证，录制】买 5 手矿物（贸易值 −741）、卖 1 手食物（+70）。【已验证，实投】工具买 1 手矿物：矿物 585.9 → 685.9，贸易值 1161.94 → 1018.94。
+- 管道 op `market_trade {resource, lots, sell, dry_run}`；MCP `run_action market {resource, lots, side, dry_run}`（**会改动游戏**）。
+- 未做：报价（游戏检查函数只回能 / 不能；实际价格看成交前后库存差）；自动月度交易（"Add new monthly trade"）。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。
@@ -404,7 +414,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道新 op：`status`（核心各部件是否就绪 + 构建时间）、`reload_core`、`game_info`（只读：玩家国家能否在国家表里查到 → 是否在一局游戏里；
   主菜单里玩家管理器也存在，研究 op 区分不了）；`ping` 增加 `bridge:"M4"`、`core_build`、`reloadable`。
 
-**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：25 项（加了事件钩子、弹窗选项、传统、建造后），每项固定期望值，只判 PASS / FAIL / SKIP，
+**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：26 项（加了事件钩子、弹窗选项、传统、建造、市场后），每项固定期望值，只判 PASS / FAIL / SKIP，
 全部只读或必然被游戏拒绝（不存在的科技、不存在的舰队 ID 4294967290）。主菜单里 4 项游戏内检查 SKIP。
 - 【坑】主菜单里执行 `effect` 会在游戏内部访问冲突（被 SEH 兜住）——"是否在游戏中"必须先用 `game_info` 判断，不能拿 effect 试。
 - 【坑】`cash 0` 在两边都返回 `No valid Resource`（先校验数额），不能当探针。

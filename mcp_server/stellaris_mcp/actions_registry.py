@@ -356,3 +356,18 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
     else:
         raise ValueError('kind 只能是 district / building / ship')
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 市场（命令层，和市场界面点 +100 / -100 一样：花 / 得贸易值，价格随买卖浮动） ----------------
+
+@action('market', '【dry_run=false 时会改动游戏，须皇帝在本会话批准】在内部市场买卖资源，货币是贸易值（trade）。'
+        'lots = 手数：矿物 / 食物 / 能量 / 消费品每手 100，合金每手 25。dry_run=true 只问游戏能不能成交（不花钱）。'
+        '价格会随每次买卖上涨 / 下跌，界面上 +100 矿物约 130～150 贸易值（2203 年）',
+        params={'resource': 'minerals / food / energy / alloys / consumer_goods …', 'lots': '手数（1～1000）',
+                'side': 'buy 或 sell', 'dry_run': '只检查，默认 false'})
+def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) -> dict:
+    side = str(side).lower()
+    if side not in ('buy', 'sell'):
+        raise ValueError('side 只能是 buy / sell')
+    r = ctx.pipe().market_trade(str(resource), int(lots), sell=(side == 'sell'), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

@@ -108,6 +108,9 @@ class Checker:
             res = (r.get('results') or {}).get('building_mcp_health_check_nonexistent', {})
             self.record('build_dry_batch answers per key', r.get('ok') is True and res.get('ok') is False
                         and res.get('msg') == f'no such planet {NO_SUCH_ID}', json.dumps(r)[:200])
+            r = self.c.market_trade('mcp_health_check_nonexistent', 1, dry_run=True)
+            self.record('market: unknown resource rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == 'unknown resource', repr(r.get('output')))
             r = self.c.answer_event(NO_SUCH_ID, 0)
             self.record('answer_event: bogus popup rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no open popup with player_event_id {NO_SUCH_ID}', repr(r.get('output')))
@@ -123,7 +126,7 @@ class Checker:
             for n in ('research: unknown tech rejected', 'build_outpost: bogus fleet rejected',
                       'adopt_tradition: unknown tradition rejected', 'tradition_cost returns unity cost/have',
                       'build_district: bogus planet rejected', 'build_ship: bogus design rejected',
-                      'build_dry_batch answers per key',
+                      'build_dry_batch answers per key', 'market: unknown resource rejected',
                       'answer_event: bogus popup rejected', 'list_popups returns well-formed list',
                       'automate_fleet: bogus fleet rejected'):
                 self.record(n, None, 'not in game')

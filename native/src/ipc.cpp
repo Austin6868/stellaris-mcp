@@ -12,6 +12,7 @@
 #include "actions.h"
 #include "commands.h"
 #include "events.h"
+#include "market.h"
 #include "planet_build.h"
 #include "json_lite.h"
 #include "log.h"
@@ -115,6 +116,21 @@ std::string handle(const std::string& line) {
         if (tmo > 60000) tmo = 60000;
         return "{\"id\":" + id + ",\"ok\":true," +
                events::wait_json(static_cast<uint64_t>(after < 0 ? 0 : after), static_cast<unsigned>(tmo)).substr(1);
+    }
+    if (op->second.str == "market_trade") {
+        auto rs = req.find("resource");
+        bool has_l = false;
+        double lots = num(req, "lots", 0, &has_l);
+        if (rs == req.end() || rs->second.kind != json::Value::String || !has_l)
+            return error_response(id, "market_trade needs resource, lots, and optional sell / dry_run");
+        auto sl = req.find("sell");
+        bool sell = sl != req.end() && sl->second.kind == json::Value::Bool && sl->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        std::string res = rs->second.str;
+        int l = static_cast<int>(lots);
+        auto r = mainthread::run_task([res, l, sell, dry](std::string& out) { return market::trade(res, l, sell, dry, out); }, 15000);
+        return task_response(id, r);
     }
     if (op->second.str == "build_dry_batch") {
         // 只读批量校验：{kind: district|building|ship, planet_id, zone_id, starbase_id, keys: "a,b,c"}（ship 时 keys 为设计 ID）

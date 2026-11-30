@@ -7,6 +7,7 @@
 #include "actions.h"
 #include "commands.h"
 #include "events.h"
+#include "market.h"
 #include "planet_build.h"
 #include "game.h"
 #include "hook.h"
@@ -42,12 +43,14 @@ extern "C" __declspec(dllexport) int bridge_core_init(const bridge::LoaderApi* a
     bool act_ok = game_ok && bridge::actions::init();
     bool ev_ok = game_ok && bridge::events::init();
     bool pb_ok = act_ok && bridge::planet_build::init(bridge::actions::game_alloc_fn(), bridge::actions::post_command_fn());
+    bool mk_ok = act_ok && bridge::market::init(bridge::actions::game_alloc_fn(), bridge::actions::post_command_fn(),
+                                                bridge::actions::resource_db_global());
     char status[256];
     snprintf(status, sizeof status,
              "{\"core_build\":\"%s\",\"loader_build\":\"%s\",\"console_hook\":%s,\"command_recorder\":%s,"
-             "\"actions\":%s,\"event_hook\":%s,\"planet_build\":%s}",
+             "\"actions\":%s,\"event_hook\":%s,\"planet_build\":%s,\"market\":%s}",
              bridge::log::module_build_stamp(), api->loader_build, game_ok ? "true" : "false", cmd_ok ? "true" : "false",
-             act_ok ? "true" : "false", ev_ok ? "true" : "false", pb_ok ? "true" : "false");
+             act_ok ? "true" : "false", ev_ok ? "true" : "false", pb_ok ? "true" : "false", mk_ok ? "true" : "false");
     bridge::ipc::set_status_json(status);
     bridge::ipc::set_reload_hook(api->request_reload);
     if (game_ok) {

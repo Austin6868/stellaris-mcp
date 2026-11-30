@@ -541,6 +541,13 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 花费（Python 按游戏文件算）：法令 = resources.cost / upkeep 的 @变量基础值 × (1 + 1% × 超出行政上限的扩张度)；
   招募 = 50×(等级-1)² + 25×(等级-1) + 100 凝聚力（script_values leader_cost）。`list_edicts` / `list_leaders` 已带上。
 
+## 海军容量上限（2026-11-30）
+- 存档只有已用量 `used_naval_capacity`；上限是按修正实时算的，国家对象里不存（搜不到）。顶栏 tooltip（`sub_161cb50`
+  "NAVAL_CAPACITY_VAL"）调 `sub_80e540(国家对象, &int64, 0)`，结果定点 ×100000。【已验证】返回 60.0，与顶栏 "95 / 60" 一致
+  （修锚地前顶栏是 50）。管道 op `empire_stats`；MCP `run_action empire_stats`（已用 / 上限 / 超出百分比）。
+- 【坑】国家对象 +0x3878 / +0x3880 是恒星基地容量（已用 3 / 上限 4，定点），不是海军容量（找 max_naval_capacity 触发器时走错过一次虚表）。
+- `list_starbase_options` 默认只列现在能建的（带花费），付不起的（多是要稀有资源的方舟 / 考古 / 灵能类）只给计数；`include_unaffordable=true` 看全部。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

@@ -262,6 +262,15 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::assign_leader(L, Y, K, T, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "empire_stats") {
+        int64_t nc = -1;
+        auto r = mainthread::run_task([&](std::string& out) { nc = empire::naval_cap_max_raw(); out = "ok"; return true; }, 15000);
+        if (!r.executed) return task_response(id, r);
+        char buf[160];
+        snprintf(buf, sizeof buf, "{\"id\":%s,\"ok\":true,\"naval_capacity_max\":%s}", id.c_str(),
+                 nc < 0 ? "null" : std::to_string(nc / 100000.0).c_str());
+        return buf;
+    }
     if (op->second.str == "diplo_pending") {
         std::string js;
         auto r = mainthread::run_task([&](std::string& out) { js = empire::diplo_pending_json(actions::player_country_id()); out = "ok"; return true; },

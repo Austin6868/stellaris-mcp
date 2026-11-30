@@ -721,9 +721,10 @@ def _slots(entry: dict, key: str, n: int) -> tuple[dict, list[int]]:
 
 @action('list_starbase_options', '恒星基地（只读，游戏校验）：我方每个恒星基地的等级、已装模块 / 建筑、空槽，以及现在能装的模块 / 建筑'
         '（在第一个空槽上 dry-run，带花费）和能否升级到下一级',
-        params={'starbase_id': '只看这一个（默认全部我方恒星基地）', 'include_unaffordable': '列出钱不够的，默认 true',
+        params={'starbase_id': '只看这一个（默认全部我方恒星基地）',
+                'include_unaffordable': '也列出游戏认可但现在付不起的（含要稀有资源的方舟 / 考古 / 灵能类），默认 false，只给计数',
                 'max_age_s': '快照最大陈旧秒数，默认 60'})
-def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = True, max_age_s: float = 60) -> dict:
+def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = False, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     defs = _starbase_defs()
     mine = _our_starbases(s)
@@ -745,17 +746,21 @@ def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = T
 
         def opts(kind, keys, slot):
             res = pipe.request('build_dry_batch', kind=kind, keys=','.join(keys), starbase_id=int(sid), zone_id=slot)
-            got = []
+            got, poor = [], 0
             for k, v in (res.get('results') or {}).items():
                 msg = v.get('msg', '')
-                if v.get('ok') or (include_unaffordable and msg.startswith('not enough resources')):
-                    got.append({'type': k, 'ok_now': bool(v.get('ok')), 'msg': msg})
-            return got
+                if v.get('ok'):
+                    got.append({'type': k, 'cost': msg.split('cost: ', 1)[-1]})
+                elif msg.startswith('not enough resources'):
+                    poor += 1
+                    if include_unaffordable:
+                        got.append({'type': k, 'ok_now': False, 'msg': msg})
+            return got, poor
 
         if free_m:
-            row['module_options'] = opts('sb_module', defs['modules'], free_m[0])
+            row['module_options'], row['modules_unaffordable_count'] = opts('sb_module', defs['modules'], free_m[0])
         if free_b:
-            row['building_options'] = opts('sb_building', defs['buildings'], free_b[0])
+            row['building_options'], row['buildings_unaffordable_count'] = opts('sb_building', defs['buildings'], free_b[0])
         if ld.get('next'):
             r = pipe.request('build_dry_batch', kind='sb_upgrade', keys=ld['next'], starbase_id=int(sid))
             v = (r.get('results') or {}).get(ld['next']) or {}
@@ -1298,3 +1303,20 @@ def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> d
         raise ValueError(f'{action} 不走这里（宣战要战争目标、贸易协定要条款、使节类是指派），还没做')
     r = ctx.pipe().request('diplo_propose', action=str(action), target_country=int(cid), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output') or r.get('error'), 'dry_run': bool(dry_run)}
+
+
+@action('empire_stats', '实时国家数据（只读，直接读游戏内存，不用导出快照）：海军容量已用 / 上限。超上限时舰船维护费按超出比例上涨',
+        params={'max_age_s': '已用量取自快照，最大陈旧秒数，默认 60'})
+def _empire_stats(ctx, max_age_s: float = 60) -> dict:
+    r = ctx.pipe().request('empire_stats')
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    used = c.get('used_naval_capacity')
+    mx = r.get('naval_capacity_max')
+    out = {'naval_capacity_used': float(used) if used is not None else None, 'naval_capacity_max': mx,
+           'snapshot_date': s.date}
+    if out['naval_capacity_used'] is not None and mx:
+        out['naval_over_cap'] = out['naval_capacity_used'] > mx
+        out['naval_over_by_pct'] = round((out['naval_capacity_used'] / mx - 1) * 100, 1) if out['naval_over_cap'] else 0
+    out['note'] = '上限来自游戏实时计算（sub_80e540，和顶栏一致）；提高办法：锚地模块、科技、传统、政策'
+    return out

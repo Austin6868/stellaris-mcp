@@ -46,6 +46,7 @@ struct {
     void*(__fastcall* action_factory)(int id) = nullptr;
     void** country_tbl = nullptr;
     const void* diplo_cmd_vtbl = nullptr;
+    int64_t*(__fastcall* naval_cap_max)(void* country, int64_t* out, void* unused) = nullptr;
 } G;
 
 std::map<std::string, int> g_action_ids;
@@ -422,6 +423,8 @@ bool init(void* alloc, void* post) {
         G.country_tbl = reinterpret_cast<void**>(scan::rel32(p + kDprCountryTbl));
     }
     if (uint8_t* p = find_first("DiploCmd", kDiploCmd, &hits); p && hits == 1) G.diplo_cmd_vtbl = scan::rel32(p + kDcVtbl);
+    if (uint8_t* p = find_first("NavalCapMax", kNavalCapMax, &hits); p && hits == 1)
+        G.naval_cap_max = reinterpret_cast<int64_t*(__fastcall*)(void*, int64_t*, void*)>(scan::rel32(p + kNcmFn));
     bool ok = G.post && G.perk_vtbl && G.perk_db && G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db;
     bridge::log::write("empire commands ready: %d (perk %d, edict %d)", ok, G.perk_vtbl && G.perk_db,
                        G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db);
@@ -507,6 +510,20 @@ bool propose(const std::string& action, uint32_t target, uint32_t player, bool d
     if (!dry) bridge::log::write("propose %s (0x%x) -> country %u rc=%d %s", action.c_str(), id, target, rc, msg);
     out = msg;
     return rc == 1;
+}
+
+// 只读：海军容量上限（定点 ×100000）；失败返回 -1
+int64_t naval_cap_max_raw() {
+    if (!G.naval_cap_max) return -1;
+    __try {
+        void* me = actions::player_object();
+        if (!me) return -1;
+        int64_t v = 0;
+        G.naval_cap_max(me, &v, nullptr);
+        return v;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
 }
 
 }  // namespace bridge::empire

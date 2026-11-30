@@ -521,6 +521,11 @@ inline constexpr const char* kDiploCmd =
     "00 FF FF 66 C7 40 14 00 00 C6 40 16 00 89 70 18 48 8D 0D ?? ?? ?? ?? 48 89 08 48 89 74 24 60";
 inline constexpr int kDcVtbl = 0x3c;
 
+// 海军容量上限（2026-11-30）：sub_80e540(国家对象, &int64 结果, 0)，顶栏 tooltip（sub_161cb50 "NAVAL_CAPACITY_VAL"）就用它。
+// 存档里只有已用量（used_naval_capacity）；上限是按修正实时算的，不存字段（在国家对象里搜不到 50）。
+inline constexpr const char* kNavalCapMax = "45 33 C0 48 8D 95 90 00 00 00 49 8B CE E8 ?? ?? ?? ?? 4C 8B C8 48 8D 15 ?? ?? ?? ??";
+inline constexpr int kNcmFn = 0x0e;
+
 // ---------------- 舰队：移动 / 合并（2026-11-29，静态分析 + 录制样本） ----------------
 // 移动命令（虚表 0x259aa38，0x48 字节；录到过）。星球右键菜单 sub_10553c0 的"移动到"分支（0x1056eb6）在栈上组装：
 //   +0x20 舰队 ID（舰队表 0x333e920，项 +0x30 = ID）；+0x28 目标 ID、+0x2c 目标类型（1 = 星球；AI 移动也全用 1）、

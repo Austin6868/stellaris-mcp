@@ -1533,6 +1533,28 @@ def _upgrade_fleet(ctx, fleet_id, starbase_id=0, append: bool = False, dry_run: 
             'dry_run': bool(dry_run)}
 
 
+@action('land_armies', '【会改动游戏】运兵舰队把陆军登陆到某颗星球——入侵敌方星球，或把陆军送回我方星球（和舰队窗口"登陆陆军"一样，游戏校验）。'
+        '入侵前提（游戏原话）：先打瘫该星系的敌方恒星基地；只能对交战国。陆军总血量要压过对方守军才能占领（list_ground_forces 看我方，'
+        '对方守军看不到时先少量试探）。dry_run=true 只校验',
+        params={'fleet_id': '我方运兵舰队 ID（装着陆军的 shipclass_transport 舰队）', 'planet_id': '目标星球 ID（有殖民地的）',
+                'append': '追加到指令队列（先飞过去再登陆），默认 false', 'dry_run': '只校验，默认 false'})
+def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
+    f = own.get(str(int(fleet_id)))
+    if not f:
+        raise ValueError(f'舰队 {fleet_id} 不是我方舰队')
+    if f.get('class') != 'shipclass_transport':
+        raise ValueError(f'舰队 {fleet_id} 是 {f.get("class")}，要用运兵舰队（shipclass_transport）')
+    pl = s._section('planets')['planet'].get(str(int(planet_id)))
+    if not isinstance(pl, dict) or pl.get('colony') is None:
+        raise ValueError(f'星球 {planet_id} 不存在或没有殖民地（只能登陆有殖民地的星球）')
+    # 【已验证 dry-run】命令目标是殖民地 ID（星球 ID 会被当成别的殖民地）
+    r = ctx.pipe().request('fleet_land', fleet_id=int(fleet_id), target_id=int(pl['colony']), append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f"on {pl['colony']}", f'on planet {planet_id}'),
+            'dry_run': bool(dry_run)}
+
+
 @action('build_defense_platform', '【未完成，dry-run 会被拒】在恒星基地造防御平台（走恒星基地建造队列，和"防御"页签一样）。'
         '游戏校验目前拒绝且不给原因（可能是平台数量上限，或参数还有一项不对），先别用于实战',
         params={'starbase_id': '我方恒星基地 ID', 'ship_size': 'military_station_small / medium / large，默认 small',

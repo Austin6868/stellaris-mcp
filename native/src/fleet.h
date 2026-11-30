@@ -21,6 +21,8 @@ bool target_order(bool survey, uint32_t fleet_id, int32_t ttype, int32_t tid, in
                   bool dry_run, std::string& out);
 
 // 跟随并攻击另一支舰队（界面右键敌舰"跟随并攻击"）
+// 登陆陆军：运兵舰队把陆军登陆到目标星球（入侵敌方星球 / 回到我方星球）
+bool land_armies(uint32_t fleet_id, uint32_t target, bool append, uint32_t player, bool dry_run, std::string& out);
 // 升级舰队：去 starbase_id 的恒星基地换装到最新设计（游戏校验：有没有可升级、能不能到、是否已在升级）
 bool upgrade(uint32_t fleet_id, uint32_t starbase_id, bool append, uint32_t player, bool dry_run, std::string& out);
 bool follow_attack(uint32_t fleet_id, uint32_t target_fleet, bool append, uint32_t player, bool dry_run, std::string& out);

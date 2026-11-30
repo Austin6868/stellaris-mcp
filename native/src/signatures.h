@@ -595,6 +595,13 @@ inline constexpr int kFgVtbl = 0x25;
 inline constexpr int kFgVecVtbl = 0x46;
 inline constexpr int kFgVecAssign = 0x60;
 
+// 登陆陆军（2026-11-30，静态分析）：命令虚表 0x259aaf0（0x30，FLEETORDER_LAND_ARMIES_*），界面舰队窗口 sub_118e430
+//   （对每支选中舰队 new 0x30 直接投递）、星球陆军页 sub_1347dc0。+0x20 舰队 ID、+0x24 目标、+0x28 Shift 追加、+0x29 另一输入状态。
+//   校验 sub_b4dc90(&cmd, 原因)：造临时指令（虚表 0x25b30e0）判断。克隆槽 0x60 = sub_b668c0。
+inline constexpr const char* kLandArmiesCmd =
+    "41 C7 46 08 FF FF FF FF 45 89 66 0C 41 C7 46 10 00 00 FF FF 66 41 C7 46 14 00 00 41 C6 46 16 00 45 89 66 18 48 8D 0D ?? ?? ?? ?? "
+    "49 89 0E 41 89 5E 20 41 89 7E 24";
+inline constexpr int kLandArmiesVtbl = 39;
 // 升级舰队（2026-11-30，静态分析）：命令虚表 0x259aba8（0x30），界面 sub_118ed50（对选中的每支舰队各发一条，0x118ee8f 堆上组装）、
 //   AI sub_cc8780。+0x20 国家 ID、+0x24 舰队 ID、+0x28 恒星基地 ID（去哪升级；界面取对话框 +0x180，AI 取候选恒星基地 +8）、
 //   +0x2c u8 = 输入状态 vtbl[0x28]（Shift，追加）、+0x2d u8 = 输入状态 vtbl[0x38]；AI 填 1 / 0。校验 sub_b4e060(&cmd, 原因)

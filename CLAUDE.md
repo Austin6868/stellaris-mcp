@@ -743,3 +743,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   +0x2c Shift 追加、+0x2d 另一输入状态。校验 sub_b4e060 前几项（舰队状态、fleet+0x1278 位、队列不存在）不给原因——一开始传恒星基地 ID 就是无原因被拒。
   【已验证 dry-run】三支军事舰队在 Sol 都能升级。实投未测。管道 op `fleet_upgrade {fleet_id, starbase_id(=队列 ID), append, dry_run}`；
   MCP `list_fleet_upgrades {starbase_id}` / `upgrade_fleet {fleet_id, starbase_id}`（Python 把恒星基地换成船坞队列）。
+- **登陆陆军 / 入侵（2026-11-30，静态分析）**：命令虚表 0x259aaf0（0x30）：+0x20 运兵舰队、**+0x24 目标殖民地 ID**（不是星球 ID：传地球星球 ID 3
+  被当成另一国的殖民地 3，报 "We have to declare war…"）、+0x28 Shift 追加、+0x29 另一输入状态。校验 sub_b4dc90 带原因：
+  【已验证 dry-run】Chiril 殖民地 → "Hostile Starbase in Chiril prevents planetary invasion."；地球殖民地 → 通过。
+  管道 op `fleet_land {fleet_id, target_id(=殖民地), append, dry_run}`；MCP `land_armies {fleet_id, planet_id}`（Python 换成殖民地 ID，限运兵舰队）。
+  界面"Deploy In Orbit"勾着时招的陆军直接进轨道成运兵舰队，所以上船命令（CMoveArmyToOrbitCommand 0x25ac438）暂时没做。

@@ -439,6 +439,20 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return fleet::target_order(survey, F, tt, ti, sy, kd, app, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_land") {
+        bool hf = false, ht = false;
+        double fid = num(req, "fleet_id", -1, &hf);
+        double tid = num(req, "target_id", -1, &ht);
+        if (!hf || !ht || fid < 0 || tid < 0) return error_response(id, "fleet_land needs fleet_id, target_id");
+        auto a = req.find("append");
+        bool app = a != req.end() && a->second.kind == json::Value::Bool && a->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t F = static_cast<uint32_t>(fid), T = static_cast<uint32_t>(tid);
+        auto r = mainthread::run_task([=](std::string& out) { return fleet::land_armies(F, T, app, actions::player_country_id(), dry, out); },
+                                      15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "fleet_upgrade") {
         bool hf = false, hs = false;
         double fid = num(req, "fleet_id", -1, &hf);

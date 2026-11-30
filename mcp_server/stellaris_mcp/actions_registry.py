@@ -1981,7 +1981,8 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
     _, mine = s.country(me)
     enemies = set()
     for r in (mine.get('relations_manager') or {}).get('relation') or []:
-        if isinstance(r, dict) and (r.get('wars') is not None or r.get('hostile') == 'yes'):
+        # hostile=yes 不等于交战（停战期也是 yes，2277 实测），只认 wars
+        if isinstance(r, dict) and r.get('wars') is not None:
             enemies.add(str(r.get('country')))
     if country_id is not None:
         enemies &= {str(int(country_id))}
@@ -2117,6 +2118,70 @@ _WAR_GOALS_PLAYER = ['wg_conquest', 'wg_subjugation', 'wg_humiliation', 'wg_trib
                      'wg_ideological_subjugation', 'wg_proxy_war', 'wg_bring_into_the_fold', 'wg_wipe_them_out']
 
 
+def _war_backers(s, cid: str) -> list[dict]:
+    """对 cid 宣战时可能被拉进战争的国家（存档关系，和外交界面能看到的一致）：
+    防御协定 defensive_pact、同盟 alliance、联邦成员 / 准成员、宗主 overlord、附庸 subjects；再加这些国家各自的附庸（附庸跟宗主参战）。
+    游戏实际的参战规则（谁算防守方、附庸协议条款）没核对，这里列的是"有这层关系"的国家。"""
+    from .localisation import render
+    from .gamestate import _power_bucket
+    C = s.countries()
+    me = str(s.player_country_id())
+    known = set(map(str, s.known_country_ids()))
+
+    def rels(x):
+        c = C.get(str(x))
+        return [r for r in ((c or {}).get('relations_manager') or {}).get('relation') or [] if isinstance(r, dict)] if isinstance(c, dict) else []
+
+    def subjects(x):
+        v = (C.get(str(x)) or {}).get('subjects') if isinstance(C.get(str(x)), dict) else None
+        return [str(i) for i in (v if isinstance(v, list) else ([v] if v is not None else []))]
+
+    out = {}
+
+    def add(x, why):
+        x = str(x)
+        if x in (cid, me):
+            return
+        out.setdefault(x, []).append(why)
+
+    for r in rels(cid):
+        if r.get('defensive_pact') == 'yes':
+            add(r.get('country'), 'defensive_pact')
+        if r.get('alliance') == 'yes':
+            add(r.get('country'), 'alliance')
+    c = C.get(cid) if isinstance(C.get(cid), dict) else {}
+    if c.get('overlord') is not None:
+        add(c['overlord'], 'overlord')
+    for x in subjects(cid):
+        add(x, 'subject')
+    fid = c.get('federation')
+    if fid is not None:
+        f = (s._section('federation') or {}).get(str(fid)) or {}
+        for x in f.get('members') or []:
+            add(x, 'federation_member')
+        for x in f.get('associates') or []:
+            add(x, 'federation_associate')
+    for x in list(out):
+        for y in subjects(x):
+            add(y, f'subject_of_{x}')
+    res = []
+    for x, why in out.items():
+        cc = C.get(x) if isinstance(C.get(x), dict) else {}
+        res.append({'country_id': int(x), 'name': render(cc.get('name')) if x in known else '未接触国家', 'relation': why,
+                    'military_power_vs_us': _power_bucket(s._military_power(x), s._military_power(me)) if x in known else None})
+    return res
+
+
+@action('list_country_allies', '某国的盟友（只读）：防御协定、同盟、联邦、宗主 / 附庸，以及这些国家的附庸——对它宣战时可能一起参战的国家',
+        params={'country_id': '对方国家 ID（已接触）'})
+def _list_country_allies(ctx, country_id) -> dict:
+    s = ctx.snapshot(120)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过')
+    return {'country_id': int(cid), 'likely_joiners': _war_backers(s, cid)}
+
+
 @action('list_war_options', '对某国现在能用哪些战争目标宣战（只读，游戏逐个校验，带被拒原因原话：停战期、缺宣战理由等）',
         params={'country_id': '对方国家 ID（已接触）'})
 def _list_war_options(ctx, country_id) -> dict:
@@ -2135,7 +2200,9 @@ def _list_war_options(ctx, country_id) -> dict:
             if why != 'unknown war goal':
                 no[g] = why
     return {'country_id': int(cid), 'can_declare_with': ok, 'cannot': no,
-            'note': 'wg_conquest = 拿走宣称过的星系（先 claim_system 宣称对方的星系）；wg_subjugation = 附庸；wg_humiliation = 羞辱（要先宣布对手 / 宿敌）。'
+            'likely_joiners': _war_backers(s, cid),
+            'note': 'likely_joiners = 对方的防御协定 / 同盟 / 联邦 / 宗主 / 附庸（及其附庸），宣战后多半会一起打你，先比一比军力（list_countries / get_diplomacy）。'
+                    'wg_conquest = 拿走宣称过的星系（先 claim_system 宣称对方的星系）；wg_subjugation = 附庸；wg_humiliation = 羞辱（要先宣布对手 / 宿敌）。'
                     '宣战：run_action declare_war {country_id, war_goal}'}
 
 
@@ -2241,11 +2308,14 @@ def _route(s, src, dst):
             continue
         for r in (c.get('relations_manager') or {}).get('relation') or []:
             if isinstance(r, dict) and str(r.get('country')) == me:
-                if r.get('closed_borders') == 'yes':
+                # 对方关闭边境，或对方把我方列为宿敌（游戏原话 "Borders are always closed towards rivals."，
+                # 存档里没有 closed_borders 字段；2277 年 Union Snotalitvish 的 Istora 就是这样挡住舰队的）
+                if r.get('closed_borders') == 'yes' or r.get('is_rival') == 'yes':
                     closed.add(str(cid))
     _, mine = s.country(me)
     for r in (mine.get('relations_manager') or {}).get('relation') or []:
-        if isinstance(r, dict) and (r.get('wars') is not None or r.get('hostile') == 'yes'):
+        # hostile=yes 不等于交战（停战期也是 yes，2277 实测），只认 wars
+        if isinstance(r, dict) and r.get('wars') is not None:
             war.add(str(r.get('country')))
 
     def ok(sysid):
@@ -2264,7 +2334,7 @@ def _route(s, src, dst):
             nxt = str(h.get('to'))
             if nxt in prev:
                 continue
-            if not ok(nxt) and nxt != dst:
+            if not ok(nxt):
                 blocked_by.setdefault(owners.get(nxt), set()).add(nxt)
                 continue
             prev[nxt] = cur

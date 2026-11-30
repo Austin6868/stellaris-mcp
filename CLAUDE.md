@@ -804,3 +804,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **入侵目标（2026-11-30）**：`list_invasion_targets {country_id?}`：交战国殖民地，只列我方已探索（galactic_object.discovery 含我方）或当前视野内
   （我方星系 +1 跳、我方舰队所在星系及相邻）的；守军只在视野内给；每个目标用我方一支运兵舰队对殖民地 dry-run 登陆，返回游戏原话（是否被恒星基地挡）。
   一个都没有时给出交战国可见边境星系（scout_these_enemy_systems，按离我方舰队的跳数）。存档里恒星基地"瘫痪"看不出来（船体会回满），以登陆校验为准。
+- **【更正】关闭边境 / 交战判断（2026-11-30，第二局 2277 存档核对）**：对我方的宿敌关系也等于关闭边境——游戏原话 "Borders are always closed towards rivals."；
+  对方 relation（country=我方）里 `is_rival=yes` 时存档**没有** closed_borders 字段（Union Snotalitvish 的 Istora 挡住舰队两次就是这样）。
+  `hostile=yes` 不等于交战（停战期也是 yes），交战只认 relation 的 `wars`。`find_route` / `list_invasion_targets` 已改；终点本身在关闭边境内也算没路。
+- **对方盟友（只读）**：relation 的 `defensive_pact=yes` / `alliance=yes` / `subject=yes`，国家的 `overlord` / `subjects` / `federation`
+  （federation 段 `members` / `associates`）。`list_country_allies {country_id}`，并入 `list_war_options.likely_joiners`（含这些国家的附庸）。
+  【已核对】第二局对 Endurga 宣战被 Alvothari（防御协定）+ Allied Nagyari（Alvothari 的附庸）拉进来，与工具列出的一致。实际参战规则未核对。
+- **占领**：`list_wars.occupation`：星系控制方 = 星系第一个天体（恒星）的 `controller`。没有殖民地的星系，舰队把恒星基地打瘫即占领，之后基地不再开火、船体回满。
+- **第三局**：2026-11-30 第二局 2277 年对 Endurga 战败后重开（同设置：UNE / ensign / 非铁人 / 中型 / victory_year 300）。

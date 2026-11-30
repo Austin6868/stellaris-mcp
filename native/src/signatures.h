@@ -601,6 +601,14 @@ inline constexpr const char* kLeaderRecruit =
 inline constexpr int kLrTable = 0x03;
 inline constexpr int kLrCanRecruit = 0x50;
 inline constexpr int kLrVtbl = 0x89;
+// 解雇领袖（2026-11-30，静态；大臣报凝聚力被领袖维护费吃光）：命令虚表 0x2572750（0x28 字节）：+0x20 国家、+0x24 领袖 ID。
+//   界面投递 sub_10fdb10（堆上 new → 填头 → PostCommand(cmd, 0)）；tooltip 处 sub_1100d10 调校验 sub_78a3c0(&cmd, 原因 PdxString*)
+//   （"DISMISS_LEADER_COST" / "CAN_NOT_AFFORD_DISMISSING_LEADER"）。执行 sub_78a240：按领袖算解雇花费 → sub_8dc7f0 扣资源 →
+//   领袖 +0xb80 |= 0x10 → sub_999510(领袖, 1) 移除。克隆槽 0x60 = sub_79b5c0（new 0x28）。下面特征码在界面投递处，+0x20 = 虚表 rel32。
+inline constexpr const char* kLeaderDismiss =
+    "C7 43 08 FF FF FF FF 33 D2 89 53 0C C7 43 10 00 00 FF FF 66 89 53 14 88 53 16 89 53 18 48 8D 05 ?? ?? ?? ?? 48 89 03 B8 FF FF FF FF "
+    "89 43 20 48 85 C9 75 04 8B C8 EB 03 8B 49 20 89 4B 20 89 43 24 48 85 FF 74 03 8B 47 20 89 43 24 33 D2 48 8B CB 48 8B 5C 24 38 48 83 C4 20 5F E9";
+inline constexpr int kLdVtbl = 0x20;
 
 // 指派领袖（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位（16 字节，同领袖对象 +0x110 的"当前位置"结构）、+0x34 = 1。
 //   岗位结构【已验证，peek.py 读内存对照存档 location】：+0 u8 类型（0 无 / 1 planet / 2 ship / 3 army / 4 empire /

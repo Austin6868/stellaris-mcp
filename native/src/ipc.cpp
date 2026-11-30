@@ -400,6 +400,17 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "dismiss_leader") {
+        bool hl = false;
+        double lid = num(req, "leader_id", -1, &hl);
+        if (!hl || lid < 0) return error_response(id, "dismiss_leader needs leader_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t L = static_cast<uint32_t>(lid);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::dismiss_leader(L, actions::player_country_id(), dry, out); },
+                                      15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "lifecycle_status") {
         auto r = mainthread::run_task([](std::string& out) { out = empire::lifecycle_status_json(); return true; }, 15000);
         return task_response(id, r);

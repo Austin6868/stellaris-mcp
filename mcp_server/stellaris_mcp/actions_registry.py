@@ -1299,7 +1299,15 @@ def _list_leaders(ctx, max_age_s: float = 60) -> dict:
             row['why_not'] = v.get('msg')
         pool_rows.append(row)
     _, c = s.country(None)
-    return {'snapshot_date': s.date, 'our_leaders': [_leader_row(s, k, v) for k, v in mine.items()],
+    ours = []
+    for k, v in mine.items():
+        row = _leader_row(s, k, v)
+        # 维护费（inline_scripts/paragon/leader_base_upkeep）：凝聚力 2 × 等级，再乘帝国修正；使节类（can_be_envoy）不付维护费
+        row['unity_upkeep_base'] = 0 if v.get('class') == 'envoy' else 2 * int(v.get('level') or 0)
+        row['idle'] = not isinstance(v.get('location'), dict)
+        row['is_ruler'] = str(c.get('ruler')) == str(k)
+        ours.append(row)
+    return {'snapshot_date': s.date, 'our_leaders': ours,
             'recruitable_pool': pool_rows,
             'note': '招募：run_action recruit_leader {leader_id}；指派：run_action assign_leader {leader_id, fleet_id}（指挥官→军事舰队、科学家→科学船）'}
 
@@ -1316,6 +1324,24 @@ def _recruit_leader(ctx, leader_id, dry_run: bool = False) -> dict:
         raise ValueError(f'领袖 {lid} 不在领袖池里（池里：{sorted(pool)}）')
     r = ctx.pipe().request('recruit_leader', leader_id=int(lid), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('dismiss_leader', '【会改动游戏，不可逆】解雇一名我方领袖——和领袖界面 Dismiss 一样（游戏校验、扣解雇花费）。'
+        '解雇后不再付他的月维护费（领袖维护费是凝聚力）。不能解雇统治者（元首）',
+        params={'leader_id': '我方领袖 ID（list_leaders 的 our_leaders 里的）', 'dry_run': '只校验，默认 false（先 dry_run 看花费）'})
+def _dismiss_leader(ctx, leader_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, _ = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid not in mine:
+        raise ValueError(f'领袖 {lid} 不是我方已有领袖')
+    _, c = s.country(None)
+    if str(c.get('ruler')) == lid:
+        raise ValueError(f'领袖 {lid} 是统治者，不能解雇')
+    r = ctx.pipe().request('dismiss_leader', leader_id=int(lid), dry_run=bool(dry_run))
+    l = mine[lid]
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
+            'leader': {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level')}}
 
 
 @action('assign_leader', '【会改动游戏】指派 / 调动 / 解除领袖——和领袖指派界面一样（游戏校验职业、岗位是否有效）。三选一：'

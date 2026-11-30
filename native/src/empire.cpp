@@ -56,6 +56,7 @@ struct {
     CanRecruitFn can_recruit = nullptr;
     const void* recruit_vtbl = nullptr;
     const void* assign_vtbl = nullptr;
+    const void* dismiss_vtbl = nullptr;
     const void* answer_vtbl = nullptr;
     int dl_arr_a = -1, dl_cnt_a = -1, dl_arr_b = -1, dl_cnt_b = -1;  // 国家对象里两张待答复表的偏移
     void*(__fastcall* action_factory)(int id) = nullptr;
@@ -391,6 +392,25 @@ int recruit_raw(uint32_t leader_id, uint32_t player, bool dry, char* msg, size_t
     }
 }
 
+int dismiss_raw(uint32_t leader_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!table_lookup(G.leader_tbl, leader_id, 0x20)) { snprintf(msg, cap, "no such leader %u", leader_id); return 0; }
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.dismiss_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = leader_id;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected dismissing leader %u: %s", leader_id, why_or("?"));
+        else snprintf(msg, cap, "%s%s%s", dry ? "game accepts dismissing leader" : "leader dismissed",
+                      g_why[0] ? " | " : "", g_why);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the dismiss command");
+        return -1;
+    }
+}
+
 int assign_raw(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         uint8_t* l = table_lookup(G.leader_tbl, leader_id, 0x20);
@@ -611,6 +631,7 @@ bool init(void* alloc, void* post) {
         G.recruit_vtbl = scan::rel32(p + kLrVtbl);
     }
     if (uint8_t* p = find_first("LeaderAssign", kLeaderAssign, &hits); p && hits == 1) G.assign_vtbl = scan::rel32(p + kLaVtbl);
+    if (uint8_t* p = find_first("LeaderDismiss", kLeaderDismiss, &hits); p && hits == 1) G.dismiss_vtbl = scan::rel32(p + kLdVtbl);
     if (uint8_t* p = find_first("DiploAnswer", kDiploAnswer, &hits); p && hits >= 1) G.answer_vtbl = scan::rel32(p + kDaVtbl);
     if (uint8_t* p = find_first("DiploPending", kDiploPending, &hits); p && hits == 1) {
         auto* f = static_cast<uint8_t*>(scan::rel32(p + kDpFn));
@@ -907,6 +928,17 @@ bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& 
     int rc = recruit_raw(leader_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.recruit_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("recruit_leader %u -> rc=%d %s", leader_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.leader_tbl && G.dismiss_vtbl)) { out = "leader dismissal not available (signature missing)"; return false; }
+    char msg[600];
+    uint64_t before = commands::enqueue_count();
+    int rc = dismiss_raw(leader_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.dismiss_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("dismiss_leader %u -> rc=%d %s", leader_id, rc, msg);
     out = msg;
     return rc == 1;
 }

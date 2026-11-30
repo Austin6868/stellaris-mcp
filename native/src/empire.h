@@ -30,6 +30,8 @@ bool edict(const std::string& key, bool activate, uint32_t player, bool dry_run,
 
 // 从领袖池招募（leader_id = 存档 leaders 里 country=本国但不在 owned_leaders 的那些）
 bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
+// 解雇我方领袖（界面 Dismiss；游戏按领袖扣解雇花费）
+bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
 
 // 指派领袖到岗位：type 1 planet / 2 ship / 3 army / 4 empire …，task 一般 10（none），target = 船 ID / 殖民地 ID 等（见 signatures.h）
 bool assign_leader(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target, uint32_t player, bool dry_run, std::string& out);

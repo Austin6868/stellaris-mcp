@@ -728,6 +728,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **使节 = class=envoy 的领袖**，走领袖指派命令（0x25abb28）。【已验证，读内存】AI 使节岗位：改善关系 {4 empire, 任务 0, 国家 ID}、破坏关系 {4, 1, 国家}、
   间谍网 {7, 8, 间谍网 ID}、首次接触 {8, 5, **首次接触编号**}、闲置 {0, 10, -1}。**【坑】游戏校验对不存在的国家也放行**，Python 只允许已接触他国。
   MCP `list_envoys` / `assign_envoy {leader_id, country_id, mission: improve|harm|first_contact | recall}`。dry-run 通过，实投未测。
+- **解雇领袖（2026-11-30，静态）**：命令虚表 0x2572750（0x28）：+0x20 国家、+0x24 领袖；界面投递 sub_10fdb10，校验 sub_78a3c0(&cmd, 原因)，
+  执行 sub_78a240（扣解雇花费 → 领袖 +0xb80 |= 0x10 → sub_999510(领袖, 1)）。特征码 `kLeaderDismiss`（界面投递处，唯一）。
+  【已验证 dry-run】闲置科学家 / 使节通过；统治者报 "Can't Dismiss Ruler"。实投未测。管道 op `dismiss_leader {leader_id, dry_run}`；
+  MCP `dismiss_leader`（Python 另拦统治者 / 非我方）。**维护费**（inline_scripts/paragon/leader_base_upkeep）= 凝聚力 2 × 等级 × 修正，
+  **使节不付维护费**（can_be_envoy）；`list_leaders` 带 `unity_upkeep_base` / `idle` / `is_ruler`。2248 年核对：基础值 20 / 28 / 14 ≈ 预算 16 / 23.8 / 14。
 - **首次接触（2026-11-30，存档核对）**：存档顶层 `first_contacts.contacts.<编号> = {owner, country, location(星系), leader, status
   in_progress|finished|aborted, stage, clues, difficulty, days_left}`，双方各一条（owner = 推进方）。**【更正】使节岗位目标是这个编号，不是星系**：
   AI 使节 location `{type=first_contact_system assignment=first_contact id=N}` 的 N 与它负责的记录编号逐条相等。

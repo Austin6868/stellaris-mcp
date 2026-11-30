@@ -15,6 +15,7 @@
 #include "market.h"
 #include "planet_build.h"
 #include "fleet.h"
+#include "empire.h"
 #include "json_lite.h"
 #include "log.h"
 #include "mainthread.h"
@@ -174,6 +175,8 @@ std::string handle(const std::string& line) {
                         // 恒星基地：starbase_id；槽位用 zone_id 传（不传 = 0）
                         ok = planet_build::starbase_build(kind == "sb_module" ? 0 : kind == "sb_building" ? 1 : 2, sid, keys[i],
                                                           zid == 0xffffffffu ? 0 : static_cast<int>(zid), me, true, msg);
+                    else if (kind == "perk") ok = empire::pick_perk(keys[i], me, true, msg);
+                    else if (kind == "edict_on" || kind == "edict_off") ok = empire::edict(keys[i], kind == "edict_on", me, true, msg);
                     else msg = "unknown kind";
                     results += (i ? "," : "") + json::quote(keys[i]) + ":{\"ok\":" + (ok ? "true" : "false") + ",\"msg\":" + json::quote(msg) + "}";
                 }
@@ -223,6 +226,25 @@ std::string handle(const std::string& line) {
         int SL = static_cast<int>(slot);
         auto r = mainthread::run_task(
             [=](std::string& out) { return planet_build::starbase_build(kind, S, key, SL, actions::player_country_id(), dry, out); },
+            15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "pick_perk" || op->second.str == "edict") {
+        // pick_perk {perk, dry_run}；edict {edict, activate(默认 true), dry_run}
+        bool is_perk = op->second.str == "pick_perk";
+        auto k = req.find(is_perk ? "perk" : "edict");
+        if (k == req.end() || k->second.kind != json::Value::String || k->second.str.empty())
+            return error_response(id, is_perk ? "pick_perk needs perk" : "edict needs edict (and optional activate, dry_run)");
+        auto a = req.find("activate");
+        bool on = a == req.end() || a->second.kind != json::Value::Bool || a->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        std::string key = k->second.str;
+        auto r = mainthread::run_task(
+            [=](std::string& out) {
+                return is_perk ? empire::pick_perk(key, actions::player_country_id(), dry, out)
+                               : empire::edict(key, on, actions::player_country_id(), dry, out);
+            },
             15000);
         return task_response(id, r);
     }

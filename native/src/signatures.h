@@ -416,6 +416,45 @@ inline constexpr int kSbbdGlobal = 0x3e;
 inline constexpr const char* kSbLevelDb = "48 8B 1D ?? ?? ?? ?? 66 90 49 8B 43 58 48 63 4B 64";
 inline constexpr int kSbldGlobal = 0x03;
 
+// ---------------- 国家级：飞升天赋 / 法令（2026-11-30，静态分析） ----------------
+// 飞升天赋命令（虚表 0x251e168，0x30 字节）：+0x20 国家 ID、+0x28 天赋对象（飞升天赋库 0x333e488 的项）。
+//   校验 = 槽 0x40（sub_792a40 → sub_516900(天赋, 国家, 1, 原因)，和传统共用"能否解锁"）；克隆 = 槽 0x60（sub_1f7c90）。
+//   界面 sub_1426d20（0x1426d67 处组装）。
+inline constexpr const char* kPerkCmd =
+    "C7 45 98 FF FF FF FF 44 89 6D 9C C7 45 A0 00 00 FF FF 66 44 89 6D A4 44 88 6D A6 44 89 6D A8 48 8D 05 ?? ?? ?? ?? 48 89 45 "
+    "90";
+inline constexpr int kPcVtbl = 0x22;
+inline constexpr const char* kPerkDb = "4C 8B 2D ?? ?? ?? ?? 4C 89 6D 80 48 8D 05 ?? ?? ?? ??";
+inline constexpr int kPdGlobal = 0x03;
+// 法令：界面 sub_16d2310 按"国家 +0x2c78 已启用列表（32 字节一项，+0x10 法令类型）里有没有"选启用或取消。
+//   启用（虚表 0x2571fb0）/ 取消（虚表 0x2571e40）：+0x20 PdxString 法令键（= 法令对象 +0x90 → +0x20 的名字）、+0x50 国家 ID。
+//   校验槽 0x40（sub_78b710 / sub_78bc90，后者报 EDICT_LOCK_IN_PERIOD_REMAINING）、克隆槽 0x60（sub_79b250 / sub_79b170）。
+//   取消前界面还调 sub_4e2610(法令类型, 国家)，返回 ≥0 就不取消（锁定期内）。
+inline constexpr const char* kEdictActivateCmd =
+    "4C 39 40 10 0F 84 ?? ?? ?? ?? 48 83 C0 20 48 3B C1 75 ?? 8B 5B 20 49 C7 C0 FF FF FF FF 44 89 45 A8 33 C0 89 45 AC C7 45 B0 "
+    "00 00 FF FF 66 89 45 B4 88 45 B6 89 45 B8 48 8D 0D ?? ?? ?? ?? 48 89 4D A0";
+inline constexpr int kEaVtbl = 0x3a;
+inline constexpr const char* kEdictCancelCmd =
+    "48 8B D3 49 8B C8 E8 ?? ?? ?? ?? 85 C0 79 ?? 8B 5B 20 49 C7 C0 FF FF FF FF 44 89 45 A8 33 C0 89 45 AC C7 45 B0 00 00 FF "
+    "FF 66 89 45 B4 88 45 B6 89 45 B8 48 8D 0D ?? ?? ?? ?? 48 89 4D A0";
+inline constexpr int kEcVtbl = 0x36;
+// 法令"对本国显示"：启用校验 sub_78b710 只查 allow（sub_4e1900）+ 花费，不查 potential——【实测】蜂巢 / 机械 / DLC 专用法令
+// 它都说能启用。界面法令列表（sub_13b8df0）和 AI（sub_cdef60）都先过 sub_4e1760(法令, &作用域) 和 sub_4e1af0(法令, &作用域)
+// （后者查前置列表 法令+0x4f0 和条件块 法令+0x4e0）。作用域对象 ≥0x170 字节：构造 sub_427f70、析构 sub_2cec40，
+// 构造后 +8 = 4（国家作用域，qword）、+0x10 = 国家 ID、+0x14 / +0x1c = 0（照 sub_50ef20 / 0x13b8e9a）。
+inline constexpr const char* kEdictShown =
+    "41 8B 44 24 08 48 C7 44 24 68 04 00 00 00 89 44 24 70 4C 89 7C 24 74 4C 89 7C 24 7C 48 8D 54 24 60 48 8B CF E8 ?? ?? ?? ?? "
+    "84 C0 0F 84 ?? ?? ?? ?? 48 8D 54 24 60 48 8B CF E8 ?? ?? ?? ??";
+inline constexpr int kEsShownA = 0x25;
+inline constexpr int kEsShownB = 0x3a;
+inline constexpr const char* kScopeCtor = "48 8D 4C 24 60 E8 ?? ?? ?? ?? 90 48 8B 05 ?? ?? ?? ?? 48 8B 58 58 48 63 40 64 4C 8D 2C C3";
+inline constexpr int kScFn = 0x06;
+inline constexpr const char* kScopeDtor = "48 85 F6 74 ?? 48 8B D3 E8 ?? ?? ?? ?? 90 48 8D 4D 80 E8 ?? ?? ?? ?? 40 0F B6 C7 EB ?? 32 C0";
+inline constexpr int kSdFn = 0x13;
+// 法令库（首项 evacuation_protocols，183 项；peek.py 核对）：启用校验 sub_78b710 里 mov rax,[rip+]
+inline constexpr const char* kEdictDb = "48 8B 05 ?? ?? ?? ?? 33 FF 44 8B 78 64 45 85 FF 7E ??";
+inline constexpr int kEdGlobal = 0x03;
+
 // ---------------- 舰队：移动 / 合并（2026-11-29，静态分析 + 录制样本） ----------------
 // 移动命令（虚表 0x259aa38，0x48 字节；录到过）。星球右键菜单 sub_10553c0 的"移动到"分支（0x1056eb6）在栈上组装：
 //   +0x20 舰队 ID（舰队表 0x333e920，项 +0x30 = ID）；+0x28 目标 ID、+0x2c 目标类型（1 = 星球；AI 移动也全用 1）、

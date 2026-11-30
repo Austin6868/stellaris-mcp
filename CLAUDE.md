@@ -452,6 +452,20 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道 op `starbase_build {kind: module|building|upgrade, starbase_id, type, slot, dry_run}`；`build_dry_batch kind=sb_module|sb_building|sb_upgrade`
   （槽位走 zone_id 参数）。MCP：`run_action list_starbase_options`（只读）/ `starbase_build`（会改动游戏）。健康检查 29 项。
 
+## 飞升天赋 / 法令（2026-11-30，静态分析；代码 `native/src/empire.cpp`，布局见 `signatures.h`）
+- 通用写法：栈上组装 → 虚表槽 0x40 校验 → 槽 0x60 克隆 → PostCommand；入队计数 + 最后虚表判断是否真的入队。
+- 飞升天赋（虚表 0x251e168，0x30 字节）：+0x20 国家、+0x28 天赋对象（天赋库 0x333e488）。校验 `sub_792a40` → `sub_516900`（和传统共用）。
+  【dry-run】这局 2210 年还没有空天赋槽，50 个全被拒（符合预期）；**实选未测**。
+- 法令启用 / 取消（虚表 0x2571fb0 / 0x2571e40）：+0x20 PdxString 法令键（`game::pdx_string_make`，用完 `pdx_string_free`）、+0x50 国家。
+  **【坑】启用校验 `sub_78b710` 只查 allow（`sub_4e1900`）和花费，不查 potential**：第一版 173 条里 120 多条"可启用"（蜂巢 / 机械 / DLC 专用）。
+  界面法令列表（`sub_13b8df0`）和 AI（`sub_cdef60`）都先过 `sub_4e1760(法令, &作用域)` 和 `sub_4e1af0(法令, &作用域)`；工具照搬。
+  作用域对象：构造 `sub_427f70`、析构 `sub_2cec40`，+8 = 4（国家）、+0x10 = 国家 ID（同 `sub_50ef20`）。
+  【已验证，dry-run】过滤后只剩 4 条：fortify_the_border / research_subsidies / encourage_free_thought / map_the_stars（平等主义人类帝国，合理）。
+  **实投未测**；存档里已启用法令的字段名（按惯例 `edicts`）没核对过。
+- 管道 op `pick_perk {perk, dry_run}`、`edict {edict, activate, dry_run}`；`build_dry_batch kind=perk|edict_on|edict_off`。
+  MCP：`run_action list_edicts` / `set_edict`、`list_ascension_perks` / `pick_ascension_perk`。健康检查 31 项。
+- 政策（policy）：存档 `active_policies` 能读；改政策的命令**还没找到**（TODO(RE)：政策界面 0x1453640 "POLICY_SELECT_OPTION" / 0x11a3e00 "POLICY_DIALOG" 的确认回调）。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

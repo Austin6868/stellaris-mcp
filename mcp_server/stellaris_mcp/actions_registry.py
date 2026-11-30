@@ -774,3 +774,86 @@ def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=N
     r = ctx.pipe().request('starbase_build', kind=kind, starbase_id=int(sid), type=type, slot=int(slot), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'kind': kind, 'type': type, 'slot': slot,
             'dry_run': bool(dry_run)}
+
+
+# ---------------- 法令 / 飞升天赋（命令层，和界面点按钮一样：游戏校验、扣资源） ----------------
+
+def _game_keys(folder: str, prefix: str = '') -> list[str]:
+    """common/<folder>/*.txt 的顶层键（按文件顺序去重）。"""
+    from . import config
+    from .clausewitz import parse_bytes
+    out: list[str] = []
+    for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(d, dict):
+            out += [k for k, v in d.items() if isinstance(v, dict) and k.startswith(prefix) and k not in out]
+    return out
+
+
+def _as_items(x) -> list:
+    return list(x) if isinstance(x, (list, tuple)) else ([x] if x is not None else [])
+
+
+def _active_edicts(c: dict) -> list[str]:
+    """存档里已启用的法令（字段 edicts = { {edict=… date=…} … }；没启用时整段省略——字段名按 4.x 存档惯例，首次启用后核对）。"""
+    out = []
+    for e in _as_items(c.get('edicts')):
+        if isinstance(e, dict) and e.get('edict'):
+            out.append({'edict': e.get('edict'), 'until': e.get('date')})
+    return out
+
+
+@action('list_edicts', '法令（只读，游戏判断）：已启用的、现在对本国开放且能启用的（和界面法令列表同款过滤：potential + 前置），带游戏校验结果。'
+        '付不起 / 法令上限满时游戏校验会拒，msg 里能看到',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_edicts(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    keys = _game_keys('edicts')
+    res = ctx.pipe().request('build_dry_batch', kind='edict_on', keys=','.join(keys)).get('results') or {}
+    loc = table()
+    avail, blocked = [], []
+    for k in keys:
+        v = res.get(k) or {}
+        msg = v.get('msg', '')
+        if msg.startswith('this edict is not available') or msg == 'unknown edict':
+            continue
+        row = {'edict': k, 'name': loc.get(f'edict_{k}') or loc.get(k), 'msg': msg}
+        (avail if v.get('ok') else blocked).append(row)
+    return {'snapshot_date': s.date, 'active': _active_edicts(c), 'can_activate_now': avail,
+            'shown_but_rejected': blocked,
+            'note': '下令：run_action set_edict {edict, activate: true/false}。法令要花影响力 / 能量等，有持续时间或锁定期'}
+
+
+@action('set_edict', '【会改动游戏】启用 / 取消法令——和法令界面点按钮一样（游戏校验、扣资源；取消受锁定期限制）',
+        params={'edict': '法令键（list_edicts 里的）', 'activate': 'true 启用（默认）/ false 取消', 'dry_run': '只校验，默认 false'})
+def _set_edict(ctx, edict: str, activate: bool = True, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('edict', edict=str(edict), activate=bool(activate), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('list_ascension_perks', '飞升天赋（只读，游戏校验）：已选的、现在能选的。每采纳完一棵传统树（或其他来源）多一个天赋槽；'
+        '没有空槽时全部会被拒',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_ascension_perks(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    keys = _game_keys('ascension_perks', 'ap_')
+    res = ctx.pipe().request('build_dry_batch', kind='perk', keys=','.join(keys)).get('results') or {}
+    loc = table()
+    ok = [{'perk': k, 'name': loc.get(k)} for k in keys if (res.get(k) or {}).get('ok')]
+    taken = [x for x in _as_items(c.get('ascension_perks')) if isinstance(x, str)]
+    return {'snapshot_date': s.date, 'taken': taken, 'can_pick_now': ok,
+            'note': '下令：run_action pick_ascension_perk {perk}。能选的为空 = 没有空天赋槽或条件都不满足'}
+
+
+@action('pick_ascension_perk', '【会改动游戏】选飞升天赋——和飞升天赋界面点选一样（游戏校验）',
+        params={'perk': '天赋键（list_ascension_perks 里的，如 ap_technological_ascendancy）', 'dry_run': '只校验，默认 false'})
+def _pick_ascension_perk(ctx, perk: str, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('pick_perk', perk=str(perk), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

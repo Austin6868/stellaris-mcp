@@ -27,6 +27,7 @@ add_library(bridge_core SHARED
   src/actions.cpp
   src/commands.cpp
   src/core_entry.cpp
+  src/empire.cpp
   src/events.cpp
   src/fleet.cpp
   src/game.cpp

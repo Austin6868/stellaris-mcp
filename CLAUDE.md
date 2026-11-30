@@ -489,6 +489,19 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   答复提案 = 命令 0x2596280（0x30：+0x20 待答复行动指针、+0x28 1 接受 / 0 拒绝；界面 `sub_12b1f00` / `sub_12b1f80`）。
   待答复的行动对象要从外交答复窗口拿（类似事件弹窗那样钩窗口创建），TODO(RE)。
 
+## 采矿站 / 研究站、手动勘测、区划放开（2026-11-30，大臣报的扩张阻塞）
+- 建造命令就是前哨命令（虚表 0x259add0），勘测 = 虚表 0x259a5e8（SURVEY_ORDER）；共用 0x40 字节布局（见 `signatures.h::kSurveyCmd` 注释）：
+  +0x20 舰队、+0x28 目标对象虚表 0x2513780、+0x30/+0x34/+0x38 目标、+0x3c 建造种类。右键星球"建空间站" = `sub_11915e0`。
+- 【已验证，dry-run 试出】星球空间站目标 = {0, 星球 ID, -1}；种类 **5 = 采矿站**（能量 / 矿物资源点）、**6 = 研究站**（物理 / 社会资源点）；
+  其他种类、其他目标类型都被拒。星系目标 = {3, -1, 星系 ID}（前哨 / 勘测）。勘测：科学船通过、建造船被拒。**实投未测**。
+- 管道 op `fleet_target_order {order: build|survey, fleet_id, target_type, target_id, system_id, kind, dry_run}`。
+  MCP：`run_action list_station_targets`（只读）/ `build_station {fleet_id, planet_id}` / `survey_system {fleet_id, system_id}`。
+- **区划不再限于星球已有的行**：【已验证】钱够时游戏校验会拒掉这颗星球不能有的区划（147 种拒 123 种，新殖民地放行城市 / 农业 / 发电 / 采矿）；
+  只有付不起的分不清，这类只在星球已有该行或属于标准区划时列出。
+- 法令存档字段【已验证】：`edicts = { {edict=… date=-5070.07.21 perpetual=yes start_date=…} }`，perpetual 的 date 是哨兵值。
+- 合并失败的一例（3 + 837）：837 是按舰队模板（fleet_template）新造的、带 auto_movement 正在开往地球，原因未确认（TODO(RE)：
+  让校验写出原因文本——校验第 2 参是原因收集对象）。健康检查 35 项。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

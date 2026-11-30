@@ -31,6 +31,9 @@ struct {
     const void* merge_vtbl = nullptr;
     const void* vec_vtbl = nullptr;
     VecAssignFn vec_assign = nullptr;
+    const void* build_vtbl = nullptr;
+    const void* survey_vtbl = nullptr;
+    const void* target_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -121,6 +124,36 @@ int merge_raw(const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, 
     }
 }
 
+int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sys, uint8_t kind, uint32_t player, bool dry,
+               char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        auto* c = static_cast<uint8_t*>(G.alloc(0x40));
+        memset(c, 0, 0x40);
+        fill_header(c, survey ? G.survey_vtbl : G.build_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
+        *reinterpret_cast<const void**>(c + 0x28) = G.target_vtbl;
+        *reinterpret_cast<int32_t*>(c + 0x30) = ttype;
+        *reinterpret_cast<int32_t*>(c + 0x34) = tid;
+        *reinterpret_cast<int32_t*>(c + 0x38) = sys;
+        c[0x3c] = kind;
+        bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, nullptr) != 0;
+        if (!ok || dry) {
+            reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
+            if (!ok) snprintf(msg, cap, "game rejected the %s order (wrong ship type / target not valid / not allowed / cannot afford)",
+                              survey ? "survey" : "build");
+            else snprintf(msg, cap, "game accepts this %s order", survey ? "survey" : "build");
+            return ok ? 1 : 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "%s order posted for fleet %u", survey ? "survey" : "build", fid);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the order");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -143,6 +176,11 @@ bool init(void* alloc, void* post) {
         G.merge_vtbl = scan::rel32(g + kFgVtbl);
         G.vec_vtbl = scan::rel32(g + kFgVecVtbl);
         G.vec_assign = reinterpret_cast<VecAssignFn>(scan::rel32(g + kFgVecAssign));
+    }
+    if (uint8_t* o = find_first("OutpostBuilder", kOutpostBuilder)) G.build_vtbl = scan::rel32(o + kObVtbl);
+    if (uint8_t* sv = find_first("SurveyCmd", kSurveyCmd)) {
+        G.survey_vtbl = scan::rel32(sv + kSvVtbl);
+        G.target_vtbl = scan::rel32(sv + kSvTarget);
     }
     bool ok = G.alloc && G.post && G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.merge_vtbl && G.vec_vtbl &&
               G.vec_assign;
@@ -175,6 +213,25 @@ bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::str
     int rc = merge_raw(ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.merge_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet merge %zu fleets (first %u) rc=%d %s", ids.size(), ids[0], rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool target_order(bool survey, uint32_t fleet_id, int32_t ttype, int32_t tid, int32_t sys, uint8_t kind, uint32_t player, bool dry,
+                  std::string& out) {
+    if (!(G.alloc && G.post && G.fleet_tbl && G.target_vtbl && (survey ? G.survey_vtbl : G.build_vtbl))) {
+        out = "targeted fleet orders not available (signature missing)";
+        return false;
+    }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = target_raw(survey, fleet_id, ttype, tid, sys, kind, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, survey ? G.survey_vtbl : G.build_vtbl)) {
+        snprintf(msg, sizeof msg, "posted but the game did not enqueue it");
+        rc = 0;
+    }
+    if (!dry) bridge::log::write("%s order fleet %u target (%d,%d,%d) kind %u -> rc=%d %s", survey ? "survey" : "build", fleet_id, ttype,
+                                 tid, sys, kind, rc, msg);
     out = msg;
     return rc == 1;
 }

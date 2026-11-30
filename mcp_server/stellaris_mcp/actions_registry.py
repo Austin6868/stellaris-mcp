@@ -267,6 +267,10 @@ def _our_planet(s, planet_id):
     return int(planet_id), p, cols.get(str(p.get('colony')), {})
 
 
+_STD_DISTRICTS = {'district_city', 'district_mining', 'district_generator', 'district_farming', 'district_industrial',
+                  'district_hab_mining', 'district_hab_energy', 'district_hab_industrial', 'district_hab_science'}
+
+
 @action('list_build_options', '某颗星球现在能建什么（只读，游戏自己校验）：区划、每个区划里能建的建筑，带花费；'
         'status = ok（可以建）/ unaffordable（游戏认可但付不起，给出差额）。默认首都',
         params={'planet_id': '星球 ID，默认首都', 'max_age_s': '快照最大陈旧秒数，默认 60',
@@ -280,12 +284,17 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
     dsec = s.gs.section('districts')
     dids = colony.get('districts') or []
     dids = dids if isinstance(dids, (list, tuple)) else [dids]
-    # 区划只列这颗星球已有的区划行（4.x 每颗星球的区划行固定）。TODO(RE)：游戏的校验先查花费，没确认它是否检查
-    # "这颗星球能不能有这种区划"，所以不拿全部 147 种去试。
-    own_types = sorted({dsec[str(d)].get('type') for d in dids if isinstance(dsec.get(str(d)), dict)} - {None})
-    dres = pipe.build_dry_batch('district', own_types, planet_id=pid).get('results', {}) if own_types else {}
-    districts = [{'type': k, 'status': _classify_build(v['msg']), 'detail': v['msg']}
-                 for k, v in dres.items() if _classify_build(v['msg']) in keep]
+    # 全部区划类型交给游戏校验。【已验证 2026-11-30】付得起时游戏会拒掉这颗星球不能有的区划（147 种里拒 123 种，新殖民地
+    # 放行 城市 / 农业 / 发电 / 采矿）；但校验先查花费，付不起的（多是 1000 矿物的特殊区划）分不清能不能建——
+    # 这类只在"星球已有这一行"或属于标准区划时列出。
+    own_types = {dsec[str(d)].get('type') for d in dids if isinstance(dsec.get(str(d)), dict)} - {None}
+    all_types = _top_keys(gd / 'districts')
+    dres = pipe.build_dry_batch('district', all_types, planet_id=pid).get('results', {})
+    districts = []
+    for k, v in dres.items():
+        st = _classify_build(v['msg'])
+        if st == 'ok' or (st == 'unaffordable' and 'unaffordable' in keep and (k in own_types or k in _STD_DISTRICTS)):
+            districts.append({'type': k, 'status': st, 'detail': v['msg']})
     bkeys = _top_keys(gd / 'buildings')
     buildings = []
     for did in dids:
@@ -340,14 +349,7 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
            design_id=None, dry_run: bool = False) -> dict:
     pipe = ctx.pipe()
     if kind == 'district':
-        s = ctx.snapshot(300)
-        _, _, colony = _our_planet(s, int(planet_id))
-        dsec = s.gs.section('districts')
-        dids = colony.get('districts') or []
-        dids = dids if isinstance(dids, (list, tuple)) else [dids]
-        own = {dsec[str(d)].get('type') for d in dids if isinstance(dsec.get(str(d)), dict)}
-        if str(type) not in own:
-            raise ValueError(f'这颗星球没有 {type} 区划行（只能建：{sorted(own - {None})}）')
+        # 不再限于已有区划行：游戏校验会拒掉这颗星球不能有的区划（2026-11-30 实测）
         r = pipe.build_district(int(planet_id), str(type), dry_run=bool(dry_run))
     elif kind == 'building':
         r = pipe.build_building(int(planet_id), int(district_id), str(type), dry_run=bool(dry_run))
@@ -798,11 +800,14 @@ def _as_items(x) -> list:
 
 
 def _active_edicts(c: dict) -> list[str]:
-    """存档里已启用的法令（字段 edicts = { {edict=… date=…} … }；没启用时整段省略——字段名按 4.x 存档惯例，首次启用后核对）。"""
+    """存档里已启用的法令。【已验证 2026-11-30】edicts = { {edict=research_subsidies date=-5070.07.21 perpetual=yes
+    start_date=2210.12.20} }：perpetual=yes 的是常驻法令，date 是哨兵值（无到期日）。"""
     out = []
     for e in _as_items(c.get('edicts')):
         if isinstance(e, dict) and e.get('edict'):
-            out.append({'edict': e.get('edict'), 'until': e.get('date')})
+            perpetual = e.get('perpetual') == 'yes'
+            out.append({'edict': e.get('edict'), 'since': e.get('start_date'), 'perpetual': perpetual,
+                        'until': None if perpetual else e.get('date')})
     return out
 
 
@@ -817,7 +822,10 @@ def _list_edicts(ctx, max_age_s: float = 60) -> dict:
     res = ctx.pipe().request('build_dry_batch', kind='edict_on', keys=','.join(keys)).get('results') or {}
     loc = table()
     avail, blocked = [], []
+    active = {e['edict'] for e in _active_edicts(c)}
     for k in keys:
+        if k in active:
+            continue
         v = res.get(k) or {}
         msg = v.get('msg', '')
         if msg.startswith('this edict is not available') or msg == 'unknown edict':
@@ -975,4 +983,80 @@ def _list_designations(ctx, planet_id) -> dict:
                 'dry_run': '只校验，默认 false'})
 def _set_designation(ctx, planet_id, designation: str = '', dry_run: bool = False) -> dict:
     r = ctx.pipe().request('set_designation', planet_id=int(planet_id), designation=str(designation or ''), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 采矿站 / 研究站、手动勘测（命令层，和地图右键"建空间站" / "勘测"一样） ----------------
+# 建造命令同前哨（虚表 0x259add0）：目标 = {类型 0, 星球 ID, -1}，+0x3c 种类：5 = 采矿站（能量 / 矿物等资源点）、
+# 6 = 研究站（物理 / 社会 / 工程资源点）——2026-11-30 dry-run 试出来的；勘测命令（虚表 0x259a5e8）目标 = {3, -1, 星系 ID}。
+
+_RESEARCH_DEPOSIT = ('d_physics', 'd_society', 'd_engineering')
+
+
+def _planet_deposits(s, planet: dict) -> list[str]:
+    dep = s._section('deposit')
+    ds = planet.get('deposits') or []
+    ds = ds if isinstance(ds, (list, tuple)) else [ds]
+    return [t for t in ((dep.get(str(d)) or {}).get('type') for d in ds) if t]
+
+
+def _station_kind(types: list[str]) -> int:
+    return 6 if any(t.startswith(_RESEARCH_DEPOSIT) for t in types) else 5
+
+
+def _constructors(s) -> list[dict]:
+    return [f for f in s.fleets_of(s.player_country_id()) if f['class'] == 'shipclass_constructor']
+
+
+@action('list_station_targets', '我方星系里还能修采矿站 / 研究站的星球（只读，游戏校验）：带资源点类型、站种、离哪艘建造船最近不算，'
+        '用第一艘建造船 dry-run',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    cons = _constructors(s)
+    if not cons:
+        return {'targets': [], 'note': '没有建造船'}
+    fid = int(cons[0]['fleet_id'])
+    pl = s._section('planets')['planet']
+    go = s._section('galactic_object')
+    pipe = ctx.pipe()
+    out = []
+    for sid in sorted(s.owned_system_ids(), key=int):
+        for pid in go.get(sid, {}).get('planet') or []:
+            p = pl.get(str(pid)) or {}
+            if p.get('colony') is not None:
+                continue
+            types = _planet_deposits(s, p)
+            if not types:
+                continue
+            kind = _station_kind(types)
+            r = pipe.request('fleet_target_order', order='build', fleet_id=fid, target_type=0, target_id=int(pid), system_id=-1,
+                             kind=kind, dry_run=True)
+            if r.get('game_ok'):
+                out.append({'planet_id': int(pid), 'name': _planet_label(p), 'system_id': sid, 'system': s._system_name(sid),
+                            'deposits': types, 'station': 'research' if kind == 6 else 'mining'})
+    return {'snapshot_date': s.date, 'checked_with_fleet': fid, 'constructors': [c['fleet_id'] for c in cons], 'targets': out,
+            'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选）。被拒的（已有站、缺科技如 Zro）不列'}
+
+
+@action('build_station', '【会改动游戏】派建造船在星球上修采矿站 / 研究站——和地图右键"建空间站"一样（游戏校验、扣资源）',
+        params={'fleet_id': '建造船舰队 ID', 'planet_id': '目标星球（list_station_targets 里的）',
+                'station': 'auto（默认，按资源点）/ mining / research', 'dry_run': '只校验，默认 false'})
+def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    p = (s._section('planets')['planet']).get(str(planet_id))
+    if not isinstance(p, dict):
+        raise ValueError(f'没有星球 {planet_id}')
+    kind = {'mining': 5, 'research': 6}.get(station) or _station_kind(_planet_deposits(s, p))
+    r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0, target_id=int(planet_id),
+                           system_id=-1, kind=kind, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'station': 'research' if kind == 6 else 'mining',
+            'dry_run': bool(dry_run)}
+
+
+@action('survey_system', '【会改动游戏】派科学船勘测某个星系——和地图右键"勘测"一样（游戏校验）。会替换这艘船的当前指令（含自动化）',
+        params={'fleet_id': '科学船舰队 ID', 'system_id': '目标星系 ID', 'dry_run': '只校验，默认 false'})
+def _survey_system(ctx, fleet_id, system_id, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('fleet_target_order', order='survey', fleet_id=int(fleet_id), target_type=3, target_id=-1,
+                           system_id=int(system_id), kind=0, dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

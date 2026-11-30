@@ -309,6 +309,25 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return fleet::move(F, T, TT, app, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_target_order") {
+        // {order: build|survey, fleet_id, target_type, target_id, system_id, kind, dry_run}
+        auto o = req.find("order");
+        bool hf = false;
+        double fid = num(req, "fleet_id", -1, &hf);
+        if (o == req.end() || o->second.kind != json::Value::String || !hf || fid < 0)
+            return error_response(id, "fleet_target_order needs order (build|survey), fleet_id, target_type, target_id, system_id");
+        bool survey = o->second.str == "survey";
+        int32_t tt = static_cast<int32_t>(num(req, "target_type", 3));
+        int32_t ti = static_cast<int32_t>(num(req, "target_id", -1));
+        int32_t sy = static_cast<int32_t>(num(req, "system_id", -1));
+        uint8_t kd = static_cast<uint8_t>(num(req, "kind", 0x0a));
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t F = static_cast<uint32_t>(fid);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return fleet::target_order(survey, F, tt, ti, sy, kd, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "fleet_merge") {
         // {fleet_ids: "1,2,3", dry_run}
         auto ks = req.find("fleet_ids");

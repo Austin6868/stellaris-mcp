@@ -390,6 +390,18 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道 op `market_trade {resource, lots, sell, dry_run}`；MCP `run_action market {resource, lots, side, dry_run}`（**会改动游戏**）。
 - 未做：报价（游戏检查函数只回能 / 不能；实际价格看成交前后库存差）；自动月度交易（"Add new monthly trade"）。
 
+## 殖民（2026-11-29，进行中：已录制，未实现）
+- 界面：左侧"Expansion Planner"→ 星球行最右 Status 格（提示 "Colonize"）→ 殖民对话框（物种 / 规划方向 / 花费）→ Colonize → 起名 → OK。
+  【坑】点了 Colonize 之后还要在"Name our Colony"里点 OK 才真正下单。
+- 【已验证，录制】命令虚表 **0x251e220**（扩张规划变种，0x608 字节），投递处 `0x147ee4a`（函数 `sub_147eb40`）：+0x20 国家 ID，
+  +0x28 起 = 对话框里一个约 0x5e0 字节的"殖民规格"对象（虚表 0x251e448；拷贝构造 `sub_2181c0`、另一个构造 `sub_1c9dd0`），
+  投递前校验 `sub_791b90(&cmd, 0)`。实投扣了 150 食物 + 150 合金（+150 消费品），天狼星 III 状态变成"取消"。
+- 执行函数 `sub_791a70`：cmd+0x580 = 队列 ID → 队列对象；`sub_bd6250(&建造命令, 国家, 队列, cmd+0x48, cmd+0x30)`
+  造出普通的 CAddBuildableToQueueCommand 并直接 `sub_bd4af0` 执行（殖民船进船坞队列，造好后自动去殖民）；
+  再把规格登记进国家扩张计划（国家 +0x2f28 → vtbl[0xa0]）。`sub_bd6250` 按队列位置类型（队列 +0x40）分 4 种情况。
+- TODO(RE)：殖民规格对象的字段（目标星球、物种、规划方向、殖民船设计引用在哪）；或者改走"先造殖民船（已能做）→ 舰队殖民指令"。
+- 2203.10.13：录制时真的下了天狼星 III 的殖民单（陛下说这局随便造）。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

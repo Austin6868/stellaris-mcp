@@ -790,3 +790,6 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   【发现】2 级建筑升级几乎都要战略资源（exotic_gases / rare_crystals / volatile_motes），本国库存全是 0。
 - **区域替换**：`build_zone` 对已有区域的槽下另一种区域，游戏校验通过（1000 矿物）= 替换；同种报 "already exists"。工具要求 `replace=true`；
   原区域里的建筑会怎样未核实。界面上是区划详情里"专精"旁的橙色切换图标。
+- **陆军上船（2026-11-30，静态）**：CMoveArmyToOrbitCommand 虚表 0x25ac438（0x40）：+0x20 游戏 CVector<u32>（虚表 0x24d32d0、+0x28 数据、+0x34 条数，
+  用 sub_33bb90 追加），+0x38 u8 0；校验槽 0x40、克隆槽 0x60；栈上向量数据用 sub_21da1ac 释放。【已验证 dry-run】地球 11 支突击陆军通过，防御陆军被拒。
+  MCP `embark_armies {planet_id, count?}`。招兵走殖民地自己的 army_build_queue（不和建筑抢队列），但同一队列一次只造一个。

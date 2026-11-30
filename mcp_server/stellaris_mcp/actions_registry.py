@@ -2204,6 +2204,25 @@ def _list_army_options(ctx, planet_id, species_id=None) -> dict:
                     '防御陆军只守本星球（本帝国界面目前只给突击陆军）'}
 
 
+@action('embark_armies', '【会改动游戏】把我方星球地表上的突击陆军送进轨道、编成运兵舰队——和星球陆军页"Embark"一样（游戏校验；防御陆军不能上船）。'
+        '之后用 move_fleet 开过去、land_armies 登陆',
+        params={'planet_id': '我方星球 ID', 'count': '上几支，默认全部突击陆军', 'dry_run': '只校验，默认 false'})
+def _embark_armies(ctx, planet_id, count=None, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    pl = s._section('planets')['planet'].get(str(int(planet_id))) or {}
+    col = str(pl.get('colony'))
+    me = str(s.player_country_id())
+    ids = [k for k, a in (s._section('army') or {}).items() if isinstance(a, dict) and str(a.get('owner')) == me
+           and str(a.get('colony')) == col and a.get('type') == 'assault_army']
+    if not ids:
+        raise ValueError(f'星球 {planet_id} 地表没有我方突击陆军')
+    if count is not None:
+        ids = ids[:int(count)]
+    r = ctx.pipe().request('embark_armies', army_ids=','.join(ids), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'armies': len(ids), 'dry_run': bool(dry_run),
+            'note': '上船后在 list_fleets 里找新的 shipclass_transport 舰队'}
+
+
 @action('recruit_army', '【会改动游戏】招募陆军——和星球界面陆军页点招募一样：进该星球建造队列，扣矿物（突击陆军 100 矿物）。'
         '造好后出现在星球上；突击陆军可上运兵船入侵。dry_run=true 只校验',
         params={'planet_id': '我方星球 ID', 'army_type': '陆军类型，默认 assault_army（list_army_options 里的）',

@@ -400,6 +400,22 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "embark_armies") {
+        auto k = req.find("army_ids");
+        if (k == req.end() || k->second.kind != json::Value::String) return error_response(id, "embark_armies needs army_ids (\"a,b,c\")");
+        std::vector<uint32_t> ids;
+        for (const char* q = k->second.str.c_str(); *q;) {
+            char* e = nullptr;
+            unsigned long v = strtoul(q, &e, 10);
+            if (e == q) break;
+            ids.push_back(static_cast<uint32_t>(v));
+            q = *e == ',' ? e + 1 : e;
+        }
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task([=](std::string& out) { return empire::embark_armies(ids, dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "decision") {
         bool hp = false;
         double pid = num(req, "planet_id", -1, &hp);

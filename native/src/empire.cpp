@@ -32,6 +32,10 @@ struct {
     const void* policy_vtbl = nullptr;
     const void* claim_vtbl = nullptr;
     const void* decision_vtbl = nullptr;
+    const void* embark_vtbl = nullptr;
+    const void* u32vec_vtbl = nullptr;
+    void(__fastcall* vec_push)(void* vec, const uint32_t* v) = nullptr;
+    void(__fastcall* game_free)(void* p) = nullptr;
     int(__fastcall* ai_acceptance)(void* action, uint32_t x, void* reasons) = nullptr;
     void** decision_db = nullptr;
     void(__fastcall* wg_ctor)(void* out, void* type) = nullptr;
@@ -205,6 +209,26 @@ bool name_is(uint8_t* t, const char* key, size_t klen) {
     if (size != klen) return false;
     const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
     return memcmp(s, key, klen) == 0;
+}
+
+int embark_raw(const uint32_t* ids, int n, bool dry, char* msg, size_t cap) {
+    alignas(16) uint8_t c[0x40];
+    memset(c, 0, sizeof c);
+    fill_header(c, G.embark_vtbl);
+    *reinterpret_cast<const void**>(c + 0x20) = G.u32vec_vtbl;
+    int rc = 0;
+    __try {
+        for (int i = 0; i < n; ++i) G.vec_push(c + 0x20, &ids[i]);
+        rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected embarking: %s", why_or("armies not on a planet we control / already embarked / not assault armies"));
+        else snprintf(msg, cap, dry ? "game accepts embarking %d armies" : "%d armies ordered to embark into orbit", n);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the embark command");
+        rc = -1;
+    }
+    void* data = *reinterpret_cast<void**>(c + 0x28);
+    if (data && G.game_free) G.game_free(data);
+    return rc;
 }
 
 int decision_raw(const char* key, size_t klen, uint32_t planet_id, uint32_t player, bool dry, char* msg, size_t cap) {
@@ -498,6 +522,14 @@ bool init(void* alloc, void* post) {
     G.post = reinterpret_cast<PostFn>(post);
     int hits = 0;
     if (uint8_t* p = find_first("PerkCmd", kPerkCmd, &hits); p && hits == 1) G.perk_vtbl = scan::rel32(p + kPcVtbl);
+    if (uint8_t* p = find_first("EmbarkCmd", kEmbarkCmd, &hits); p && hits == 1) {
+        G.embark_vtbl = scan::rel32(p + kEmbarkCmdVtbl);
+        G.u32vec_vtbl = scan::rel32(p + kEmbarkVecVtbl);
+        G.vec_push = reinterpret_cast<void(__fastcall*)(void*, const uint32_t*)>(scan::rel32(p + kEmbarkPush));
+    }
+    // 多处命中，都是 call sub_21da1ac（释放）；取第一处
+    if (uint8_t* p = find_first("GameFreeCall", kGameFreeCall, &hits); p && hits >= 1)
+        G.game_free = reinterpret_cast<void(__fastcall*)(void*)>(scan::rel32(p + kGameFreeFn));
     if (uint8_t* p = find_first("AiAcceptance", kAiAcceptance, &hits); p && hits == 1)
         G.ai_acceptance = reinterpret_cast<int(__fastcall*)(void*, uint32_t, void*)>(scan::rel32(p + kAiAcceptanceFn));
     if (uint8_t* p = find_first("DecisionCmd", kDecisionCmd, &hits); p && hits == 1) G.decision_vtbl = scan::rel32(p + kDecisionVtbl);
@@ -622,6 +654,18 @@ bool policy_names(std::string& out) {
     policy_names_raw(buf, sizeof buf);
     out = buf;
     return true;
+}
+
+bool embark_armies(const std::vector<uint32_t>& ids, bool dry, std::string& out) {
+    if (!(G.post && G.embark_vtbl && G.u32vec_vtbl && G.vec_push && G.game_free)) { out = "embark not available (signature missing)"; return false; }
+    if (ids.empty() || ids.size() > 200) { out = "need 1-200 army ids"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = embark_raw(ids.data(), static_cast<int>(ids.size()), dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.embark_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("embark %zu armies -> rc=%d %s", ids.size(), rc, msg);
+    out = msg;
+    return rc == 1;
 }
 
 bool enact_decision(const std::string& key, uint32_t planet_id, uint32_t player, bool dry, std::string& out) {

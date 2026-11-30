@@ -365,6 +365,7 @@ struct PendingRow {
     uint64_t key;
     int state;
     uint64_t vt_rva;
+    uint32_t party_a, party_b;  // 行动对象 +0x20 / +0x24（双方国家 ID；哪个是发起方未核实）
 };
 
 // 读两张待答复表（只读内存，SEH 保护）。返回条数，-1 = 不可用
@@ -384,7 +385,8 @@ int pending_rows(PendingRow* rows, int cap) {
                 auto* o = *reinterpret_cast<uint8_t**>(arr + i * strides[t] + 8);
                 if (!o) continue;
                 rows[emitted++] = {t ? 'b' : 'a', *reinterpret_cast<uint64_t*>(o + 0x30), *reinterpret_cast<int*>(o + 0x28),
-                                   reinterpret_cast<uintptr_t>(*reinterpret_cast<void**>(o)) - base};
+                                   reinterpret_cast<uintptr_t>(*reinterpret_cast<void**>(o)) - base,
+                                   *reinterpret_cast<uint32_t*>(o + 0x20), *reinterpret_cast<uint32_t*>(o + 0x24)};
             }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -399,10 +401,11 @@ std::string pending_raw(uint32_t) {
     if (n < 0) return "null";
     std::string out = "[";
     for (int i = 0; i < n; ++i) {
-        char buf[200];
-        snprintf(buf, sizeof buf, "%s{\"list\":\"%c\",\"key\":\"%llu\",\"from_country\":%u,\"state\":%d,\"vtbl_rva\":\"0x%llx\"}",
+        char buf[260];
+        snprintf(buf, sizeof buf,
+                 "%s{\"list\":\"%c\",\"key\":\"%llu\",\"key_low\":%u,\"state\":%d,\"vtbl_rva\":\"0x%llx\",\"party_a\":%u,\"party_b\":%u}",
                  i ? "," : "", rows[i].list, (unsigned long long)rows[i].key, static_cast<uint32_t>(rows[i].key), rows[i].state,
-                 (unsigned long long)rows[i].vt_rva);
+                 (unsigned long long)rows[i].vt_rva, rows[i].party_a, rows[i].party_b);
         out += buf;
     }
     return out + "]";

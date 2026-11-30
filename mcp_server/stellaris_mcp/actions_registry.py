@@ -1374,8 +1374,14 @@ def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool
 
 # ---------------- 外交：答复对方发来的提案（命令层，和外交答复窗口点"接受 / 拒绝"一样） ----------------
 
-@action('list_diplomatic_proposals', '对方发来、等我方答复的外交提案（只读，直接读游戏内存）。每条带 key（answer_proposal 用）和对方国家。'
-        '【未验证】还没遇到过真实提案，字段含义（list a / b、state）待第一次出现时核对',
+# 行动虚表 → 行动名（2026-11-30 静态模拟工厂 sub_acb620 的比较树 + 注册表 sub_185940 得出）
+_ACTION_VTBLS = {'0x25920c0': 'action_form_non_aggression_pact', '0x2591d70': 'action_form_commercial_pact',
+                 '0x2592760': 'action_form_research_agreement', '0x2591a20': 'action_form_migration_pact',
+                 '0x25902d0': 'action_embassy', '0x25946d8': 'action_offer_peace'}
+
+
+@action('list_diplomatic_proposals', '挂在我方国家上、还没结果的外交提案（只读，直接读游戏内存）：带行动名、双方国家（party_a / party_b）、key（answer_proposal 用）。'
+        '【注意】key 低 32 位（key_low）不是发起方：我方发出的求和也是 0。哪一方是发起方没核实；如果是对方发给我们的，可以 answer_proposal 接受',
         params={})
 def _list_diplomatic_proposals(ctx) -> dict:
     from .localisation import render
@@ -1392,7 +1398,9 @@ def _list_diplomatic_proposals(ctx) -> dict:
     except Exception:  # noqa: BLE001
         pass
     for row in rows:
-        row['from_name'] = names.get(str(row.get('from_country')))
+        row['action'] = _ACTION_VTBLS.get(row.get('vtbl_rva'), '未知（' + str(row.get('vtbl_rva')) + '）')
+        for k in ('party_a', 'party_b'):
+            row[k + '_name'] = names.get(str(row.get(k)))
     return {'available': True, 'pending': rows,
             'note': '答复：run_action answer_proposal {key, accept: true/false}。不答复的提案到期会自动作废'}
 

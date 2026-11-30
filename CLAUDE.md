@@ -764,3 +764,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   解析见 sub_de29c0）、+0x30 国家。校验 sub_77e8e0 带原因（"Lacking |1 375" = 缺资源，图标被剥成 |1；条件不符时多数无原因）。
   【已验证 dry-run】四颗星球都能 decision_discourage_growth，Concord / 天狼星能 decision_planet_luxuries_boost。实投未测。
   管道 op `decision {planet_id, decision}`、`build_dry_batch kind=decision`；MCP `list_decisions {planet_id?}`（全部星球 1.6 秒）/ `enact_decision`。
+- **待答复提案表的真相（2026-11-30）**：表里对象就是外交行动本身（虚表 = 行动虚表）。行动虚表 → 名字（静态模拟工厂 sub_acb620 的比较树）：
+  0x25920c0 互不侵犯、0x2591d70 商业协定、0x2592760 研究协议、0x2591a20 移民条约、0x25902d0 使馆、0x25946d8 求和。
+  **key 低 32 位不是发起方**（我方真实发出的求和也是 0），原来的 from_country 字段名是错的，已改为 key_low，另读行动 +0x20 / +0x24 双方。
+  大臣 2251 / 2253 看到的 5 份"我方发出"的条约提案不是大臣发的；已验证 dry-run 提案不会留下挂单。最可能是 Qwe'Pulci（使节在改善关系）发来的，未证实。

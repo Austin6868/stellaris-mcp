@@ -816,6 +816,27 @@ def _id_list(v) -> list[int]:
     return [int(x) for x in (str(v).split(',') if not isinstance(v, (list, tuple)) else v)]
 
 
+_STANCES = {'passive': 0, 'aggressive': 1, 'evasive': 2}
+
+
+@action('set_fleet_stance', '【会改动游戏】设置舰队姿态——和舰队界面姿态按钮一样（游戏校验）。aggressive = 主动攻击敌舰和敌方恒星基地；'
+        'passive = 不主动交战（存档里不写 fleet_stance 就是它；游牧事件送的舰队默认被动）；evasive = 躲避战斗。'
+        '舰队在敌方星系不开打时先检查这个',
+        params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'stance': 'aggressive / passive / evasive', 'dry_run': '只校验，默认 false'})
+def _set_fleet_stance(ctx, fleet_ids, stance: str, dry_run: bool = False) -> dict:
+    if stance not in _STANCES:
+        raise ValueError('stance 只能是 aggressive / passive / evasive')
+    s = ctx.snapshot(120)
+    F = s._section('fleet')
+    pipe = ctx.pipe()
+    out = []
+    for fid in _id_list(fleet_ids):
+        before = (F.get(str(fid)) or {}).get('fleet_stance') or 'passive'
+        r = pipe.request('fleet_stance', fleet_id=int(fid), stance=_STANCES[stance], dry_run=bool(dry_run))
+        out.append({'fleet_id': fid, 'was': before, 'ok': bool(r.get('game_ok')), 'output': r.get('output')})
+    return {'results': out, 'dry_run': bool(dry_run)}
+
+
 @action('disband_fleet', '【会改动游戏，不可逆】解散我方舰队（整支舰队的船全部拆掉）——和舰队界面"解散"一样（游戏校验）。'
         '用来把海军容量压回上限、省维护费。拆单艘船用 disband_ship',
         params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'dry_run': '只校验，默认 false'})

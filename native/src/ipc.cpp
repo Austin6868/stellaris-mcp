@@ -542,6 +542,18 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return fleet::target_order(survey, F, tt, ti, sy, kd, app, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_stance") {
+        bool hf = false, hs = false;
+        double fid = num(req, "fleet_id", -1, &hf);
+        double st = num(req, "stance", -1, &hs);
+        if (!hf || !hs || fid < 0) return error_response(id, "fleet_stance needs fleet_id, stance (0 passive / 1 aggressive / 2 evasive)");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t F = static_cast<uint32_t>(fid);
+        int S = static_cast<int>(st);
+        auto r = mainthread::run_task([=](std::string& out) { return fleet::set_stance(F, S, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "fleet_land") {
         bool hf = false, ht = false;
         double fid = num(req, "fleet_id", -1, &hf);

@@ -38,6 +38,7 @@ struct {
     const void* follow_vtbl = nullptr;
     const void* upgrade_vtbl = nullptr;
     const void* land_vtbl = nullptr;
+    const void* stance_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -172,6 +173,31 @@ int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sy
     }
 }
 
+int stance_raw(uint32_t fid, int stance, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.stance_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
+        *reinterpret_cast<int32_t*>(c + 0x24) = stance;
+        char why[300];
+        if (!validate_with_reason(c, why, sizeof why)) {
+            snprintf(msg, cap, "game rejected the stance change: %s", why[0] ? why : "(no reason text)");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts setting fleet %u stance to %d", fid, stance); return 1; }
+        void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "fleet %u stance set to %d", fid, stance);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the stance command");
+        return -1;
+    }
+}
+
 int land_raw(uint32_t fid, uint32_t target, bool append, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         if (!check_fleet(fid, player, msg, cap)) return 0;
@@ -284,6 +310,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* fa = find_first("FollowAttackCmd", kFollowAttackCmd)) G.follow_vtbl = scan::rel32(fa + kFaVtbl);
     if (uint8_t* fu = find_first("FleetUpgradeCmd", kFleetUpgradeCmd)) G.upgrade_vtbl = scan::rel32(fu + kFleetUpgradeVtbl);
     if (uint8_t* fl = find_first("LandArmiesCmd", kLandArmiesCmd)) G.land_vtbl = scan::rel32(fl + kLandArmiesVtbl);
+    if (uint8_t* fs = find_first("FleetStanceCmd", kFleetStanceCmd)) G.stance_vtbl = scan::rel32(fs + kFleetStanceVtbl);
     bool ok = G.alloc && G.post && G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.merge_vtbl && G.vec_vtbl &&
               G.vec_assign;
     bridge::log::write("fleet commands ready: %d", ok);
@@ -334,6 +361,18 @@ bool target_order(bool survey, uint32_t fleet_id, int32_t ttype, int32_t tid, in
     }
     if (!dry) bridge::log::write("%s order fleet %u target (%d,%d,%d) kind %u -> rc=%d %s", survey ? "survey" : "build", fleet_id, ttype,
                                  tid, sys, kind, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool set_stance(uint32_t fleet_id, int stance, uint32_t player, bool dry, std::string& out) {
+    if (!(G.stance_vtbl && G.fleet_tbl && G.post)) { out = "fleet stance not available (signature missing)"; return false; }
+    if (stance < 0 || stance > 2) { out = "stance must be 0 passive / 1 aggressive / 2 evasive"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = stance_raw(fleet_id, stance, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.stance_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet_stance fleet %u -> %d rc=%d %s", fleet_id, stance, rc, msg);
     out = msg;
     return rc == 1;
 }

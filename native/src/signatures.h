@@ -660,6 +660,12 @@ inline constexpr int kFgVtbl = 0x25;
 inline constexpr int kFgVecVtbl = 0x46;
 inline constexpr int kFgVecAssign = 0x60;
 
+// 舰队姿态（2026-11-30，静态 + 读内存）：命令虚表 0x259a0c0（0x30）：+0x20 舰队 ID、+0x24 姿态。界面 sub_115a070 在可选姿态里轮换（当前值 = 舰队 +0x460）。
+//   【已验证，读内存对照存档】0 = passive（被动，存档里不写 fleet_stance）、1 = aggressive、2 = evasive。被动舰队不会主动打敌方恒星基地
+//   （游牧事件送的巡洋舰默认被动，大臣的舰队在敌方星系停了 8 个月没开打）。另：0x259a178 切换舰队 +0x464（双态，应是太空生物成长姿态）。
+inline constexpr const char* kFleetStanceCmd =
+    "C7 45 08 FF FF FF FF 44 89 6D 0C C7 45 10 00 00 FF FF 66 44 89 6D 14 44 88 6D 16 44 89 6D 18 4C 8D 25 ?? ?? ?? ?? 4C 89 65 00 41 8B 58 30";
+inline constexpr int kFleetStanceVtbl = 34;
 // 登陆陆军（2026-11-30，静态分析）：命令虚表 0x259aaf0（0x30，FLEETORDER_LAND_ARMIES_*），界面舰队窗口 sub_118e430
 //   （对每支选中舰队 new 0x30 直接投递）、星球陆军页 sub_1347dc0。+0x20 舰队 ID、+0x24 目标、+0x28 Shift 追加、+0x29 另一输入状态。
 //   校验 sub_b4dc90(&cmd, 原因)：造临时指令（虚表 0x25b30e0）判断。克隆槽 0x60 = sub_b668c0。

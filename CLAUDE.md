@@ -799,3 +799,5 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   （地球区划 171 = city，区域 171 = 政府区 zone_default）。`list_build_options` 之前按区划 ID 遍历、当区域 ID 传 → 建筑列在错的"区划"下，
   甚至落到别的星球的区域（地球的"174"是别处的 zone_default）。第一局 Iflore II 两单作废多半也是这个原因。现在按本星球槽里真实的区域遍历，
   `build kind=building` 参数改为 `zone_id`，并只接受本星球的区域。
+- **舰队姿态（2026-11-30）**：命令 0x259a0c0：+0x20 舰队、+0x24 姿态（0 passive / 1 aggressive / 2 evasive；当前值在舰队 +0x460）。
+  存档 fleet_stance 只写非默认值，缺省 = passive。游牧事件给的巡洋舰默认被动 → 在敌方星系停 8 个月不开打。MCP `set_fleet_stance {fleet_ids, stance}`。

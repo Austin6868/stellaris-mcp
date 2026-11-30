@@ -63,6 +63,19 @@ struct {
     void** dr_global_b = nullptr;
 } G;
 bool g_ready_district = false, g_ready_building = false, g_ready_ship = false;
+void** g_district_candidate = nullptr;
+void** g_building_candidates[16] = {};
+int g_n_building_candidates = 0;
+
+bool db_first_name_starts(void** global, const char* prefix);
+
+// 数据库要等游戏加载完才有内容：每次用之前补一次（已找到就不再找）
+void ensure_dbs() {
+    if (!G.district_db && g_district_candidate && db_first_name_starts(g_district_candidate, "district_"))
+        G.district_db = g_district_candidate;
+    for (int i = 0; !G.building_db && i < g_n_building_candidates; ++i)
+        if (db_first_name_starts(g_building_candidates[i], "building_")) G.building_db = g_building_candidates[i];
+}
 
 uint8_t* find_one(const char* name, const char* pat, int* hits_out = nullptr) {
     int hits = 0;
@@ -197,6 +210,8 @@ int district_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t play
         PlanetInfo pi{};
         if (!planet_info_raw(planet_id, &pi, msg, cap)) return 0;
         if (pi.owner != player) { snprintf(msg, cap, "planet %u is not ours (owner %u)", planet_id, pi.owner); return 0; }
+        ensure_dbs();
+        if (!G.district_db) { snprintf(msg, cap, "district database not loaded yet"); return 0; }
         uint8_t* dtype = db_find(G.district_db, key, klen);
         if (!dtype) { snprintf(msg, cap, "unknown district type"); return 0; }
         auto* b = static_cast<uint8_t*>(G.alloc(0x18));
@@ -246,6 +261,8 @@ int building_raw(uint32_t planet_id, uint32_t zone_id, const char* key, size_t k
         if (!colony) { snprintf(msg, cap, "colony %u not found", pi.colony_id); return 0; }
         uint8_t* zone = table_lookup(G.zone_tbl, zone_id, 0x8);
         if (!zone) { snprintf(msg, cap, "no such zone %u", zone_id); return 0; }
+        ensure_dbs();
+        if (!G.building_db) { snprintf(msg, cap, "building database not loaded yet"); return 0; }
         uint8_t* btype = db_find(G.building_db, key, klen);
         if (!btype) { snprintf(msg, cap, "unknown building type"); return 0; }
         int category = *reinterpret_cast<int*>(btype + 0x1990);
@@ -434,32 +451,29 @@ bool init(void* alloc, void* post) {
         G.design_tbl = reinterpret_cast<void**>(scan::rel32(s3 + kDtGlobal));
     if (uint8_t* h = find_one("HandleResolve", kHandleResolve, &hits); h && hits == 1)
         G.planet_tbl = reinterpret_cast<void**>(scan::rel32(h + kHrPlanetTbl));
-    if (uint8_t* dd = find_one("DistrictDb", kDistrictDb)) {
-        auto** g = reinterpret_cast<void**>(scan::rel32(dd + kDdbGlobal));
-        if (db_first_name_starts(g, "district_")) G.district_db = g;
-    }
+    // 区划 / 建筑数据库：只记候选全局，名字留到第一次用时再核对（ensure_dbs）——核心在游戏启动极早期就初始化，
+    // 那时数据库还没加载，当场核对会失败（2026-11-29 重启游戏后踩到）。
+    if (uint8_t* dd = find_one("DistrictDb", kDistrictDb))
+        g_district_candidate = reinterpret_cast<void**>(scan::rel32(dd + kDdbGlobal));
     {
-        // 建筑数据库：遍历"数据库创建"模板的全部命中，选第一项名字以 building_ 开头的
         scan::Range text = scan::main_text();
         uint8_t* end = text.begin + text.size;
         uint8_t* p = text.begin;
-        int n = 0;
-        while (p && p < end && !G.building_db) {
+        while (p && p < end && g_n_building_candidates < 16) {
             int h = 0;
             scan::Range r{p, static_cast<size_t>(end - p)};
             uint8_t* m = scan::find(r, kDbCreateTemplate, &h);
             if (!m) break;
-            ++n;
-            auto** g = reinterpret_cast<void**>(scan::rel32(m + kDctGlobal));
-            if (db_first_name_starts(g, "building_")) G.building_db = g;
+            g_building_candidates[g_n_building_candidates++] = reinterpret_cast<void**>(scan::rel32(m + kDctGlobal));
             p = m + 1;
         }
-        bridge::log::write("building db: scanned %d template hit(s), %s", n, G.building_db ? "found" : "NOT FOUND");
+        bridge::log::write("building db: %d candidate global(s) from the template", g_n_building_candidates);
     }
+    ensure_dbs();
     g_ready_district = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.district_vtbl && G.planet_tbl &&
-                       G.district_db;
+                       g_district_candidate;
     g_ready_building = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.planet_tbl && G.colony_tbl &&
-                       G.zone_tbl && G.existing && G.make_building_cmd && G.building_db && G.can_build;
+                       G.zone_tbl && G.existing && G.make_building_cmd && g_n_building_candidates > 0 && G.can_build;
     g_ready_ship = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.starbase_tbl && G.design_tbl &&
                    G.make_ship_buildable && G.dr_tmp_vtbl && G.dr_ctor && G.dr_dtor && G.dr_vtbl && G.dr_global_a &&
                    G.dr_global_b;

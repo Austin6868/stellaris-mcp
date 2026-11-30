@@ -310,6 +310,21 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
             'note': '下单：run_action build {kind:"district", planet_id, type} 或 {kind:"building", planet_id, district_id, type}'}
 
 
+def _designs_of(s) -> list[tuple[int, str]]:
+    """本国当前舰船设计 [(设计 ID, ship_size)]，按存档顺序（新的在后）。科技升级后游戏会换掉自动设计、旧 ID 失效。"""
+    _, c = s.country(None)
+    ids = (c.get('ship_design_collection') or {}).get('ship_design') or []
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    sd = s.gs.section('ship_design')
+    out = []
+    for did in ids:
+        d = sd.get(str(did))
+        gs = d.get('growth_stages') if isinstance(d, dict) else None
+        gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+        out.append((int(did), gs.get('ship_size')))
+    return out
+
+
 @action('list_ship_options', '某个恒星基地现在能造哪些船（只读，游戏校验）：本国舰船设计，带舰船尺寸、花费。默认恒星基地 0（Sol）',
         params={'starbase_id': '恒星基地 ID（存档 starbase_mgr.starbases 的键），默认 0', 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _list_ship_options(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
@@ -344,9 +359,10 @@ def _list_ship_options(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
         'dry_run=true 只校验并返回花费',
         params={'kind': 'district / building / ship', 'planet_id': '星球 ID', 'district_id': '建筑所在区划 ID',
                 'type': '区划 / 建筑类型名（list_build_options 里的）', 'starbase_id': '恒星基地 ID', 'design_id': '舰船设计 ID',
+                'ship_size': '或者给舰船尺寸（constructor / science / colonizer / corvette …），自动取最新设计',
                 'dry_run': '只校验，默认 false'})
 def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase_id=None,  # noqa: A002
-           design_id=None, dry_run: bool = False) -> dict:
+           design_id=None, ship_size: str | None = None, dry_run: bool = False) -> dict:
     pipe = ctx.pipe()
     if kind == 'district':
         # 不再限于已有区划行：游戏校验会拒掉这颗星球不能有的区划（2026-11-30 实测）
@@ -354,6 +370,18 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
     elif kind == 'building':
         r = pipe.build_building(int(planet_id), int(district_id), str(type), dry_run=bool(dry_run))
     elif kind == 'ship':
+        designs = _designs_of(ctx.snapshot(60))
+        if design_id is None and ship_size:
+            # 按舰船尺寸下单：取本国这一尺寸最新的设计（科技升级后自动设计会换 ID）
+            ds = [d for d, sz in designs if sz == ship_size]
+            if not ds:
+                raise ValueError(f'本国没有 {ship_size} 的设计')
+            design_id = ds[-1]
+        elif design_id is not None and int(design_id) not in {d for d, _ in designs}:
+            cur = {}
+            for d, sz in designs:
+                cur[sz] = d
+            raise ValueError(f'设计 {design_id} 已不在本国设计里（科技升级后游戏会换掉自动设计）。现有：{cur}；也可以改传 ship_size')
         r = pipe.build_ship(0 if starbase_id is None else int(starbase_id), int(design_id), dry_run=bool(dry_run))
     else:
         raise ValueError('kind 只能是 district / building / ship')
@@ -930,37 +958,55 @@ def _recruit_leader(ctx, leader_id, dry_run: bool = False) -> dict:
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 
-@action('assign_leader', '【会改动游戏】指派领袖——和领袖指派界面一样（游戏校验职业、岗位是否有效）。目前支持：'
-        '指挥官 → 军事舰队、科学家 → 科学船（给 fleet_id，挂到该舰队的第一艘船 / 旗舰上）。只能指派我方已有领袖（领袖池里的先 recruit_leader）',
-        params={'leader_id': '我方领袖 ID（list_leaders 的 our_leaders 里的）', 'fleet_id': '目标舰队 ID',
+@action('assign_leader', '【会改动游戏】指派 / 调动 / 解除领袖——和领袖指派界面一样（游戏校验职业、岗位是否有效）。三选一：'
+        'fleet_id（指挥官 → 军事舰队、科学家 → 科学船，挂到第一艘船 / 旗舰）、planet_id（官员 → 我方星球当总督）、unassign=true（解除当前岗位）。'
+        '只能动我方已有领袖（领袖池里的先 recruit_leader）',
+        params={'leader_id': '我方领袖 ID', 'fleet_id': '目标舰队 ID', 'planet_id': '目标星球 ID（官员当总督）',
+                'unassign': '解除当前岗位，默认 false', 'replace': '目标舰队已有领袖时仍然指派（游戏自己处理原领袖），默认 false',
                 'dry_run': '只校验，默认 false'})
-def _assign_leader(ctx, leader_id, fleet_id, dry_run: bool = False) -> dict:
+def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool = False, replace: bool = False,
+                   dry_run: bool = False) -> dict:
     s = ctx.snapshot(300)
     mine, pool = _leader_pool(s)
     lid = str(int(leader_id))
     if lid not in mine:
         raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
-    own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
-    f = own.get(str(fleet_id))
-    if not f:
-        raise ValueError(f'舰队 {fleet_id} 不是我方舰队')
     cls = mine[lid].get('class')
-    want = {'shipclass_military': 'commander', 'shipclass_science_ship': 'scientist'}.get(f['class'])
-    if not want:
-        raise ValueError(f'舰队 {fleet_id} 是 {f["class"]}，目前只支持军事舰队（指挥官）和科学船（科学家）')
-    if cls != want:
-        raise ValueError(f'{f["class"]} 要 {want}，领袖 {lid} 是 {cls}')
-    ships = s._section('fleet').get(str(fleet_id), {}).get('ships') or []
-    ships = list(ships) if isinstance(ships, (list, tuple)) else [ships]
-    if not ships:
-        raise ValueError(f'舰队 {fleet_id} 没有船')
-    # 已经有人指挥的舰队不让覆盖（游戏校验不拦）
-    for olid, ol in mine.items():
-        loc = ol.get('location') if isinstance(ol.get('location'), dict) else {}
-        if loc.get('type') == 'ship' and str(loc.get('id')) in {str(x) for x in ships} and olid != lid:
-            raise ValueError(f'舰队 {fleet_id} 已有领袖 {olid}，先把他调走（解除指派的命令还没做）')
-    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=2, target=int(ships[0]), task=10, dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'ship_id': int(ships[0]), 'dry_run': bool(dry_run)}
+    if sum(x is not None and x is not False for x in (fleet_id, planet_id, unassign or None)) != 1:
+        raise ValueError('fleet_id / planet_id / unassign 必须且只能给一个')
+    if unassign:
+        # 【已验证 dry-run】岗位类型 0 + 目标 -1 = 解除指派
+        ty, target, extra = 0, 0xffffffff, {}
+    elif planet_id is not None:
+        if cls != 'official':
+            raise ValueError(f'星球总督要官员（official），领袖 {lid} 是 {cls}')
+        p = (s._section('planets')['planet']).get(str(planet_id)) or {}
+        if str(p.get('owner')) != str(s.player_country_id()):
+            raise ValueError(f'星球 {planet_id} 不是我方星球')
+        # 【已验证 dry-run】类型 1 + 星球 ID（填殖民地 ID 会被拒）
+        ty, target, extra = 1, int(planet_id), {}
+    else:
+        own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
+        f = own.get(str(fleet_id))
+        if not f:
+            raise ValueError(f'舰队 {fleet_id} 不是我方舰队')
+        want = {'shipclass_military': 'commander', 'shipclass_science_ship': 'scientist'}.get(f['class'])
+        if not want:
+            raise ValueError(f'舰队 {fleet_id} 是 {f["class"]}，目前只支持军事舰队（指挥官）和科学船（科学家）')
+        if cls != want:
+            raise ValueError(f'{f["class"]} 要 {want}，领袖 {lid} 是 {cls}')
+        ships = s._section('fleet').get(str(fleet_id), {}).get('ships') or []
+        ships = list(ships) if isinstance(ships, (list, tuple)) else [ships]
+        if not ships:
+            raise ValueError(f'舰队 {fleet_id} 没有船')
+        if not replace:
+            for olid, ol in mine.items():
+                loc = ol.get('location') if isinstance(ol.get('location'), dict) else {}
+                if loc.get('type') == 'ship' and str(loc.get('id')) in {str(x) for x in ships} and olid != lid:
+                    raise ValueError(f'舰队 {fleet_id} 已有领袖 {olid}；先 unassign 他，或 replace=true')
+        ty, target, extra = 2, int(ships[0]), {'ship_id': int(ships[0])}
+    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=10, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), **extra}
 
 
 # ---------------- 星球规划方向（designation；命令层，和星球界面选规划方向一样） ----------------
@@ -1041,22 +1087,24 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
 
 @action('build_station', '【会改动游戏】派建造船在星球上修采矿站 / 研究站——和地图右键"建空间站"一样（游戏校验、扣资源）',
         params={'fleet_id': '建造船舰队 ID', 'planet_id': '目标星球（list_station_targets 里的）',
-                'station': 'auto（默认，按资源点）/ mining / research', 'dry_run': '只校验，默认 false'})
-def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', dry_run: bool = False) -> dict:
+                'station': 'auto（默认，按资源点）/ mining / research', 'append': '追加到这艘船的指令队列（相当于按住 Shift），默认 false',
+                'dry_run': '只校验，默认 false'})
+def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool = False, dry_run: bool = False) -> dict:
     s = ctx.snapshot(300)
     p = (s._section('planets')['planet']).get(str(planet_id))
     if not isinstance(p, dict):
         raise ValueError(f'没有星球 {planet_id}')
     kind = {'mining': 5, 'research': 6}.get(station) or _station_kind(_planet_deposits(s, p))
     r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0, target_id=int(planet_id),
-                           system_id=-1, kind=kind, dry_run=bool(dry_run))
+                           system_id=-1, kind=kind, append=bool(append), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'station': 'research' if kind == 6 else 'mining',
             'dry_run': bool(dry_run)}
 
 
 @action('survey_system', '【会改动游戏】派科学船勘测某个星系——和地图右键"勘测"一样（游戏校验）。会替换这艘船的当前指令（含自动化）',
-        params={'fleet_id': '科学船舰队 ID', 'system_id': '目标星系 ID', 'dry_run': '只校验，默认 false'})
-def _survey_system(ctx, fleet_id, system_id, dry_run: bool = False) -> dict:
+        params={'fleet_id': '科学船舰队 ID', 'system_id': '目标星系 ID', 'append': '追加到指令队列，默认 false',
+                'dry_run': '只校验，默认 false'})
+def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('fleet_target_order', order='survey', fleet_id=int(fleet_id), target_type=3, target_id=-1,
-                           system_id=int(system_id), kind=0, dry_run=bool(dry_run))
+                           system_id=int(system_id), kind=0, append=bool(append), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

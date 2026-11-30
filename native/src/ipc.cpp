@@ -321,11 +321,13 @@ std::string handle(const std::string& line) {
         int32_t ti = static_cast<int32_t>(num(req, "target_id", -1));
         int32_t sy = static_cast<int32_t>(num(req, "system_id", -1));
         uint8_t kd = static_cast<uint8_t>(num(req, "kind", 0x0a));
+        auto ap = req.find("append");
+        bool app = ap != req.end() && ap->second.kind == json::Value::Bool && ap->second.b;
         auto d = req.find("dry_run");
         bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
         uint32_t F = static_cast<uint32_t>(fid);
         auto r = mainthread::run_task(
-            [=](std::string& out) { return fleet::target_order(survey, F, tt, ti, sy, kd, actions::player_country_id(), dry, out); }, 15000);
+            [=](std::string& out) { return fleet::target_order(survey, F, tt, ti, sy, kd, app, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "fleet_merge") {

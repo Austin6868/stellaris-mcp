@@ -156,8 +156,12 @@ int recruit_raw(uint32_t leader_id, uint32_t player, bool dry, char* msg, size_t
         uint8_t* l = table_lookup(G.leader_tbl, leader_id, 0x20);
         if (!l) { snprintf(msg, cap, "no such leader %u", leader_id); return 0; }
         void* me = actions::player_object();
+        // sub_7fffd0 的两条拒绝原因（2026-11-30 静态分析）：领袖对象 +0xb80 的 u16 第 11 位 = 培训中（CANNOT_HIRE_LEADER_IN_TRAINING），
+        // 否则就是付不起（CANNOT_AFFORD_TO_HIRE）。超出领袖上限不拦（界面只提示加维护费后照样能招）。
+        bool training = ((*reinterpret_cast<uint16_t*>(l + 0xb80) >> 11) & 1) != 0;
         if (!me || !G.can_recruit(me, l, nullptr)) {
-            snprintf(msg, cap, "game says this leader cannot be recruited (not in our pool / leader cap / cannot afford)");
+            snprintf(msg, cap, training ? "leader %u is still in training (CANNOT_HIRE_LEADER_IN_TRAINING)"
+                                        : "cannot afford to hire leader %u (CANNOT_AFFORD_TO_HIRE)", leader_id);
             return 0;
         }
         alignas(16) uint8_t c[0x28];

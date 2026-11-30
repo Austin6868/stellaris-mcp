@@ -124,8 +124,8 @@ int merge_raw(const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, 
     }
 }
 
-int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sys, uint8_t kind, uint32_t player, bool dry,
-               char* msg, size_t cap) {
+int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sys, uint8_t kind, bool append, uint32_t player,
+               bool dry, char* msg, size_t cap) {
     __try {
         if (!check_fleet(fid, player, msg, cap)) return 0;
         auto* c = static_cast<uint8_t*>(G.alloc(0x40));
@@ -137,6 +137,7 @@ int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sy
         *reinterpret_cast<int32_t*>(c + 0x34) = tid;
         *reinterpret_cast<int32_t*>(c + 0x38) = sys;
         c[0x3c] = kind;
+        c[0x3d] = append ? 1 : 0;  // 界面填输入状态 vtbl[0x28]（同移动命令 +0x40 的"追加到队列"= Shift）
         bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, nullptr) != 0;
         if (!ok || dry) {
             reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
@@ -217,15 +218,15 @@ bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::str
     return rc == 1;
 }
 
-bool target_order(bool survey, uint32_t fleet_id, int32_t ttype, int32_t tid, int32_t sys, uint8_t kind, uint32_t player, bool dry,
-                  std::string& out) {
+bool target_order(bool survey, uint32_t fleet_id, int32_t ttype, int32_t tid, int32_t sys, uint8_t kind, bool append, uint32_t player,
+                  bool dry, std::string& out) {
     if (!(G.alloc && G.post && G.fleet_tbl && G.target_vtbl && (survey ? G.survey_vtbl : G.build_vtbl))) {
         out = "targeted fleet orders not available (signature missing)";
         return false;
     }
     char msg[256];
     uint64_t before = commands::enqueue_count();
-    int rc = target_raw(survey, fleet_id, ttype, tid, sys, kind, player, dry, msg, sizeof msg);
+    int rc = target_raw(survey, fleet_id, ttype, tid, sys, kind, append, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, survey ? G.survey_vtbl : G.build_vtbl)) {
         snprintf(msg, sizeof msg, "posted but the game did not enqueue it");
         rc = 0;

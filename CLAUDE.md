@@ -502,6 +502,17 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 合并失败的一例（3 + 837）：837 是按舰队模板（fleet_template）新造的、带 auto_movement 正在开往地球，原因未确认（TODO(RE)：
   让校验写出原因文本——校验第 2 参是原因收集对象）。健康检查 35 项。
 
+## 领袖 / 造船 / 站点补充（2026-11-30，大臣实投反馈）
+- 招募拒绝原因（`sub_7fffd0` 静态分析）：只有两条——领袖对象 +0xb80 的 u16 第 11 位 = 培训中（CANNOT_HIRE_LEADER_IN_TRAINING），
+  否则付不起（CANNOT_AFFORD_TO_HIRE）。**超出领袖上限不拦**（界面"RECRUIT_LEADER_HIRE_ANYWAY"：加维护费照样能招）。招募花费还没读出（TODO）。
+- 指派【已验证 dry-run】：解除指派 = 岗位 {0, 10, -1}；官员当星球总督 = {1, 10, **星球 ID**}（填殖民地 ID 被拒）。
+  MCP `assign_leader` 支持 fleet_id / planet_id / unassign 三选一，`replace=true` 允许覆盖已有指挥官。
+- 舰船设计 ID 会变：科技升级后游戏换掉自动设计、旧 ID 报 "no such ship design"。`build {kind:"ship", ship_size}` 取该尺寸最新设计；
+  旧 ID 会提示现有设计。
+- 建造 / 勘测命令 +0x3d = 界面输入状态 vtbl[0x28]（同移动命令的"追加"= Shift）→ `build_station` / `survey_system` 支持 `append`。
+- 【已验证，实投（大臣）】资源区划、build_station（采矿 / 研究）、survey_system、move_fleet、merge_fleets、recruit_leader、
+  assign_leader（科学船）、set_edict 都成功；科学船没有科学家时不会自动勘测（大臣发现）。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

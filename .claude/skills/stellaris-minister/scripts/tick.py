@@ -1,0 +1,23 @@
+"""Peacetime tick: econsum + outpost targets + station targets + contacted countries."""
+import asyncio, json, subprocess, sys
+from econsum import call, ROOT, main as econ
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+async def extra():
+    p = StdioServerParameters(command=str(ROOT / '.venv' / 'Scripts' / 'python.exe'), args=['-m', 'stellaris_mcp.server'],
+                              cwd=str(ROOT / 'mcp_server'), env={'PYTHONPATH': str(ROOT / 'mcp_server'), 'PYTHONIOENCODING': 'utf-8'})
+    async with stdio_client(p) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            ot = await call(s, 'list_outpost_targets', {'max_age_s': 60})
+            print('OUTPOST ready:', [(x['system_id'], x['name'], x['jumps']) for x in ot.get('targets', []) if x.get('fully_surveyed')][:8])
+            st = await call(s, 'run_action', {'name': 'list_station_targets', 'params': {'max_age_s': 60}})
+            print('STATIONS:', [(x['planet_id'], x['name'], x['system'], x['station']) for x in st.get('targets', [])][:10])
+            ct = await call(s, 'list_countries', {'max_age_s': 60})
+            print('COUNTRIES:', [(c['country_id'], c['name'][:20], c.get('military_power_vs_us')) for c in ct.get('countries', []) if not c.get('is_player')])
+
+if __name__ == '__main__':
+    import econsum
+    asyncio.run(econsum.main())
+    asyncio.run(extra())

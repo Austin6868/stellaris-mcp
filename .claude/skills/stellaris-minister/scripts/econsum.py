@@ -1,0 +1,48 @@
+"""Peacetime summary: stockpiles, idle research, traditions, idle civilian ships, warnings, popups, proposals, naval cap."""
+import asyncio, json
+from pathlib import Path
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+ROOT = Path(__file__).resolve().parents[4]  # repo root
+
+
+async def call(s, name, args):
+    r = await s.call_tool(name, args)
+    t = '\n'.join(getattr(c, 'text', '') for c in r.content)
+    try:
+        return json.loads(t)
+    except Exception:
+        return {'_raw': t[:300]}
+
+
+async def main():
+    p = StdioServerParameters(command=str(ROOT / '.venv' / 'Scripts' / 'python.exe'), args=['-m', 'stellaris_mcp.server'],
+                              cwd=str(ROOT / 'mcp_server'), env={'PYTHONPATH': str(ROOT / 'mcp_server'), 'PYTHONIOENCODING': 'utf-8'})
+    async with stdio_client(p) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            e = await call(s, 'get_empire_summary', {'max_age_s': 0})
+            print('DATE', e.get('date'), 'rank', e.get('victory_rank'), 'mil', round(e.get('military_power', 0)), 'tech', e.get('tech_power'), 'pops', e.get('pops_internal'), 'planets', e.get('num_planets'))
+            st, mb = e.get('stockpile', {}), e.get('monthly_balance', {})
+            for k in ['energy', 'minerals', 'food', 'consumer_goods', 'alloys', 'unity', 'influence', 'trade']:
+                print(f'  {k}: {round(st.get(k, 0))} ({mb.get(k, 0):+})')
+            print('  research/mo', mb.get('physics_research'), mb.get('society_research'), mb.get('engineering_research'))
+            rs = await call(s, 'get_research', {'max_age_s': 60})
+            idle = [k for k, v in (rs.get('current') or {}).items() if not v]
+            print('RESEARCH idle:', idle)
+            for k in idle:
+                print('  ', k, [o['key'] for o in rs['options'][k]])
+            tr = await call(s, 'run_action', {'name': 'get_traditions', 'params': {'max_age_s': 60}})
+            print('TRADITION unity', round(tr.get('unity', 0)), 'next', tr.get('next_tradition_cost'), 'avail', [a['key'] for a in tr.get('available_now', [])][:12])
+            fo = await call(s, 'run_action', {'name': 'fleet_orders', 'params': {}})
+            idle_f = [(f['fleet_id'], f['class'][10:], f.get('warning', '')[:20]) for f in fo.get('fleets', []) if not f['order'] and f['class'] in ('shipclass_constructor', 'shipclass_science_ship')]
+            print('IDLE civil ships:', idle_f)
+            print('WARN:', [(f['fleet_id'], f['warning'][:30]) for f in fo.get('fleets', []) if f.get('warning')])
+            pp = await call(s, 'run_action', {'name': 'list_popups', 'params': {}})
+            print('POPUPS', [(x['player_event_id'], x['event']) for x in pp.get('popups', [])])
+            dp = await call(s, 'run_action', {'name': 'list_diplomatic_proposals', 'params': {}})
+            print('PROPOSALS', [(x.get('key'), x.get('action'), x.get('party_a'), x.get('party_b')) for x in dp.get('pending') or []])
+            es = await call(s, 'run_action', {'name': 'empire_stats', 'params': {}})
+            print('NAVAL', es.get('naval_capacity_used'), '/', es.get('naval_capacity_max'), 'wars', es.get('wars_in_progress'))
+
+if __name__ == "__main__": asyncio.run(main())

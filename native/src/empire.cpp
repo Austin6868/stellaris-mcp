@@ -47,6 +47,7 @@ struct {
     void** country_tbl = nullptr;
     const void* diplo_cmd_vtbl = nullptr;
     int64_t*(__fastcall* naval_cap_max)(void* country, int64_t* out, void* unused) = nullptr;
+    int war_count_off = -1;
 } G;
 
 std::map<std::string, int> g_action_ids;
@@ -423,6 +424,7 @@ bool init(void* alloc, void* post) {
         G.country_tbl = reinterpret_cast<void**>(scan::rel32(p + kDprCountryTbl));
     }
     if (uint8_t* p = find_first("DiploCmd", kDiploCmd, &hits); p && hits == 1) G.diplo_cmd_vtbl = scan::rel32(p + kDcVtbl);
+    if (uint8_t* p = find_first("AtWarEval", kAtWarEval, &hits); p && hits == 1) G.war_count_off = *reinterpret_cast<int*>(p + kAwCount);
     if (uint8_t* p = find_first("NavalCapMax", kNavalCapMax, &hits); p && hits == 1)
         G.naval_cap_max = reinterpret_cast<int64_t*(__fastcall*)(void*, int64_t*, void*)>(scan::rel32(p + kNcmFn));
     bool ok = G.post && G.perk_vtbl && G.perk_db && G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db;
@@ -521,6 +523,18 @@ int64_t naval_cap_max_raw() {
         int64_t v = 0;
         G.naval_cap_max(me, &v, nullptr);
         return v;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+// 只读：本国正在进行的战争数（is_at_war 同款字段）；失败 -1
+int war_count_raw() {
+    if (G.war_count_off < 0) return -1;
+    __try {
+        auto* me = static_cast<uint8_t*>(actions::player_object());
+        if (!me) return -1;
+        return *reinterpret_cast<int*>(me + G.war_count_off);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }

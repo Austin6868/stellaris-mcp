@@ -20,6 +20,9 @@ bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool 
 bool colonize(uint32_t planet_id, uint32_t species_id, uint32_t design_id, uint32_t starbase_id,
               const std::string& designation, uint32_t player, bool dry_run, std::string& out);
 
+// 防御平台：在恒星基地造（design_id = 本国 military_station_* 设计），进恒星基地建造队列
+bool build_platform(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry_run, std::string& out);
+
 // 星球规划方向：key = 殖民地类型键（col_mining / col_research …），空串 = 自动
 bool set_designation(uint32_t planet_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 

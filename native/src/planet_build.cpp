@@ -9,6 +9,7 @@
 
 #include "actions.h"
 #include "commands.h"
+#include "game.h"
 #include "log.h"
 #include "scan.h"
 #include "signatures.h"
@@ -40,6 +41,7 @@ using ReachableFn = uint8_t(__fastcall*)(void* obj);
 using VGetFn = void*(__fastcall*)(void* self);
 using SbSlotMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* type, int slot);
 using SbUpgradeMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* level);
+using SbPlatformMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* unused, void* design_ref);
 
 struct {
     AllocFn alloc = nullptr;
@@ -84,6 +86,7 @@ struct {
     SbSlotMakeFn sb_module = nullptr;
     SbSlotMakeFn sb_building = nullptr;
     SbUpgradeMakeFn sb_upgrade = nullptr;
+    SbPlatformMakeFn sb_platform = nullptr;
     void** sb_module_db = nullptr;
     void** sb_building_db = nullptr;
     void** sb_level_db = nullptr;
@@ -507,6 +510,68 @@ int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, ui
     }
 }
 
+int platform_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    int stage = 0;
+    __try {
+        uint8_t* sb = table_lookup(G.starbase_tbl, starbase_id, 0x8);
+        if (!sb) { snprintf(msg, cap, "no such starbase %u", starbase_id); return 0; }
+        if (!table_lookup(G.design_tbl, design_id, 0x10)) { snprintf(msg, cap, "no such ship design %u", design_id); return 0; }
+        alignas(16) uint8_t d[0x540];
+        memset(d, 0, sizeof d);
+        *reinterpret_cast<const void**>(d) = G.dr_tmp_vtbl;
+        stage = 1;
+        G.dr_ctor(d + 0x10);
+        *reinterpret_cast<void**>(d + 0x520) = *G.dr_global_a;
+        *reinterpret_cast<uint64_t*>(d + 0x528) = 0;
+        *reinterpret_cast<void**>(d + 0x478) = *G.dr_global_b;
+        *reinterpret_cast<const void**>(d) = G.dr_vtbl;
+        *reinterpret_cast<uint64_t*>(d + 0x530) = ~0ull;
+        reinterpret_cast<SetDesignFn>((*reinterpret_cast<void***>(d))[0x20 / 8])(d, design_id);
+        stage = 2;
+        alignas(16) uint8_t c[0x30];
+        fill_header(c, G.cmd_vtbl);
+        G.sb_platform(c, player, sb, nullptr, d);
+        void* b = *reinterpret_cast<void**>(c + 0x20);
+        stage = 3;
+        int rc;
+        int64_t cost[64];
+        int cn = 0;
+        char cs[256];
+        if (!validate_with_cost(c, cost, &cn)) {
+            describe_cost(cost, cn, true, cs, sizeof cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            else {
+                // 取游戏给的原因：校验 sub_bd48f0 的第 2 参是原因收集对象（PdxString）
+                alignas(16) uint8_t rs[game::kPdxStringSize];
+                char why[300];
+                game::pdx_string_make(rs, "");
+                G.validate(c, rs);
+                game::pdx_string_plain(rs, why, sizeof why);
+                game::pdx_string_free(rs);
+                snprintf(msg, cap, "game rejected the platform: %s", why[0] ? why : "(no reason text)");
+            }
+            rc = 0;
+        } else if (dry) {
+            describe_cost(cost, cn, false, cs, sizeof cs);
+            snprintf(msg, cap, "game accepts this defense platform; cost: %s", cs[0] ? cs : "?");
+            rc = 1;
+        } else {
+            void* heap = G.alloc(0x30);
+            G.copy(heap, c);
+            G.post(heap, 0);
+            snprintf(msg, cap, "defense platform queued at starbase %u (queue %u)", starbase_id, *reinterpret_cast<uint32_t*>(c + 0x2c));
+            rc = 1;
+        }
+        delete_obj(b);
+        stage = 4;
+        G.dr_dtor(d + 0x10);
+        return rc;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at stage %d, rva 0x%llx", stage, (unsigned long long)g_fault_rva);
+        return -1;
+    }
+}
+
 int designation_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         PlanetInfo pi{};
@@ -673,6 +738,8 @@ bool init(void* alloc, void* post) {
         G.sb_module = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m1 + kSbmFn));
     if (uint8_t* m2 = find_one("SbBuildingMake", kSbBuildingMake, &hits); m2 && hits == 1)
         G.sb_building = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m2 + kSbbFn));
+    if (uint8_t* m4 = find_one("SbPlatformMake", kSbPlatformMake, &hits); m4 && hits == 1)
+        G.sb_platform = reinterpret_cast<SbPlatformMakeFn>(scan::rel32(m4 + kSbpFn));
     if (uint8_t* m3 = find_one("SbUpgradeMake", kSbUpgradeMake, &hits); m3 && hits == 1)
         G.sb_upgrade = reinterpret_cast<SbUpgradeMakeFn>(scan::rel32(m3 + kSbuFn));
     if (uint8_t* d1 = find_one("SbModuleDb", kSbModuleDb, &hits); d1 && hits == 1)
@@ -798,6 +865,21 @@ bool set_designation(uint32_t planet_id, const std::string& key, uint32_t player
         rc = 0;
     }
     if (!dry) bridge::log::write("set_designation planet %u '%s' -> rc=%d %s", planet_id, key.c_str(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool build_platform(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.sb_platform && G.cmd_vtbl && G.validate && G.copy && G.alloc && G.post && G.starbase_tbl && G.design_tbl && G.dr_tmp_vtbl &&
+          G.dr_ctor && G.dr_dtor && G.dr_vtbl && G.dr_global_a && G.dr_global_b)) {
+        out = "defense platforms not available (signature missing)";
+        return false;
+    }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = platform_raw(starbase_id, design_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("build_platform starbase %u design %u -> rc=%d %s", starbase_id, design_id, rc, msg);
     out = msg;
     return rc == 1;
 }

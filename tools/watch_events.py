@@ -16,6 +16,8 @@
 "repeat": true = 同一个弹窗被重新打开（读档、玩家从事件列表点开），默认不打印。
 补漏（2026-11-30）：有的弹窗不经过钩住的事件窗口工厂（实测"遇到陌生势力"两条漏报，推测是外交类事件走外交窗口），
 所以每轮还会查一次 list_popups（玩家事件记录表），把没报过的补报出来，这类行带 "source":"poll"、"shown_known":false。
+战争：每轮还读一次我方正在进行的战争数（empire_stats，is_at_war 同款字段），数量变化时打一行
+{"type":"war_status","wars":1,"previous":0}——被宣战 / 和平都会报；详情用 run_action list_wars。
 """
 from __future__ import annotations
 
@@ -81,6 +83,7 @@ def main() -> int:
     boot, after = None, None
     up = None
     reported: set | None = None  # 已报过 / 启动时就开着的玩家事件编号（补漏用）
+    wars_seen: int | None = None
     while True:
         try:
             r = client.wait_events(after or 0, timeout_ms=5000)
@@ -134,6 +137,17 @@ def main() -> int:
             emit(ev)
             shown += 1
         reported &= ids | {e.get('player_event_id') for e in new}  # 已关掉的弹窗不再记
+        # 战争数变化（被宣战 / 停战）
+        try:
+            w = client.request('empire_stats').get('wars')
+        except (BridgeError, OSError):
+            w = None
+        if isinstance(w, int):
+            if wars_seen is not None and w != wars_seen:
+                emit({'type': 'war_status', 'wars': w, 'previous': wars_seen,
+                      'note': '我方战争数变了（被宣战 / 新战争 / 和平）：run_action list_wars 看详情'})
+                shown += 1
+            wars_seen = w
         if once and shown:
             return 0
 

@@ -20,4 +20,7 @@ bool merge(const std::vector<uint32_t>& fleet_ids, uint32_t player, bool dry_run
 bool target_order(bool survey, uint32_t fleet_id, int32_t ttype, int32_t tid, int32_t sys, uint8_t kind, bool append, uint32_t player,
                   bool dry_run, std::string& out);
 
+// 跟随并攻击另一支舰队（界面右键敌舰"跟随并攻击"）
+bool follow_attack(uint32_t fleet_id, uint32_t target_fleet, bool append, uint32_t player, bool dry_run, std::string& out);
+
 }  // namespace bridge::fleet

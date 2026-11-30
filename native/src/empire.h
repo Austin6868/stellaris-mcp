@@ -26,6 +26,9 @@ bool diplo_answer(uint64_t key, bool accept, bool dry_run, std::string& out);
 // 发外交提案 / 行动（action = common 里的行动键，如 action_offer_peace、action_form_non_aggression_pact、action_embassy）
 bool propose(const std::string& action, uint32_t target_country, uint32_t player, bool dry_run, std::string& out);
 
+// 只读：本国正在进行的战争数，失败 -1
+int war_count_raw();
+
 // 只读：本国海军容量上限（定点 ×100000），失败 -1
 int64_t naval_cap_max_raw();
 

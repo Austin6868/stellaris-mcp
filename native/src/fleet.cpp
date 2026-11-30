@@ -35,6 +35,7 @@ struct {
     const void* build_vtbl = nullptr;
     const void* survey_vtbl = nullptr;
     const void* target_vtbl = nullptr;
+    const void* follow_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -169,6 +170,34 @@ int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sy
     }
 }
 
+int follow_raw(uint32_t fid, uint32_t target, bool append, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        if (!table_lookup(G.fleet_tbl, target, 0x30)) { snprintf(msg, cap, "no such fleet %u", target); return 0; }
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.follow_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = target;
+        *reinterpret_cast<uint16_t*>(c + 0x28) = 1;
+        c[0x2a] = append ? 1 : 0;
+        char why[300];
+        if (!validate_with_reason(c, why, sizeof why)) {
+            snprintf(msg, cap, "game rejected follow/attack: %s", why[0] ? why : "(no reason text)");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts fleet %u following / attacking fleet %u", fid, target); return 1; }
+        void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "fleet %u ordered to follow and attack fleet %u", fid, target);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the follow/attack command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -197,6 +226,7 @@ bool init(void* alloc, void* post) {
         G.survey_vtbl = scan::rel32(sv + kSvVtbl);
         G.target_vtbl = scan::rel32(sv + kSvTarget);
     }
+    if (uint8_t* fa = find_first("FollowAttackCmd", kFollowAttackCmd)) G.follow_vtbl = scan::rel32(fa + kFaVtbl);
     bool ok = G.alloc && G.post && G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.merge_vtbl && G.vec_vtbl &&
               G.vec_assign;
     bridge::log::write("fleet commands ready: %d", ok);
@@ -247,6 +277,17 @@ bool target_order(bool survey, uint32_t fleet_id, int32_t ttype, int32_t tid, in
     }
     if (!dry) bridge::log::write("%s order fleet %u target (%d,%d,%d) kind %u -> rc=%d %s", survey ? "survey" : "build", fleet_id, ttype,
                                  tid, sys, kind, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool follow_attack(uint32_t fleet_id, uint32_t target_fleet, bool append, uint32_t player, bool dry, std::string& out) {
+    if (!(G.follow_vtbl && G.fleet_tbl && G.post)) { out = "follow/attack not available (signature missing)"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = follow_raw(fleet_id, target_fleet, append, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.follow_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("follow_attack fleet %u -> %u rc=%d %s", fleet_id, target_fleet, rc, msg);
     out = msg;
     return rc == 1;
 }

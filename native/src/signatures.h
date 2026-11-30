@@ -418,6 +418,12 @@ inline constexpr int kSbbFn = 19;
 inline constexpr const char* kSbUpgradeMake =
     "41 8B 56 20 4C 8B 88 38 01 00 00 4C 8B C3 48 8D 4C 24 20 E8 ?? ?? ?? ??";
 inline constexpr int kSbuFn = 20;
+// 防御平台（2026-11-30）：sub_bd6140(&cmd, 国家, 恒星基地表项, (不用), 设计引用【第 5 参，栈上】) → 0x548 可建造项
+// （sub_9d2b10(内存, 恒星基地 ID, 设计引用)），队列 = 恒星基地 +0x880。界面恒星基地"防御"页 sub_1633040（0x16330e7 调用）。
+// 设计引用和造船一样照 sub_296fc0 构造（设计 = ship_size military_station_* 的本国设计）。走船坞（build_ship）会报出离谱的花费。
+inline constexpr const char* kSbPlatformMake =
+    "85 C0 74 ?? 44 39 40 20 74 ?? 48 8B 05 ?? ?? ?? ?? 8B 50 20 4C 8B C3 48 8B CF 48 89 74 24 20 E8 ?? ?? ?? ??";
+inline constexpr int kSbpFn = 0x20;
 // 数据库全局（布局同其他数据库：+0x58 指针数组、+0x64 条数、每项 +0x20 名字）。【已验证】2026-11-30 用 tools/re/peek.py
 // 从外部读内存核对首项名字：模块库首项 arkship_spinal_devastator_mount（132 项），建筑库首项 arkship_energy_hub（119 项），
 // 等级库首项 starbase_level_outpost（41 项），与 common/starbase_* 文件顺序一致。
@@ -521,6 +527,11 @@ inline constexpr const char* kDiploCmd =
     "00 FF FF 66 C7 40 14 00 00 C6 40 16 00 89 70 18 48 8D 0D ?? ?? ?? ?? 48 89 08 48 89 74 24 60";
 inline constexpr int kDcVtbl = 0x3c;
 
+// 是否在战争中（2026-11-30）：触发器 is_at_war 的求值函数 sub_1b03010：国家 = sub_425db0(作用域)，
+// "cmp dword [国家 + 0x303c], 0" → 不为 0 就是在打仗（+0x303c 是战争列表条数，列表数据推测在 +0x3030）。偏移在运行时读指令。
+inline constexpr const char* kAtWarEval =
+    "48 83 EC 28 4C 8B C1 48 8B CA E8 ?? ?? ?? ?? 83 B8 ?? ?? ?? ?? 00 0F 95 C0 41 3A 80 20 02 00 00 0F 94 C0";
+inline constexpr int kAwCount = 0x11;
 // 海军容量上限（2026-11-30）：sub_80e540(国家对象, &int64 结果, 0)，顶栏 tooltip（sub_161cb50 "NAVAL_CAPACITY_VAL"）就用它。
 // 存档里只有已用量（used_naval_capacity）；上限是按修正实时算的，不存字段（在国家对象里搜不到 50）。
 inline constexpr const char* kNavalCapMax = "45 33 C0 48 8D 95 90 00 00 00 49 8B CE E8 ?? ?? ?? ?? 4C 8B C8 48 8D 15 ?? ?? ?? ??";
@@ -553,6 +564,15 @@ inline constexpr const char* kFleetMergeCmd =
 inline constexpr int kFgVtbl = 0x25;
 inline constexpr int kFgVecVtbl = 0x46;
 inline constexpr int kFgVecAssign = 0x60;
+
+// 跟随并攻击舰队（2026-11-30，FLEETORDER_FOLLOW_AND_ATTACK）：命令虚表 0x255f670，界面右键敌舰 sub_116b710（0x116b803 组装）：
+//   +0x20 我方（执行）舰队、+0x24 目标舰队、+0x28 u16 = 1、+0x2a 追加到队列（=0 时执行函数 sub_b5c4c0 先清空旧指令）、+0x2b 另一输入状态。
+//   校验 sub_b5c570：sub_b5c7e0(命令) 造一个临时指令对象，调它 vtbl[0xa0](指令, 我方舰队, 0) 判断能否执行，再自己删掉（游戏自己的生命周期）。
+//   克隆槽 0x60（sub_60d100）。命令本身是纯数据，dry-run 不会留下游戏对象。
+inline constexpr const char* kFollowAttackCmd =
+    "C7 44 24 48 FF FF FF FF 33 C9 89 4C 24 4C C7 44 24 50 00 00 FF FF 66 89 4C 24 54 88 4C 24 56 89 4C 24 58 48 8D 0D ?? ?? ?? ?? "
+    "48 89 4C 24 40 89 5C 24 60 89 7C 24 64 66 C7 44 24 68 01 00 88 44 24 6A 40 88 74 24 6B";
+inline constexpr int kFaVtbl = 0x26;
 
 // 带"目标"的舰队指令（2026-11-30）：建造（前哨 / 星球空间站，虚表 0x259add0）和勘测（虚表 0x259a5e8，SURVEY_ORDER）
 // 共用布局（0x40 字节）：+0x20 舰队 ID、+0x28 目标对象虚表（rdata 0x2513780）、+0x30 目标类型（3 = 星系，此时 +0x34 = -1、

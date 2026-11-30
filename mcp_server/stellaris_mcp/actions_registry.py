@@ -1305,7 +1305,7 @@ def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> d
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output') or r.get('error'), 'dry_run': bool(dry_run)}
 
 
-@action('empire_stats', '实时国家数据（只读，直接读游戏内存，不用导出快照）：海军容量已用 / 上限。超上限时舰船维护费按超出比例上涨',
+@action('empire_stats', '实时国家数据（只读，直接读游戏内存，不用导出快照）：海军容量已用 / 上限、我方正在进行的战争数。超上限时舰船维护费按超出比例上涨',
         params={'max_age_s': '已用量取自快照，最大陈旧秒数，默认 60'})
 def _empire_stats(ctx, max_age_s: float = 60) -> dict:
     r = ctx.pipe().request('empire_stats')
@@ -1314,9 +1314,31 @@ def _empire_stats(ctx, max_age_s: float = 60) -> dict:
     used = c.get('used_naval_capacity')
     mx = r.get('naval_capacity_max')
     out = {'naval_capacity_used': float(used) if used is not None else None, 'naval_capacity_max': mx,
-           'snapshot_date': s.date}
+           'wars_in_progress': r.get('wars'), 'snapshot_date': s.date}
     if out['naval_capacity_used'] is not None and mx:
         out['naval_over_cap'] = out['naval_capacity_used'] > mx
         out['naval_over_by_pct'] = round((out['naval_capacity_used'] / mx - 1) * 100, 1) if out['naval_over_cap'] else 0
     out['note'] = '上限来自游戏实时计算（sub_80e540，和顶栏一致）；提高办法：锚地模块、科技、传统、政策'
     return out
+
+
+@action('attack_fleet', '【会改动游戏】让我方舰队跟随并攻击另一支舰队——和地图上右键敌舰"跟随并攻击"一样（游戏校验）。'
+        '【未实测】对 3 跳外的天马鲸守卫 dry-run 被拒（游戏不给原因，可能是看不见 / 不敌对），对真正的敌方舰队还没试过',
+        params={'fleet_id': '我方军事舰队 ID', 'target_fleet_id': '目标舰队 ID（nearby_fleets 里的）',
+                'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false'})
+def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('fleet_follow', fleet_id=int(fleet_id), target_fleet_id=int(target_fleet_id), append=bool(append),
+                           dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('build_defense_platform', '【未完成，dry-run 会被拒】在恒星基地造防御平台（走恒星基地建造队列，和"防御"页签一样）。'
+        '游戏校验目前拒绝且不给原因（可能是平台数量上限，或参数还有一项不对），先别用于实战',
+        params={'starbase_id': '我方恒星基地 ID', 'ship_size': 'military_station_small / medium / large，默认 small',
+                'dry_run': '只校验，默认 true'})
+def _build_defense_platform(ctx, starbase_id, ship_size: str = 'military_station_small', dry_run: bool = True) -> dict:
+    ds = [d for d, sz in _designs_of(ctx.snapshot(60)) if sz == ship_size]
+    if not ds:
+        raise ValueError(f'本国没有 {ship_size} 的设计')
+    r = ctx.pipe().request('build_platform', starbase_id=int(starbase_id), design_id=ds[-1], dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'design_id': ds[-1], 'dry_run': bool(dry_run)}

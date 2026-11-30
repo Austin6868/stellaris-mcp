@@ -210,6 +210,18 @@ std::string handle(const std::string& line) {
             15000);
         return task_response(id, r);
     }
+    if (op->second.str == "build_platform") {
+        bool hs = false, hd = false;
+        double sid = num(req, "starbase_id", -1, &hs);
+        double did = num(req, "design_id", -1, &hd);
+        if (!hs || !hd || sid < 0 || did < 0) return error_response(id, "build_platform needs starbase_id, design_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t S = static_cast<uint32_t>(sid), D = static_cast<uint32_t>(did);
+        auto r = mainthread::run_task([=](std::string& out) { return planet_build::build_platform(S, D, actions::player_country_id(), dry, out); },
+                                      15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "set_designation") {
         // {planet_id, designation(空 = 自动), dry_run}
         bool hp = false;
@@ -264,11 +276,17 @@ std::string handle(const std::string& line) {
     }
     if (op->second.str == "empire_stats") {
         int64_t nc = -1;
-        auto r = mainthread::run_task([&](std::string& out) { nc = empire::naval_cap_max_raw(); out = "ok"; return true; }, 15000);
+        int wars = -1;
+        auto r = mainthread::run_task([&](std::string& out) {
+            nc = empire::naval_cap_max_raw();
+            wars = empire::war_count_raw();
+            out = "ok";
+            return true;
+        }, 15000);
         if (!r.executed) return task_response(id, r);
-        char buf[160];
-        snprintf(buf, sizeof buf, "{\"id\":%s,\"ok\":true,\"naval_capacity_max\":%s}", id.c_str(),
-                 nc < 0 ? "null" : std::to_string(nc / 100000.0).c_str());
+        char buf[200];
+        snprintf(buf, sizeof buf, "{\"id\":%s,\"ok\":true,\"naval_capacity_max\":%s,\"wars\":%s}", id.c_str(),
+                 nc < 0 ? "null" : std::to_string(nc / 100000.0).c_str(), wars < 0 ? "null" : std::to_string(wars).c_str());
         return buf;
     }
     if (op->second.str == "diplo_pending") {
@@ -369,6 +387,20 @@ std::string handle(const std::string& line) {
         uint32_t F = static_cast<uint32_t>(fid);
         auto r = mainthread::run_task(
             [=](std::string& out) { return fleet::target_order(survey, F, tt, ti, sy, kd, app, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "fleet_follow") {
+        bool hf = false, ht = false;
+        double fid = num(req, "fleet_id", -1, &hf);
+        double tid = num(req, "target_fleet_id", -1, &ht);
+        if (!hf || !ht || fid < 0 || tid < 0) return error_response(id, "fleet_follow needs fleet_id, target_fleet_id");
+        auto a = req.find("append");
+        bool app = a != req.end() && a->second.kind == json::Value::Bool && a->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t F = static_cast<uint32_t>(fid), T = static_cast<uint32_t>(tid);
+        auto r = mainthread::run_task([=](std::string& out) { return fleet::follow_attack(F, T, app, actions::player_country_id(), dry, out); },
+                                      15000);
         return task_response(id, r);
     }
     if (op->second.str == "fleet_merge") {

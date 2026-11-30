@@ -551,6 +551,17 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 【坑】国家对象 +0x3878 / +0x3880 是恒星基地容量（已用 3 / 上限 4，定点），不是海军容量（找 max_naval_capacity 触发器时走错过一次虚表）。
 - `list_starbase_options` 默认只列现在能建的（带花费），付不起的（多是要稀有资源的方舟 / 考古 / 灵能类）只给计数；`include_unaffordable=true` 看全部。
 
+## 防守战工具（2026-11-30，大臣："局势变紧"）
+- **战争数实时读**：触发器 is_at_war 的求值 `sub_1b03010` 读 国家 +0x303c（战争列表条数，数据推测 +0x3030，读到的是战争 ID）。
+  偏移运行时从指令读（`kAtWarEval`）。`empire_stats` 带 `wars`；`watch_events.py` 每轮读一次，变化时打
+  `{"type":"war_status","wars":n,"previous":m}`。【已验证】两个 AI 国家各 1 场（同一场 war 1），我方 0。
+- **跟随并攻击**（虚表 0x255f670）：+0x20 我方舰队、+0x24 目标、+0x28 u16 1、+0x2a 追加。校验里临时造指令对象再自删（游戏自己的生命周期），
+  命令本身纯数据。**【未实测】**对 3 跳外的天马鲸守卫 dry-run 被拒且无原因（指令的 vtbl[0xa0] 检查不收集原因）。MCP `attack_fleet`。
+- **防御平台**：`sub_bd6140(cmd, 国家, 恒星基地, -, 设计引用[第 5 参])` → 0x548 可建造项（`sub_9d2b10` 拷贝设计引用）进 +0x880 队列；
+  界面 `sub_1633040`。**dry-run 被拒且无原因，未解决**（TODO(RE)：看 0x548 可建造项虚表 0x251da58 的"能否建造"）。走船坞报
+  478 合金（不对的路）。MCP `build_defense_platform` 标了未完成。
+- 海军容量上限现在 85（2227）。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

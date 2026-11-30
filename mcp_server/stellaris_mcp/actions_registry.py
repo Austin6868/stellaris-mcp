@@ -1476,6 +1476,45 @@ def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run:
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 
+def _shipyard_queue(s, starbase_id) -> int:
+    e = _our_starbases(s).get(str(int(starbase_id)))
+    if not e:
+        raise ValueError(f'恒星基地 {starbase_id} 不是我方的')
+    q = (e['entry'] or {}).get('shipyard_build_queue')
+    if q is None:
+        raise ValueError(f'恒星基地 {starbase_id} 没有船坞（升级舰队要去有船坞的恒星基地）')
+    return int(q)
+
+
+@action('list_fleet_upgrades', '哪些军事舰队现在能在某个恒星基地升级到最新设计（只读，游戏逐个校验：有没有可升级的、能不能到、是否已在升级）',
+        params={'starbase_id': '有船坞的我方恒星基地 ID，默认 0（Sol）'})
+def _list_fleet_upgrades(ctx, starbase_id=0) -> dict:
+    s = ctx.snapshot(120)
+    q = _shipyard_queue(s, starbase_id)
+    pipe = ctx.pipe()
+    out = []
+    for f in s.fleets_of(s.player_country_id()):
+        if f.get('class') != 'shipclass_military':
+            continue
+        r = pipe.request('fleet_upgrade', fleet_id=int(f['fleet_id']), starbase_id=q, dry_run=True)
+        out.append({'fleet_id': int(f['fleet_id']), 'name': f.get('name'), 'can_upgrade': bool(r.get('game_ok')),
+                    'detail': (r.get('output') or '').replace(f'starbase {q}', f'starbase {starbase_id}')})
+    return {'starbase_id': int(starbase_id), 'fleets': out,
+            'note': '下令：run_action upgrade_fleet {fleet_id, starbase_id}。舰队会开去该恒星基地换装（花合金，游戏照界面算）。'
+                    'can_upgrade=false 且无原因 = 没有更新的设计 / 舰队正忙'}
+
+
+@action('upgrade_fleet', '【会改动游戏】让舰队去某个恒星基地升级到最新设计——和舰队界面点"升级"一样（游戏校验，花合金）',
+        params={'fleet_id': '我方军事舰队 ID', 'starbase_id': '有船坞的我方恒星基地 ID，默认 0（Sol）',
+                'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false'})
+def _upgrade_fleet(ctx, fleet_id, starbase_id=0, append: bool = False, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    q = _shipyard_queue(s, starbase_id)
+    r = ctx.pipe().request('fleet_upgrade', fleet_id=int(fleet_id), starbase_id=q, append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f'starbase {q}', f'starbase {starbase_id}'),
+            'dry_run': bool(dry_run)}
+
+
 @action('build_defense_platform', '【未完成，dry-run 会被拒】在恒星基地造防御平台（走恒星基地建造队列，和"防御"页签一样）。'
         '游戏校验目前拒绝且不给原因（可能是平台数量上限，或参数还有一项不对），先别用于实战',
         params={'starbase_id': '我方恒星基地 ID', 'ship_size': 'military_station_small / medium / large，默认 small',

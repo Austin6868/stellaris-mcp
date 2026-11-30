@@ -738,3 +738,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   +0x20 政策对象（政策库 0x333e268）、+0x28 选项对象（政策 +0x320 指针数组、**+0x32c 个数**（+0x328 是容量，读错过一次 → 越界读被 SEH 兜住））、
   +0x30 国家。校验槽 0x40 = sub_78c2d0（不收原因）。界面直接 new 0x38 投递，工具照做。管道 op `set_policy` / `policy_names` /
   `build_dry_batch kind=policy`（键 "政策:选项"）。MCP `list_policies`（现行 + 现在可改成的，0.9 秒）/ `set_policy`。研究重点、武器偏好、舰队学说都是同一个命令。
+- **升级舰队（2026-11-30，静态分析）**：命令虚表 0x259aba8（0x30）：+0x20 国家、+0x24 舰队、**+0x28 船坞建造队列 ID**（不是恒星基地 ID！
+  校验在建造队列表 0x3340e90 里查它：项 +8 = 队列 ID、+0x40/+0x44 = 所在对象；Sol 船坞队列 = 3 = 存档 starbase.shipyard_build_queue）、
+  +0x2c Shift 追加、+0x2d 另一输入状态。校验 sub_b4e060 前几项（舰队状态、fleet+0x1278 位、队列不存在）不给原因——一开始传恒星基地 ID 就是无原因被拒。
+  【已验证 dry-run】三支军事舰队在 Sol 都能升级。实投未测。管道 op `fleet_upgrade {fleet_id, starbase_id(=队列 ID), append, dry_run}`；
+  MCP `list_fleet_upgrades {starbase_id}` / `upgrade_fleet {fleet_id, starbase_id}`（Python 把恒星基地换成船坞队列）。

@@ -439,6 +439,20 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return fleet::target_order(survey, F, tt, ti, sy, kd, app, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_upgrade") {
+        bool hf = false, hs = false;
+        double fid = num(req, "fleet_id", -1, &hf);
+        double sid = num(req, "starbase_id", -1, &hs);
+        if (!hf || fid < 0) return error_response(id, "fleet_upgrade needs fleet_id (and starbase_id)");
+        auto a = req.find("append");
+        bool app = a != req.end() && a->second.kind == json::Value::Bool && a->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t F = static_cast<uint32_t>(fid), S = hs ? static_cast<uint32_t>(static_cast<int64_t>(sid)) : 0xffffffffu;
+        auto r = mainthread::run_task([=](std::string& out) { return fleet::upgrade(F, S, app, actions::player_country_id(), dry, out); },
+                                      15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "fleet_follow") {
         bool hf = false, ht = false;
         double fid = num(req, "fleet_id", -1, &hf);

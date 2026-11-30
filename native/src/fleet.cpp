@@ -36,6 +36,7 @@ struct {
     const void* survey_vtbl = nullptr;
     const void* target_vtbl = nullptr;
     const void* follow_vtbl = nullptr;
+    const void* upgrade_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -170,6 +171,33 @@ int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sy
     }
 }
 
+int upgrade_raw(uint32_t fid, uint32_t starbase, bool append, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.upgrade_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = fid;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = starbase;
+        c[0x2c] = append ? 1 : 0;
+        char why[300];
+        if (!validate_with_reason(c, why, sizeof why)) {
+            snprintf(msg, cap, "game rejected the upgrade: %s", why[0] ? why : "(no reason text)");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts upgrading fleet %u at starbase %u", fid, starbase); return 1; }
+        void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "fleet %u ordered to upgrade at starbase %u", fid, starbase);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the upgrade command");
+        return -1;
+    }
+}
+
 int follow_raw(uint32_t fid, uint32_t target, bool append, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         if (!check_fleet(fid, player, msg, cap)) return 0;
@@ -227,6 +255,7 @@ bool init(void* alloc, void* post) {
         G.target_vtbl = scan::rel32(sv + kSvTarget);
     }
     if (uint8_t* fa = find_first("FollowAttackCmd", kFollowAttackCmd)) G.follow_vtbl = scan::rel32(fa + kFaVtbl);
+    if (uint8_t* fu = find_first("FleetUpgradeCmd", kFleetUpgradeCmd)) G.upgrade_vtbl = scan::rel32(fu + kFleetUpgradeVtbl);
     bool ok = G.alloc && G.post && G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.merge_vtbl && G.vec_vtbl &&
               G.vec_assign;
     bridge::log::write("fleet commands ready: %d", ok);
@@ -277,6 +306,17 @@ bool target_order(bool survey, uint32_t fleet_id, int32_t ttype, int32_t tid, in
     }
     if (!dry) bridge::log::write("%s order fleet %u target (%d,%d,%d) kind %u -> rc=%d %s", survey ? "survey" : "build", fleet_id, ttype,
                                  tid, sys, kind, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool upgrade(uint32_t fleet_id, uint32_t starbase_id, bool append, uint32_t player, bool dry, std::string& out) {
+    if (!(G.upgrade_vtbl && G.fleet_tbl && G.post)) { out = "fleet upgrade not available (signature missing)"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = upgrade_raw(fleet_id, starbase_id, append, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.upgrade_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet_upgrade fleet %u at %u rc=%d %s", fleet_id, starbase_id, rc, msg);
     out = msg;
     return rc == 1;
 }

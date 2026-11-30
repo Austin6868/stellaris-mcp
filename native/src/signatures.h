@@ -595,6 +595,14 @@ inline constexpr int kFgVtbl = 0x25;
 inline constexpr int kFgVecVtbl = 0x46;
 inline constexpr int kFgVecAssign = 0x60;
 
+// 升级舰队（2026-11-30，静态分析）：命令虚表 0x259aba8（0x30），界面 sub_118ed50（对选中的每支舰队各发一条，0x118ee8f 堆上组装）、
+//   AI sub_cc8780。+0x20 国家 ID、+0x24 舰队 ID、+0x28 恒星基地 ID（去哪升级；界面取对话框 +0x180，AI 取候选恒星基地 +8）、
+//   +0x2c u8 = 输入状态 vtbl[0x28]（Shift，追加）、+0x2d u8 = 输入状态 vtbl[0x38]；AI 填 1 / 0。校验 sub_b4e060(&cmd, 原因)
+//   （NO_UPGRADE_AVAILABLE / FLEETORDER_UPGRADE_ALREADY_UPGRADING / NO_UPGRADE_REACHABLE / UPGRADE_NOT_OWNER）。
+inline constexpr const char* kFleetUpgradeCmd =
+    "C7 40 08 FF FF FF FF 33 C9 89 48 0C C7 40 10 00 00 FF FF 66 89 48 14 88 48 16 89 48 18 48 8D 0D ?? ?? ?? ?? 48 89 08 89 70 20 "
+    "89 78 24 89 58 28";
+inline constexpr int kFleetUpgradeVtbl = 32;
 // 跟随并攻击舰队（2026-11-30，FLEETORDER_FOLLOW_AND_ATTACK）：命令虚表 0x255f670，界面右键敌舰 sub_116b710（0x116b803 组装）：
 //   +0x20 我方（执行）舰队、+0x24 目标舰队、+0x28 u16 = 1、+0x2a 追加到队列（=0 时执行函数 sub_b5c4c0 先清空旧指令）、+0x2b 另一输入状态。
 //   校验 sub_b5c570：sub_b5c7e0(命令) 造一个临时指令对象，调它 vtbl[0xa0](指令, 我方舰队, 0) 判断能否执行，再自己删掉（游戏自己的生命周期）。

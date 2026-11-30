@@ -85,6 +85,11 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 - Unity: leader upkeep = 2 × level unity each (envoys cost nothing — don't dismiss envoys to save
   unity). Dismiss idle paid leaders (`dismiss_leader`), build `building_bureaucratic_1`.
 - Don't overbuild districts on low-pop colonies: unfilled jobs still cost upkeep.
+- A new colony can't build anything while its pops still work the "Colonist" job (~4 game years in
+  campaign 4: every district order is rejected as "no free district slot"). Check
+  `list_build_options` each tick and queue districts the moment it opens.
+- Outposts cost influence, which is the real expansion limit (~+4.7/month early on). Spend it on
+  outposts first; a "Lacking |1 N" rejection on build_outpost means influence.
 - Expand early: colonies (`list_colony_targets` → `colonize`), outposts, upgrade the capital
   (city zone slot 2 needs a level-2 capital), buy strategic resources early (every level-2 building needs them).
 - Keep the fleet at the naval cap (`run_action empire_stats`); upgrade fleets after new tech (`upgrade_fleet`).

@@ -953,3 +953,26 @@ def _assign_leader(ctx, leader_id, fleet_id, dry_run: bool = False) -> dict:
             raise ValueError(f'舰队 {fleet_id} 已有领袖 {olid}，先把他调走（解除指派的命令还没做）')
     r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=2, target=int(ships[0]), task=10, dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'ship_id': int(ships[0]), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 星球规划方向（designation；命令层，和星球界面选规划方向一样） ----------------
+
+@action('list_designations', '某颗我方星球现在能选的规划方向（只读，游戏判断：和界面列表同款 potential 过滤 + 游戏校验）',
+        params={'planet_id': '我方星球 ID'})
+def _list_designations(ctx, planet_id) -> dict:
+    from .localisation import table
+    keys = _game_keys('colony_types', 'col_')
+    res = ctx.pipe().request('build_dry_batch', kind='designation', keys=','.join(keys), planet_id=int(planet_id)).get('results') or {}
+    loc = table()
+    ok = [{'designation': k, 'name': loc.get(k)} for k in keys if (res.get(k) or {}).get('ok')]
+    sample = next(iter(res.values()), {}).get('msg') if res and not ok else None
+    return {'planet_id': int(planet_id), 'available': ok, 'note': sample or
+            '下令：run_action set_designation {planet_id, designation}（designation 留空 = 自动）'}
+
+
+@action('set_designation', '【会改动游戏】设置星球规划方向——和星球界面选规划方向一样（游戏校验）。designation 留空 = 自动',
+        params={'planet_id': '我方星球 ID', 'designation': '规划方向键（list_designations 里的，如 col_mining），空 = 自动',
+                'dry_run': '只校验，默认 false'})
+def _set_designation(ctx, planet_id, designation: str = '', dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('set_designation', planet_id=int(planet_id), designation=str(designation or ''), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

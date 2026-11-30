@@ -176,6 +176,7 @@ std::string handle(const std::string& line) {
                         ok = planet_build::starbase_build(kind == "sb_module" ? 0 : kind == "sb_building" ? 1 : 2, sid, keys[i],
                                                           zid == 0xffffffffu ? 0 : static_cast<int>(zid), me, true, msg);
                     else if (kind == "perk") ok = empire::pick_perk(keys[i], me, true, msg);
+                    else if (kind == "designation") ok = planet_build::set_designation(pid, keys[i], me, true, msg);
                     else if (kind == "recruit")
                         ok = empire::recruit_leader(static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), me, true, msg);
                     else if (kind == "edict_on" || kind == "edict_off") ok = empire::edict(keys[i], kind == "edict_on", me, true, msg);
@@ -207,6 +208,20 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task(
             [=](std::string& out) { return planet_build::colonize(P, S, D, B, desig, actions::player_country_id(), dry, out); },
             15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "set_designation") {
+        // {planet_id, designation(空 = 自动), dry_run}
+        bool hp = false;
+        double pid = num(req, "planet_id", -1, &hp);
+        if (!hp || pid < 0) return error_response(id, "set_designation needs planet_id (and designation, empty = automatic)");
+        auto dg = req.find("designation");
+        std::string key = (dg != req.end() && dg->second.kind == json::Value::String) ? dg->second.str : "";
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t P = static_cast<uint32_t>(pid);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return planet_build::set_designation(P, key, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "starbase_build") {

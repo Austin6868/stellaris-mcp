@@ -140,6 +140,9 @@ class Checker:
             r = self.c.request('assign_leader', leader_id=NO_SUCH_ID, type=2, target=0, dry_run=True)
             self.record('assign_leader: bogus leader rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such leader {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.request('set_designation', planet_id=NO_SUCH_ID, designation='col_mining', dry_run=True)
+            self.record('set_designation: bogus planet rejected', r.get('ok') and r.get('game_ok') is False
+                        and 'no such planet' in str(r.get('output')), repr(r.get('output')))
             r = self.c.request('fleet_merge', fleet_ids=f'{NO_SUCH_ID},{NO_SUCH_ID - 1}', dry_run=True)
             self.record('fleet_merge: bogus fleets rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
@@ -152,7 +155,8 @@ class Checker:
                       'automate_fleet: bogus fleet rejected', 'fleet_move: bogus fleet rejected',
                       'fleet_merge: bogus fleets rejected', 'starbase_build: bogus starbase rejected',
                       'pick_perk: unknown perk rejected', 'edict: unknown edict rejected',
-                      'recruit_leader: bogus leader rejected', 'assign_leader: bogus leader rejected'):
+                      'recruit_leader: bogus leader rejected', 'assign_leader: bogus leader rejected',
+                      'set_designation: bogus planet rejected'):
                 self.record(n, None, 'not in game')
 
         # 6. 录制器开关

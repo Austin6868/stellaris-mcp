@@ -87,6 +87,12 @@ struct {
     void** sb_module_db = nullptr;
     void** sb_building_db = nullptr;
     void** sb_level_db = nullptr;
+    // 规划方向
+    const void* desig_vtbl = nullptr;
+    void** desig_default = nullptr;
+    uint8_t(__fastcall* ct_potential)(void* ctype, void* scope) = nullptr;
+    ObjFn scope_ctor = nullptr;
+    ObjFn scope_dtor = nullptr;
 } G;
 bool g_ready_district = false, g_ready_building = false, g_ready_ship = false;
 void** g_district_candidate = nullptr;
@@ -501,6 +507,52 @@ int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, ui
     }
 }
 
+int designation_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        PlanetInfo pi{};
+        if (!planet_info_raw(planet_id, &pi, msg, cap)) return 0;
+        if (pi.owner != player) { snprintf(msg, cap, "planet %u is not ours (owner %u)", planet_id, pi.owner); return 0; }
+        void* ct = nullptr;
+        if (klen) {
+            ct = db_find(G.colony_type_db, key, klen);
+            if (!ct) { snprintf(msg, cap, "unknown designation"); return 0; }
+        } else {
+            ct = *G.desig_default;
+        }
+        if (klen && G.ct_potential && G.scope_ctor && G.scope_dtor) {
+            alignas(16) uint8_t sc[0x200];
+            memset(sc, 0, sizeof sc);
+            G.scope_ctor(sc);
+            *reinterpret_cast<uint64_t*>(sc + 0x08) = 2;  // 星球作用域
+            *reinterpret_cast<uint32_t*>(sc + 0x10) = planet_id;
+            *reinterpret_cast<uint64_t*>(sc + 0x14) = 0;
+            *reinterpret_cast<uint64_t*>(sc + 0x1c) = 0;
+            bool shown = G.ct_potential(ct, sc) != 0;
+            G.scope_dtor(sc);
+            if (!shown) { snprintf(msg, cap, "designation %s is not available on planet %u (potential)", key, planet_id); return 0; }
+        }
+        alignas(16) uint8_t c[0x30];
+        fill_header(c, G.desig_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = pi.colony_id;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = player;
+        *reinterpret_cast<void**>(c + 0x28) = ct;
+        void** vt = *reinterpret_cast<void***>(c);
+        if (!reinterpret_cast<ValidateFn>(vt[0x40 / 8])(c, nullptr)) {
+            snprintf(msg, cap, "game rejected this designation for planet %u (not allowed on this planet / same as now)", planet_id);
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts this designation for planet %u", planet_id); return 1; }
+        auto* heap = static_cast<uint8_t*>(G.alloc(0x30));
+        memcpy(heap, c, 0x30);
+        G.post(heap, 0);
+        snprintf(msg, cap, "designation of planet %u set to %s", planet_id, klen ? key : "automatic");
+        return 1;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at rva 0x%llx", (unsigned long long)g_fault_rva);
+        return -1;
+    }
+}
+
 // kind 0 模块 / 1 建筑 / 2 升级（key = 下一级等级键）。rc 同上
 int starbase_raw(int kind, uint32_t starbase_id, const char* key, size_t klen, int slot, uint32_t player, bool dry, char* msg,
                  size_t cap) {
@@ -609,6 +661,14 @@ bool init(void* alloc, void* post) {
         G.reachable = reinterpret_cast<ReachableFn>(scan::rel32(c3 + kCrFn));
     if (uint8_t* cd = find_one("ColonyTypeDb", kColonyTypeDb, &hits); cd && hits == 1)
         G.colony_type_db = reinterpret_cast<void**>(scan::rel32(cd + kCtdGlobal));
+    if (uint8_t* sd = find_one("SetDesignation", kSetDesignation, &hits); sd && hits == 1) {
+        G.desig_vtbl = scan::rel32(sd + kSdVtbl);
+        G.desig_default = reinterpret_cast<void**>(scan::rel32(sd + kSdDefault));
+    }
+    if (uint8_t* cp = find_one("ColonyTypePotential", kColonyTypePotential, &hits); cp && hits == 1)
+        G.ct_potential = reinterpret_cast<uint8_t(__fastcall*)(void*, void*)>(scan::rel32(cp + kCtpFn));
+    if (uint8_t* s1 = find_one("ScopeCtor", kScopeCtor, &hits); s1 && hits == 1) G.scope_ctor = reinterpret_cast<ObjFn>(scan::rel32(s1 + kScFn));
+    if (uint8_t* s2 = find_one("ScopeDtor", kScopeDtor, &hits); s2 && hits == 1) G.scope_dtor = reinterpret_cast<ObjFn>(scan::rel32(s2 + kSdFn));
     if (uint8_t* m1 = find_one("SbModuleMake", kSbModuleMake, &hits); m1 && hits == 1)
         G.sb_module = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m1 + kSbmFn));
     if (uint8_t* m2 = find_one("SbBuildingMake", kSbBuildingMake, &hits); m2 && hits == 1)
@@ -721,6 +781,23 @@ bool starbase_build(int kind, uint32_t starbase_id, const std::string& key, int 
     int rc = starbase_raw(kind, starbase_id, key.c_str(), key.size(), slot, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("starbase_build kind %d starbase %u %s slot %d -> rc=%d %s", kind, starbase_id, key.c_str(), slot, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool set_designation(uint32_t planet_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    if (!(G.desig_vtbl && G.desig_default && G.colony_type_db && G.planet_tbl && G.colony_tbl && G.alloc && G.post)) {
+        out = "planet designation not available (signature missing)";
+        return false;
+    }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = designation_raw(planet_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !(commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.desig_vtbl)) {
+        snprintf(msg, sizeof msg, "posted but the game did not enqueue it");
+        rc = 0;
+    }
+    if (!dry) bridge::log::write("set_designation planet %u '%s' -> rc=%d %s", planet_id, key.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

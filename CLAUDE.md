@@ -478,6 +478,17 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道 op `recruit_leader {leader_id}`、`assign_leader {leader_id, type, target, task}`；`build_dry_batch kind=recruit`。
   MCP：`run_action list_leaders`（我方领袖 + 领袖池，带能否招募）/ `recruit_leader` / `assign_leader {leader_id, fleet_id}`。健康检查 33 项。
 
+## 星球规划方向（2026-11-30，静态分析；`planet_build.cpp::designation_raw`）
+- 命令虚表 0x256fc90（0x30 字节）：+0x20 殖民地 ID、+0x24 国家、+0x28 殖民地类型（类型库 0x333e790；"自动" = 全局 0x333eec8 指向的默认项）。
+- **【坑】校验 `sub_780060` 不查 potential**：地球上 100 多种（蜂巢 / 机械 / 方舟 / 原始文明）全说可以。界面列表用
+  `sub_487ea0(类型, &星球作用域)` 过滤（作用域 +8 = 2 星球、+0x10 = 星球 ID）。【已验证，dry-run】过滤后地球只剩 col_capital，
+  Concord / Sirius Prime 各 10 种标准方向（城市、采矿、农业、发电、工业、熔炉、工厂、统合中心、要塞、科研）。**实投未测**。
+- 管道 op `set_designation {planet_id, designation(空 = 自动), dry_run}`；`build_dry_batch kind=designation`。
+  MCP：`run_action list_designations {planet_id}` / `set_designation`。健康检查 34 项。
+- 外交（第 5 项）调查到一半：发提案 = 命令 0x2596110（+0x20 外交行动对象，按行动类型各有工厂，如 `sub_1119470`），
+  答复提案 = 命令 0x2596280（0x30：+0x20 待答复行动指针、+0x28 1 接受 / 0 拒绝；界面 `sub_12b1f00` / `sub_12b1f80`）。
+  待答复的行动对象要从外交答复窗口拿（类似事件弹窗那样钩窗口创建），TODO(RE)。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

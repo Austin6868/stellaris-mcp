@@ -388,6 +388,22 @@ inline constexpr const char* kTraditionCategoryPotential =
     "85 ?? ?? ?? ?? 39 99 0C 01 00 00 75 ?? B0 01 E9 ?? ?? ?? ?? 48 8D 72 18 48 8B 06 48 8B CE FF 50 08 84 C0 0F 84 ?? ?? "
     "?? ??";
 
+// ---------------- 星球规划方向（designation，2026-11-30，静态分析） ----------------
+// 命令虚表 0x256fc90（0x30 字节）：+0x20 殖民地 ID（星球子对象 +0xc0）、+0x24 国家 ID、+0x28 殖民地类型（殖民地类型库 0x333e790 的项；
+// 空 = 用全局 0x333eec8 指向的默认项 = 界面"自动"）。界面 sub_13367b0（0x13367fa 处）：校验槽 0x40（sub_780060）后在堆上照抄一份投递。
+inline constexpr const char* kSetDesignation =
+    "C7 44 24 28 FF FF FF FF 33 ED 89 6C 24 2C C7 44 24 30 00 00 FF FF 66 89 6C 24 34 40 88 6C 24 36 89 6C 24 38 4C 8D 3D ?? ?? "
+    "?? ?? 4C 89 7C 24 20 89 5C 24 40 89 7C 24 44 48 85 F6 48 0F 44 35 ?? ?? ?? ?? 48 89 74 24 48 33 D2 48 8D 4C 24 20 E8 ?? ?? ?? ??";
+inline constexpr int kSdVtbl = 0x27;
+inline constexpr int kSdDefault = 0x3f;
+// 【坑】规划方向校验 sub_780060 不查殖民地类型的 potential——【实测】地球上蜂巢 / 机械 / 方舟专用类型它都说可以。
+// 界面规划方向列表（sub_147cb60 0x147cf60 处、sub_131f100）逐个类型调 sub_487ea0(类型, &星球作用域) 过滤；
+// 星球作用域 = 作用域对象 +8 = 2、+0x10 = 星球 ID（0x147cedc）。作用域构造 / 析构同法令（kScopeCtor / kScopeDtor）。
+inline constexpr const char* kColonyTypePotential =
+    "48 8B 05 ?? ?? ?? ?? 48 8B 78 58 48 63 40 64 4C 8D 3C C7 49 3B FF 74 ?? 0F 1F 84 00 00 00 00 00 48 8B 37 48 8D 54 24 50 48 8B "
+    "CE E8 ?? ?? ?? ?? 84 C0";
+inline constexpr int kCtpFn = 0x2c;
+
 // ---------------- 恒星基地：模块 / 建筑 / 升级（2026-11-30，静态分析） ----------------
 // 三种可建造项都进 CAddBuildableToQueueCommand（虚表 0x25a2038，和星球建造同一个命令），队列 = 恒星基地 +0x880（模块 / 建造队列）：
 //   sub_bd5dc0(&cmd, 国家, 恒星基地表项, 模块类型, 槽位)  → 可建造项 {虚表 0x251dbb8, +8 类型, +0x10 恒星基地 ID, +0x14 槽位}

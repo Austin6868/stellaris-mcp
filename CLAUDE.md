@@ -723,3 +723,14 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 需要用户手动做的逆向步骤，给出具体、可执行的操作清单（在哪下断点、搜什么字符串、看哪个寄存器）。
 - 每个里程碑先跑通最小可用版本，再加功能。
 - 用户偏好直接的反馈：方案有问题直接说，不用客气。
+
+## 使节 / 外交门槛 / 舰船设计（2026-11-30）
+- **使节 = class=envoy 的领袖**，走领袖指派命令（0x25abb28）。【已验证，读内存】AI 使节岗位：改善关系 {4 empire, 任务 0, 国家 ID}、破坏关系 {4, 1, 国家}、
+  间谍网 {7, 8, 间谍网 ID}、首次接触 {8, 5, 星系}、闲置 {0, 10, -1}。**【坑】游戏校验对不存在的国家也放行**，Python 只允许已接触他国。
+  MCP `list_envoys` / `assign_envoy {leader_id, country_id, mission: improve|harm | recall}`。dry-run 通过，实投未测。
+- "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
+  OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
+  `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。
+- 存档建造项的 `planet` 字段是**殖民地 ID**；`get_planet` 已换成星球 ID。
+- 舰船设计全是 auto_gen_design=yes：新科技出来游戏自己出新设计（`build ship_size` 取最新）；已有船换装要"升级舰队"命令（TODO，未做）。
+- 政策命令：静态没找到（`set_policy` 效果和命令执行函数没有共同的被调函数）。计划录制一次界面改政策（有冷却，等大臣指定改哪条）。

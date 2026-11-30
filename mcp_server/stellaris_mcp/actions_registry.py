@@ -801,6 +801,35 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
             'dry_run': bool(dry_run)}
 
 
+def _id_list(v) -> list[int]:
+    return [int(x) for x in (str(v).split(',') if not isinstance(v, (list, tuple)) else v)]
+
+
+@action('disband_fleet', '【会改动游戏，不可逆】解散我方舰队（整支舰队的船全部拆掉）——和舰队界面"解散"一样（游戏校验）。'
+        '用来把海军容量压回上限、省维护费。拆单艘船用 disband_ship',
+        params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'dry_run': '只校验，默认 false'})
+def _disband_fleet(ctx, fleet_ids, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
+    ids = _id_list(fleet_ids)
+    for i in ids:
+        f = own.get(str(i))
+        if not f:
+            raise ValueError(f'舰队 {i} 不是我方舰队')
+        if f.get('class') in s._STATION_CLASSES:
+            raise ValueError(f'舰队 {i} 是 {f.get("class")}（恒星基地 / 平台），不解散')
+    r = ctx.pipe().request('disband', what='fleets', ids=','.join(map(str, ids)), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('disband_ship', '【会改动游戏，不可逆】拆掉我方的单艘船——和舰船界面"解散"一样（游戏校验）。船 ID 在存档 fleet.ships 里（fleet_orders / query_gamestate 可查）',
+        params={'ship_ids': '船 ID（一个或 "a,b"）', 'dry_run': '只校验，默认 false'})
+def _disband_ship(ctx, ship_ids, dry_run: bool = False) -> dict:
+    ids = _id_list(ship_ids)
+    r = ctx.pipe().request('disband', what='ships', ids=','.join(map(str, ids)), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
 @action('merge_fleets', '【会改动游戏】合并舰队——和舰队界面"合并"一样（须同属我方、在同一处，由游戏判断）。'
         '合并后保留哪支的编号未实测确认，合并后用 fleet_orders 看',
         params={'fleet_ids': '舰队 ID 列表（≥2），如 [3, 386] 或 "3,386"', 'dry_run': '只校验，默认 false'})

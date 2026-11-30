@@ -33,6 +33,8 @@ struct {
     const void* claim_vtbl = nullptr;
     const void* decision_vtbl = nullptr;
     const void* embark_vtbl = nullptr;
+    const void* disband_fleet_vtbl = nullptr;
+    const void* disband_ship_vtbl = nullptr;
     const void* u32vec_vtbl = nullptr;
     void(__fastcall* vec_push)(void* vec, const uint32_t* v) = nullptr;
     void(__fastcall* game_free)(void* p) = nullptr;
@@ -224,6 +226,27 @@ int embark_raw(const uint32_t* ids, int n, bool dry, char* msg, size_t cap) {
         else snprintf(msg, cap, dry ? "game accepts embarking %d armies" : "%d armies ordered to embark into orbit", n);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the embark command");
+        rc = -1;
+    }
+    void* data = *reinterpret_cast<void**>(c + 0x28);
+    if (data && G.game_free) G.game_free(data);
+    return rc;
+}
+
+int disband_raw(const void* vtbl, const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, size_t cap) {
+    alignas(16) uint8_t c[0x40];
+    memset(c, 0, sizeof c);
+    fill_header(c, vtbl);
+    *reinterpret_cast<const void**>(c + 0x20) = G.u32vec_vtbl;
+    *reinterpret_cast<uint32_t*>(c + 0x38) = player;
+    int rc = 0;
+    __try {
+        for (int i = 0; i < n; ++i) G.vec_push(c + 0x20, &ids[i]);
+        rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected disbanding: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, dry ? "game accepts disbanding %d item(s)" : "%d item(s) disbanded", n);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the disband command");
         rc = -1;
     }
     void* data = *reinterpret_cast<void**>(c + 0x28);
@@ -527,6 +550,8 @@ bool init(void* alloc, void* post) {
         G.u32vec_vtbl = scan::rel32(p + kEmbarkVecVtbl);
         G.vec_push = reinterpret_cast<void(__fastcall*)(void*, const uint32_t*)>(scan::rel32(p + kEmbarkPush));
     }
+    if (uint8_t* p = find_first("DisbandFleetCmd", kDisbandFleetCmd, &hits); p && hits == 1) G.disband_fleet_vtbl = scan::rel32(p + kDisbandFleetVtbl);
+    if (uint8_t* p = find_first("DisbandShipCmd", kDisbandShipCmd, &hits); p && hits == 1) G.disband_ship_vtbl = scan::rel32(p + kDisbandShipVtbl);
     // 多处命中，都是 call sub_21da1ac（释放）；取第一处
     if (uint8_t* p = find_first("GameFreeCall", kGameFreeCall, &hits); p && hits >= 1)
         G.game_free = reinterpret_cast<void(__fastcall*)(void*)>(scan::rel32(p + kGameFreeFn));
@@ -664,6 +689,19 @@ bool embark_armies(const std::vector<uint32_t>& ids, bool dry, std::string& out)
     int rc = embark_raw(ids.data(), static_cast<int>(ids.size()), dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.embark_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("embark %zu armies -> rc=%d %s", ids.size(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool disband(bool ships, const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::string& out) {
+    const void* vt = ships ? G.disband_ship_vtbl : G.disband_fleet_vtbl;
+    if (!(G.post && vt && G.u32vec_vtbl && G.vec_push && G.game_free)) { out = "disband not available (signature missing)"; return false; }
+    if (ids.empty() || ids.size() > 200) { out = "need 1-200 ids"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = disband_raw(vt, ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, vt)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("disband %s x%zu -> rc=%d %s", ships ? "ships" : "fleets", ids.size(), rc, msg);
     out = msg;
     return rc == 1;
 }

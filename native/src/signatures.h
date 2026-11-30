@@ -475,6 +475,15 @@ inline constexpr const char* kPerkCmd =
 inline constexpr int kPcVtbl = 0x22;
 inline constexpr const char* kPerkDb = "4C 8B 2D ?? ?? ?? ?? 4C 89 6D 80 48 8D 05 ?? ?? ?? ??";
 inline constexpr int kPdGlobal = 0x03;
+// 解散舰队 / 拆船（2026-11-30，静态）：两者都是 0x40：+0x20 CVector<u32>（同陆军上船，虚表 0x24d32d0），+0x38 国家 ID。
+//   解散舰队 虚表 0x255fe70（on_fleet_disbanded；界面 sub_15ff580 堆上直接组装投递，向量里是舰队 ID）；
+//   拆船 虚表 0x259a810（on_ship_disbanded；界面 sub_1189e40：校验 sub_b54810 → 克隆 sub_b65ff0 → 投递，向量里是船 ID）。
+inline constexpr const char* kDisbandFleetCmd =
+    "41 C7 46 08 FF FF FF FF 41 89 6E 0C 41 C7 46 10 00 00 FF FF 66 41 C7 46 14 00 00 41 C6 46 16 00 41 89 6E 18 48 8D 05 ?? ?? ?? ?? 49 89 06";
+inline constexpr int kDisbandFleetVtbl = 39;
+inline constexpr const char* kDisbandShipCmd =
+    "48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 48 8D 2D ?? ?? ?? ?? 48 89 6C 24 40 48 89 74 24 48 48 89 74 24 50 4C 8D 87 30 03 00 00";
+inline constexpr int kDisbandShipVtbl = 3;
 // 陆军上船（CMoveArmyToOrbitCommand，2026-11-30 静态）：命令虚表 0x25ac438（0x40）：+0x20 游戏 CVector<u32> 陆军 ID（虚表 0x24d32d0、+0x28 数据、
 //   +0x30 容量、+0x34 条数），+0x38 u8（日志 "IsRetrat"，界面填 0）。界面星球陆军页 sub_1345870：sub_33bb90(&向量, &陆军ID) 追加，
 //   每支先过 sub_8eddb0(陆军) 再克隆（sub_d2f050）投递；之后用 sub_21da1ac 释放栈上向量的数据。上船后陆军进轨道编成运兵舰队。

@@ -9,6 +9,8 @@ namespace bridge::empire {
 bool init(void* alloc, void* post);
 
 // 选飞升天赋（key = common/ascension_perks 的键，如 ap_technological_ascendancy）
+// 解散舰队（ships=false，ID = 舰队）/ 拆船（ships=true，ID = 船）
+bool disband(bool ships, const std::vector<uint32_t>& ids, uint32_t player, bool dry_run, std::string& out);
 // 陆军上船：把星球上的陆军（ID 列表）送进轨道编成运兵舰队
 bool embark_armies(const std::vector<uint32_t>& army_ids, bool dry_run, std::string& out);
 // 星球决议：在我方星球上执行决议（decision_xxx）

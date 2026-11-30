@@ -793,3 +793,5 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **陆军上船（2026-11-30，静态）**：CMoveArmyToOrbitCommand 虚表 0x25ac438（0x40）：+0x20 游戏 CVector<u32>（虚表 0x24d32d0、+0x28 数据、+0x34 条数，
   用 sub_33bb90 追加），+0x38 u8 0；校验槽 0x40、克隆槽 0x60；栈上向量数据用 sub_21da1ac 释放。【已验证 dry-run】地球 11 支突击陆军通过，防御陆军被拒。
   MCP `embark_armies {planet_id, count?}`。招兵走殖民地自己的 army_build_queue（不和建筑抢队列），但同一队列一次只造一个。
+- **解散舰队 / 拆船（2026-11-30，静态）**：虚表 0x255fe70 / 0x259a810，0x40：+0x20 CVector<u32>（舰队 ID / 船 ID）、+0x38 国家；校验槽 0x40 带原因
+  （"We can only disband fleets that we own."）。MCP `disband_fleet {fleet_ids}` / `disband_ship {ship_ids}`（不可逆；不解散恒星基地 / 平台）。dry-run 通过，实投未测。

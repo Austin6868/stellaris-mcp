@@ -14,6 +14,8 @@
            "options":[{"index":8,"text":"..."}],"repeat":false}   （shown_known=true 时只列界面实际显示的选项）
 另有 {"type":"bridge", "status":"down"|"up"} 表示管道断开 / 恢复（游戏退出、核心热更换）。
 "repeat": true = 同一个弹窗被重新打开（读档、玩家从事件列表点开），默认不打印。
+补漏（2026-11-30）：有的弹窗不经过钩住的事件窗口工厂（实测"遇到陌生势力"两条漏报，推测是外交类事件走外交窗口），
+所以每轮还会查一次 list_popups（玩家事件记录表），把没报过的补报出来，这类行带 "source":"poll"、"shown_known":false。
 """
 from __future__ import annotations
 
@@ -78,9 +80,10 @@ def main() -> int:
     client = PipeClient(connect_timeout=2.0)
     boot, after = None, None
     up = None
+    reported: set | None = None  # 已报过 / 启动时就开着的玩家事件编号（补漏用）
     while True:
         try:
-            r = client.wait_events(after or 0, timeout_ms=25000)
+            r = client.wait_events(after or 0, timeout_ms=5000)
         except (BridgeError, OSError):
             if up is not False:
                 emit({'type': 'bridge', 'status': 'down'})
@@ -109,8 +112,28 @@ def main() -> int:
             if not (e.get('repeat') and not show_repeat):
                 emit(describe(e))
                 shown += 1
+            if reported is not None and e.get('player_event_id') is not None:
+                reported.add(e['player_event_id'])
             after = e['seq']
             save_cursor(boot, after)  # 打印之后才推进游标：被杀掉时宁可重报一条，也不漏
+        # 补漏：玩家事件记录表里有、但钩子没报过的弹窗
+        try:
+            pops = client.request('list_popups').get('popups') or []
+        except (BridgeError, OSError):
+            pops = []
+        ids = {p.get('player_event_id') for p in pops}
+        if reported is None:
+            reported = set() if '--include-open' in sys.argv else set(ids)
+        for p in pops:
+            pid = p.get('player_event_id')
+            if pid is None or pid in reported:
+                continue
+            reported.add(pid)
+            ev = describe({'player_event_id': pid, 'key': p.get('key'), 'shown_options': p.get('shown_options')})
+            ev['source'] = 'poll'
+            emit(ev)
+            shown += 1
+        reported &= ids | {e.get('player_event_id') for e in new}  # 已关掉的弹窗不再记
         if once and shown:
             return 0
 

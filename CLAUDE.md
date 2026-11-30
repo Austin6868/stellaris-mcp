@@ -297,6 +297,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 给大臣用：`tools/watch_events.py`（常驻；游标存 %TEMP%，监听重启后从上次读到处接着报，重启间隙不漏；每个新弹窗打一行 JSON，补上标题 / 类型 / 选项；配 Claude Code 的 Monitor 工具，每行唤醒一次会话）；
   `--once` 等到下一批就退出（配后台命令）。【已验证】跨热更换不误报、不重复。
 - 只推送事件弹窗；左侧通知消息（勘测完成等）仍靠 `run_action events_since` 读存档。
+- **【坑】首次接触事件（first_contact.1 "Encounter in …"）不经过 `sub_a3fcd0`**（2026-11-30 实测漏报两条：118 / 119，
+  之后 121 也是），但会出现在玩家事件记录表里（`list_popups` 看得到）。`watch_events.py` 现在每 5 秒还查一次 `list_popups`，
+  把钩子没报过的补报出来（行内 `"source":"poll"`）。TODO(RE)：找首次接触弹窗的创建函数一起钩。
 
 ## 替皇帝选事件选项（2026-11-29，大臣转达皇帝需求）
 - **游戏自己的"点选项"函数** `sub_9f3820(玩家事件记录*, int 选项序号)`（特征码 `kEventChooseOption`）：界面点按钮（`sub_11b0e10`）调的就是它。

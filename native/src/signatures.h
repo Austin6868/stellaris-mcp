@@ -470,6 +470,10 @@ inline constexpr const char* kPerkCmd =
 inline constexpr int kPcVtbl = 0x22;
 inline constexpr const char* kPerkDb = "4C 8B 2D ?? ?? ?? ?? 4C 89 6D 80 48 8D 05 ?? ?? ?? ??";
 inline constexpr int kPdGlobal = 0x03;
+// AI 接受度（2026-11-30，静态）：外交界面 sub_12a3cd0 在 0x12a44e3 调 sub_c98370(行动, *(u32*)(行动+0x4c), &原因 PdxString) → int 接受度，
+//   原因里是 tooltip 的各项构成。它按 行动 +0x20 发起方 / +0x24 接收方 取国家（所以双方写反时算的是反方向）。只读评估。
+inline constexpr const char* kAiAcceptance = "48 8B 8E 68 06 00 00 4C 8D 45 D8 8B 51 4C E8 ?? ?? ?? ??";
+inline constexpr int kAiAcceptanceFn = 15;
 // 星球决议（2026-11-30，静态分析）：命令虚表 0x256ff70（0x38，on_decision_enacted），界面 sub_13356f0：+0x20 决议对象（决议库 0x333e440，
 //   项 +0x20 名字）、+0x28 u64 星球句柄（低 32 位 = 星球 ID，第 32–39 位 = 类型 0 → 星球表 0x33410d0；见 sub_de29c0）、+0x30 国家。
 //   校验槽 0x40 = sub_77e8e0(&cmd, 原因)，复制 sub_783c60。决议库特征码含一条固定的 call 偏移（通配后不唯一）。

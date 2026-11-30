@@ -773,3 +773,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   存档：colony.districts → districts{type, level, zone_slots} → zone_slots{zone_slot 槽类型, zone} → zones{type, buildings}。
   **大臣两单工厂 / 铸造厂作废的根因**：下在发电区划 16777296（只有空的 slot_energy），游戏校验通过但区划里没有能放它们的区域。
   工具 `build kind=building` 现在拦"区划里没有任何区域"的单。MCP `list_zone_slots {planet_id}`（4.9 秒）/ `build_zone`；管道 op `build_zone`。
+- **【重要修正】外交提案双方写反了（2026-11-30）**：行动 vtbl[0xa8] 写 +0x20（发起方）、vtbl[0xb0] 写 +0x24（接收方）。第一版 `propose_raw`
+  照控制台 peace 写成 a8(对方)、b0(我方) = **以对方名义向我方提案**：大臣之前所有 propose_diplomacy（使馆、防御、研究…）都是"对方→我方"，
+  挂在我方待答复表里（大臣看到的"神秘提案"就是这些）没人答复就过期了；互不侵犯报"需要使馆或改善关系的使节"是在查对方有没有使节在我国。已改正。
+  宣战原先的"直接写 +0x20/+0x24"补丁随之删除。
+- **对方 AI 接受度**：外交界面 tooltip 用 `sub_c98370(行动, 行动+0x4c, &原因)`（特征码 `kAiAcceptance`）→ 整数 + 各项构成原文。
+  提案 dry-run 输出附 " | AI acceptance N: 构成"；Python `propose_diplomacy` / `list_diplomatic_options` 拆成 `ai_acceptance {value, breakdown}`。
+  【已验证】对 Qwe'Pulci：互不侵犯 +120（Base -50、Friendly +100、Opinion +33、Mutual Rivals +100…）、使馆 +264、防御 -7。

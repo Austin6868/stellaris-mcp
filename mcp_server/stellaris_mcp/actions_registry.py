@@ -1551,6 +1551,17 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
                     'AI 接受现状求和的倾向（defines）：-75 + 100×对方厌战度，厌战度高再 +100，僵持战争再 +75'}
 
 
+def _split_acceptance(msg: str) -> tuple[str, dict | None]:
+    """DLL 在提案 dry-run 后附 " | AI acceptance N: 构成…"，拆成 (原话, {value, breakdown})。"""
+    import re
+    m = re.search(r' \| AI acceptance (-?\d+): ?(.*)$', msg or '')
+    if not m:
+        return msg, None
+    parts = re.findall(r'([^:]+?): ([+-]\d+)', m.group(2))
+    return msg[:m.start()], {'value': int(m.group(1)), 'breakdown': {k.strip(): int(v) for k, v in parts},
+                             'note': '> 0 对方 AI 大概率接受（以游戏为准）'}
+
+
 @action('list_diplomatic_options', '对某个已接触国家现在能发哪些外交提案（只读，游戏逐个校验，带被拒原因原话）。宣战不在其列',
         params={'country_id': '对方国家 ID（get_diplomacy 里的）',
                 'include_all': '列出全部不能发的行动（默认只列防御 / 研究 / 商业 / 互不侵犯 / 使馆等常用几项）'})
@@ -1563,11 +1574,14 @@ def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict
     ok, no = [], []
     for k in _diplo_keys():
         r = pipe.request('diplo_propose', action=k, target_country=int(cid), dry_run=True)
-        msg = r.get('output') or r.get('error') or ''
+        msg, acc = _split_acceptance(r.get('output') or r.get('error') or '')
         if r.get('game_ok'):
-            ok.append(k)
+            ok.append({'action': k, 'ai_acceptance': acc} if acc else k)
         elif 'unknown diplomatic action' not in msg and 'could not create' not in msg:
-            no.append({'action': k, 'why_not': msg.replace('game rejected the proposal: ', '')})
+            row = {'action': k, 'why_not': msg.replace('game rejected the proposal: ', '')}
+            if acc:
+                row['ai_acceptance'] = acc
+            no.append(row)
     # "Requires Positive Relations OR 20 Trust"（common/diplomatic_actions/00_actions.txt 的 requires_20_trust_or_good）：
     # opinion_level { who = from level >= good }（OPINION_GOOD = 300，defines）或 from 对我方 trust >= 20。
     # 用于防御条约 / 商业协定 / 研究协议 / 移民 / 中转站条约 / 联邦准成员。另一条独立要求：有使馆 或 外交网络传统。
@@ -1594,7 +1608,7 @@ _DIPLO_INTEREST = {'action_form_defensive_pact', 'action_form_research_agreement
 
 
 @action('propose_diplomacy', '【会改动游戏】向已接触国家发外交提案 / 行动——和外交界面点按钮一样（游戏校验，对方 AI 决定是否接受）。'
-        '（2026-11-30 曾致崩溃，根因是对小行动对象越界写，已修；实投还没测过）'
+        '（2026-11-30 修正：之前双方写反，实际是"以对方名义向我方提案"，旧的提案都无效。dry_run 带对方 AI 接受度和构成）'
         '例：action_embassy（建使馆）、action_form_non_aggression_pact、action_form_research_agreement、action_offer_peace（求和）',
         params={'action': '行动键（list_diplomatic_options 里的）', 'country_id': '对方国家 ID', 'dry_run': '只校验，默认 false'})
 def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> dict:
@@ -1605,7 +1619,11 @@ def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> d
     if action in _DIPLO_BLOCK:
         raise ValueError(f'{action} 不走这里（宣战用 declare_war；贸易协定要条款、使节类用 assign_envoy）')
     r = ctx.pipe().request('diplo_propose', action=str(action), target_country=int(cid), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output') or r.get('error'), 'dry_run': bool(dry_run)}
+    msg, acc = _split_acceptance(r.get('output') or r.get('error') or '')
+    out = {'ok': bool(r.get('game_ok')), 'output': msg, 'dry_run': bool(dry_run)}
+    if acc:
+        out['ai_acceptance'] = acc
+    return out
 
 
 @action('empire_stats', '实时国家数据（只读，直接读游戏内存，不用导出快照）：海军容量已用 / 上限、我方正在进行的战争数。超上限时舰船维护费按超出比例上涨',

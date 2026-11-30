@@ -32,6 +32,7 @@ struct {
     const void* policy_vtbl = nullptr;
     const void* claim_vtbl = nullptr;
     const void* decision_vtbl = nullptr;
+    int(__fastcall* ai_acceptance)(void* action, uint32_t x, void* reasons) = nullptr;
     void** decision_db = nullptr;
     void(__fastcall* wg_ctor)(void* out, void* type) = nullptr;
     void(__fastcall* wg_assign)(void* dst, void* src) = nullptr;
@@ -436,17 +437,16 @@ int propose_raw(int id, bool is_peace, uint32_t target, uint32_t player, bool dr
         void* me = actions::player_object();
         void* a = G.action_factory(id);
         if (!a || !me) { snprintf(msg, cap, "the game could not create this diplomatic action"); return 0; }
-        reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xa8 / 8])(a, tc);
-        reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xb0 / 8])(a, me);
+        // 双方：+0x20 = 发起方（我方）、+0x24 = 接收方。vtbl[0xa8] 写 +0x20、vtbl[0xb0] 写 +0x24（反汇编 sub_a496b0 / sub_a496d0）。
+        // 【2026-11-30 修正】第一版照控制台 peace 写成 a8(对方)、b0(我方)，等于以对方名义向我方提案：
+        // 互不侵犯报"需要使馆或使节"（查的是对方有没有使节在我国）、我方"发出"的条约提案挂在我方待答复表里没人理。
+        reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xa8 / 8])(a, me);
+        reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xb0 / 8])(a, tc);
         // 【2026-11-30 崩溃根因】控制台 peace 只对"求和"行动（0x90 字节）写 +0x64；第一版对所有行动都写，而 embassy 等行动对象
         // 只有 0x50 / 0x68 字节 → 堆越界写，之后存档序列化时访问冲突。只在求和时写。
         if (is_peace) *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(a) + 0x64) = 0;
         if (war_goal) {
             // 只对宣战行动（照控制台 declare_war）：行动 +0x50 是 0x20 字节的战争目标对象
-            // 双方照控制台 declare_war 直接写：+0x20 攻方（我方）、+0x24 目标（通用 setter 的方向对宣战是反的：
-            // 实测报 "no Claim Casus Belli on United Nations of Earth"）
-            *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(a) + 0x20) = player;
-            *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(a) + 0x24) = target;
             alignas(16) uint8_t wg[0x40] = {};
             G.wg_ctor(wg, war_goal);
             G.wg_assign(static_cast<uint8_t*>(a) + 0x50, wg);
@@ -460,10 +460,21 @@ int propose_raw(int id, bool is_peace, uint32_t target, uint32_t player, bool dr
         bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, rs) != 0;
         read_reason(rs);
         game::pdx_string_free(rs);
+        // 对方 AI 的接受度和构成（外交界面 tooltip 同款，只读）
+        char acc[400] = "";
+        if (G.ai_acceptance && !war_goal) {
+            alignas(16) uint8_t ar[game::kPdxStringSize];
+            game::pdx_string_make(ar, "");
+            int v = G.ai_acceptance(a, *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(a) + 0x4c), ar);
+            char why[300];
+            game::pdx_string_plain(ar, why, sizeof why);
+            game::pdx_string_free(ar);
+            snprintf(acc, sizeof acc, " | AI acceptance %d: %s", v, why);
+        }
         if (!ok || dry) {
             reinterpret_cast<void(__fastcall*)(void*, uint32_t)>(vt(c)[0])(c, 1);
-            if (!ok) snprintf(msg, cap, "game rejected the proposal: %s", why_or("(no reason text)"));
-            else snprintf(msg, cap, "game accepts sending this proposal to country %u", target);
+            if (!ok) snprintf(msg, cap, "game rejected the proposal: %s%s", why_or("(no reason text)"), acc);
+            else snprintf(msg, cap, "game accepts sending this proposal to country %u%s", target, acc);
             return ok ? 1 : 0;
         }
         G.post(c, 0);
@@ -487,6 +498,8 @@ bool init(void* alloc, void* post) {
     G.post = reinterpret_cast<PostFn>(post);
     int hits = 0;
     if (uint8_t* p = find_first("PerkCmd", kPerkCmd, &hits); p && hits == 1) G.perk_vtbl = scan::rel32(p + kPcVtbl);
+    if (uint8_t* p = find_first("AiAcceptance", kAiAcceptance, &hits); p && hits == 1)
+        G.ai_acceptance = reinterpret_cast<int(__fastcall*)(void*, uint32_t, void*)>(scan::rel32(p + kAiAcceptanceFn));
     if (uint8_t* p = find_first("DecisionCmd", kDecisionCmd, &hits); p && hits == 1) G.decision_vtbl = scan::rel32(p + kDecisionVtbl);
     if (uint8_t* p = find_first("DecisionDb", kDecisionDb, &hits); p && hits == 1)
         G.decision_db = reinterpret_cast<void**>(scan::rel32(p + kDecisionDbGlobal));
@@ -722,7 +735,7 @@ bool propose(const std::string& action, uint32_t target, uint32_t player, bool d
     }
     int id = action_id(action);
     if (id < 0) { out = "unknown diplomatic action (expect a key like action_offer_peace)"; return false; }
-    char msg[400];
+    char msg[1200];
     uint64_t before = commands::enqueue_count();
     int rc = propose_raw(id, id == action_id("action_offer_peace"), target, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }

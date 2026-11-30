@@ -69,7 +69,9 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
   Good early picks: administrative_ai, planetary_unification, mining_1, then housing, genome_mapping,
   effective_bureaucracy, ship armor/weapons.
 - `automate_science_ship` on every science ship (needs a scientist assigned — check `fleet_orders`
-  warnings). Queue a 2nd science ship and a 2nd constructor (`run_action build {kind: ship, ship_size}`).
+  warnings). New ships come without a scientist: `recruit_leader`, then refresh the snapshot
+  (`list_leaders {max_age_s: 0}`) before `assign_leader`, or it says the leader is still in the pool;
+  re-post the automation after assigning. Queue a 2nd science ship and a 2nd constructor (`run_action build {kind: ship, ship_size}`).
 - Constructor: home-system stations first (`list_station_targets` → `build_station {fleet_id, planet_id, append}`),
   then outposts on **fully surveyed** systems (`list_outpost_targets` → `build_outpost`).
 - `set_fleet_stance aggressive` on the starting fleet. **Every newly built or event-gifted fleet

@@ -342,7 +342,13 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   Apocalypse+Overlord 的树、gestalt 专用树都判为不适用；飞升树 potential 满足但 `sub_516900` 拒绝（要先拿飞升天赋）。
 - 管道 op：`adopt_tradition {tradition, dry_run}`、`can_adopt_traditions {keys: "a,b,c"}`（只读批量）。
   MCP：`run_action get_traditions`（凝聚力、已采纳的树 / 单项、现在能采纳的）/ `run_action adopt_tradition {tradition, dry_run}`（**会改动游戏**）。
-- 未做：下一项的花费数字（`sub_515330` 往一个资源容器里写，容器布局见执行函数，未逆向）；存档里没采纳时 `traditions` 字段整段省略。
+- **花费**：照执行函数 `sub_7928a0` 在栈上造资源包（布局见 `signatures.h::kTraditionExecute` 注释），调 `sub_515330(&包, 国家, 0)`。
+  它不带传统参数——同一时刻所有传统花费相同。数组按资源数据库（全局 0x333e858，+0x58 / +0x64，每项 +0x20 名字）顺序，每格 int64 定点数。
+  【已验证】定点比例 ×100000：国家库存 `[[国家+0x2f00]+0x30]` 里凝聚力 = 31404530，存档 unity=314.05；按此换算花费 447.04 > 314.05，
+  与 science_division 被拒一致；此前实采两次扣 300、342.22。管道 op `tradition_cost` → `{unity: {cost, have}}`（have = 内存实时库存）。
+- 被拒原因：游戏判断函数只回真 / 假；工具额外比对花费和库存，付不起时报 `not enough unity: have X, need Y`（不再单独检查前置）。
+- 【坑】补丁脚本里 `open(p,'w').write(open(p).read())` 会先清空文件——actions.cpp 被清空过一次，从 git 恢复。改文件用 Edit 或先读后写。
+- 存档里没采纳时 `traditions` 字段整段省略。
 
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
@@ -368,7 +374,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 管道新 op：`status`（核心各部件是否就绪 + 构建时间）、`reload_core`、`game_info`（只读：玩家国家能否在国家表里查到 → 是否在一局游戏里；
   主菜单里玩家管理器也存在，研究 op 区分不了）；`ping` 增加 `bridge:"M4"`、`core_build`、`reloadable`。
 
-**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：21 项（加了事件钩子、弹窗选项、传统后），每项固定期望值，只判 PASS / FAIL / SKIP，
+**健康检查** `tools/health_check.py`（`--json` 机器可读；退出码 0 = 全过）：22 项（加了事件钩子、弹窗选项、传统后），每项固定期望值，只判 PASS / FAIL / SKIP，
 全部只读或必然被游戏拒绝（不存在的科技、不存在的舰队 ID 4294967290）。主菜单里 4 项游戏内检查 SKIP。
 - 【坑】主菜单里执行 `effect` 会在游戏内部访问冲突（被 SEH 兜住）——"是否在游戏中"必须先用 `game_info` 判断，不能拿 effect 试。
 - 【坑】`cash 0` 在两边都返回 `No valid Resource`（先校验数额），不能当探针。

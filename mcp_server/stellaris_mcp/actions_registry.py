@@ -176,7 +176,7 @@ def _tr_name(key: str | None) -> str | None:
 
 
 @action('get_traditions', '传统概况（只读）：当前凝聚力、已采纳的传统树和单项、现在能采纳的（游戏自己判断，含是否付得起）。'
-        '花费数字游戏内部计算、暂未读出；can_adopt=false 时 reason 给出游戏的拒绝原因类别',
+        'next_tradition_cost = 下一项的花费（同一时刻所有传统相同；unity 为游戏内存里的实时值）',
         params={'max_age_s': '快照最大陈旧秒数，默认 0（现导出）', 'all': '是否列出所有类别（含不能采纳的），默认 false'})
 def _get_traditions(ctx, max_age_s: float = 0, all: bool = False) -> dict:  # noqa: A002
     s = ctx.snapshot(max_age_s)
@@ -208,7 +208,14 @@ def _get_traditions(ctx, max_age_s: float = 0, all: bool = False) -> dict:  # no
             if r.get('can') or all:
                 available.append({'key': cat['adopt'], 'name': _tr_name(cat['category']), 'kind': 'adopt_tree',
                                   'can_adopt': r.get('can'), 'reason': None if r.get('can') else r.get('reason')})
-    return {'date': s.date if hasattr(s, 'date') else None, 'unity': float(res.get('unity', 0) or 0),
+    try:
+        cost = ctx.pipe().tradition_cost().get('cost', {})
+    except Exception:  # noqa: BLE001 —— 读花费失败不影响其余信息
+        cost = {}
+    unity_now = cost.get('unity', {}).get('have')
+    return {'date': s.date if hasattr(s, 'date') else None,
+            'unity': unity_now if unity_now is not None else float(res.get('unity', 0) or 0),
+            'next_tradition_cost': {k: v.get('cost') for k, v in cost.items()},
             'adopted_trees': trees, 'available_now': available,
             'note': '采纳整棵树 = adopt_tradition 传 tree 的 key（tr_xxx_adopt）；树里单项传各自的 key。'}
 

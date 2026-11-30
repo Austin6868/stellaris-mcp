@@ -25,6 +25,9 @@ bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, 
 // tr_discovery_to_boldly_go。dry_run = 只问游戏能不能采纳，不投递。
 bool adopt_tradition(const std::string& key, bool dry_run, std::string& out);
 
+// 下一项传统的花费（游戏自己的 sub_515330；同一时刻所有传统花费相同）。out = JSON {资源名: {raw, as_double}}，只列非 0 项。
+bool tradition_cost(std::string& out);
+
 // 建造船在目标星系修前哨（恒星基地）
 bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out);
 

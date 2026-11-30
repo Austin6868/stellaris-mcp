@@ -115,6 +115,12 @@ std::string handle(const std::string& line) {
         return "{\"id\":" + id + ",\"ok\":true," +
                events::wait_json(static_cast<uint64_t>(after < 0 ? 0 : after), static_cast<unsigned>(tmo)).substr(1);
     }
+    if (op->second.str == "tradition_cost") {
+        std::string cost;
+        auto r = mainthread::run_task([&cost](std::string& out) { bool ok = actions::tradition_cost(cost); out = ok ? "ok" : cost; return ok; }, 15000);
+        if (!r.executed || !r.game_ok) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"cost\":" + cost + "}";
+    }
     if (op->second.str == "can_adopt_traditions") {
         // 只读批量：{keys: "a,b,c"} → {results: {key: {can, reason}}}，一次主线程任务里逐个问游戏（sub_516900）
         auto k = req.find("keys");

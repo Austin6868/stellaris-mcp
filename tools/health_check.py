@@ -93,6 +93,10 @@ class Checker:
             r = self.c.adopt_tradition('tr_mcp_health_check_nonexistent', dry_run=True)
             self.record('adopt_tradition: unknown tradition rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == 'unknown tradition', repr(r.get('output')))
+            r = self.c.tradition_cost()
+            u = r.get('cost', {}).get('unity', {})
+            self.record('tradition_cost returns unity cost/have', r.get('ok') is True and isinstance(u.get('cost'), (int, float))
+                        and u['cost'] > 0 and isinstance(u.get('have'), (int, float)), json.dumps(r))
             r = self.c.answer_event(NO_SUCH_ID, 0)
             self.record('answer_event: bogus popup rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no open popup with player_event_id {NO_SUCH_ID}', repr(r.get('output')))
@@ -106,7 +110,7 @@ class Checker:
                         and str(r.get('output', '')).startswith('game rejected the automation order'), repr(r.get('output')))
         else:
             for n in ('research: unknown tech rejected', 'build_outpost: bogus fleet rejected',
-                      'adopt_tradition: unknown tradition rejected',
+                      'adopt_tradition: unknown tradition rejected', 'tradition_cost returns unity cost/have',
                       'answer_event: bogus popup rejected', 'list_popups returns well-formed list',
                       'automate_fleet: bogus fleet rejected'):
                 self.record(n, None, 'not in game')

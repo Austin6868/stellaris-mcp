@@ -25,6 +25,7 @@ using VDeleteFn = void(__fastcall*)(void* cmd, uint32_t);
 using MakeSettingsFn = void*(__fastcall*)(void* unused, uint32_t fleet_id, void* panel_model);
 using CanAdoptFn = uint8_t(__fastcall*)(void* tradition, void* country, uint8_t, uint8_t);
 using CategoryPotentialFn = uint8_t(__fastcall*)(void* category, void* country);
+using TraditionCostFn = void(__fastcall*)(void* bundle, void* country, uint64_t);
 
 struct {
     // 公共
@@ -52,6 +53,9 @@ struct {
     CanAdoptFn can_adopt = nullptr;
     void** tradition_db = nullptr;
     CategoryPotentialFn category_potential = nullptr;
+    TraditionCostFn tradition_cost = nullptr;
+    void** resource_db = nullptr;
+    const void* bundle_vtbl = nullptr;
 } G;
 
 bool g_ready_research = false, g_ready_outpost = false, g_ready_automation = false, g_ready_tradition = false;
@@ -275,6 +279,53 @@ int tradition_raw(const char* key, size_t klen, bool dry_run, char* msg, size_t 
     }
 }
 
+// 照执行函数构造资源包，调 sub_515330 算"下一项传统"的花费。vals[i] = 第 i 种资源的原始 8 字节；names[i] = 资源名。
+// 返回资源种数（0 = 失败，-1 = 异常）。只读：sub_515330 只往包里写结果（界面 tooltip 也频繁调它）。
+// stock[i] = 国家库存（资源持有对象 [国家+0x2f00] 的 +0x30 数组，同一资源顺序）。数值都是定点数 ×100000
+// 【已验证】库存凝聚力 31404530 = 存档 unity=314.05。
+int tradition_cost_raw(uint64_t* vals, int64_t* stock, char (*names)[32], int cap) {
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p) return 0;
+        uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
+        void* country = lookup_country(cid);
+        auto* db = static_cast<uint8_t*>(*G.resource_db);
+        if (!db) return 0;
+        int n = *reinterpret_cast<int*>(db + 0x64);
+        auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+        if (!arr || n <= 0 || n > cap) return 0;
+        alignas(16) uint64_t buf[64] = {};
+        alignas(16) uint8_t b[0x40] = {};
+        *reinterpret_cast<void**>(b + 0x00) = b + 0x08;
+        *reinterpret_cast<void**>(b + 0x08) = buf;
+        *reinterpret_cast<int*>(b + 0x10) = n;
+        *reinterpret_cast<int*>(b + 0x14) = n;
+        *reinterpret_cast<void**>(b + 0x18) = b + 0x20;
+        *reinterpret_cast<const void**>(b + 0x20) = G.bundle_vtbl;
+        *reinterpret_cast<void**>(b + 0x28) = buf;
+        *reinterpret_cast<int*>(b + 0x30) = n;
+        G.tradition_cost(b, country, 0);
+        auto* holder = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(country) + 0x2f00);
+        auto* stk = holder ? *reinterpret_cast<int64_t**>(holder + 0x30) : nullptr;
+        for (int i = 0; i < n; ++i) {
+            vals[i] = buf[i];
+            stock[i] = stk ? stk[i] : 0;
+            names[i][0] = '\0';
+            uint8_t* r = arr[i];
+            if (!r) continue;
+            uint64_t size = *reinterpret_cast<uint64_t*>(r + 0x30);
+            uint64_t scap = *reinterpret_cast<uint64_t*>(r + 0x38);
+            if (size == 0 || size >= 32 || size > scap) continue;
+            const char* s = scap >= 16 ? *reinterpret_cast<const char**>(r + 0x20) : reinterpret_cast<const char*>(r + 0x20);
+            memcpy(names[i], s, size);
+            names[i][size] = '\0';
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 bool finish(int rc, const char* msg, std::string& out, const char* what) {
     out = msg;
     bridge::log::write("action %s -> rc=%d %s", what, rc, msg);
@@ -325,6 +376,11 @@ bool init() {
         bridge::log::write("sig TraditionDb: %d hit(s)", hits);
         if (d) G.tradition_db = reinterpret_cast<void**>(scan::rel32(d + kTdbGlobal));
     }
+    if (uint8_t* te = find_one("TraditionExecute", kTraditionExecute)) {
+        G.resource_db = reinterpret_cast<void**>(scan::rel32(te + kTeResourceDb));
+        G.bundle_vtbl = scan::rel32(te + kTeBundleVtbl);
+        G.tradition_cost = reinterpret_cast<TraditionCostFn>(scan::rel32(te + kTeCost));
+    }
     if (uint8_t* cp = find_one("TraditionCategoryPotential", kTraditionCategoryPotential))
         G.category_potential = reinterpret_cast<CategoryPotentialFn>(cp);
     g_ready_tradition = G.tradition_vtbl && G.can_adopt && G.tradition_db && G.category_potential && G.get_player &&
@@ -354,11 +410,46 @@ bool adopt_tradition(const std::string& key, bool dry_run, std::string& out) {
     char msg[256];
     uint64_t before = commands::enqueue_count();
     int rc = tradition_raw(key.c_str(), key.size(), dry_run, msg, sizeof msg);
+    if (rc == 0 && strncmp(msg, "game says", 9) == 0 && G.tradition_cost) {
+        // 游戏的判断函数只回 true/false；能算出差额时把"付不起"说具体（其余原因保持原样）
+        uint64_t vals[64];
+        int64_t stock[64];
+        char names[64][32];
+        int n = tradition_cost_raw(vals, stock, names, 64);
+        for (int i = 0; i < n; ++i) {
+            if (vals[i] != 0 && stock[i] < static_cast<int64_t>(vals[i])) {
+                snprintf(msg, sizeof msg, "not enough %s: have %.2f, need %.2f (other requirements such as prerequisites not checked separately)", names[i], stock[i] / 100000.0,
+                         static_cast<int64_t>(vals[i]) / 100000.0);
+                break;
+            }
+        }
+    }
     if (rc == 1 && !dry_run && !(commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.tradition_vtbl)) {
         snprintf(msg, sizeof msg, "posted but the game did not enqueue it (rejected by PostCommand checks)");
         rc = 0;
     }
     return finish(rc, msg, out, dry_run ? "can_adopt_tradition" : "adopt_tradition");
+}
+
+bool tradition_cost(std::string& out) {
+    if (!G.tradition_cost || !G.resource_db || !G.bundle_vtbl || !G.get_player) { out = "{}"; return false; }
+    uint64_t vals[64];
+    int64_t stock[64];
+    char names[64][32];
+    int n = tradition_cost_raw(vals, stock, names, 64);
+    if (n <= 0) { out = n < 0 ? "exception" : "no data"; return false; }
+    out = "{";
+    bool first = true;
+    char buf[160];
+    for (int i = 0; i < n; ++i) {
+        if (vals[i] == 0) continue;
+        snprintf(buf, sizeof buf, "%s\"%s\":{\"cost\":%.5f,\"have\":%.5f}", first ? "" : ",", names[i],
+                 static_cast<int64_t>(vals[i]) / 100000.0, stock[i] / 100000.0);
+        out += buf;
+        first = false;
+    }
+    out += "}";
+    return true;
 }
 
 bool research(const std::string& key, std::string& out) {

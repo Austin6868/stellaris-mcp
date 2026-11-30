@@ -90,6 +90,10 @@ class PipeClient:
         dry_run=True 只问游戏能不能采纳（game_ok），不投递、不改动游戏。"""
         return self.request('adopt_tradition', tradition=tradition, dry_run=bool(dry_run))
 
+    def tradition_cost(self) -> dict:
+        """只读：下一项传统的花费和当前库存（直接读游戏内存）：{cost: {"unity": {cost, have}}}。同一时刻所有传统花费相同。"""
+        return self.request('tradition_cost')
+
     def can_adopt_traditions(self, keys: list[str]) -> dict:
         """只读批量：{results: {key: {can, reason}}}（游戏自己的"能否采纳"判断，和界面采纳按钮是否可点同一个函数）。"""
         return self.request('can_adopt_traditions', keys=','.join(keys))

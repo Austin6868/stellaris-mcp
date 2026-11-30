@@ -188,6 +188,21 @@ inline constexpr const char* kTraditionDb =
     "8B 8D B8 00 00 00 FF C3 41 3B DE 7D ?? EB ?? 80 7F 71 00 74 ?? 48 8B 3D ?? ?? ?? ??";
 inline constexpr int kTdbGlobal = 0x11;  // mov rax,[rip+]  全局：传统类型数据库（0x333e490）
 
+// 采纳传统命令的执行函数 sub_7928a0（虚表 0x251e0b0 槽 0x48）开头：构造一个资源包（栈上），调 sub_515330(&包, 国家, 0) 算
+// "下一项传统"的花费（不带传统参数：同一时刻所有传统花费相同），再 sub_8dc7f0 扣掉。资源包布局（照这段代码）：
+//   +0x00 → +0x08；+0x08 数值数组指针；+0x10 / +0x14 条数；+0x18 → +0x20；+0x20 虚表 0x25212c0；+0x28 数值数组指针；+0x30 条数。
+//   数组每格 8 字节，按资源数据库顺序（全局 0x333e858：+0x58 指针数组、+0x64 条数）。
+inline constexpr const char* kTraditionExecute =
+    "40 55 48 83 EC 60 48 8D 6C 24 20 48 89 5D 50 48 89 7D 58 48 8B F9 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 41 20 41 "
+    "8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 48 8B 5C C8 08 48 85 DB 74 ?? 44 39 43 20 74 ?? 48 8B "
+    "1D ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 4C 63 40 64 49 8B C0 48 C1 E0 03 48 8D 48 0F 48 3B C8 77 ?? 48 B9 F0 FF FF FF FF "
+    "FF FF 0F 48 83 E1 F0 48 8B C1 E8 ?? ?? ?? ?? 48 2B E1 48 8D 54 24 20 45 85 C0 7E ?? 45 33 C9 41 8B C1 66 0F 1F 84 00 "
+    "00 00 00 00 4C 89 0C C2 48 FF C0 49 3B C0 7C ?? 48 8D 45 08 48 89 45 00 48 8D 45 20 48 89 45 18 48 8D 05 ?? ?? ?? ?? "
+    "48 89 45 20 48 89 55 28 44 89 45 30 48 89 55 08 44 89 45 10 44 89 45 14 45 33 C0 48 8B D3 48 8D 4D 00 E8 ?? ?? ?? ??";
+inline constexpr int kTeResourceDb = 0x56;  // mov rax,[rip+]  全局：资源数据库（0x333e858）
+inline constexpr int kTeBundleVtbl = 0xbf;  // lea rax, 资源包虚表（0x25212c0）
+inline constexpr int kTeCost = 0xe6;        // call sub_515330(&包, 国家, 0) 算花费
+
 // 传统类别对本国是否适用（类别的 potential 条件，含 DLC 要求如 has_paragon_dlc）：sub_50ef20(类别, 国家)。
 // 没有 potential 时直接返回 true。传统类别选择界面（0x14250c5）逐个类别跳过已采纳的、再用它过滤——sub_516900 不查这一项
 // （2026-11-29 实测：蜂巢 / 机械专用树和缺 DLC 的树 sub_516900 都说能采纳）。类别 = 传统 +0x88（sub_81db10 也这么取）。

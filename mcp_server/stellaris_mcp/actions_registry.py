@@ -1704,6 +1704,7 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
         return render(c.get('name')) if isinstance(c, dict) else str(cid)
 
     out = []
+    occ = None
     for wid, w in (s._section('war') or {}).items():
         if not isinstance(w, dict):
             continue
@@ -1721,6 +1722,9 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
                 return None
 
         battles = [b for b in (w.get('battles') or []) if isinstance(b, dict)]
+        enemies = {str(x.get('country')) for x in (dfn if side == 'attacker' else att)}
+        if occ is None:
+            occ = _occupation_ctx(s, me)
         out.append({
             'war_id': wid, 'name': render(w.get('name')), 'start_date': w.get('start_date'), 'our_side': side,
             'attackers': [{'country_id': x.get('country'), 'name': cname(x.get('country')), 'role': x.get('call_type')} for x in att],
@@ -1735,10 +1739,80 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
             'battles': len(battles),
             'last_battles': [{k: b.get(k) for k in ('date', 'type', 'system', 'attacker_victory', 'attacker_losses', 'defender_losses')}
                              for b in battles[-3:]],
+            'occupation': _war_occupation(s, me, enemies, occ),
         })
     return {'snapshot_date': s.date, 'wars': out,
             'note': '厌战度满 100% 的一方会被迫接受现状和平（status quo）。只有主攻方 / 主守方能求和。'
+                    'occupation：星系控制方（controller）= 星系恒星的 controller；没有殖民地的星系，舰队把敌方恒星基地打瘫就算占领（不用陆军），'
+                    '之后基地不再开火（battles 不增加），船体会回满。有殖民地的星系要先用陆军占领殖民地。维持现状议和时，'
+                    '我方占领且宣称过的星系归我方（游戏规则；本工具未实测）。'
                     'AI 接受现状求和的倾向（defines）：-75 + 100×对方厌战度，厌战度高再 +100，僵持战争再 +75'}
+
+
+def _occupation_ctx(s, me: str) -> dict:
+    """占领判断要的公共数据：星系 → (所有者, 控制方)；迷雾内可见星系集合。"""
+    G = s._section('galactic_object') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    owners = _system_owners(s)
+    ctrl = {}
+    for sysid, g in G.items():
+        if not isinstance(g, dict):
+            continue
+        pl = g.get('planet')
+        pl = pl if isinstance(pl, list) else ([pl] if pl is not None else [])
+        if pl:
+            c = (P.get(str(pl[0])) or {}).get('controller')
+            if c is not None:
+                ctrl[str(sysid)] = str(c)
+    seen = set(map(str, _visible_systems(s, 1)))
+    F = s._section('fleet') or {}
+    for f in s.fleets_of(me):
+        loc = ((F.get(str(f['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')
+        if loc is not None:
+            seen.add(str(loc))
+            for h in (G.get(str(loc)) or {}).get('hyperlane') or []:
+                seen.add(str(h.get('to')))
+    for sysid, g in G.items():
+        disc = (g or {}).get('discovery') if isinstance(g, dict) else None
+        disc = disc if isinstance(disc, list) else ([disc] if disc is not None else [])
+        if me in map(str, disc):
+            seen.add(str(sysid))
+    return {'G': G, 'P': P, 'owners': owners, 'ctrl': ctrl, 'seen': seen}
+
+
+def _war_occupation(s, me: str, enemies: set, occ: dict) -> dict:
+    """一场战争里的占领情况（迷雾：只看我方已探索 / 视野内的星系；我方自己的星系总能看到）。"""
+    G, P, owners, ctrl, seen = occ['G'], occ['P'], occ['owners'], occ['ctrl'], occ['seen']
+    we_hold, they_hold, claims = [], [], []
+    for sysid, c in ctrl.items():
+        o = owners.get(sysid)
+        if o in enemies and c == me and sysid in seen:
+            we_hold.append({'system_id': int(sysid), 'system': s._system_name(sysid)})
+        elif o == me and c != me:
+            they_hold.append({'system_id': int(sysid), 'system': s._system_name(sysid), 'controller': c})
+    for sysid, g in G.items():
+        if not isinstance(g, dict) or owners.get(str(sysid)) not in enemies:
+            continue
+        cl = g.get('claims')
+        cl = cl if isinstance(cl, list) else ([cl] if cl is not None else [])
+        if any(isinstance(x, dict) and str(x.get('owner')) == me for x in cl):
+            c = ctrl.get(str(sysid)) if str(sysid) in seen else None
+            claims.append({'system_id': int(sysid), 'system': s._system_name(sysid),
+                           'occupied_by_us': None if c is None else c == me,
+                           'has_colony': any((P.get(str(q)) or {}).get('colony') is not None for q in (g.get('planet') or []))})
+    cols_we, cols_they = [], []
+    for pid, p in P.items():
+        if not isinstance(p, dict) or p.get('colony') is None or p.get('controller') is None:
+            continue
+        o, c = str(p.get('owner')), str(p.get('controller'))
+        sysid = str((p.get('coordinate') or {}).get('origin'))
+        if o in enemies and c == me:
+            cols_we.append({'planet_id': int(pid), 'system_id': int(sysid)})
+        elif o == me and c != me:
+            cols_they.append({'planet_id': int(pid), 'system_id': int(sysid), 'controller': c})
+    return {'systems_we_occupy': we_hold, 'colonies_we_occupy': cols_we,
+            'our_systems_enemy_occupies': they_hold, 'our_colonies_enemy_occupies': cols_they,
+            'our_claims_in_enemy_territory': claims}
 
 
 def _split_acceptance(msg: str) -> tuple[str, dict | None]:

@@ -383,6 +383,9 @@ def _list_ship_options(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
 def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase_id=None,  # noqa: A002
            design_id=None, ship_size: str | None = None, dry_run: bool = False) -> dict:
     pipe = ctx.pipe()
+    # 实投前后数一遍建造队列里同类的单：游戏校验通过、命令也入队了，执行时仍可能悄悄丢掉
+    # （2026-11-30 大臣实测：同一区划已有建筑在排时，第二单建筑不进队列；Concord 要塞重复下单同样）
+    before = None if dry_run else _queued_count(ctx.snapshot(0), kind, planet_id, district_id, type, starbase_id)
     if kind == 'district':
         # 不再限于已有区划行：游戏校验会拒掉这颗星球不能有的区划（2026-11-30 实测）
         r = pipe.build_district(int(planet_id), str(type), dry_run=bool(dry_run))
@@ -404,7 +407,42 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
         r = pipe.build_ship(0 if starbase_id is None else int(starbase_id), int(design_id), dry_run=bool(dry_run))
     else:
         raise ValueError('kind 只能是 district / building / ship')
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if out['ok'] and before is not None:
+        import time
+        after = before
+        for _ in range(3):
+            time.sleep(0.4)
+            after = _queued_count(ctx.snapshot(0), kind, planet_id, district_id, type, starbase_id)
+            if after > before:
+                break
+        out['queued_before'], out['queued_after'] = before, after
+        if after <= before:
+            out['ok'] = False
+            out['output'] = ('游戏接收了命令，但执行时没有进建造队列（多半是同一区划已有建筑在排队、槽位被预占，'
+                             '或同类建筑每星球限一座）。没扣资源。等前一单完工再下，或换别的区划')
+    return out
+
+
+def _queued_count(s, kind, planet_id, district_id, btype, starbase_id) -> int:
+    """建造队列里和这一单同类的条目数（存档 construction.item_mgr.items；可建造项的 planet 字段是殖民地 ID）。"""
+    items = (s._section('construction').get('item_mgr') or {}).get('items') or {}
+    col = None
+    if planet_id is not None:
+        col = str((s._section('planets')['planet'].get(str(int(planet_id))) or {}).get('colony'))
+    n = 0
+    for it in items.values():
+        if not isinstance(it, dict):
+            continue
+        if kind == 'building':
+            b = it.get('buildable_planet_building') or {}
+            n += str(b.get('planet')) == col and b.get('building') == btype
+        elif kind == 'district':
+            b = it.get('buildable_district') or {}
+            n += str(b.get('planet')) == col and b.get('district') == btype
+        elif kind == 'ship':
+            n += 'buildable_ship' in it
+    return n
 
 
 # ---------------- 市场（命令层，和市场界面点 +100 / -100 一样：花 / 得贸易值，价格随买卖浮动） ----------------

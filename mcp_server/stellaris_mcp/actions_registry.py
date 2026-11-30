@@ -316,17 +316,24 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
             districts.append({'type': k, 'status': st, 'detail': v['msg']})
     bkeys = _top_keys(gd / 'buildings')
     buildings = []
-    for did in dids:
-        dd = dsec.get(str(did))
-        dtype = dd.get('type') if isinstance(dd, dict) else None
-        bres = pipe.build_dry_batch('building', bkeys, planet_id=pid, zone_id=int(did)).get('results', {})
-        for k, v in bres.items():
-            st = _classify_build(v['msg'])
-            if st in keep:
-                buildings.append({'district_id': int(did), 'district_type': dtype, 'building': k, 'status': st,
-                                  'detail': v['msg']})
+    # 【2026-11-30 修正】建筑命令要的是"区域（zone）ID"，不是区划 ID——两套编号各自从小数开始，数字会撞（地球区划 171 和区域 171
+    # 碰巧同号），之前把区划 ID 当区域 ID 传，结果列错 / 下到别的区域（甚至别的星球）的单。这里只遍历本星球各区划槽里真实存在的区域。
+    _, layout = _planet_zone_layout(s, pid)
+    zsec = s._section('zone_slots') or {}
+    for d in layout:
+        for sl in d['slots']:
+            zid = (zsec.get(str(sl['slot_id'])) or {}).get('zone')
+            if zid is None or not sl['zone_type']:
+                continue
+            bres = pipe.build_dry_batch('building', bkeys, planet_id=pid, zone_id=int(zid)).get('results', {})
+            for k, v in bres.items():
+                st = _classify_build(v['msg'])
+                if st in keep:
+                    buildings.append({'zone_id': int(zid), 'zone_type': sl['zone_type'], 'district_id': d['district_id'],
+                                      'district_type': d['district_type'], 'building': k, 'status': st, 'detail': v['msg']})
     return {'planet_id': pid, 'planet': planet.get('name'), 'districts': districts, 'buildings': buildings,
-            'note': '下单：run_action build {kind:"district", planet_id, type} 或 {kind:"building", planet_id, district_id, type}'}
+            'note': '下单：run_action build {kind:"district", planet_id, type} 或 {kind:"building", planet_id, zone_id, type}（zone_id 用这里列出的）。'
+                    '没有区域的区划放不了建筑：先 build_zone'}
 
 
 def _designs_of(s) -> list[tuple[int, str]]:
@@ -374,14 +381,15 @@ def _list_ship_options(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
 
 
 @action('build', '【会改动游戏，须皇帝在本会话批准】下建造单——和界面点按钮完全一样（游戏校验、扣资源、进建造队列）。'
-        'kind=district：{planet_id, type}；kind=building：{planet_id, district_id, type}；kind=ship：{starbase_id, design_id}。'
+        'kind=district：{planet_id, type}；kind=building：{planet_id, zone_id, type}（zone_id 来自 list_build_options）；kind=ship：{starbase_id, design_id}。'
         'dry_run=true 只校验并返回花费',
-        params={'kind': 'district / building / ship', 'planet_id': '星球 ID', 'district_id': '建筑所在区划 ID',
+        params={'kind': 'district / building / ship', 'planet_id': '星球 ID', 'zone_id': '建筑所在区域 ID（list_build_options 里的 zone_id）',
+                'district_id': '（旧名，按区域 ID 处理）',
                 'type': '区划 / 建筑类型名（list_build_options 里的）', 'starbase_id': '恒星基地 ID', 'design_id': '舰船设计 ID',
                 'ship_size': '或者给舰船尺寸（constructor / science / colonizer / corvette …），自动取最新设计',
                 'dry_run': '只校验，默认 false'})
 def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase_id=None,  # noqa: A002
-           design_id=None, ship_size: str | None = None, dry_run: bool = False) -> dict:
+           design_id=None, ship_size: str | None = None, dry_run: bool = False, zone_id=None) -> dict:
     pipe = ctx.pipe()
     # 实投前后数一遍建造队列里同类的单：游戏校验通过、命令也入队了，执行时仍可能悄悄丢掉
     # （2026-11-30 大臣实测：同一区划已有建筑在排时，第二单建筑不进队列；Concord 要塞重复下单同样）
@@ -390,14 +398,17 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
         # 不再限于已有区划行：游戏校验会拒掉这颗星球不能有的区划（2026-11-30 实测）
         r = pipe.build_district(int(planet_id), str(type), dry_run=bool(dry_run))
     elif kind == 'building':
-        # 4.x：建筑要放进区域。区划里一个区域都没有时，游戏校验照样通过、之后单子作废（2026-11 大臣丢过两单），这里拦住
-        _, layout = _planet_zone_layout(ctx.snapshot(120), planet_id)
-        dl = next((d for d in layout if d['district_id'] == int(district_id)), None)
-        if dl is None:
-            raise ValueError(f'星球 {planet_id} 没有区划 {district_id}（用 list_zone_slots 看现有区划）')
-        if not dry_run and not any(sl['zone_type'] for sl in dl['slots']):
-            raise ValueError(f'区划 {district_id}（{dl["district_type"]}）里还没有任何区域，建筑单会作废。先 build_zone，等区域建成再下建筑单')
-        r = pipe.build_building(int(planet_id), int(district_id), str(type), dry_run=bool(dry_run))
+        # 建筑命令要的是区域（zone）ID（区划 ID 和区域 ID 数字会撞，见 list_build_options）。只接受本星球区划槽里真实存在的区域
+        zid = zone_id if zone_id is not None else district_id
+        if zid is None:
+            raise ValueError('kind=building 要给 zone_id（list_build_options 里的）')
+        snap = ctx.snapshot(120)
+        _, layout = _planet_zone_layout(snap, planet_id)
+        zsec = snap._section('zone_slots') or {}
+        zones = {str((zsec.get(str(sl['slot_id'])) or {}).get('zone')): sl['zone_type'] for d in layout for sl in d['slots'] if sl['zone_type']}
+        if str(int(zid)) not in zones:
+            raise ValueError(f'区域 {zid} 不在星球 {planet_id} 上。本星球的区域：{zones}（区划 ID 不能当区域 ID 用；没有区域的区划先 build_zone）')
+        r = pipe.build_building(int(planet_id), int(zid), str(type), dry_run=bool(dry_run))
     elif kind == 'ship':
         designs = _designs_of(ctx.snapshot(60))
         if design_id is None and ship_size:

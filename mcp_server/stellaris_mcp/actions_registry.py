@@ -1513,6 +1513,7 @@ _ACTION_VTBLS = {
     '0x2594388': 'action_remove_imperial_council_member',
     '0x2594530': 'action_offer_peace_diplomacy_view',
     '0x25946d8': 'action_offer_peace',
+    '0x25937f0': 'action_offer_trade_deal',  # 不经通用工厂：专用构造 sub_ac8ec0（编号 0x3080）；条款内容还没解出
     '0x25948b8': 'action_declare_war',
     '0x2594a60': 'action_vote_for_federation_type',
     '0x2594c08': 'action_vote_for_federation_law',

@@ -31,6 +31,8 @@ struct {
     const void* perk_vtbl = nullptr;
     const void* policy_vtbl = nullptr;
     const void* claim_vtbl = nullptr;
+    const void* decision_vtbl = nullptr;
+    void** decision_db = nullptr;
     void(__fastcall* wg_ctor)(void* out, void* type) = nullptr;
     void(__fastcall* wg_assign)(void* dst, void* src) = nullptr;
     void** wg_db = nullptr;
@@ -202,6 +204,26 @@ bool name_is(uint8_t* t, const char* key, size_t klen) {
     if (size != klen) return false;
     const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
     return memcmp(s, key, klen) == 0;
+}
+
+int decision_raw(const char* key, size_t klen, uint32_t planet_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* d = db_find(G.decision_db, key, klen);
+        if (!d) { snprintf(msg, cap, "unknown decision"); return 0; }
+        alignas(16) uint8_t c[0x38];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.decision_vtbl);
+        *reinterpret_cast<void**>(c + 0x20) = d;
+        *reinterpret_cast<uint64_t*>(c + 0x28) = planet_id;  // 句柄类型 0 = 星球
+        *reinterpret_cast<uint32_t*>(c + 0x30) = player;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the decision: %s", why_or("not available on this planet / cannot afford"));
+        else snprintf(msg, cap, dry ? "game accepts enacting this decision" : "decision enacted");
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the decision command");
+        return -1;
+    }
 }
 
 int claim_raw(uint32_t system_id, uint32_t player, uint32_t pm_c0, bool dry, char* msg, size_t cap) {
@@ -462,6 +484,9 @@ bool init(void* alloc, void* post) {
     G.post = reinterpret_cast<PostFn>(post);
     int hits = 0;
     if (uint8_t* p = find_first("PerkCmd", kPerkCmd, &hits); p && hits == 1) G.perk_vtbl = scan::rel32(p + kPcVtbl);
+    if (uint8_t* p = find_first("DecisionCmd", kDecisionCmd, &hits); p && hits == 1) G.decision_vtbl = scan::rel32(p + kDecisionVtbl);
+    if (uint8_t* p = find_first("DecisionDb", kDecisionDb, &hits); p && hits == 1)
+        G.decision_db = reinterpret_cast<void**>(scan::rel32(p + kDecisionDbGlobal));
     if (uint8_t* p = find_first("WarGoalCtor", kWarGoalCtor, &hits); p && hits == 1)
         G.wg_ctor = reinterpret_cast<void(__fastcall*)(void*, void*)>(scan::rel32(p + kWgCtorFn));
     if (uint8_t* p = find_first("WarGoalAssign", kWarGoalAssign, &hits); p && hits == 1)
@@ -581,6 +606,17 @@ bool policy_names(std::string& out) {
     policy_names_raw(buf, sizeof buf);
     out = buf;
     return true;
+}
+
+bool enact_decision(const std::string& key, uint32_t planet_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.decision_vtbl && G.decision_db)) { out = "planetary decisions not available (signature missing)"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = decision_raw(key.c_str(), key.size(), planet_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.decision_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("decision %s on planet %u -> rc=%d %s", key.c_str(), planet_id, rc, msg);
+    out = msg;
+    return rc == 1;
 }
 
 bool declare_war(uint32_t target, const std::string& war_goal, uint32_t player, bool dry, std::string& out) {

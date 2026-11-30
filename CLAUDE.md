@@ -760,3 +760,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   **公平**：控制台在没有宣战理由时调 sub_76c740 白送一个，工具不做。【已验证 dry-run】对 Qwe'Pulci 用 wg_conquest 通过（我方宣称了它的星系）；
   Chiril / Zithorian 报停战期到 2255.02.29 / 2254.05.01；缺理由时报游戏原话。实投未测。管道 op `declare_war {target_country, war_goal, dry_run}`；
   MCP `list_war_options {country_id}` / `declare_war` / `list_truces`（存档 truce 段 + 10 年）。
+- **星球决议（2026-11-30，静态分析）**：命令虚表 0x256ff70（0x38）：+0x20 决议（库 0x333e440，127 项）、+0x28 u64 星球句柄（= 星球 ID，高位类型 0 = 星球；
+  解析见 sub_de29c0）、+0x30 国家。校验 sub_77e8e0 带原因（"Lacking |1 375" = 缺资源，图标被剥成 |1；条件不符时多数无原因）。
+  【已验证 dry-run】四颗星球都能 decision_discourage_growth，Concord / 天狼星能 decision_planet_luxuries_boost。实投未测。
+  管道 op `decision {planet_id, decision}`、`build_dry_batch kind=decision`；MCP `list_decisions {planet_id?}`（全部星球 1.6 秒）/ `enact_decision`。

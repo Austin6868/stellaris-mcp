@@ -461,6 +461,15 @@ inline constexpr const char* kPerkCmd =
 inline constexpr int kPcVtbl = 0x22;
 inline constexpr const char* kPerkDb = "4C 8B 2D ?? ?? ?? ?? 4C 89 6D 80 48 8D 05 ?? ?? ?? ??";
 inline constexpr int kPdGlobal = 0x03;
+// 星球决议（2026-11-30，静态分析）：命令虚表 0x256ff70（0x38，on_decision_enacted），界面 sub_13356f0：+0x20 决议对象（决议库 0x333e440，
+//   项 +0x20 名字）、+0x28 u64 星球句柄（低 32 位 = 星球 ID，第 32–39 位 = 类型 0 → 星球表 0x33410d0；见 sub_de29c0）、+0x30 国家。
+//   校验槽 0x40 = sub_77e8e0(&cmd, 原因)，复制 sub_783c60。决议库特征码含一条固定的 call 偏移（通配后不唯一）。
+inline constexpr const char* kDecisionCmd =
+    "C7 44 24 28 FF FF FF FF 45 33 C9 44 89 4C 24 2C C7 44 24 30 00 00 FF FF 66 44 89 4C 24 34 44 88 4C 24 36 44 89 4C 24 38 4C 8D 05 "
+    "?? ?? ?? ?? 4C 89 44 24 20 48 89 4C 24";
+inline constexpr int kDecisionVtbl = 43;
+inline constexpr const char* kDecisionDb = "48 8B 15 ?? ?? ?? ?? 49 8B C9 E8 79 51 00 00 48 89 43 20 48 83";
+inline constexpr int kDecisionDbGlobal = 3;
 // 宣战（2026-11-30，静态分析开发者控制台 declare_war 命令 sub_fe0690）：行动 action_declare_war（编号 0x2d7e，通用工厂）+0x20 / +0x24 双方，
 //   战争目标对象 0x20 字节（虚表 0x257cbd8、+8 战争目标类型（库 0x333e160，项 +0x20 名字）、+0x10.. 整数）由 sub_90e0d0(&临时, 类型) 造，
 //   sub_90e140(行动 +0x50, &临时) 拷进行动（只拷 +8..+0x1c，纯数据，无需析构）；校验读 行动 +0x58 = 类型，没有就报 SET_WAR_GOAL_NOT_SET。

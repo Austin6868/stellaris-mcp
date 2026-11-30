@@ -1628,6 +1628,45 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
             'dry_run': bool(dry_run)}
 
 
+def _decision_keys(game_dir) -> list[str]:
+    import re
+    keys = []
+    for f in sorted((game_dir / 'common' / 'decisions').glob('*.txt')):
+        keys += re.findall(r'^(decision_[A-Za-z0-9_]+)\s*=\s*\{', f.read_text(encoding='utf-8-sig', errors='replace'), re.M)
+    return list(dict.fromkeys(keys))
+
+
+@action('list_decisions', '某颗我方星球现在能执行哪些星球决议（planetary decisions，只读，游戏逐个校验）。'
+        '没给 planet_id 就把我方所有星球都过一遍。被拒但有原因的（多半是缺资源，如 "Lacking ... 375"）也列出',
+        params={'planet_id': '我方星球 ID（可省略）'})
+def _list_decisions(ctx, planet_id=None) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(120)
+    me = str(s.player_country_id())
+    P = s._section('planets')['planet']
+    pids = [str(int(planet_id))] if planet_id is not None else [pid for pid, pl in P.items() if isinstance(pl, dict)
+                                                                and str(pl.get('owner')) == me and pl.get('colony') is not None]
+    keys = _decision_keys(ctx.config.GAME_DIR)
+    loc = table()
+    pipe = ctx.pipe()
+    out = []
+    for pid in pids:
+        res = pipe.request('build_dry_batch', kind='decision', keys=','.join(keys), planet_id=int(pid)).get('results') or {}
+        can = [{'decision': k, 'name': loc.get(k)} for k in keys if (res.get(k) or {}).get('ok')]
+        near = [{'decision': k, 'name': loc.get(k), 'why_not': (res.get(k) or {}).get('msg', '').replace('game rejected the decision: ', '')}
+                for k in keys if not (res.get(k) or {}).get('ok') and 'not available on this planet' not in (res.get(k) or {}).get('msg', '')
+                and (res.get(k) or {}).get('msg')]
+        out.append({'planet_id': int(pid), 'planet': _planet_label(P[pid]), 'can_enact': can, 'blocked_with_reason': near})
+    return {'planets': out, 'note': '执行：run_action enact_decision {planet_id, decision}（花费以游戏为准；"Lacking … N" = 差 N 资源）'}
+
+
+@action('enact_decision', '【会改动游戏】在我方星球执行星球决议——和星球界面"决议"一样（游戏校验、扣资源）',
+        params={'planet_id': '我方星球 ID', 'decision': '决议键（list_decisions 里的）', 'dry_run': '只校验，默认 false'})
+def _enact_decision(ctx, planet_id, decision: str, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('decision', planet_id=int(planet_id), decision=str(decision), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
 _WAR_GOALS_PLAYER = ['wg_conquest', 'wg_subjugation', 'wg_humiliation', 'wg_tribute', 'wg_independence', 'wg_end_threat',
                      'wg_plunder', 'wg_force_ideology', 'wg_counterattack', 'wg_cleansing', 'wg_absorption', 'wg_assimilation',
                      'wg_megacorp_subjugate', 'wg_expel_corp', 'wg_hostile_takeover', 'wg_take_galatron', 'wg_impose_ideology',

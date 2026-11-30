@@ -158,6 +158,15 @@ uint8_t __fastcall enqueue_detour(void* session, void* cmd) {
                                (unsigned long long)r.frames[1], (unsigned long long)r.frames[2],
                                (unsigned long long)r.frames[3]);
             if (vtbl && vtbl == actions::automation_vtbl()) dump_automation_settings(static_cast<uint8_t*>(cmd));
+            // 大命令整块记进日志（逆向用）：扩张规划殖民命令 0x608 字节等。16 字节一行。
+            if (vtbl && reinterpret_cast<uintptr_t>(vtbl) - reinterpret_cast<uintptr_t>(g_base) == 0x251e220) {
+                bridge::log::write("  full dump of cmd #%llu (0x620 bytes):", r.seq);
+                for (int off = 0; off < 0x620; off += 0x10) {
+                    char line[0x10 * 2 + 1];
+                    hexdump(static_cast<uint8_t*>(cmd) + off, 0x10, line, sizeof line);
+                    bridge::log::write("    +%03x %s", off, line);
+                }
+            }
         } else {
             g_on = false;  // 额度用完自动关
             bridge::log::write("command recording budget exhausted, recording off");

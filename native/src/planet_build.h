@@ -15,4 +15,9 @@ bool build_building(uint32_t planet_id, uint32_t zone_id, const std::string& bui
 // 在恒星基地造船（design_id = 国家的舰船设计 ID，见存档 country.ship_design_collection）
 bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry_run, std::string& out);
 
+// 殖民（和扩张规划界面"Colonize"一样：在 starbase 的船坞排殖民船，造好后自动去殖民）。designation 空 = 自动规划；
+// 否则为殖民地类型键（col_mining / col_city …）。species_id = 殖民物种（通常 founder_species_ref）。
+bool colonize(uint32_t planet_id, uint32_t species_id, uint32_t design_id, uint32_t starbase_id,
+              const std::string& designation, uint32_t player, bool dry_run, std::string& out);
+
 }  // namespace bridge::planet_build

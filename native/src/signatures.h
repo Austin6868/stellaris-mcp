@@ -338,6 +338,48 @@ inline constexpr int kMsVtbl = 0x20;
 inline constexpr int kMsCheck = 0x8a;
 inline constexpr int kMsClone = 0x97;
 
+// ---------------------------------------------------------------------------------------------
+// 殖民（扩张规划界面 → Colonize → 起名 OK）。命令虚表 0x251e220（0x608 字节）：+0x20 国家，+0x28 "殖民规格"（拷贝构造 sub_2181c0，
+// 析构 sub_1c9f10），校验 sub_791b90(&cmd, 0)。规格（构造 sub_1c9dd0；【已验证，完整录制】）：
+//   +0x08 子对象（虚表 0x2513178）：+0x10 殖民地类型（规划方向，殖民地类型库 0x333e790 的项，如 col_mining），+0x18 物种 ID
+//         （【已验证】0x56000001 = founder_species_ref 人类）；
+//   +0x20 设计引用（vtbl[0x20] 设设计 ID；【已验证】1832 = 殖民船 Sparta）；+0x558 船坞队列 ID（3 = Sol）；+0x560 目标星球 ID
+//   （【已验证】302 = 天狼星 III）；+0x568 殖民地名字对象。执行 sub_791a70：造殖民船建造单进队列 + 登记国家扩张计划。
+inline constexpr const char* kColonizeCmd =
+    "C7 45 B8 FF FF FF FF 44 89 75 BC C7 45 C0 00 00 FF FF 66 44 89 75 C4 44 88 75 C6 44 89 75 C8 4C 8D 3D ?? ?? ?? ?? 4C "
+    "89 7D B0 89 45 D0 48 8D 97 00 01 00 00 48 8D 4D D8 E8 ?? ?? ?? ?? 90 33 D2 48 8D 4D B0 E8 ?? ?? ?? ?? 48 8D 35 ?? ?? "
+    "?? ?? 84 C0 74 ?? B9 08 06 00 00 E8 ?? ?? ?? ?? 48 8B D8 48 89 85 E0 05 00 00 48 89 30 8B 4D B8 89 48 08 44 89 70 0C "
+    "0F B7 4D C0 66 89 48 10 0F B7 4D C2 66 89 48 12 0F B6 4D C4 88 48 14 0F B6 45 C5 88 43 15 0F B6 45 C6 88 43 16 8B 45 "
+    "C8 89 43 18 4C 89 3B 8B 45 D0 89 43 20 48 8D 4B 28 48 8D 55 D8 E8 ?? ?? ?? ?? 90 33 D2 48 8B CB E8 ?? ?? ?? ?? 90 48 "
+    "8D 4D D8 E8 ?? ?? ?? ??";
+inline constexpr int kCcVtbl = 0x22;      // lea r15, 殖民命令虚表（0x251e220）
+inline constexpr int kCcSpecCopy = 0x39;  // call sub_2181c0(dst, src)
+inline constexpr int kCcValidate = 0x45;  // call sub_791b90(&cmd, 0)
+inline constexpr int kCcSpecDtor = 0xc7;  // call sub_1c9f10(spec)
+inline constexpr const char* kColonizeSpecCtor =
+    "48 C7 83 D8 00 00 00 FF FF FF FF 48 89 BB E0 00 00 00 89 BB E8 00 00 00 48 C7 83 EC 00 00 00 FF FF FF FF 48 C7 83 F4 "
+    "00 00 00 FF FF FF FF 48 8D 8B 00 01 00 00 E8 ?? ?? ?? ??";
+inline constexpr int kCsCtor = 0x36;      // call sub_1c9dd0(spec)
+inline constexpr const char* kColonyTypeDb =
+    "40 53 48 83 EC 20 48 8B C2 48 8B D9 41 81 F8 F4 2A 00 00 74 ?? 41 81 F8 B0 2C 00 00 74 ?? 41 81 F8 6D 39 00 00 74 ?? "
+    "48 8B CA 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8D 51 20 48 8B C8 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8D 51 24 48 8B C8 48 83 "
+    "C4 20 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ??";
+inline constexpr int kCtdGlobal = 0x59;   // mov rdx,[rip+]  全局：殖民地类型库（0x333e790）
+
+// 殖民前置检查（照扩张规划界面算"为什么不能殖民"的 sub_1477f10）：殖民命令的校验 sub_791b90 很宽松——
+// 【实测】对"殖民地球（已是殖民地）""用建造船设计殖民"都说可以，真正的把关在界面上。照搬其中三项：
+//   sub_f219e0(星球表项, 玩家, 0) 本国能否殖民；sub_812b70(玩家) → 扩张计划对象 → vtbl[0x98](计划, 星球表项) 已在计划中；
+//   (星球表项+0x20)->vtbl[0x80]() → sub_14741f0(…) 可达。科技（COLONIZABLE_MISSING_TECH）、宜居度（HABITABILTIY_TOO_LOW，
+//   下限在全局 0x337e520）两项依赖界面状态，TODO(RE)。
+inline constexpr const char* kColCanColonize =
+    "4C 8B C7 49 8B D7 48 8B CE E8 ?? ?? ?? ?? 84 C0 75 ?? 48 85 FF 0F 84 ?? ?? ?? ?? 45 32 E4 48 8B 05 ?? ?? ?? ?? 49 39 86 "
+    "98 00 00 00";
+inline constexpr int kCccFn = 0x0a;
+inline constexpr const char* kColPlanner = "49 8B CF E8 ?? ?? ?? ?? 48 8B 08 4C 8B 81 98 00 00 00 48 8B D6 48 8B C8 41 FF D0 84 C0";
+inline constexpr int kCplFn = 0x04;
+inline constexpr const char* kColReachable = "48 8D 4E 20 48 8B 01 FF 90 80 00 00 00 48 8B C8 E8 ?? ?? ?? ?? 84 C0";
+inline constexpr int kCrFn = 0x11;
+
 // 传统类别对本国是否适用（类别的 potential 条件，含 DLC 要求如 has_paragon_dlc）：sub_50ef20(类别, 国家)。
 // 没有 potential 时直接返回 true。传统类别选择界面（0x14250c5）逐个类别跳过已采纳的、再用它过滤——sub_516900 不查这一项
 // （2026-11-29 实测：蜂巢 / 机械专用树和缺 DLC 的树 sub_516900 都说能采纳）。类别 = 传统 +0x88（sub_81db10 也这么取）。

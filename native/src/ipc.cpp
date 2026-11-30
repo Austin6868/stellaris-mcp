@@ -143,6 +143,8 @@ std::string handle(const std::string& line) {
         uint32_t pid = static_cast<uint32_t>(num(req, "planet_id", -1));
         uint32_t zid = static_cast<uint32_t>(num(req, "zone_id", -1));
         uint32_t sid = static_cast<uint32_t>(num(req, "starbase_id", -1));
+        uint32_t spc = static_cast<uint32_t>(num(req, "species_id", -1));
+        uint32_t dsg = static_cast<uint32_t>(num(req, "design_id", -1));
         std::vector<std::string> keys;
         size_t pos = 0;
         const std::string& csv = ks->second.str;
@@ -164,6 +166,9 @@ std::string handle(const std::string& line) {
                     if (kind == "district") ok = planet_build::build_district(pid, keys[i], me, true, msg);
                     else if (kind == "building") ok = planet_build::build_building(pid, zid, keys[i], me, true, msg);
                     else if (kind == "ship") ok = planet_build::build_ship(sid, static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), me, true, msg);
+                    else if (kind == "colonize")
+                        ok = planet_build::colonize(static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), spc, dsg,
+                                                    sid == 0xffffffffu ? 0 : sid, "", me, true, msg);
                     else msg = "unknown kind";
                     results += (i ? "," : "") + json::quote(keys[i]) + ":{\"ok\":" + (ok ? "true" : "false") + ",\"msg\":" + json::quote(msg) + "}";
                 }
@@ -174,6 +179,25 @@ std::string handle(const std::string& line) {
             30000);
         if (!r.executed) return task_response(id, r);
         return "{\"id\":" + id + ",\"ok\":true,\"results\":" + results + "}";
+    }
+    if (op->second.str == "colonize") {
+        bool hp = false, hs = false, hd = false;
+        double pid = num(req, "planet_id", -1, &hp);
+        double sp = num(req, "species_id", -1, &hs);
+        double dz = num(req, "design_id", -1, &hd);
+        double sb = num(req, "starbase_id", 0);
+        if (!hp || !hs || !hd || pid < 0 || sp < 0 || dz < 0)
+            return error_response(id, "colonize needs planet_id, species_id, design_id (and optional starbase_id, designation)");
+        auto dg = req.find("designation");
+        std::string desig = (dg != req.end() && dg->second.kind == json::Value::String) ? dg->second.str : "";
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t P = static_cast<uint32_t>(pid), S = static_cast<uint32_t>(sp), D = static_cast<uint32_t>(dz),
+                 B = static_cast<uint32_t>(sb);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return planet_build::colonize(P, S, D, B, desig, actions::player_country_id(), dry, out); },
+            15000);
+        return task_response(id, r);
     }
     if (op->second.str == "build_ship") {
         bool has_s = false, has_d = false;

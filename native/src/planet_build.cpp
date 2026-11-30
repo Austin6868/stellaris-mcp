@@ -31,6 +31,13 @@ using CanBuildFn = uint8_t(__fastcall*)(void* btype, void* player, void* colony,
 using MakeShipBuildableFn = void*(__fastcall*)(void** out, void* spec, void* design_ref);
 using ObjFn = void(__fastcall*)(void* self);
 using SetDesignFn = void(__fastcall*)(void* self, uint32_t design_id);
+using SpecCopyFn = void*(__fastcall*)(void* dst, void* src);
+using ColValidateFn = uint8_t(__fastcall*)(void* cmd, void* unused);
+using CanColonizeFn = uint8_t(__fastcall*)(void* planet, void* player, void* reasons);
+using GetPlannerFn = void*(__fastcall*)(void* player);
+using PlannerHasFn = uint8_t(__fastcall*)(void* planner, void* planet);
+using ReachableFn = uint8_t(__fastcall*)(void* obj);
+using VGetFn = void*(__fastcall*)(void* self);
 
 struct {
     AllocFn alloc = nullptr;
@@ -61,6 +68,16 @@ struct {
     ObjFn dr_dtor = nullptr;
     void** dr_global_a = nullptr;
     void** dr_global_b = nullptr;
+    // 殖民
+    const void* colonize_vtbl = nullptr;
+    ObjFn spec_ctor = nullptr;
+    ObjFn spec_dtor = nullptr;
+    SpecCopyFn spec_copy = nullptr;
+    ColValidateFn colonize_validate = nullptr;
+    void** colony_type_db = nullptr;
+    CanColonizeFn can_colonize = nullptr;
+    GetPlannerFn get_planner = nullptr;
+    ReachableFn reachable = nullptr;
 } G;
 bool g_ready_district = false, g_ready_building = false, g_ready_ship = false;
 void** g_district_candidate = nullptr;
@@ -400,6 +417,81 @@ int ship_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry
     }
 }
 
+// rc：1 = 已投递 / dry_run 时游戏校验通过；0 = 拒绝；-1 = 异常
+int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, uint32_t starbase_id, const char* ctype,
+                 size_t ctlen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* pe = table_lookup(G.planet_tbl, planet_id, 0x18);
+        if (!pe) { snprintf(msg, cap, "no such planet %u", planet_id); return 0; }
+        // 界面的把关（殖民命令自己的校验很宽松，见 signatures.h）
+        if (*reinterpret_cast<uint32_t*>(pe + 0x20 + 0xc0) != 0xffffffffu) {
+            snprintf(msg, cap, "planet %u is already colonized", planet_id);
+            return 0;
+        }
+        void* me = actions::player_object();
+        if (!G.can_colonize(pe, me, nullptr)) {
+            snprintf(msg, cap, "game says we cannot colonize planet %u (not habitable for us / not in our borders / blocked)", planet_id);
+            return 0;
+        }
+        if (void* planner = G.get_planner(me)) {
+            auto has = reinterpret_cast<PlannerHasFn>((*reinterpret_cast<void***>(planner))[0x98 / 8]);
+            if (has(planner, pe)) { snprintf(msg, cap, "planet %u is already in our expansion plan", planet_id); return 0; }
+        }
+        {
+            uint8_t* o = pe + 0x20;
+            auto vget = reinterpret_cast<VGetFn>((*reinterpret_cast<void***>(o))[0x80 / 8]);
+            if (!G.reachable(vget(o))) { snprintf(msg, cap, "planet %u is currently unreachable", planet_id); return 0; }
+        }
+        uint8_t* sb = table_lookup(G.starbase_tbl, starbase_id, 0x8);
+        if (!sb) { snprintf(msg, cap, "no such starbase %u", starbase_id); return 0; }
+        if (!table_lookup(G.design_tbl, design_id, 0x10)) { snprintf(msg, cap, "no such ship design %u", design_id); return 0; }
+        uint8_t* ct = nullptr;
+        if (ctlen) {
+            ct = db_find(G.colony_type_db, ctype, ctlen);
+            if (!ct) { snprintf(msg, cap, "unknown colony designation"); return 0; }
+        }
+        alignas(16) uint8_t spec[0x640];
+        memset(spec, 0, sizeof spec);
+        G.spec_ctor(spec);
+        if (ct) *reinterpret_cast<void**>(spec + 0x10) = ct;  // 不传 = 构造函数默认（界面"自动规划"）
+        *reinterpret_cast<uint32_t*>(spec + 0x18) = species_id;
+        auto set_design = reinterpret_cast<SetDesignFn>((*reinterpret_cast<void***>(spec + 0x20))[0x20 / 8]);
+        set_design(spec + 0x20, design_id);
+        *reinterpret_cast<uint32_t*>(spec + 0x558) = *reinterpret_cast<uint32_t*>(sb + 0x884);
+        *reinterpret_cast<uint32_t*>(spec + 0x560) = planet_id;
+        alignas(16) uint8_t c[0x640];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.colonize_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        G.spec_copy(c + 0x28, spec);
+        int rc;
+        if (!G.colonize_validate(c, nullptr)) {
+            snprintf(msg, cap, "game rejected the colonization (planet not colonizable by this species / not in our borders / "
+                               "already targeted / design not a colony ship / cannot afford)");
+            rc = 0;
+        } else if (dry) {
+            snprintf(msg, cap, "game accepts colonizing planet %u (colony ship design %u from starbase %u)", planet_id, design_id,
+                     starbase_id);
+            rc = 1;
+        } else {
+            auto* heap = static_cast<uint8_t*>(G.alloc(0x608));
+            fill_header(heap, G.colonize_vtbl);
+            memset(heap + 0x20, 0, 8);
+            *reinterpret_cast<uint32_t*>(heap + 0x20) = player;
+            G.spec_copy(heap + 0x28, c + 0x28);
+            G.post(heap, 0);
+            snprintf(msg, cap, "colonization of planet %u ordered (colony ship queued at starbase %u)", planet_id, starbase_id);
+            rc = 1;
+        }
+        G.spec_dtor(c + 0x28);
+        G.spec_dtor(spec);
+        return rc;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at rva 0x%llx", (unsigned long long)g_fault_rva);
+        return -1;
+    }
+}
+
 bool posted_check(uint64_t before) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.cmd_vtbl;
 }
@@ -449,6 +541,22 @@ bool init(void* alloc, void* post) {
     }
     if (uint8_t* s3 = find_one("DesignTbl", kDesignTbl, &hits); s3 && hits == 1)
         G.design_tbl = reinterpret_cast<void**>(scan::rel32(s3 + kDtGlobal));
+    if (uint8_t* cc = find_one("ColonizeCmd", kColonizeCmd, &hits); cc && hits == 1) {
+        G.colonize_vtbl = scan::rel32(cc + kCcVtbl);
+        G.spec_copy = reinterpret_cast<SpecCopyFn>(scan::rel32(cc + kCcSpecCopy));
+        G.colonize_validate = reinterpret_cast<ColValidateFn>(scan::rel32(cc + kCcValidate));
+        G.spec_dtor = reinterpret_cast<ObjFn>(scan::rel32(cc + kCcSpecDtor));
+    }
+    if (uint8_t* cs = find_one("ColonizeSpecCtor", kColonizeSpecCtor, &hits); cs && hits == 1)
+        G.spec_ctor = reinterpret_cast<ObjFn>(scan::rel32(cs + kCsCtor));
+    if (uint8_t* c1 = find_one("ColCanColonize", kColCanColonize, &hits); c1 && hits == 1)
+        G.can_colonize = reinterpret_cast<CanColonizeFn>(scan::rel32(c1 + kCccFn));
+    if (uint8_t* c2 = find_one("ColPlanner", kColPlanner, &hits); c2 && hits == 1)
+        G.get_planner = reinterpret_cast<GetPlannerFn>(scan::rel32(c2 + kCplFn));
+    if (uint8_t* c3 = find_one("ColReachable", kColReachable, &hits); c3 && hits == 1)
+        G.reachable = reinterpret_cast<ReachableFn>(scan::rel32(c3 + kCrFn));
+    if (uint8_t* cd = find_one("ColonyTypeDb", kColonyTypeDb, &hits); cd && hits == 1)
+        G.colony_type_db = reinterpret_cast<void**>(scan::rel32(cd + kCtdGlobal));
     if (uint8_t* h = find_one("HandleResolve", kHandleResolve, &hits); h && hits == 1)
         G.planet_tbl = reinterpret_cast<void**>(scan::rel32(h + kHrPlanetTbl));
     // 区划 / 建筑数据库：只记候选全局，名字留到第一次用时再核对（ensure_dbs）——核心在游戏启动极早期就初始化，
@@ -513,6 +621,28 @@ bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool 
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     out = msg;
     if (!dry) bridge::log::write("build_ship starbase %u design %u%s -> rc=%d %s", starbase_id, design_id, dry ? " (dry)" : "", rc, msg);
+    return rc == 1;
+}
+
+bool colonize(uint32_t planet_id, uint32_t species_id, uint32_t design_id, uint32_t starbase_id,
+              const std::string& designation, uint32_t player, bool dry, std::string& out) {
+    if (!(G.colonize_vtbl && G.spec_copy && G.colonize_validate && G.spec_dtor && G.spec_ctor && G.colony_type_db &&
+          G.can_colonize && G.get_planner && G.reachable &&
+          G.planet_tbl && G.starbase_tbl && G.design_tbl && G.alloc && G.post)) {
+        out = "colonization not available (signature missing)";
+        return false;
+    }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = colonize_raw(planet_id, species_id, design_id, starbase_id, designation.c_str(), designation.size(), player, dry,
+                          msg, sizeof msg);
+    if (rc == 1 && !dry && !(commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.colonize_vtbl)) {
+        snprintf(msg, sizeof msg, "posted but the game did not enqueue it");
+        rc = 0;
+    }
+    if (!dry) bridge::log::write("colonize planet %u species %u design %u starbase %u '%s' -> rc=%d %s", planet_id, species_id,
+                                 design_id, starbase_id, designation.c_str(), rc, msg);
+    out = msg;
     return rc == 1;
 }
 

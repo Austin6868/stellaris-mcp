@@ -383,3 +383,76 @@ def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) 
     if m:
         res['trade_per_unit'] = float(m.group(1))
     return res
+
+
+# ---------------- 殖民（扩张规划界面同款命令；游戏校验 + 界面把关的三项检查） ----------------
+
+def _colonizer_designs(s) -> list[int]:
+    _, c = s.country(None)
+    ids = (c.get('ship_design_collection') or {}).get('ship_design') or []
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    sd = s.gs.section('ship_design')
+    out = []
+    for did in ids:
+        d = sd.get(str(did))
+        gs = d.get('growth_stages') if isinstance(d, dict) else None
+        gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+        if gs.get('ship_size') == 'colonizer':
+            out.append(int(did))
+    return out
+
+
+def _planet_label(p: dict) -> str:
+    from .localisation import render
+    try:
+        return render(p.get('name'))
+    except Exception:  # noqa: BLE001
+        return str(p.get('name'))
+
+
+@action('list_colony_targets', '现在能殖民的星球（只读，游戏校验 + 界面把关）：已勘测、本国能殖民、不在扩张计划里、可达。'
+        '用创始物种和本国殖民船设计逐个 dry-run。宜居度游戏界面里有，这里暂未读出（TODO）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_colony_targets(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    species = int(c.get('founder_species_ref') or 0)
+    designs = _colonizer_designs(s)
+    if not designs:
+        return {'targets': [], 'note': '本国没有殖民船设计'}
+    planets = s.gs.section('planets')['planet']
+    cands = [pid for pid, p in planets.items() if isinstance(p, dict) and str(p.get('planet_class', '')).startswith('pc_')
+             and p.get('owner') is None and p.get('colony') is None]
+    res = ctx.pipe().build_dry_batch('colonize', cands, species_id=species, design_id=designs[0], starbase_id=0).get('results', {})
+    out = []
+    for pid in cands:
+        if (res.get(str(pid)) or {}).get('ok'):
+            p = planets[pid]
+            out.append({'planet_id': int(pid), 'name': _planet_label(p), 'planet_class': p.get('planet_class'),
+                        'size': p.get('planet_size')})
+    return {'species_id': species, 'colony_ship_design': designs[0], 'targets': out,
+            'note': '下令：run_action colonize {planet_id}（默认创始物种、本国殖民船设计、恒星基地 0，规划方向自动）'}
+
+
+@action('colonize', '【会改动游戏，须皇帝在本会话批准】殖民——和扩张规划界面点 Colonize 一样：在恒星基地船坞排一艘殖民船'
+        '（扣 150 食物 + 150 消费品 + 150 合金），造好后自动飞去殖民。dry_run=true 只校验',
+        params={'planet_id': '目标星球 ID（list_colony_targets 里的）', 'designation': '规划方向（col_mining / col_city / … ，默认自动）',
+                'starbase_id': '造殖民船的恒星基地，默认 0', 'species_id': '殖民物种 ID，默认创始物种',
+                'design_id': '殖民船设计 ID，默认本国 colonizer 设计', 'dry_run': '只校验，默认 false'})
+def _colonize(ctx, planet_id, designation: str = '', starbase_id=0, species_id=None, design_id=None,
+              dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    _, c = s.country(None)
+    designs = _colonizer_designs(s)
+    if design_id is None:
+        if not designs:
+            raise ValueError('本国没有殖民船设计')
+        design_id = designs[0]
+    elif int(design_id) not in designs:
+        # 游戏的殖民命令校验不查这一点（实测用建造船设计也"通过"），这里拦住
+        raise ValueError(f'设计 {design_id} 不是殖民船（本国殖民船设计：{designs}）')
+    if species_id is None:
+        species_id = int(c.get('founder_species_ref') or 0)
+    r = ctx.pipe().colonize(int(planet_id), int(species_id), int(design_id), int(starbase_id), str(designation or ''),
+                            dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

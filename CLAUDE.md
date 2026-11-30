@@ -393,17 +393,24 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   （卖出所得似乎向下取整到整数）；传 0 得到不含手续费的毛价（99.40 / 98.80），不用。dry_run 和实盘都在返回里带总价和单价。
 - 未做：自动月度交易（"Add new monthly trade"）。
 
-## 殖民（2026-11-29，进行中：已录制，未实现）
+## 殖民（2026-11-29）
 - 界面：左侧"Expansion Planner"→ 星球行最右 Status 格（提示 "Colonize"）→ 殖民对话框（物种 / 规划方向 / 花费）→ Colonize → 起名 → OK。
   【坑】点了 Colonize 之后还要在"Name our Colony"里点 OK 才真正下单。
-- 【已验证，录制】命令虚表 **0x251e220**（扩张规划变种，0x608 字节），投递处 `0x147ee4a`（函数 `sub_147eb40`）：+0x20 国家 ID，
-  +0x28 起 = 对话框里一个约 0x5e0 字节的"殖民规格"对象（虚表 0x251e448；拷贝构造 `sub_2181c0`、另一个构造 `sub_1c9dd0`），
-  投递前校验 `sub_791b90(&cmd, 0)`。实投扣了 150 食物 + 150 合金（+150 消费品），天狼星 III 状态变成"取消"。
-- 执行函数 `sub_791a70`：cmd+0x580 = 队列 ID → 队列对象；`sub_bd6250(&建造命令, 国家, 队列, cmd+0x48, cmd+0x30)`
-  造出普通的 CAddBuildableToQueueCommand 并直接 `sub_bd4af0` 执行（殖民船进船坞队列，造好后自动去殖民）；
-  再把规格登记进国家扩张计划（国家 +0x2f28 → vtbl[0xa0]）。`sub_bd6250` 按队列位置类型（队列 +0x40）分 4 种情况。
-- TODO(RE)：殖民规格对象的字段（目标星球、物种、规划方向、殖民船设计引用在哪）；或者改走"先造殖民船（已能做）→ 舰队殖民指令"。
-- 2203.10.13：录制时真的下了天狼星 III 的殖民单（陛下说这局随便造）。
+- 命令：扩张规划变种 CAddBuildable…（虚表 **0x251e220**，0x608 字节），投递处 `sub_147eb40`：+0x20 国家，+0x28 起"殖民规格"
+  （构造 `sub_1c9dd0`、拷贝 `sub_2181c0`、析构 `sub_1c9f10`），校验 `sub_791b90(&cmd, 0)`。
+- 规格字段（【已验证】录制器把整条命令 0x620 字节写进日志——`commands.cpp` 对这个虚表做了整块转储）：
+  +0x08 子对象（虚表 0x2513178）：+0x10 殖民地类型（规划方向；殖民地类型库 0x333e790 的项，录到 col_mining），
+  +0x18 物种 ID（0x56000001 = founder_species_ref 人类）；+0x20 设计引用（1832 = 殖民船 Sparta，vtbl[0x20] 设 ID）；
+  +0x558 船坞队列（3 = Sol 恒星基地 +0x884）；+0x560 目标星球（302 = 天狼星 III）；+0x568 殖民地名字对象（工具留空）。
+- 执行 `sub_791a70`：`sub_bd6250` 造殖民船建造单直接进队列 + 登记国家扩张计划（国家 +0x2f28 → vtbl[0xa0]）。
+- **【坑】`sub_791b90` 很宽松**：实测对"殖民地球（已是殖民地）""用建造船设计殖民"都说可以。界面的把关在 `sub_1477f10`
+  （算 COLONIZABLE_MISSING_TECH / HABITABILTIY_TOO_LOW / EXPANSION_PLANNER_ALREADY_HAD_EXPANSION_ENTRY / …_UNREACHABLE_CURRENTLY）。
+  工具照搬其中：已是殖民地 → 拒；`sub_f219e0(星球表项, 玩家, 0)` 不能殖民 → 拒；`sub_812b70(玩家)`→vtbl[0x98] 已在计划 → 拒；
+  (星球表项+0x20)->vtbl[0x80]→`sub_14741f0` 不可达 → 拒。Python 层再拦"设计不是 colonizer"。科技、宜居度下限（全局 0x337e520）两项 TODO(RE)。
+- 【已验证，dry-run】地球（已殖民）、火星（不能殖民）、他国殖民地、已在计划中的天狼星 III 都被拒。**实投未测**（目前没有新的可殖民目标）。
+- 管道 op `colonize {planet_id, species_id, design_id, starbase_id, designation, dry_run}`；`build_dry_batch kind=colonize`（批量，1.2 秒）。
+  MCP：`run_action list_colony_targets`（只读）、`run_action colonize {planet_id, designation?}`（**会改动游戏**）。
+- 2203.10.13：录制时两次真的下了天狼星 III 的殖民单（不同存档；陛下说这局随便造）。
 
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`

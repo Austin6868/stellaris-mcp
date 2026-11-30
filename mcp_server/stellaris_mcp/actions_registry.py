@@ -857,3 +857,99 @@ def _list_ascension_perks(ctx, max_age_s: float = 60) -> dict:
 def _pick_ascension_perk(ctx, perk: str, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('pick_perk', perk=str(perk), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 领袖：查看 / 从领袖池招募（命令层，和"招募领袖"界面一样） ----------------
+
+def _leader_row(s, lid: str, l: dict) -> dict:
+    from .localisation import render
+    loc = l.get('location') if isinstance(l.get('location'), dict) else None
+    traits = l.get('traits')
+    traits = list(traits) if isinstance(traits, (list, tuple)) else ([traits] if traits else [])
+    try:
+        n = l.get('name')
+        name = render(n.get('full_names') if isinstance(n, dict) and n.get('full_names') else n) or None
+    except Exception:  # noqa: BLE001
+        name = None
+    return {'leader_id': int(lid), 'name': name, 'class': l.get('class'), 'level': l.get('level'),
+            'traits': [t for t in traits if isinstance(t, str)],
+            'assigned_to': ({'type': loc.get('type'), 'id': loc.get('id')} if loc else None)}
+
+
+def _leader_pool(s) -> tuple[dict, dict]:
+    """(我方已有领袖, 领袖池)。领袖池 = 存档 leaders 里 country=本国、但不在 owned_leaders 里的（招募界面那几位）。"""
+    me = s.player_country_id()
+    _, c = s.country(me)
+    owned = {str(x) for x in (c.get('owned_leaders') or [])}
+    mine, pool = {}, {}
+    for lid, l in (s._section('leaders') or {}).items():
+        if isinstance(l, dict) and str(l.get('country')) == str(me):
+            (mine if lid in owned else pool)[lid] = l
+    return mine, pool
+
+
+@action('list_leaders', '领袖（只读）：我方领袖（职业、等级、特质、当前岗位）和领袖池里可招募的人（游戏校验能否招募）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_leaders(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    mine, pool = _leader_pool(s)
+    res = ctx.pipe().request('build_dry_batch', kind='recruit', keys=','.join(pool)).get('results') or {} if pool else {}
+    pool_rows = []
+    for lid, l in pool.items():
+        row = _leader_row(s, lid, l)
+        v = res.get(lid) or {}
+        row['can_recruit_now'] = bool(v.get('ok'))
+        if not v.get('ok'):
+            row['why_not'] = v.get('msg')
+        pool_rows.append(row)
+    _, c = s.country(None)
+    return {'snapshot_date': s.date, 'our_leaders': [_leader_row(s, k, v) for k, v in mine.items()],
+            'recruitable_pool': pool_rows,
+            'note': '招募：run_action recruit_leader {leader_id}；指派：run_action assign_leader {leader_id, fleet_id}（指挥官→军事舰队、科学家→科学船）'}
+
+
+@action('recruit_leader', '【会改动游戏】从领袖池招募一名领袖——和"招募领袖"界面一样（游戏校验、扣费用）。只能招领袖池里的人',
+        params={'leader_id': '领袖 ID（list_leaders 的 recruitable_pool 里的）', 'dry_run': '只校验，默认 false'})
+def _recruit_leader(ctx, leader_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, pool = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid in mine:
+        raise ValueError(f'领袖 {lid} 已经是我方领袖，不用招募')
+    if lid not in pool:
+        raise ValueError(f'领袖 {lid} 不在领袖池里（池里：{sorted(pool)}）')
+    r = ctx.pipe().request('recruit_leader', leader_id=int(lid), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('assign_leader', '【会改动游戏】指派领袖——和领袖指派界面一样（游戏校验职业、岗位是否有效）。目前支持：'
+        '指挥官 → 军事舰队、科学家 → 科学船（给 fleet_id，挂到该舰队的第一艘船 / 旗舰上）。只能指派我方已有领袖（领袖池里的先 recruit_leader）',
+        params={'leader_id': '我方领袖 ID（list_leaders 的 our_leaders 里的）', 'fleet_id': '目标舰队 ID',
+                'dry_run': '只校验，默认 false'})
+def _assign_leader(ctx, leader_id, fleet_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, pool = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid not in mine:
+        raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
+    own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
+    f = own.get(str(fleet_id))
+    if not f:
+        raise ValueError(f'舰队 {fleet_id} 不是我方舰队')
+    cls = mine[lid].get('class')
+    want = {'shipclass_military': 'commander', 'shipclass_science_ship': 'scientist'}.get(f['class'])
+    if not want:
+        raise ValueError(f'舰队 {fleet_id} 是 {f["class"]}，目前只支持军事舰队（指挥官）和科学船（科学家）')
+    if cls != want:
+        raise ValueError(f'{f["class"]} 要 {want}，领袖 {lid} 是 {cls}')
+    ships = s._section('fleet').get(str(fleet_id), {}).get('ships') or []
+    ships = list(ships) if isinstance(ships, (list, tuple)) else [ships]
+    if not ships:
+        raise ValueError(f'舰队 {fleet_id} 没有船')
+    # 已经有人指挥的舰队不让覆盖（游戏校验不拦）
+    for olid, ol in mine.items():
+        loc = ol.get('location') if isinstance(ol.get('location'), dict) else {}
+        if loc.get('type') == 'ship' and str(loc.get('id')) in {str(x) for x in ships} and olid != lid:
+            raise ValueError(f'舰队 {fleet_id} 已有领袖 {olid}，先把他调走（解除指派的命令还没做）')
+    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=2, target=int(ships[0]), task=10, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'ship_id': int(ships[0]), 'dry_run': bool(dry_run)}

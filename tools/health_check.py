@@ -134,6 +134,12 @@ class Checker:
             r = self.c.request('edict', edict='no_such_edict_xyz', activate=True, dry_run=True)
             self.record('edict: unknown edict rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == 'unknown edict', repr(r.get('output')))
+            r = self.c.request('recruit_leader', leader_id=NO_SUCH_ID, dry_run=True)
+            self.record('recruit_leader: bogus leader rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == f'no such leader {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.request('assign_leader', leader_id=NO_SUCH_ID, type=2, target=0, dry_run=True)
+            self.record('assign_leader: bogus leader rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == f'no such leader {NO_SUCH_ID}', repr(r.get('output')))
             r = self.c.request('fleet_merge', fleet_ids=f'{NO_SUCH_ID},{NO_SUCH_ID - 1}', dry_run=True)
             self.record('fleet_merge: bogus fleets rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
@@ -145,7 +151,8 @@ class Checker:
                       'answer_event: bogus popup rejected', 'list_popups returns well-formed list',
                       'automate_fleet: bogus fleet rejected', 'fleet_move: bogus fleet rejected',
                       'fleet_merge: bogus fleets rejected', 'starbase_build: bogus starbase rejected',
-                      'pick_perk: unknown perk rejected', 'edict: unknown edict rejected'):
+                      'pick_perk: unknown perk rejected', 'edict: unknown edict rejected',
+                      'recruit_leader: bogus leader rejected', 'assign_leader: bogus leader rejected'):
                 self.record(n, None, 'not in game')
 
         # 6. 录制器开关

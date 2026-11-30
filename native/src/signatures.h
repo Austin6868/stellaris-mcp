@@ -455,6 +455,30 @@ inline constexpr int kSdFn = 0x13;
 inline constexpr const char* kEdictDb = "48 8B 05 ?? ?? ?? ?? 33 FF 44 8B 78 64 45 85 FF 7E ??";
 inline constexpr int kEdGlobal = 0x03;
 
+// ---------------- 领袖招募（2026-11-30，静态分析） ----------------
+// 招募确认框回调 sub_11a6fc0（"RECRUIT_LEADER_*" 对话框 sub_11a6500）：有指派目标时投"招募并指派"（虚表 0x2572808），
+// 否则投"只招募"（虚表 0x25728c0，0x28 字节：+0x20 国家 ID、+0x24 领袖 ID）。投递前界面还查：领袖表项 +0x18 子对象 vtbl[8]（有效）、
+// sub_7fffd0(国家对象, 领袖表项, 0)（能否招募）。领袖表 0x33410c8（项 +0x20 = ID）。领袖池 = 存档里 country=本国、
+// 但不在 owned_leaders 里的领袖（recruitment_date 0.01.01）。校验槽 0x40（sub_789cd0）、克隆槽 0x60。
+inline constexpr const char* kLeaderRecruit =
+    "48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 8B C3 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 4C 8B 7C C8 08 4D 85 FF "
+    "74 ?? 41 39 5F 20 74 ?? 4C 8B 3D ?? ?? ?? ?? 49 8D 4F 18 48 8B 01 FF 50 08 84 C0 74 ?? 45 33 C0 49 8B D7 48 8B CF E8 ?? ?? "
+    "?? ?? 84 C0 74 ?? B9 28 00 00 00 E8 ?? ?? ?? ?? 48 89 45 30 C7 40 08 FF FF FF FF 44 89 60 0C C7 40 10 00 00 FF FF 66 C7 40 "
+    "14 00 00 C6 40 16 00 44 89 60 18 48 8D 0D ?? ?? ?? ?? 48 89 08";
+inline constexpr int kLrTable = 0x03;
+inline constexpr int kLrCanRecruit = 0x50;
+inline constexpr int kLrVtbl = 0x89;
+
+// 指派领袖（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位（16 字节，同领袖对象 +0x110 的"当前位置"结构）、+0x34 = 1。
+//   岗位结构【已验证，peek.py 读内存对照存档 location】：+0 u8 类型（0 无 / 1 planet / 2 ship / 3 army / 4 empire /
+//   7 spy_network / 8 first_contact_system）、+4 u32 任务（10 = none；1 harm_relations、5 first_contact、8 spy_network）、
+//   +8 u32 目标 ID（ship = 船 ID：舰队指挥官挂在旗舰上，科学家挂在科学船上；planet = 存档里是殖民地 ID）、+0xc u32 位置（0）。
+//   界面 sub_14404e0（0x1440532 处）在堆上组装后直接 PostCommand；校验槽 0x40 = sub_1ec2e20（领袖有效、岗位有效、不是原岗位…）。
+inline constexpr const char* kLeaderAssign =
+    "B9 38 00 00 00 E8 ?? ?? ?? ?? 48 8B C8 48 89 44 24 30 33 D2 C7 40 08 FF FF FF FF 89 50 0C 66 89 50 10 C7 40 12 FF FF 00 00 "
+    "88 50 16 89 50 18 48 8D 05 ?? ?? ?? ?? 48 89 01 8B 43 20 89 41 20";
+inline constexpr int kLaVtbl = 0x32;
+
 // ---------------- 舰队：移动 / 合并（2026-11-29，静态分析 + 录制样本） ----------------
 // 移动命令（虚表 0x259aa38，0x48 字节；录到过）。星球右键菜单 sub_10553c0 的"移动到"分支（0x1056eb6）在栈上组装：
 //   +0x20 舰队 ID（舰队表 0x333e920，项 +0x30 = ID）；+0x28 目标 ID、+0x2c 目标类型（1 = 星球；AI 移动也全用 1）、

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "actions.h"
 #include "commands.h"
 #include "game.h"
 #include "log.h"
@@ -21,6 +22,7 @@ using ValidateFn = uint8_t(__fastcall*)(void* cmd, void* reasons);
 using CloneFn = void*(__fastcall*)(void* self);
 using ShownFn = uint8_t(__fastcall*)(void* edict, void* scope);
 using ObjFn = void(__fastcall*)(void* self);
+using CanRecruitFn = uint8_t(__fastcall*)(void* country, void* leader, void* reasons);
 
 struct {
     PostFn post = nullptr;
@@ -33,7 +35,21 @@ struct {
     ShownFn shown_b = nullptr;
     ObjFn scope_ctor = nullptr;
     ObjFn scope_dtor = nullptr;
+    void** leader_tbl = nullptr;
+    CanRecruitFn can_recruit = nullptr;
+    const void* recruit_vtbl = nullptr;
+    const void* assign_vtbl = nullptr;
 } G;
+
+uint8_t* table_lookup(void** global, uint32_t id, int id_off) {
+    auto* tbl = static_cast<uint8_t*>(*global);
+    if (!tbl) return nullptr;
+    uint32_t idx = id & 0xffffff;
+    if (idx >= *reinterpret_cast<uint32_t*>(tbl + 0x20)) return nullptr;
+    auto* base = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+    auto* e = *reinterpret_cast<uint8_t**>(base + idx * 16ull + 8);
+    return (e && *reinterpret_cast<uint32_t*>(e + id_off) == id) ? e : nullptr;
+}
 
 // 法令是否"对本国显示"（界面列表 / AI 同款过滤）；拿不到函数时当作显示（交给游戏校验）
 bool edict_shown(uint8_t* e, uint32_t player) {
@@ -135,6 +151,54 @@ int edict_raw(const char* key, size_t klen, bool on, uint32_t player, bool dry, 
     }
 }
 
+int recruit_raw(uint32_t leader_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* l = table_lookup(G.leader_tbl, leader_id, 0x20);
+        if (!l) { snprintf(msg, cap, "no such leader %u", leader_id); return 0; }
+        void* me = actions::player_object();
+        if (!me || !G.can_recruit(me, l, nullptr)) {
+            snprintf(msg, cap, "game says this leader cannot be recruited (not in our pool / leader cap / cannot afford)");
+            return 0;
+        }
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.recruit_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = leader_id;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected recruiting leader %u", leader_id);
+        else snprintf(msg, cap, dry ? "game accepts recruiting leader %u" : "leader %u recruited", leader_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the recruit command");
+        return -1;
+    }
+}
+
+int assign_raw(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* l = table_lookup(G.leader_tbl, leader_id, 0x20);
+        if (!l) { snprintf(msg, cap, "no such leader %u", leader_id); return 0; }
+        alignas(16) uint8_t c[0x38];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.assign_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = leader_id;
+        c[0x24] = type;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = task;
+        *reinterpret_cast<uint32_t*>(c + 0x2c) = target;
+        *reinterpret_cast<uint32_t*>(c + 0x30) = 0;
+        c[0x34] = 1;
+        (void)player;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected assigning leader %u (wrong class for this post / not ours / already there / invalid target)", leader_id);
+        else snprintf(msg, cap, dry ? "game accepts assigning leader %u" : "leader %u assigned", leader_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the assign command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -162,6 +226,12 @@ bool init(void*, void* post) {
         G.scope_ctor = reinterpret_cast<ObjFn>(scan::rel32(p + kScFn));
     if (uint8_t* p = find_first("ScopeDtor", kScopeDtor, &hits); p && hits == 1)
         G.scope_dtor = reinterpret_cast<ObjFn>(scan::rel32(p + kSdFn));
+    if (uint8_t* p = find_first("LeaderRecruit", kLeaderRecruit, &hits); p && hits == 1) {
+        G.leader_tbl = reinterpret_cast<void**>(scan::rel32(p + kLrTable));
+        G.can_recruit = reinterpret_cast<CanRecruitFn>(scan::rel32(p + kLrCanRecruit));
+        G.recruit_vtbl = scan::rel32(p + kLrVtbl);
+    }
+    if (uint8_t* p = find_first("LeaderAssign", kLeaderAssign, &hits); p && hits == 1) G.assign_vtbl = scan::rel32(p + kLaVtbl);
     bool ok = G.post && G.perk_vtbl && G.perk_db && G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db;
     bridge::log::write("empire commands ready: %d (perk %d, edict %d)", ok, G.perk_vtbl && G.perk_db,
                        G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db);
@@ -189,6 +259,28 @@ bool edict(const std::string& key, bool activate, uint32_t player, bool dry, std
         rc = 0;
     }
     if (!dry) bridge::log::write("edict %s %s -> rc=%d %s", activate ? "activate" : "cancel", key.c_str(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.leader_tbl && G.can_recruit && G.recruit_vtbl)) { out = "leader recruitment not available (signature missing)"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = recruit_raw(leader_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.recruit_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("recruit_leader %u -> rc=%d %s", leader_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool assign_leader(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.leader_tbl && G.assign_vtbl)) { out = "leader assignment not available (signature missing)"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = assign_raw(leader_id, type, task, target, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.assign_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("assign_leader %u type %u task %u target %u -> rc=%d %s", leader_id, type, task, target, rc, msg);
     out = msg;
     return rc == 1;
 }

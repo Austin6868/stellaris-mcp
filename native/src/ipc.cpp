@@ -176,6 +176,8 @@ std::string handle(const std::string& line) {
                         ok = planet_build::starbase_build(kind == "sb_module" ? 0 : kind == "sb_building" ? 1 : 2, sid, keys[i],
                                                           zid == 0xffffffffu ? 0 : static_cast<int>(zid), me, true, msg);
                     else if (kind == "perk") ok = empire::pick_perk(keys[i], me, true, msg);
+                    else if (kind == "recruit")
+                        ok = empire::recruit_leader(static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), me, true, msg);
                     else if (kind == "edict_on" || kind == "edict_off") ok = empire::edict(keys[i], kind == "edict_on", me, true, msg);
                     else msg = "unknown kind";
                     results += (i ? "," : "") + json::quote(keys[i]) + ":{\"ok\":" + (ok ? "true" : "false") + ",\"msg\":" + json::quote(msg) + "}";
@@ -227,6 +229,33 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task(
             [=](std::string& out) { return planet_build::starbase_build(kind, S, key, SL, actions::player_country_id(), dry, out); },
             15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "assign_leader") {
+        // {leader_id, type, target, task(默认 10), dry_run}
+        bool hl = false, ht = false, hg = false;
+        double lid = num(req, "leader_id", -1, &hl);
+        double ty = num(req, "type", -1, &ht);
+        double tg = num(req, "target", -1, &hg);
+        double tk = num(req, "task", 10);
+        if (!hl || !ht || !hg || lid < 0 || ty < 0 || ty > 255) return error_response(id, "assign_leader needs leader_id, type, target");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t L = static_cast<uint32_t>(lid), T = static_cast<uint32_t>(tg), K = static_cast<uint32_t>(tk);
+        uint8_t Y = static_cast<uint8_t>(ty);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::assign_leader(L, Y, K, T, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "recruit_leader") {
+        bool hl = false;
+        double lid = num(req, "leader_id", -1, &hl);
+        if (!hl || lid < 0) return error_response(id, "recruit_leader needs leader_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t L = static_cast<uint32_t>(lid);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::recruit_leader(L, actions::player_country_id(), dry, out); },
+                                      15000);
         return task_response(id, r);
     }
     if (op->second.str == "pick_perk" || op->second.str == "edict") {

@@ -13,4 +13,10 @@ bool pick_perk(const std::string& key, uint32_t player, bool dry_run, std::strin
 // 启用 / 取消法令（key = common/edicts 的键）
 bool edict(const std::string& key, bool activate, uint32_t player, bool dry_run, std::string& out);
 
+// 从领袖池招募（leader_id = 存档 leaders 里 country=本国但不在 owned_leaders 的那些）
+bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
+
+// 指派领袖到岗位：type 1 planet / 2 ship / 3 army / 4 empire …，task 一般 10（none），target = 船 ID / 殖民地 ID 等（见 signatures.h）
+bool assign_leader(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target, uint32_t player, bool dry_run, std::string& out);
+
 }  // namespace bridge::empire

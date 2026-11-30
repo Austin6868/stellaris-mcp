@@ -466,6 +466,18 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   MCP：`run_action list_edicts` / `set_edict`、`list_ascension_perks` / `pick_ascension_perk`。健康检查 31 项。
 - 政策（policy）：存档 `active_policies` 能读；改政策的命令**还没找到**（TODO(RE)：政策界面 0x1453640 "POLICY_SELECT_OPTION" / 0x11a3e00 "POLICY_DIALOG" 的确认回调）。
 
+## 领袖：招募 / 指派（2026-11-30，静态分析 + peek.py 读内存；代码 `empire.cpp`）
+- 招募（虚表 0x25728c0，0x28 字节）：+0x20 国家、+0x24 领袖 ID；投递前照界面查 `sub_7fffd0(国家对象, 领袖表项, 0)`。领袖表 0x33410c8（项 +0x20 = ID）。
+  领袖池 = 存档 `leaders` 里 country=本国但不在 `owned_leaders` 里的（recruitment_date 0.01.01）。
+  **【坑】游戏校验对已是我方的领袖也说能招**——Python 层只放行池里的人。另有"招募并指派"命令（虚表 0x2572808，没做）。
+- 指派（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位结构（同领袖对象 +0x110 当前位置）：u8 类型（0 无 / 1 planet /
+  2 ship / 3 army / 4 empire / 7 spy_network / 8 first_contact_system）、+4 任务（10 = none）、+8 目标 ID、+0xc 0；+0x34 = 1。
+  【已验证，读内存】科学家在科学船 = {2, 10, 船 ID}；指挥官 = 旗舰船 ID；官员在首都 = {1, 10, 殖民地 ID}。
+  **【坑】游戏校验允许指派未招募的池中领袖、允许给已有指挥官的舰队再派一个**——Python 层拦。星球岗位（type 1）dry-run 被拒，原因未查，暂不开放。
+- 【已验证，dry-run】错职业（使节上船）、原地重复、不存在的领袖都被拒。**实投未测**。
+- 管道 op `recruit_leader {leader_id}`、`assign_leader {leader_id, type, target, task}`；`build_dry_batch kind=recruit`。
+  MCP：`run_action list_leaders`（我方领袖 + 领袖池，带能否招募）/ `recruit_leader` / `assign_leader {leader_id, fleet_id}`。健康检查 33 项。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

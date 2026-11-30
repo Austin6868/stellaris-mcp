@@ -528,9 +528,13 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   dry-run 时校验能返回原话（"We are not at war…"、"Requires an Embassy OR an Envoy Improving Relations"）。
 - **【事故】2026-11-30 00:55**：对 4 个国家做了二十几次提案 dry-run（造行动对象 → 校验 → 用命令虚表槽 0 析构），约 10 秒后
   大臣导出存档时游戏访问冲突崩溃（crashes/stellaris_20261130_005536，崩在存档序列化里写一个命令对象：`sub_1d5f6d0` →
-  `sub_3e6a30`）。推断行动对象在设双方时把自己登记到了别处，析构留下悬空指针。已在 DLL 和 Python 两层停用 `diplo_propose`；
+  `sub_3e6a30`）。推断行动对象在设双方时把自己登记到了别处，析构留下悬空指针。当时在 DLL 和 Python 两层停用了 `diplo_propose`；
   用 00:54 的自动存档 2221.07.01 恢复（Load Game → Load Latest Save）。TODO(RE)：查 vtbl[0xa8]/[0xb0] 做了什么、
   命令析构是否释放行动；在弄清之前**不要再造游戏对象做 dry-run 后析构**（之前的命令都只是栈上 POD 或游戏自己的复制函数）。
+- **【根因，已修，2026-11-30 01:31】**不是析构 / 登记的问题：设双方的 vtbl[0xa8]/[0xb0] 只写 +0x20 / +0x24，基类构造 `sub_a48c70` /
+  析构不碰全局；界面 `sub_11195f0` 也是"造 → vtbl[0x58] 校验 → 删原件"。真正的问题是我照抄控制台 `peace` 写了行动 +0x64 = 0：
+  求和行动 0x90 字节没事，**使馆等行动只有 0x50 / 0x68 字节 → 堆越界写**，之后存档序列化时崩。现在只对 action_offer_peace 写 +0x64。
+  验证：同样 28 次 dry-run + 立即 `debug_dumpgamestate`，游戏正常；dry-run 前后待答复表不变（不会凭空造出挂起提案）。已重新启用；**实投未测**。
 - `run_action list_wars`（只读）：我方参与的战争、双方、战争目标、厌战度、最近战斗。
 
 ## 游戏给的拒绝原因（2026-11-30，重要通用技巧）

@@ -1289,8 +1289,6 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
 @action('list_diplomatic_options', '对某个已接触国家现在能发哪些外交提案（只读，游戏逐个校验，带被拒原因原话）。宣战不在其列',
         params={'country_id': '对方国家 ID（get_diplomacy 里的）'})
 def _list_diplomatic_options(ctx, country_id) -> dict:
-    raise RuntimeError('暂停使用：2026-11-30 这个工具的 dry-run 造了外交行动对象又析构掉，疑似留下悬空指针，导致游戏在导出存档时崩溃。'
-                       '查清之前不要用（答复提案 answer_proposal 不受影响）')
     s = ctx.snapshot(300)
     cid = str(int(country_id))
     if cid not in s.known_country_ids():
@@ -1309,11 +1307,10 @@ def _list_diplomatic_options(ctx, country_id) -> dict:
 
 
 @action('propose_diplomacy', '【会改动游戏】向已接触国家发外交提案 / 行动——和外交界面点按钮一样（游戏校验，对方 AI 决定是否接受）。'
+        '（2026-11-30 曾致崩溃，根因是对小行动对象越界写，已修；实投还没测过）'
         '例：action_embassy（建使馆）、action_form_non_aggression_pact、action_form_research_agreement、action_offer_peace（求和）',
         params={'action': '行动键（list_diplomatic_options 里的）', 'country_id': '对方国家 ID', 'dry_run': '只校验，默认 false'})
 def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> dict:
-    raise RuntimeError('暂停使用：2026-11-30 这个工具的 dry-run 造了外交行动对象又析构掉，疑似留下悬空指针，导致游戏在导出存档时崩溃。'
-                       '查清之前不要用（答复提案 answer_proposal 不受影响）')
     s = ctx.snapshot(300)
     cid = str(int(country_id))
     if cid not in s.known_country_ids():

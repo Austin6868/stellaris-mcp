@@ -336,7 +336,7 @@ int answer_raw(uint64_t key, bool accept, bool dry, char* msg, size_t cap) {
     }
 }
 
-int propose_raw(int id, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
+int propose_raw(int id, bool is_peace, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         uint8_t* tc = table_lookup(G.country_tbl, target, 0x20);
         if (!tc) { snprintf(msg, cap, "no such country %u", target); return 0; }
@@ -346,7 +346,9 @@ int propose_raw(int id, uint32_t target, uint32_t player, bool dry, char* msg, s
         if (!a || !me) { snprintf(msg, cap, "the game could not create this diplomatic action"); return 0; }
         reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xa8 / 8])(a, tc);
         reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xb0 / 8])(a, me);
-        *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(a) + 0x64) = 0;
+        // 【2026-11-30 崩溃根因】控制台 peace 只对"求和"行动（0x90 字节）写 +0x64；第一版对所有行动都写，而 embassy 等行动对象
+        // 只有 0x50 / 0x68 字节 → 堆越界写，之后存档序列化时访问冲突。只在求和时写。
+        if (is_peace) *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(a) + 0x64) = 0;
         auto* c = static_cast<uint8_t*>(G.alloc(0x28));
         memset(c, 0, 0x28);
         fill_header(c, G.diplo_cmd_vtbl);
@@ -498,16 +500,11 @@ bool propose(const std::string& action, uint32_t target, uint32_t player, bool d
         out = "diplomatic proposals not available (signature missing)";
         return false;
     }
-    // 2026-11-30：dry-run 造行动对象再析构后，游戏导出存档时崩溃（疑似行动对象在 vtbl[0xa8]/[0xb0] 里把自己登记到了别处，
-    // 析构留下悬空指针）。查清对象生命周期之前整体停用。
-    (void)action; (void)target; (void)player; (void)dry;
-    out = "diplomatic proposals are disabled (caused a crash on save; under investigation)";
-    return false;
     int id = action_id(action);
     if (id < 0) { out = "unknown diplomatic action (expect a key like action_offer_peace)"; return false; }
     char msg[400];
     uint64_t before = commands::enqueue_count();
-    int rc = propose_raw(id, target, player, dry, msg, sizeof msg);
+    int rc = propose_raw(id, id == action_id("action_offer_peace"), target, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("propose %s (0x%x) -> country %u rc=%d %s", action.c_str(), id, target, rc, msg);
     out = msg;

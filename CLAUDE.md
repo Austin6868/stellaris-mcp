@@ -734,3 +734,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 存档建造项的 `planet` 字段是**殖民地 ID**；`get_planet` 已换成星球 ID。
 - 舰船设计全是 auto_gen_design=yes：新科技出来游戏自己出新设计（`build ship_size` 取最新）；已有船换装要"升级舰队"命令（TODO，未做）。
 - 政策命令：静态没找到（`set_policy` 效果和命令执行函数没有共同的被调函数）。计划录制一次界面改政策（有冷却，等大臣指定改哪条）。
+- **政策（2026-11-30 做通）**：录制界面把经济政策 balanced → military（皇帝的大臣指定；实改，10 年冷却）。命令虚表 0x2571d88（0x38）：
+  +0x20 政策对象（政策库 0x333e268）、+0x28 选项对象（政策 +0x320 指针数组、**+0x32c 个数**（+0x328 是容量，读错过一次 → 越界读被 SEH 兜住））、
+  +0x30 国家。校验槽 0x40 = sub_78c2d0（不收原因）。界面直接 new 0x38 投递，工具照做。管道 op `set_policy` / `policy_names` /
+  `build_dry_batch kind=policy`（键 "政策:选项"）。MCP `list_policies`（现行 + 现在可改成的，0.9 秒）/ `set_policy`。研究重点、武器偏好、舰队学说都是同一个命令。

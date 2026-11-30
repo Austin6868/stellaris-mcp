@@ -1092,6 +1092,54 @@ def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), **extra}
 
 
+# ---------------- 政策（policy；命令层，和政策界面选选项 + 确认一样） ----------------
+
+def _policy_options(pipe) -> dict:
+    out = {}
+    for part in (pipe.request('policy_names').get('output') or '').split(';'):
+        if ':' in part:
+            k, v = part.split(':', 1)
+            out[k] = [x for x in v.split(',') if x]
+    return out
+
+
+@action('list_policies', '政策（只读）：我方现行的每条政策、改的日期，以及游戏现在允许改成的选项（游戏逐个校验：potential / allow / 冷却）。'
+        '改过的政策 10 年内不能再改',
+        params={'include_locked': '也列出现在一个选项都改不了的政策（冷却中 / 不适用），默认 false'})
+def _list_policies(ctx, include_locked: bool = False) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(120)
+    _, c = s.country(None)
+    ap = c.get('active_policies') or []
+    ap = ap if isinstance(ap, list) else [ap]
+    cur = {a.get('policy'): a for a in ap if isinstance(a, dict)}
+    pipe = ctx.pipe()
+    opts = _policy_options(pipe)
+    keys = [f'{p}:{o}' for p, os_ in opts.items() for o in os_ if (cur.get(p) or {}).get('selected') != o]
+    res = pipe.request('build_dry_batch', kind='policy', keys=','.join(keys)).get('results') or {}
+    loc = table()
+    out = []
+    for p, os_ in opts.items():
+        a = cur.get(p) or {}
+        can = [{'option': o, 'name': loc.get(o)} for o in os_ if (res.get(f'{p}:{o}') or {}).get('ok')]
+        if not a and not can and not include_locked:
+            continue  # 不适用于本国（如蜂巢 / 机械专用）
+        row = {'policy': p, 'name': loc.get(p), 'current': a.get('selected'), 'current_name': loc.get(a.get('selected')),
+               'changed': a.get('date'), 'can_change_to': can}
+        if not can and not include_locked:
+            row = {'policy': p, 'current': a.get('selected'), 'changed': a.get('date'), 'can_change_to': []}
+        out.append(row)
+    return {'policies': out, 'note': '改：run_action set_policy {policy, option}。can_change_to 为空 = 冷却中或没有别的可选项'}
+
+
+@action('set_policy', '【会改动游戏】改一条政策——和政策界面点选项再确认一样（游戏校验 potential / allow / 冷却）。改后 10 年内不能再改',
+        params={'policy': '政策键（list_policies 里的，如 economic_policy）', 'option': '选项键（如 economic_policy_military）',
+                'dry_run': '只校验，默认 false'})
+def _set_policy(ctx, policy: str, option: str, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('set_policy', policy=str(policy), option=str(option), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
 # ---------------- 使节（envoy；就是 class=envoy 的领袖，走领袖指派命令） ----------------
 # 【已验证，读内存】AI 使节的岗位结构：改善关系 = {4 empire, 任务 0, 对方国家 ID}；破坏关系 = {4, 任务 1, 国家 ID}；
 # 间谍网 = {7, 任务 8, 间谍网 ID}；首次接触 = {8, 任务 5, 星系}；闲置 = {0, 10, -1}。

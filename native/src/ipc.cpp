@@ -176,6 +176,12 @@ std::string handle(const std::string& line) {
                         ok = planet_build::starbase_build(kind == "sb_module" ? 0 : kind == "sb_building" ? 1 : 2, sid, keys[i],
                                                           zid == 0xffffffffu ? 0 : static_cast<int>(zid), me, true, msg);
                     else if (kind == "perk") ok = empire::pick_perk(keys[i], me, true, msg);
+                    else if (kind == "policy") {
+                        // 键 = "政策:选项"
+                        auto colon = keys[i].find(':');
+                        ok = colon != std::string::npos &&
+                             empire::set_policy(keys[i].substr(0, colon), keys[i].substr(colon + 1), me, true, msg);
+                    }
                     else if (kind == "army") ok = planet_build::build_army(pid, keys[i], spc, me, true, msg);
                     else if (kind == "designation") ok = planet_build::set_designation(pid, keys[i], me, true, msg);
                     else if (kind == "recruit")
@@ -357,6 +363,22 @@ std::string handle(const std::string& line) {
         bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
         uint32_t L = static_cast<uint32_t>(lid);
         auto r = mainthread::run_task([=](std::string& out) { return empire::recruit_leader(L, actions::player_country_id(), dry, out); },
+                                      15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "policy_names") {
+        auto r = mainthread::run_task([=](std::string& out) { return empire::policy_names(out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "set_policy") {
+        auto pk = req.find("policy");
+        auto ok_ = req.find("option");
+        if (pk == req.end() || ok_ == req.end() || pk->second.kind != json::Value::String || ok_->second.kind != json::Value::String)
+            return error_response(id, "set_policy needs policy, option");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        std::string pol = pk->second.str, opt = ok_->second.str;
+        auto r = mainthread::run_task([=](std::string& out) { return empire::set_policy(pol, opt, actions::player_country_id(), dry, out); },
                                       15000);
         return task_response(id, r);
     }

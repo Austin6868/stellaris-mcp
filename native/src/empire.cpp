@@ -29,6 +29,8 @@ struct {
     PostFn post = nullptr;
     void*(__fastcall* alloc)(size_t) = nullptr;
     const void* perk_vtbl = nullptr;
+    const void* policy_vtbl = nullptr;
+    void** policy_db = nullptr;
     void** perk_db = nullptr;
     const void* edict_on_vtbl = nullptr;
     const void* edict_off_vtbl = nullptr;
@@ -186,6 +188,46 @@ int perk_raw(const char* key, size_t klen, uint32_t player, bool dry, char* msg,
         return rc;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the perk command");
+        return -1;
+    }
+}
+
+bool name_is(uint8_t* t, const char* key, size_t klen) {
+    uint64_t size = *reinterpret_cast<uint64_t*>(t + 0x30);
+    uint64_t cap = *reinterpret_cast<uint64_t*>(t + 0x38);
+    if (size != klen) return false;
+    const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
+    return memcmp(s, key, klen) == 0;
+}
+
+int policy_raw(const char* pol, size_t plen, const char* opt, size_t olen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* p = db_find(G.policy_db, pol, plen);
+        if (!p) { snprintf(msg, cap, "unknown policy"); return 0; }
+        auto** opts = *reinterpret_cast<uint8_t***>(p + 0x320);
+        int n = *reinterpret_cast<int*>(p + 0x32c);
+        uint8_t* o = nullptr;
+        for (int i = 0; opts && i < n && i < 64; ++i)
+            if (opts[i] && name_is(opts[i], opt, olen)) o = opts[i];
+        if (!o) { snprintf(msg, cap, "policy has no such option"); return 0; }
+        alignas(16) uint8_t c[0x38];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.policy_vtbl);
+        *reinterpret_cast<void**>(c + 0x20) = p;
+        *reinterpret_cast<void**>(c + 0x28) = o;
+        *reinterpret_cast<uint32_t*>(c + 0x30) = player;
+        if (!reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, nullptr)) {
+            snprintf(msg, cap, "game rejected the policy change (option not available to us, or the policy is still on its change cooldown)");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts this policy change"); return 1; }
+        void* heap = G.alloc(0x38);
+        memcpy(heap, c, 0x38);
+        G.post(heap, 0);
+        snprintf(msg, cap, "policy changed");
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the policy command");
         return -1;
     }
 }
@@ -387,6 +429,9 @@ bool init(void* alloc, void* post) {
     G.post = reinterpret_cast<PostFn>(post);
     int hits = 0;
     if (uint8_t* p = find_first("PerkCmd", kPerkCmd, &hits); p && hits == 1) G.perk_vtbl = scan::rel32(p + kPcVtbl);
+    if (uint8_t* p = find_first("PolicyCmd", kPolicyCmd, &hits); p && hits == 1) G.policy_vtbl = scan::rel32(p + kPolicyCmdVtbl);
+    if (uint8_t* p = find_first("PolicyDb", kPolicyDb, &hits); p && hits == 1)
+        G.policy_db = reinterpret_cast<void**>(scan::rel32(p + kPolicyDbGlobal));
     if (uint8_t* p = find_first("PerkDb", kPerkDb, &hits); p && hits == 1)
         G.perk_db = reinterpret_cast<void**>(scan::rel32(p + kPdGlobal));
     if (uint8_t* p = find_first("EdictActivateCmd", kEdictActivateCmd, &hits); p && hits == 1)
@@ -453,6 +498,59 @@ bool pick_perk(const std::string& key, uint32_t player, bool dry, std::string& o
     int rc = perk_raw(key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.perk_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("pick_perk %s -> rc=%d %s", key.c_str(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+// 政策库全部政策 → 选项名（只读）。out = "policy:opt1,opt2;policy2:…"
+int policy_names_raw(char* out, size_t cap) {
+    size_t w = 0;
+    __try {
+        auto* db = static_cast<uint8_t*>(*G.policy_db);
+        if (!db) return 0;
+        int n = *reinterpret_cast<int*>(db + 0x64);
+        auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+        auto put = [&](uint8_t* t, char sep) {
+            uint64_t size = *reinterpret_cast<uint64_t*>(t + 0x30);
+            uint64_t c2 = *reinterpret_cast<uint64_t*>(t + 0x38);
+            const char* s = c2 >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
+            if (size > 200 || w + size + 2 >= cap) return;
+            memcpy(out + w, s, size);
+            w += size;
+            out[w++] = sep;
+        };
+        for (int i = 0; arr && i < n && i < 500; ++i) {
+            uint8_t* p = arr[i];
+            if (!p) continue;
+            put(p, ':');
+            auto** opts = *reinterpret_cast<uint8_t***>(p + 0x320);
+            int k = *reinterpret_cast<int*>(p + 0x32c);
+            for (int j = 0; opts && j < k && j < 64; ++j)
+                if (opts[j]) put(opts[j], ',');
+            if (w < cap) out[w++] = ';';
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    if (w >= cap) w = cap - 1;
+    out[w] = 0;
+    return 1;
+}
+
+bool policy_names(std::string& out) {
+    if (!G.policy_db) { out = "policies not available"; return false; }
+    static char buf[32768];
+    policy_names_raw(buf, sizeof buf);
+    out = buf;
+    return true;
+}
+
+bool set_policy(const std::string& pol, const std::string& opt, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.alloc && G.policy_vtbl && G.policy_db)) { out = "policies not available (signature missing)"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = policy_raw(pol.c_str(), pol.size(), opt.c_str(), opt.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.policy_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("set_policy %s=%s -> rc=%d %s", pol.c_str(), opt.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

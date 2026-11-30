@@ -461,6 +461,17 @@ inline constexpr const char* kPerkCmd =
 inline constexpr int kPcVtbl = 0x22;
 inline constexpr const char* kPerkDb = "4C 8B 2D ?? ?? ?? ?? 4C 89 6D 80 48 8D 05 ?? ?? ?? ??";
 inline constexpr int kPdGlobal = 0x03;
+// 政策（2026-11-30，录制界面改经济政策 balanced → military + 读确认回调 sub_11a42b0）：命令虚表 0x2571d88，0x38 字节，
+//   +0x20 政策对象（政策库 0x333e268 的项，+0x20 名字）、+0x28 选项对象（政策 +0x320 指针数组 / +0x328 容量 / +0x32c 个数，选项 +0x20 名字）、+0x30 国家 ID。
+//   界面不校验直接 new 0x38 填好投递；校验槽 0x40 = sub_78c2d0（政策 / 选项 potential、选项 allow、sub_802fe0 能否改 = 冷却），不收集原因。
+//   【已验证】录到的两个指针读内存 = economic_policy / economic_policy_military；economic_policy 是政策库第 19 项。改完 10 年内不能再改。
+inline constexpr const char* kPolicyCmd =
+    "45 33 C9 44 89 4B 0C C7 43 10 00 00 FF FF 66 44 89 4B 14 44 88 4B 16 44 89 4B 18 4C 8D 05 ?? ?? ?? ?? 4C 89 03 48 89 43 20 "
+    "48 89 4B 28 89 53 30";
+inline constexpr int kPolicyCmdVtbl = 30;
+// 政策库全局：命令反序列化里按名字读政策（0x78c506）
+inline constexpr const char* kPolicyDb = "48 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 89 47 20 48 83 C4 20 5F";
+inline constexpr int kPolicyDbGlobal = 3;
 // 法令：界面 sub_16d2310 按"国家 +0x2c78 已启用列表（32 字节一项，+0x10 法令类型）里有没有"选启用或取消。
 //   启用（虚表 0x2571fb0）/ 取消（虚表 0x2571e40）：+0x20 PdxString 法令键（= 法令对象 +0x90 → +0x20 的名字）、+0x50 国家 ID。
 //   校验槽 0x40（sub_78b710 / sub_78bc90，后者报 EDICT_LOCK_IN_PERIOD_REMAINING）、克隆槽 0x60（sub_79b250 / sub_79b170）。

@@ -2667,6 +2667,37 @@ def _load_game(ctx, save: str, confirm: bool = False) -> dict:
     if not target:
         return {'ok': False, 'error': f'没有这个本地存档：{save}（看 list_saves）'}
     meta = _save_meta(target['_path'])
+    # 防并发：2026-11-30 大臣和我同时调 load_game，起了两个游戏进程，两个都开着管道、请求随机落到其中一个。
+    import tempfile
+    lock = os.path.join(tempfile.gettempdir(), 'stellaris_mcp_load_game.lock')
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+    except FileExistsError:
+        if _t.time() - os.path.getmtime(lock) < 600:
+            return {'ok': False, 'error': '另一个 load_game 正在进行（10 分钟内的锁）；等它结束'}
+        os.remove(lock)
+        return {'ok': False, 'error': '清掉了过期的 load_game 锁，请重试'}
+    try:
+        return _load_game_locked(ctx, target, meta)
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def _game_processes() -> int:
+    import subprocess
+    out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq stellaris.exe', '/NH'], capture_output=True, text=True).stdout
+    return out.lower().count('stellaris.exe')
+
+
+def _load_game_locked(ctx, target, meta) -> dict:
+    import subprocess
+    import time as _t
+    from . import config, keyboard
     pipe = ctx.pipe()
     steps = []
     try:
@@ -2688,6 +2719,11 @@ def _load_game(ctx, save: str, confirm: bool = False) -> dict:
         _t.sleep(1)
     if keyboard.find_game_window():
         return {'ok': False, 'steps': steps, 'error': '90 秒内游戏没退出（可能弹了确认框）'}
+    t0 = _t.time()
+    while _game_processes() and _t.time() - t0 < 60:  # 窗口没了进程可能还在收尾
+        _t.sleep(1)
+    if _game_processes():
+        return {'ok': False, 'steps': steps, 'error': '游戏进程还在，不重复启动（避免两个游戏同时开着）'}
     steps.append('game closed')
     _t.sleep(3)
     # 启动参数 -quick=<存档目录下的相对路径>：命令行解析 sub_166920 把它写进"待读存档"全局（0x2a29bc0），前端每帧更新 sub_9cc410 读到后直接读档。
@@ -2711,8 +2747,16 @@ def _load_game(ctx, save: str, confirm: bool = False) -> dict:
     hwnd = keyboard.find_game_window()
     if hwnd:  # 后台启动的游戏会最小化
         keyboard.user32.ShowWindow(hwnd, 9)
-    _t.sleep(3)
-    s = ctx.snapshot(0)
+    s = None
+    for _ in range(5):  # 刚进局时导出存档偶尔访问冲突（被 SEH 兜住），稍等重试
+        _t.sleep(4)
+        try:
+            s = ctx.snapshot(0)
+            break
+        except Exception as e:
+            steps.append(f'snapshot retry: {e}')
+    if s is None:
+        return {'ok': False, 'steps': steps, 'error': '进局了但读不到游戏状态'}
     ok = s.date == meta.get('date')
     return {'ok': ok, 'steps': steps, 'loaded_date': s.date, 'expected_date': meta.get('date'), 'save': target['save'],
             'note': None if ok else '日期对不上：游戏读的可能不是这个存档'}

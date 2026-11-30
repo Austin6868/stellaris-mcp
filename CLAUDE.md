@@ -726,8 +726,14 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 
 ## 使节 / 外交门槛 / 舰船设计（2026-11-30）
 - **使节 = class=envoy 的领袖**，走领袖指派命令（0x25abb28）。【已验证，读内存】AI 使节岗位：改善关系 {4 empire, 任务 0, 国家 ID}、破坏关系 {4, 1, 国家}、
-  间谍网 {7, 8, 间谍网 ID}、首次接触 {8, 5, 星系}、闲置 {0, 10, -1}。**【坑】游戏校验对不存在的国家也放行**，Python 只允许已接触他国。
-  MCP `list_envoys` / `assign_envoy {leader_id, country_id, mission: improve|harm | recall}`。dry-run 通过，实投未测。
+  间谍网 {7, 8, 间谍网 ID}、首次接触 {8, 5, **首次接触编号**}、闲置 {0, 10, -1}。**【坑】游戏校验对不存在的国家也放行**，Python 只允许已接触他国。
+  MCP `list_envoys` / `assign_envoy {leader_id, country_id, mission: improve|harm|first_contact | recall}`。dry-run 通过，实投未测。
+- **首次接触（2026-11-30，存档核对）**：存档顶层 `first_contacts.contacts.<编号> = {owner, country, location(星系), leader, status
+  in_progress|finished|aborted, stage, clues, difficulty, days_left}`，双方各一条（owner = 推进方）。**【更正】使节岗位目标是这个编号，不是星系**：
+  AI 使节 location `{type=first_contact_system assignment=first_contact id=N}` 的 N 与它负责的记录编号逐条相等。
+  完成前 relation `communications` 为 false，宣称报 "Cannot claim systems we haven't visited or don't have intel on."。
+  **【坑】游戏校验对任何编号都放行**（99999、对方那条都过）——Python 只允许 owner = 我方、status = in_progress 的。
+  MCP `list_first_contacts`（只读）/ `assign_envoy {mission: first_contact, country_id | first_contact_id}`。dry-run 通过，实投未测。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

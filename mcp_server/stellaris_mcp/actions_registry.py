@@ -1419,9 +1419,42 @@ def _set_policy(ctx, policy: str, option: str, dry_run: bool = False) -> dict:
 
 # ---------------- 使节（envoy；就是 class=envoy 的领袖，走领袖指派命令） ----------------
 # 【已验证，读内存】AI 使节的岗位结构：改善关系 = {4 empire, 任务 0, 对方国家 ID}；破坏关系 = {4, 任务 1, 国家 ID}；
-# 间谍网 = {7, 任务 8, 间谍网 ID}；首次接触 = {8, 任务 5, 星系}；闲置 = {0, 10, -1}。
+# 间谍网 = {7, 任务 8, 间谍网 ID}；首次接触 = {8 first_contact_system, 任务 5, 首次接触编号}；闲置 = {0, 10, -1}。
+# 【更正 2026-11-30】首次接触的目标是存档 first_contacts.contacts 的编号，不是星系：AI 使节 location.id 与它负责的
+# 首次接触记录编号逐条相等（22 → 22、28 → 28…），记录自己的 location 才是星系。
 # 【坑】游戏校验连不存在的国家都放行，这里只允许已接触、非我方的国家。
 _ENVOY_TASK = {'improve': 0, 'harm': 1}
+
+
+def _my_first_contacts(s) -> list:
+    """存档 first_contacts.contacts 里 owner = 我方的记录（我方对别人的首次接触进度）。"""
+    me = str(s.player_country_id())
+    out = []
+    for k, v in ((s._section('first_contacts') or {}).get('contacts') or {}).items():
+        if not isinstance(v, dict) or str(v.get('owner')) != me:
+            continue
+        lid = v.get('leader')
+        out.append({'first_contact_id': int(k), 'country_id': int(v.get('country')), 'status': v.get('status'),
+                    'stage': v.get('stage'), 'clues': v.get('clues'), 'difficulty': v.get('difficulty'),
+                    'days_left': v.get('days_left'), 'started': v.get('date'),
+                    'system_id': v.get('location'), 'system': s._system_name(v.get('location')),
+                    'envoy_id': None if lid in (None, '4294967295') else int(lid)})
+    return out
+
+
+@action('list_first_contacts', '我方的首次接触（只读）：对哪个国家、进行中 / 已完成、阶段、线索、有没有使节在做。'
+        '首次接触完成前和对方不能通讯（communications=false），宣称 / 外交都做不了',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_first_contacts(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+    rows = _my_first_contacts(s)
+    for r in rows:
+        r['country'] = render(names.get(str(r['country_id'])))
+    rows.sort(key=lambda r: (r['status'] != 'in_progress', r['first_contact_id']))
+    return {'first_contacts': rows,
+            'note': '派使节推进：run_action assign_envoy {leader_id, mission: "first_contact", country_id 或 first_contact_id}'}
 
 
 @action('list_envoys', '我方使节（只读）：每个使节现在在干什么（闲置 / 改善关系 / 破坏关系 / 间谍网 / 首次接触）、对哪个国家',
@@ -1441,18 +1474,28 @@ def _list_envoys(ctx, max_age_s: float = 60) -> dict:
             row['country_id'] = loc.get('id')
             from .localisation import render
             row['country'] = render(names.get(str(loc.get('id'))))
+        elif loc.get('type') == 'first_contact_system':
+            row['first_contact_id'] = loc.get('id')
+            fc = next((f for f in _my_first_contacts(s) if str(f['first_contact_id']) == str(loc.get('id'))), None)
+            if fc:
+                from .localisation import render
+                row['country_id'] = fc['country_id']
+                row['country'] = render(names.get(str(fc['country_id'])))
         elif loc:
             row['target_id'] = loc.get('id')
         out.append(row)
-    return {'envoys': out, 'note': '派遣：run_action assign_envoy {leader_id, country_id, mission: improve|harm}；撤回：assign_envoy {leader_id, recall: true}'}
+    return {'envoys': out, 'note': '派遣：run_action assign_envoy {leader_id, country_id, mission: improve|harm|first_contact}；撤回：assign_envoy {leader_id, recall: true}'}
 
 
-@action('assign_envoy', '【会改动游戏】派使节去某国改善关系 / 破坏关系，或撤回——和外交界面派使节一样（领袖指派命令）。'
-        '改善关系每月涨对方看法，也满足"有使馆 OR 有使节在改善关系"这类条件',
-        params={'leader_id': '我方使节 ID（list_envoys 里的）', 'country_id': '对方国家 ID（已接触）',
-                'mission': 'improve（改善关系，默认）/ harm（破坏关系）', 'recall': '撤回（变闲置），默认 false',
-                'dry_run': '只校验，默认 false'})
-def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', recall: bool = False, dry_run: bool = False) -> dict:
+@action('assign_envoy', '【会改动游戏】派使节去某国改善关系 / 破坏关系、去做首次接触，或撤回——和外交界面派使节一样（领袖指派命令）。'
+        '改善关系每月涨对方看法，也满足"有使馆 OR 有使节在改善关系"这类条件；'
+        '首次接触（first_contact）= 派使节去推进首次接触，完成后才能和对方通讯（communications），之后才能宣称 / 外交',
+        params={'leader_id': '我方使节 ID（list_envoys 里的）', 'country_id': '对方国家 ID（已接触；first_contact 时用它找进行中的首次接触）',
+                'mission': 'improve（改善关系，默认）/ harm（破坏关系）/ first_contact（首次接触）',
+                'first_contact_id': 'first_contact 时可直接给首次接触编号（list_first_contacts 里的），代替 country_id',
+                'recall': '撤回（变闲置），默认 false', 'dry_run': '只校验，默认 false'})
+def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', recall: bool = False, dry_run: bool = False,
+                  first_contact_id=None) -> dict:
     s = ctx.snapshot(300)
     mine, pool = _leader_pool(s)
     lid = str(int(leader_id))
@@ -1463,8 +1506,24 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
     if recall:
         ty, task, target = 0, 10, 0xffffffff
     else:
+        if mission == 'first_contact':
+            fcs = _my_first_contacts(s)
+            fc = None
+            if first_contact_id is not None:
+                fc = next((f for f in fcs if f['first_contact_id'] == int(first_contact_id)), None)
+            elif country_id is not None:
+                fc = next((f for f in fcs if f['country_id'] == int(country_id) and f['status'] == 'in_progress'), None)
+            else:
+                raise ValueError('first_contact 要给 country_id 或 first_contact_id（list_first_contacts 里的）')
+            if not fc:
+                raise ValueError('没有这条进行中的首次接触（看 list_first_contacts）')
+            if fc['status'] != 'in_progress':
+                raise ValueError(f'首次接触 {fc["first_contact_id"]} 状态是 {fc["status"]}，不是进行中')
+            ty, task, target = 8, 5, fc['first_contact_id']
+            r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
+            return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'first_contact': fc}
         if mission not in _ENVOY_TASK:
-            raise ValueError("mission 只能是 improve / harm")
+            raise ValueError("mission 只能是 improve / harm / first_contact")
         if country_id is None:
             raise ValueError('要给 country_id（或 recall=true）')
         cid = str(int(country_id))

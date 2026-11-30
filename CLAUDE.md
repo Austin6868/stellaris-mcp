@@ -780,3 +780,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **对方 AI 接受度**：外交界面 tooltip 用 `sub_c98370(行动, 行动+0x4c, &原因)`（特征码 `kAiAcceptance`）→ 整数 + 各项构成原文。
   提案 dry-run 输出附 " | AI acceptance N: 构成"；Python `propose_diplomacy` / `list_diplomatic_options` 拆成 `ai_acceptance {value, breakdown}`。
   【已验证】对 Qwe'Pulci：互不侵犯 +120（Base -50、Friendly +100、Opinion +33、Mutual Rivals +100…）、使馆 +264、防御 -7。
+- **航线 / 关闭边境（2026-11-30）**：游戏移动校验不查路线；没路时命令被接下、寻路失败后悄悄取消（大臣 4 支舰队去 Iflore 全停在 Sol）。
+  `find_route`：按 galactic_object.hyperlane BFS，禁行 = 对我方 closed_borders=yes（存档：对方国家 relation 里 country=我方 那条）且不在交战的国家的星系；
+  星系主人 = 恒星基地 station 船所属舰队的国家。不算虫洞 / 星门。`move_fleet` 下令前先查，没路直接报失败（`force` 跳过）。
+  【已验证】Sol → Iflore 被 Zithorian 关闭的边境挡死；Sol → Chiril 13 跳（交战国可通行）。

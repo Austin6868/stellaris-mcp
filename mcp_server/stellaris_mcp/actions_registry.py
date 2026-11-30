@@ -720,12 +720,27 @@ def _system_target_planet(s, system_id) -> int:
 @action('move_fleet', '【会改动游戏】移动舰队——和地图上右键移动一样（游戏校验）。给 system_id（去该星系）或 planet_id（去该星球轨道）其一。'
         '攻击：军舰在"进攻姿态"下进入有敌人的星系会自动交战。append=true 追加到指令队列末尾（相当于按住 Shift）',
         params={'fleet_id': '我方舰队 ID', 'system_id': '目标星系 ID', 'planet_id': '目标星球 ID',
-                'append': '追加到队列，默认 false（替换当前指令）', 'dry_run': '只校验，默认 false'})
-def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = False, dry_run: bool = False) -> dict:
+                'append': '追加到队列，默认 false（替换当前指令）', 'dry_run': '只校验，默认 false',
+                'force': '路线检查说没路也照样下令，默认 false'})
+def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = False, dry_run: bool = False,
+                force: bool = False) -> dict:
     if (system_id is None) == (planet_id is None):
         raise ValueError('system_id 和 planet_id 必须给且只给一个')
+    s = ctx.snapshot(120)
     if planet_id is None:
-        planet_id = _system_target_planet(ctx.snapshot(300), system_id)
+        planet_id = _system_target_planet(s, system_id)
+    # 游戏的移动校验不查目标、也不查路线：没路时命令被接下、寻路失败后悄悄取消（2264 年大臣 4 支舰队去 Iflore 全停在 Sol）。先按航道 + 边境查一遍
+    f = s._section('fleet').get(str(int(fleet_id))) or {}
+    src = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+    dst = ((s._section('planets')['planet'].get(str(int(planet_id))) or {}).get('coordinate') or {}).get('origin')
+    if src is not None and dst is not None and str(src) != str(dst) and not (append and not force):
+        path, blocked, _ = _route(s, src, dst)
+        if path is None and not force:
+            from .localisation import render
+            who = [render((s.countries().get(str(o)) or {}).get('name')) for o in blocked]
+            return {'ok': False, 'dry_run': bool(dry_run), 'target_planet_id': int(planet_id),
+                    'output': f'没有可走的航道：{s._system_name(src)} → {s._system_name(dst)} 被关闭的边境挡住（{"、".join(map(str, who))}）。'
+                              '游戏会接下命令但寻路失败后悄悄取消，所以没有下令。查路线用 find_route；确实要试用 force=true'}
     r = ctx.pipe().request('fleet_move', fleet_id=int(fleet_id), target_id=int(planet_id), target_type=1,
                            append=bool(append), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'target_planet_id': int(planet_id),
@@ -1877,7 +1892,9 @@ def _list_truces(ctx) -> dict:
     out = []
     for r in (c.get('relations_manager') or {}).get('relation') or []:
         if isinstance(r, dict) and r.get('truce') is not None:
-            t = T.get(str(r['truce'])) or {}
+            t = T.get(str(r['truce']))
+            if not isinstance(t, dict):
+                continue  # 停战已结束：关系里还留着编号，truce 段里已经没了
             sd = t.get('start_date') or ''
             end = None
             try:
@@ -1915,6 +1932,107 @@ def _list_claim_targets(ctx, max_jumps: int = 6) -> dict:
 def _claim_system(ctx, system_id, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('claim', system_id=int(system_id), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+def _system_owners(s) -> dict:
+    """星系 → 所有者国家 ID（按星系里恒星基地的所有者：恒星基地 station 船 → 舰队 → 国家 fleets_manager）。"""
+    fleet_owner = {}
+    for cid, c in s.countries().items():
+        if isinstance(c, dict):
+            for ref in (c.get('fleets_manager') or {}).get('owned_fleets') or []:
+                fleet_owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = str(cid)
+    ships = s._section('ships') or {}
+    sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+    out = {}
+    for sysid, g in (s._section('galactic_object') or {}).items():
+        if not isinstance(g, dict):
+            continue
+        sbs = g.get('starbases')
+        sbs = sbs if isinstance(sbs, list) else ([sbs] if sbs is not None else [])
+        for sb in sbs:
+            st = (sm.get(str(sb)) or {}).get('station')
+            o = fleet_owner.get(str((ships.get(str(st)) or {}).get('fleet')))
+            if o is not None:
+                out[str(sysid)] = o
+                break
+    return out
+
+
+def _route(s, src, dst):
+    """我方舰队从 src 到 dst 的超空间航道路线（BFS，按跳数）。禁行：对我方关闭边境、且没在和我方打仗的国家的星系。
+    不算虫洞 / 星门 / L-gate；游戏实际按距离寻路，这里只判断"有没有路"和大致经过哪些星系。"""
+    from collections import deque
+    me = str(s.player_country_id())
+    G = s._section('galactic_object')
+    owners = _system_owners(s)
+    closed, war = set(), set()
+    for cid, c in s.countries().items():
+        if not isinstance(c, dict):
+            continue
+        for r in (c.get('relations_manager') or {}).get('relation') or []:
+            if isinstance(r, dict) and str(r.get('country')) == me:
+                if r.get('closed_borders') == 'yes':
+                    closed.add(str(cid))
+    _, mine = s.country(me)
+    for r in (mine.get('relations_manager') or {}).get('relation') or []:
+        if isinstance(r, dict) and (r.get('wars') is not None or r.get('hostile') == 'yes'):
+            war.add(str(r.get('country')))
+
+    def ok(sysid):
+        o = owners.get(str(sysid))
+        return o is None or o == me or o in war or o not in closed
+
+    src, dst = str(src), str(dst)
+    prev = {src: None}
+    q = deque([src])
+    blocked_by = {}
+    while q:
+        cur = q.popleft()
+        if cur == dst:
+            break
+        for h in (G.get(cur) or {}).get('hyperlane') or []:
+            nxt = str(h.get('to'))
+            if nxt in prev:
+                continue
+            if not ok(nxt) and nxt != dst:
+                blocked_by.setdefault(owners.get(nxt), set()).add(nxt)
+                continue
+            prev[nxt] = cur
+            q.append(nxt)
+    if dst not in prev:
+        return None, {k: sorted(v) for k, v in blocked_by.items()}, owners
+    path = []
+    cur = dst
+    while cur is not None:
+        path.append(cur)
+        cur = prev[cur]
+    return path[::-1], {}, owners
+
+
+@action('find_route', '我方舰队能不能从 A 星系开到 B 星系（只读）：按超空间航道 BFS，避开对我方关闭边境、又没在交战的国家的星系。'
+        '有路给出经过的星系（含主人）；没路说明被哪些国家的边境挡住。A / B 可以给星系 ID，也可以给舰队 ID / 星球 ID',
+        params={'from_system': '起点星系 ID', 'to_system': '终点星系 ID', 'from_fleet': '或：起点 = 这支舰队所在星系',
+                'to_planet': '或：终点 = 这颗星球所在星系'})
+def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_planet=None) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(60)
+    if from_fleet is not None:
+        f = s._section('fleet').get(str(int(from_fleet))) or {}
+        from_system = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+    if to_planet is not None:
+        pl = s._section('planets')['planet'].get(str(int(to_planet))) or {}
+        to_system = (pl.get('coordinate') or {}).get('origin')
+    if from_system is None or to_system is None:
+        raise ValueError('要给 from_system / from_fleet 和 to_system / to_planet')
+    path, blocked, owners = _route(s, from_system, to_system)
+    names = s.countries()
+    cname = lambda o: render((names.get(str(o)) or {}).get('name')) if o else None  # noqa: E731
+    if path is None:
+        return {'reachable': False, 'from': s._system_name(from_system), 'to': s._system_name(to_system),
+                'blocked_by': [{'country_id': o, 'country': cname(o), 'systems_seen': len(v)} for o, v in blocked.items()],
+                'note': '没有不经过关闭边境的航道。办法：外交让对方开放边境（action_open_borders 由对方决定）/ 与其交战 / 走别的路'}
+    return {'reachable': True, 'jumps': len(path) - 1,
+            'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path]}
 
 
 @action('build_defense_platform', '【未完成，dry-run 会被拒】在恒星基地造防御平台（走恒星基地建造队列，和"防御"页签一样）。'

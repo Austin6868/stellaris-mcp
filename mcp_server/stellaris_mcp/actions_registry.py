@@ -1287,8 +1287,9 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
 
 
 @action('list_diplomatic_options', '对某个已接触国家现在能发哪些外交提案（只读，游戏逐个校验，带被拒原因原话）。宣战不在其列',
-        params={'country_id': '对方国家 ID（get_diplomacy 里的）'})
-def _list_diplomatic_options(ctx, country_id) -> dict:
+        params={'country_id': '对方国家 ID（get_diplomacy 里的）',
+                'include_all': '列出全部不能发的行动（默认只列防御 / 研究 / 商业 / 互不侵犯 / 使馆等常用几项）'})
+def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict:
     s = ctx.snapshot(300)
     cid = str(int(country_id))
     if cid not in s.known_country_ids():
@@ -1302,8 +1303,29 @@ def _list_diplomatic_options(ctx, country_id) -> dict:
             ok.append(k)
         elif 'unknown diplomatic action' not in msg and 'could not create' not in msg:
             no.append({'action': k, 'why_not': msg.replace('game rejected the proposal: ', '')})
-    return {'country_id': int(cid), 'can_propose_now': ok, 'cannot': no,
-            'note': '发：run_action propose_diplomacy {action, country_id}。发出后由对方 AI 决定接不接受'}
+    # "Requires Positive Relations OR 20 Trust"（common/diplomatic_actions/00_actions.txt 的 requires_20_trust_or_good）：
+    # opinion_level { who = from level >= good }（OPINION_GOOD = 300，defines）或 from 对我方 trust >= 20。
+    # 用于防御条约 / 商业协定 / 研究协议 / 移民 / 中转站条约 / 联邦准成员。另一条独立要求：有使馆 或 外交网络传统。
+    gate = None
+    if any('Trust' in x['why_not'] for x in no):
+        rel = next((r for r in s.diplomacy()['relations'] if str(r['country_id']) == cid), {}) or {}
+        gate = {'rule': 'opinion >= 300（Good 档）OR 对方对我方信任 >= 20（二者满足其一）',
+                'opinion_now': rel.get('our_view_of_them'), 'their_opinion_of_us': rel.get('their_view_of_us'),
+                'their_trust_in_us': rel.get('their_trust_in_us'),
+                'note': '脚本写的是 opinion_level{who=from}，按惯例是我方（提案方）对对方的看法；存档里两个方向读出来目前相同。'
+                        '另需：有使馆（action_embassy 被接受）或外交网络传统（tr_diplomacy_diplomatic_networking）'}
+    hidden = 0
+    if not include_all:
+        keep = [x for x in no if x['action'] in _DIPLO_INTEREST]
+        hidden = len(no) - len(keep)
+        no = keep
+    return {'country_id': int(cid), 'can_propose_now': ok, 'cannot': no, 'cannot_hidden': hidden, 'trust_or_good_gate': gate,
+            'note': '发：run_action propose_diplomacy {action, country_id}。发出后由对方 AI 决定接不接受。'
+                    '其余不能发的行动用 include_all=true 看'}
+
+
+_DIPLO_INTEREST = {'action_form_defensive_pact', 'action_form_research_agreement', 'action_form_commercial_pact',
+                   'action_form_non_aggression_pact', 'action_embassy', 'action_guarantee_independence', 'action_form_migration_pact'}
 
 
 @action('propose_diplomacy', '【会改动游戏】向已接触国家发外交提案 / 行动——和外交界面点按钮一样（游戏校验，对方 AI 决定是否接受）。'

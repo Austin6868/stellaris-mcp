@@ -1477,7 +1477,21 @@ def _empire_stats(ctx, max_age_s: float = 60) -> dict:
 def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('fleet_follow', fleet_id=int(fleet_id), target_fleet_id=int(target_fleet_id), append=bool(append),
                            dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if not out['ok']:
+        # 游戏校验不给原因：按存档补一句（紧急跃迁 / 不在视野 / 是恒星基地）
+        s = ctx.snapshot(120)
+        t = s._section('fleet').get(str(int(target_fleet_id)))
+        if isinstance(t, dict):
+            if (t.get('properties') or {}).get('mia') == 'yes':
+                out['why'] = f"目标正在紧急跃迁（MIA，{t.get('mia_type')}），预计 {t.get('return_date')} 返回，现在不在地图上，打不到"
+            elif t.get('ship_class') == 'shipclass_starbase':
+                out['why'] = '目标是恒星基地：不能跟随攻击，用 move_fleet 把舰队开进那个星系，战时会自动交战'
+            else:
+                loc = ((t.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+                if loc is None or str(loc) not in _visible_systems(s, 1):
+                    out['why'] = f'目标不在我方视野内（所在星系 {s._system_name(loc) if loc else "未知"}），先靠近或用 move_fleet'
+    return out
 
 
 def _shipyard_queue(s, starbase_id) -> int:

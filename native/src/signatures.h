@@ -388,6 +388,62 @@ inline constexpr const char* kTraditionCategoryPotential =
     "85 ?? ?? ?? ?? 39 99 0C 01 00 00 75 ?? B0 01 E9 ?? ?? ?? ?? 48 8D 72 18 48 8B 06 48 8B CE FF 50 08 84 C0 0F 84 ?? ?? "
     "?? ??";
 
+// ---------------- 恒星基地：模块 / 建筑 / 升级（2026-11-30，静态分析） ----------------
+// 三种可建造项都进 CAddBuildableToQueueCommand（虚表 0x25a2038，和星球建造同一个命令），队列 = 恒星基地 +0x880（模块 / 建造队列）：
+//   sub_bd5dc0(&cmd, 国家, 恒星基地表项, 模块类型, 槽位)  → 可建造项 {虚表 0x251dbb8, +8 类型, +0x10 恒星基地 ID, +0x14 槽位}
+//   sub_bd5ef0(&cmd, 国家, 恒星基地表项, 建筑类型, 槽位)  → 同上，虚表 0x251db08
+//   sub_bd6020(&cmd, 国家, 恒星基地表项, 下一级等级类型) → {虚表 0x251dc68, +8 等级, +0x10 恒星基地 ID}
+// 哪个是模块、哪个是建筑：AI 的 sub_cd50a0 读模块库并调 bd5dc0，sub_cd4ae0 读建筑库并调 bd5ef0。界面"能不能建"
+// （sub_173b9f0 / sub_173c4b0）就是造好命令后调 sub_bd48f0 校验。下面的特征码取 AI 里的调用点（界面两处字节完全相同，不唯一）。
+inline constexpr const char* kSbModuleMake = "8B 50 20 89 6C 24 20 4D 8B CC 4D 8B C6 48 8D 4C 24 50 E8 ?? ?? ?? ??";
+inline constexpr int kSbmFn = 19;
+inline constexpr const char* kSbBuildingMake = "44 89 7C 24 20 4D 8B CE 4C 8B C5 8B D3 48 8D 4C 24 68 E8 ?? ?? ?? ??";
+inline constexpr int kSbbFn = 19;
+inline constexpr const char* kSbUpgradeMake =
+    "41 8B 56 20 4C 8B 88 38 01 00 00 4C 8B C3 48 8D 4C 24 20 E8 ?? ?? ?? ??";
+inline constexpr int kSbuFn = 20;
+// 数据库全局（布局同其他数据库：+0x58 指针数组、+0x64 条数、每项 +0x20 名字）。【已验证】2026-11-30 用 tools/re/peek.py
+// 从外部读内存核对首项名字：模块库首项 arkship_spinal_devastator_mount（132 项），建筑库首项 arkship_energy_hub（119 项），
+// 等级库首项 starbase_level_outpost（41 项），与 common/starbase_* 文件顺序一致。
+inline constexpr const char* kSbModuleDb =
+    "48 89 5C 24 10 4C 89 4C 24 20 44 88 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 80 00 00 00 4C 8B "
+    "F2 4C 8B E9 48 8B 35 ?? ?? ?? ?? 4C 8B 25 ?? ?? ?? ?? 33 DB 48 8B CA";
+inline constexpr int kSbmdGlobal = 0x2f;
+inline constexpr const char* kSbBuildingDb =
+    "48 89 5C 24 10 44 88 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 81 EC B0 00 00 00 4D 8B "
+    "E8 48 8B EA 48 8B F9 4C 8B 35 ?? ?? ?? ?? 4C 89 74 24 38 48 8B 35 ?? ?? ?? ?? 48 8B CA E8 ?? ?? ?? ?? 85 C0";
+inline constexpr int kSbbdGlobal = 0x3e;
+inline constexpr const char* kSbLevelDb = "48 8B 1D ?? ?? ?? ?? 66 90 49 8B 43 58 48 63 4B 64";
+inline constexpr int kSbldGlobal = 0x03;
+
+// ---------------- 舰队：移动 / 合并（2026-11-29，静态分析 + 录制样本） ----------------
+// 移动命令（虚表 0x259aa38，0x48 字节；录到过）。星球右键菜单 sub_10553c0 的"移动到"分支（0x1056eb6）在栈上组装：
+//   +0x20 舰队 ID（舰队表 0x333e920，项 +0x30 = ID）；+0x28 目标 ID、+0x2c 目标类型（1 = 星球；AI 移动也全用 1）、
+//   +0x30 有无坐标（0）、+0x38 坐标；+0x40 追加到指令队列（=0 时执行函数 sub_b4d660 先清空旧指令）；+0x41 另一输入状态（填 0）。
+//   校验 sub_b4d990(&cmd, 0)（只查舰队状态，不查目标）；克隆 = 虚表槽 0x60（sub_b66970）；然后 PostCommand。
+inline constexpr const char* kFleetMoveCmd =
+    "89 4D 10 89 55 18 C6 45 1C 01 44 88 4D 20 88 45 30 88 5D 31 48 8D 05 ?? ?? ?? ?? 48 89 45 F0 33 D2 48 8D 4D F0 E8 ?? ?? "
+    "?? ??";
+inline constexpr int kFmVtbl = 0x17;      // lea rax,[rip+]  移动命令虚表
+inline constexpr int kFmValidate = 0x26;  // call sub_b4d990
+// 舰队表：移动命令校验开头 mov rdx,[rip+]（5 处相同函数开头，取第一处，全局都是 0x333e920）
+inline constexpr const char* kFleetTbl =
+    "40 53 48 83 EC 20 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 41 20 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 8B 42 18 "
+    "48 03 C9 48 8B 5C C8 08 48 85 DB 74 ?? 44 39 43 30 74 ??";
+inline constexpr int kFtGlobal = 0x09;
+// 合并命令（虚表 0x259a8c8，0x48 字节）。界面 sub_1154d40 在堆上组装：+0x20 国家 ID；+0x28 舰队 ID 列表
+// （CVector<u32>：+0x28 虚表 0x24d32d0、+0x30 数据、+0x38 容量、+0x3c 条数，用 sub_21c390(&列表, 0, 数据, 条数) 赋值）；
+// +0x40 / +0x41 两个标志（界面填 0）。校验 = 虚表槽 0x40（sub_b56060：FLEET_MERGE_INVALID_COUNTRY / _FLEET / 正在解散 / 正在升级），
+// 不过就用虚表槽 0（析构，flags=1）删掉；过了就 PostCommand。执行 sub_b55f00 把列表里的舰队按 fleet+0x1280 分两组合并。
+// 两处完全相同的界面代码（0x1154d6e / 0x115549e），取第一处。
+inline constexpr const char* kFleetMergeCmd =
+    "C7 43 08 FF FF FF FF 45 33 C0 44 89 43 0C C7 43 10 00 00 FF FF 66 44 89 43 14 44 88 43 16 44 89 43 18 48 8D 05 ?? ?? ?? ?? "
+    "48 89 03 B8 FF FF FF FF 89 43 20 48 85 D2 74 ?? 8B 42 20 89 43 20 48 8D 4B 28 48 8D 05 ?? ?? ?? ?? 48 89 01 4C 89 41 08 4C "
+    "89 41 10 44 8B 4F 1C 4C 8B 47 10 33 D2 E8 ?? ?? ?? ??";
+inline constexpr int kFgVtbl = 0x25;
+inline constexpr int kFgVecVtbl = 0x46;
+inline constexpr int kFgVecAssign = 0x60;
+
 // TODO(RE) M3：主线程每帧调用的函数（tick），必须和控制台执行在同一线程。
 // M2 日志会记下控制台执行时的 TID，再拿它和候选（DX9 Present / EndScene）比对。
 inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)

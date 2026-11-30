@@ -412,6 +412,46 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   MCP：`run_action list_colony_targets`（只读）、`run_action colonize {planet_id, designation?}`（**会改动游戏**）。
 - 2203.10.13：录制时两次真的下了天狼星 III 的殖民单（不同存档；陛下说这局随便造）。
 
+## 全托管试玩 + 公平模式（2026-11-30，皇帝定的规矩）
+- 皇帝原话："你和大臣自己跑 完整把一局游戏跑下来 大臣只许call mcp 你只许做工具 目标是能按规则打赢一把普通难度"。
+  当前局 difficulty=ensign（普通），`cheated_on_save=no`。
+- **公平模式**（`console.py::check_fair`，默认开；`STELLARIS_FAIR_PLAY=0` 关，只给会改游戏的测试用）：
+  控制台只放行 `game_paused` / `speed N` / `help` / `debug_dumpgamestate` / 纯 `effect log = "..."`；
+  `exec_effect`、加资源、`play`、`trigger`（能读到迷雾外信息）一律拒绝。改动游戏只走命令层（和界面操作等价，扣资源、受规则约束）。
+- 大臣报的工具缺口（优先级）：①舰队移动 / 攻击 + 合并（已做）②恒星基地升级 / 模块 / 建筑 ③飞升天赋 ④领袖招募
+  ⑤外交提案 / 接受 / 和谈 ⑥宣战 ⑦陆军 / 入侵 ⑧星球规划方向 ⑨物种权利；只读：可殖民列表（已补跳数 + 宜居度粗估）、周边舰队情报（已做）。
+
+## 全部玩家命令目录（2026-11-29）
+- `tools/re/command_catalog.py` → `docs/command_catalog.md`：按"虚表槽 1 = sub_1d5f6d0、槽 2 = sub_1c2eb70"找出全部 376 个命令类，
+  列校验（槽 0x40）、执行（槽 0x48）、投递处、源码文件、字符串线索，按关键词粗分类。社区（wiki / 模组文档）只有控制台命令和脚本，
+  没有玩家命令表。**槽 0x60 = 克隆到堆**（法令、研究、移动、合并等都对得上）——简单命令可以"栈上组装 → 槽 0x40 校验 → 槽 0x60 克隆 → PostCommand"。
+  命令虚表没有 RTTI（vtbl-8 不是 COL），只能按构造处特征码定位。
+
+## 舰队移动 / 合并（2026-11-30，静态分析 + 录制样本；布局见 `signatures.h`，代码 `native/src/fleet.cpp`）
+- 移动（虚表 0x259aa38，0x48 字节）：+0x20 舰队 ID，+0x28 目标 ID / +0x2c 目标类型（1 = 星球；AI 移动也全用星球）/ +0x30 有无坐标，
+  +0x40 追加到队列（0 = 先清空旧指令）。校验 `sub_b4d990` 只查舰队状态，**不查目标**——工具自己查星球存在；去星系 = 去该星系轨道 0 的天体。
+  录制样本（2026-11-29）：fleet 3 → planet 5、类型 1，与此一致。
+- 合并（虚表 0x259a8c8，0x48 字节，堆上组装）：+0x20 国家，+0x28 舰队 ID 列表（CVector<u32>，用游戏的 `sub_21c390` 赋值，
+  游戏分配内存），校验槽 0x40，不过就调槽 0（析构）。执行按 fleet+0x1280 分组合并。
+- 工具额外检查：舰队存在（舰队表 0x333e920，项 +0x30 = ID）且所有者（+0x448）是玩家。
+- 【已验证，dry-run】四支舰队移动、1st Fleet(3)+Hijacked Fleet(386) 合并游戏校验通过；不存在的舰队 / 星球被拒。**实投未测**（交给大臣第一次用）。
+- 管道 op `fleet_move {fleet_id, target_id, target_type, append, dry_run}`、`fleet_merge {fleet_ids: "a,b", dry_run}`；
+  MCP：`run_action move_fleet` / `merge_fleets`（会改动游戏）、`nearby_fleets`（只读，近似视野：我方星系 + N 跳 + 我方舰队所在）。
+- 健康检查 28 项（加了两项舰队拒绝检查）；并发检查失败时会列出不一致的输出原文（大臣报过一次"20 ok 0 errors"却 FAIL，未复现）。
+
+## 恒星基地：模块 / 建筑 / 升级（2026-11-30，静态分析；特征码见 `signatures.h`，代码 `planet_build.cpp::starbase_raw`）
+- 三种都是 CAddBuildableToQueueCommand（虚表 0x25a2038），可建造项由游戏函数造：模块 `sub_bd5dc0`、建筑 `sub_bd5ef0`
+  （参数：&cmd, 国家, 恒星基地表项, 类型, 槽位）、升级 `sub_bd6020`（&cmd, 国家, 恒星基地表项, 下一级等级类型）；队列 = 恒星基地 +0x880。
+  模块 / 建筑的区分靠 AI：`sub_cd50a0` 读模块库并调 bd5dc0，`sub_cd4ae0` 读建筑库并调 bd5ef0。
+- 数据库（`tools/re/peek.py dbscan` 外部读内存核对首项名字）：模块 0x333e1a8、建筑 0x333e1b0、等级 0x333e2d8、
+  政策 0x333e268、飞升天赋 0x333e488、法令 0x333e3f8（后三个还没用上）。`peek.py` 只读（ReadProcessMemory），给逆向用。
+- 槽位编号 0 起，个数 = 等级定义 `module_slots` / `building_slots` 的项数（港口 2 模块 1 建筑，要塞 4 / 2）。
+- **【坑】游戏校验允许往已占用的槽下单（= 替换）**，实测 Sol 槽 1（太阳能板）上下锚地也通过。工具默认只用空槽，替换须 `replace=true`。
+- **【坑】升级校验先查花费**：跳级（港口 → 城堡）也只报"合金不够"。工具只允许升到 `next_level`。
+- 【已验证，dry-run】花费：模块 40 合金（这局）、升级到港口 200、到要塞 900；不存在的类型 / 恒星基地被拒。**实投未测**。
+- 管道 op `starbase_build {kind: module|building|upgrade, starbase_id, type, slot, dry_run}`；`build_dry_batch kind=sb_module|sb_building|sb_upgrade`
+  （槽位走 zone_id 参数）。MCP：`run_action list_starbase_options`（只读）/ `starbase_build`（会改动游戏）。健康检查 29 项。
+
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`
 复制成 `bridge_core.live<tick>.dll` 再加载（原文件不被锁，随时可覆盖），调 `bridge_core_init(LoaderApi*)`。

@@ -122,13 +122,23 @@ class Checker:
             r = self.c.automate_fleet(NO_SUCH_ID)
             self.record('automate_fleet: bogus fleet rejected', r.get('ok') and r.get('game_ok') is False
                         and str(r.get('output', '')).startswith('game rejected the automation order'), repr(r.get('output')))
+            r = self.c.request('fleet_move', fleet_id=NO_SUCH_ID, target_id=0, dry_run=True)
+            self.record('fleet_move: bogus fleet rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.request('starbase_build', kind='module', starbase_id=NO_SUCH_ID, type='shipyard', slot=0, dry_run=True)
+            self.record('starbase_build: bogus starbase rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == f'no such starbase {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.request('fleet_merge', fleet_ids=f'{NO_SUCH_ID},{NO_SUCH_ID - 1}', dry_run=True)
+            self.record('fleet_merge: bogus fleets rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
         else:
             for n in ('research: unknown tech rejected', 'build_outpost: bogus fleet rejected',
                       'adopt_tradition: unknown tradition rejected', 'tradition_cost returns unity cost/have',
                       'build_district: bogus planet rejected', 'build_ship: bogus design rejected',
                       'build_dry_batch answers per key', 'market: unknown resource rejected',
                       'answer_event: bogus popup rejected', 'list_popups returns well-formed list',
-                      'automate_fleet: bogus fleet rejected'):
+                      'automate_fleet: bogus fleet rejected', 'fleet_move: bogus fleet rejected',
+                      'fleet_merge: bogus fleets rejected', 'starbase_build: bogus starbase rejected'):
                 self.record(n, None, 'not in game')
 
         # 6. 录制器开关
@@ -150,8 +160,10 @@ class Checker:
         ts = [threading.Thread(target=worker) for _ in range(4)]
         [t.start() for t in ts]
         [t.join() for t in ts]
-        self.record('concurrent clients (4x5)', not errs and len(outs) == 20 and all(o == HELP_RUN for o in outs),
-                    f'{len(outs)} ok, {len(errs)} errors')
+        bad = sorted({repr(o)[:80] for o in outs if o != HELP_RUN})
+        self.record('concurrent clients (4x5)', not errs and len(outs) == 20 and not bad,
+                    f'{len(outs)} replies, {len(errs)} errors, {len(outs) - sum(o == HELP_RUN for o in outs)} wrong text'
+                    + (f'; wrong: {bad}' if bad else '') + (f'; errors: {errs[:2]}' if errs else ''))
         return self.finish()
 
     def finish(self) -> int:

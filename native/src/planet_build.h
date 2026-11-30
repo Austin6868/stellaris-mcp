@@ -20,4 +20,9 @@ bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool 
 bool colonize(uint32_t planet_id, uint32_t species_id, uint32_t design_id, uint32_t starbase_id,
               const std::string& designation, uint32_t player, bool dry_run, std::string& out);
 
+// 恒星基地：kind 0 = 模块（key = common/starbase_modules 的键，slot = 模块槽位）、1 = 建筑（common/starbase_buildings，slot = 建筑槽位）、
+// 2 = 升级（key = 下一级 starbase_level_* 键，slot 不用）。和恒星基地界面点按钮一样进恒星基地建造队列。
+bool starbase_build(int kind, uint32_t starbase_id, const std::string& key, int slot, uint32_t player, bool dry_run,
+                    std::string& out);
+
 }  // namespace bridge::planet_build

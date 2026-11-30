@@ -14,6 +14,7 @@
 #include "events.h"
 #include "market.h"
 #include "planet_build.h"
+#include "fleet.h"
 #include "json_lite.h"
 #include "log.h"
 #include "mainthread.h"
@@ -169,6 +170,10 @@ std::string handle(const std::string& line) {
                     else if (kind == "colonize")
                         ok = planet_build::colonize(static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), spc, dsg,
                                                     sid == 0xffffffffu ? 0 : sid, "", me, true, msg);
+                    else if (kind == "sb_module" || kind == "sb_building" || kind == "sb_upgrade")
+                        // 恒星基地：starbase_id；槽位用 zone_id 传（不传 = 0）
+                        ok = planet_build::starbase_build(kind == "sb_module" ? 0 : kind == "sb_building" ? 1 : 2, sid, keys[i],
+                                                          zid == 0xffffffffu ? 0 : static_cast<int>(zid), me, true, msg);
                     else msg = "unknown kind";
                     results += (i ? "," : "") + json::quote(keys[i]) + ":{\"ok\":" + (ok ? "true" : "false") + ",\"msg\":" + json::quote(msg) + "}";
                 }
@@ -197,6 +202,65 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task(
             [=](std::string& out) { return planet_build::colonize(P, S, D, B, desig, actions::player_country_id(), dry, out); },
             15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "starbase_build") {
+        // {kind: module|building|upgrade, starbase_id, type, slot, dry_run}
+        auto k = req.find("kind");
+        auto t = req.find("type");
+        bool hs = false;
+        double sid = num(req, "starbase_id", -1, &hs);
+        double slot = num(req, "slot", 0);
+        if (k == req.end() || k->second.kind != json::Value::String || t == req.end() || t->second.kind != json::Value::String ||
+            !hs || sid < 0)
+            return error_response(id, "starbase_build needs kind (module|building|upgrade), starbase_id, type, slot");
+        int kind = k->second.str == "module" ? 0 : k->second.str == "building" ? 1 : k->second.str == "upgrade" ? 2 : -1;
+        if (kind < 0) return error_response(id, "kind must be module, building or upgrade");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        std::string key = t->second.str;
+        uint32_t S = static_cast<uint32_t>(sid);
+        int SL = static_cast<int>(slot);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return planet_build::starbase_build(kind, S, key, SL, actions::player_country_id(), dry, out); },
+            15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "fleet_move") {
+        // {fleet_id, target_id, target_type(默认 1 = 星球), append, dry_run}
+        bool hf = false, ht = false;
+        double fid = num(req, "fleet_id", -1, &hf);
+        double tid = num(req, "target_id", -1, &ht);
+        double tt = num(req, "target_type", 1);
+        if (!hf || !ht || fid < 0 || tid < 0) return error_response(id, "fleet_move needs fleet_id, target_id");
+        auto a = req.find("append");
+        bool app = a != req.end() && a->second.kind == json::Value::Bool && a->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t F = static_cast<uint32_t>(fid), T = static_cast<uint32_t>(tid);
+        uint8_t TT = static_cast<uint8_t>(tt);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return fleet::move(F, T, TT, app, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "fleet_merge") {
+        // {fleet_ids: "1,2,3", dry_run}
+        auto ks = req.find("fleet_ids");
+        if (ks == req.end() || ks->second.kind != json::Value::String) return error_response(id, "fleet_merge needs fleet_ids (csv)");
+        std::vector<uint32_t> ids;
+        const std::string& csv = ks->second.str;
+        size_t pos = 0;
+        while (pos < csv.size() && ids.size() < 100) {
+            size_t c = csv.find(',', pos);
+            std::string one = csv.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
+            if (!one.empty()) ids.push_back(static_cast<uint32_t>(strtoul(one.c_str(), nullptr, 10)));
+            if (c == std::string::npos) break;
+            pos = c + 1;
+        }
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [ids, dry](std::string& out) { return fleet::merge(ids, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "build_ship") {

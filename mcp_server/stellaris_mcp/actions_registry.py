@@ -410,8 +410,47 @@ def _planet_label(p: dict) -> str:
         return str(p.get('name'))
 
 
+_CLIMATE_CACHE: dict = {}
+
+
+def _planet_climates() -> dict:
+    """读游戏定义 common/planet_classes/*.txt：星球类型 → climate（wet / dry / cold / …）。"""
+    if _CLIMATE_CACHE:
+        return _CLIMATE_CACHE
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'planet_classes').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(d, dict):
+            for k, body in d.items():
+                if isinstance(body, dict) and body.get('climate'):
+                    _CLIMATE_CACHE[k] = str(body.get('climate')).strip('"')
+    return _CLIMATE_CACHE
+
+
+def _habitability_guess(species: dict, planet_class: str) -> str:
+    """粗估（只看物种偏好类型和气候组；不含科技 / 特质 / 修正）：理想 / 同气候 / 其他气候 / 盖亚。以游戏界面为准。"""
+    if planet_class == 'pc_gaia':
+        return '盖亚（理想）'
+    traits = (species.get('traits') or {}).get('trait') or []
+    traits = traits if isinstance(traits, (list, tuple)) else [traits]
+    pref = next((t[len('trait_'):-len('_preference')] for t in traits
+                 if isinstance(t, str) and t.startswith('trait_pc_') and t.endswith('_preference')), None)
+    if not pref:
+        return '未知（物种无类型偏好）'
+    if planet_class == pref:
+        return '理想类型'
+    cl = _planet_climates()
+    if cl.get(planet_class) and cl.get(planet_class) == cl.get(pref):
+        return '同气候组（次优）'
+    return '不同气候（差）'
+
+
 @action('list_colony_targets', '现在能殖民的星球（只读，游戏校验 + 界面把关）：已勘测、本国能殖民、不在扩张计划里、可达。'
-        '用创始物种和本国殖民船设计逐个 dry-run。宜居度游戏界面里有，这里暂未读出（TODO）',
+        '用创始物种和本国殖民船设计逐个 dry-run。带离我方星系的跳数、宜居度粗估（按物种偏好和气候组，以游戏界面为准）',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _list_colony_targets(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
@@ -424,12 +463,18 @@ def _list_colony_targets(ctx, max_age_s: float = 60) -> dict:
     cands = [pid for pid, p in planets.items() if isinstance(p, dict) and str(p.get('planet_class', '')).startswith('pc_')
              and p.get('owner') is None and p.get('colony') is None]
     res = ctx.pipe().build_dry_batch('colonize', cands, species_id=species, design_id=designs[0], starbase_id=0).get('results', {})
+    sp = s._section('species_db').get(str(species)) or {}
+    dist = _visible_systems(s, 30)
     out = []
     for pid in cands:
         if (res.get(str(pid)) or {}).get('ok'):
             p = planets[pid]
+            sysid = str((p.get('coordinate') or {}).get('origin'))
             out.append({'planet_id': int(pid), 'name': _planet_label(p), 'planet_class': p.get('planet_class'),
-                        'size': p.get('planet_size')})
+                        'size': p.get('planet_size'), 'habitability_guess': _habitability_guess(sp, p.get('planet_class')),
+                        'system_id': sysid, 'system': s._system_name(sysid), 'jumps_from_our_systems': dist.get(sysid)})
+    out.sort(key=lambda x: (x['jumps_from_our_systems'] if isinstance(x['jumps_from_our_systems'], int) else 99,
+                            -int(x['size'] or 0)))
     return {'species_id': species, 'colony_ship_design': designs[0], 'targets': out,
             'note': '下令：run_action colonize {planet_id}（默认创始物种、本国殖民船设计、恒星基地 0，规划方向自动）'}
 
@@ -456,3 +501,276 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=0, species_id=N
     r = ctx.pipe().colonize(int(planet_id), int(species_id), int(design_id), int(starbase_id), str(designation or ''),
                             dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 舰队：移动 / 合并（命令层，和界面右键 / 合并按钮一样） + 周边舰队情报（只读） ----------------
+
+def _system_target_planet(s, system_id) -> int:
+    """星系 → 用来当移动目标的星球：轨道 0 的那颗（恒星 / 黑洞等），没有就取第一颗。"""
+    g = s._section('galactic_object').get(str(system_id))
+    if not isinstance(g, dict):
+        raise ValueError(f'没有星系 {system_id}')
+    ids = g.get('planet')
+    ids = list(ids) if isinstance(ids, (list, tuple)) else ([ids] if ids is not None else [])
+    if not ids:
+        raise ValueError(f'星系 {system_id} 里没有可作目标的天体')
+    pl = s._section('planets').get('planet') or {}
+    for p in ids:
+        if str((pl.get(str(p)) or {}).get('orbit')) == '0':
+            return int(p)
+    return int(ids[0])
+
+
+@action('move_fleet', '【会改动游戏】移动舰队——和地图上右键移动一样（游戏校验）。给 system_id（去该星系）或 planet_id（去该星球轨道）其一。'
+        '攻击：军舰在"进攻姿态"下进入有敌人的星系会自动交战。append=true 追加到指令队列末尾（相当于按住 Shift）',
+        params={'fleet_id': '我方舰队 ID', 'system_id': '目标星系 ID', 'planet_id': '目标星球 ID',
+                'append': '追加到队列，默认 false（替换当前指令）', 'dry_run': '只校验，默认 false'})
+def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = False, dry_run: bool = False) -> dict:
+    if (system_id is None) == (planet_id is None):
+        raise ValueError('system_id 和 planet_id 必须给且只给一个')
+    if planet_id is None:
+        planet_id = _system_target_planet(ctx.snapshot(300), system_id)
+    r = ctx.pipe().request('fleet_move', fleet_id=int(fleet_id), target_id=int(planet_id), target_type=1,
+                           append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'target_planet_id': int(planet_id),
+            'dry_run': bool(dry_run)}
+
+
+@action('merge_fleets', '【会改动游戏】合并舰队——和舰队界面"合并"一样（须同属我方、在同一处，由游戏判断）。'
+        '合并后保留哪支的编号未实测确认，合并后用 fleet_orders 看',
+        params={'fleet_ids': '舰队 ID 列表（≥2），如 [3, 386] 或 "3,386"', 'dry_run': '只校验，默认 false'})
+def _merge_fleets(ctx, fleet_ids, dry_run: bool = False) -> dict:
+    ids = [int(x) for x in (fleet_ids.split(',') if isinstance(fleet_ids, str) else fleet_ids)]
+    if len(ids) < 2:
+        raise ValueError('至少两支舰队')
+    r = ctx.pipe().request('fleet_merge', fleet_ids=','.join(map(str, ids)), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+_MONSTER_TYPES = {'tiyanki', 'amoeba', 'crystal', 'drone', 'vluur', 'shroud', 'global_event', 'tiyanki_garrison',
+                  'amoeba_garrison', 'crystal_garrison', 'drone_garrison'}
+
+
+def _visible_systems(s, sensor_jumps: int) -> dict:
+    """近似视野：我方星系（0）+ sensor_jumps 跳以内（跳数）+ 我方舰队所在星系（'fleet'）。"""
+    go = s._section('galactic_object')
+    owned = s.owned_system_ids()
+    seen = {sid: 0 for sid in owned}
+    frontier = list(owned)
+    for _ in range(int(sensor_jumps)):
+        nxt = []
+        for sid in frontier:
+            for h in (go.get(sid) or {}).get('hyperlane') or []:
+                t = str(h.get('to')) if isinstance(h, dict) else None
+                if t and t not in seen:
+                    seen[t] = seen[sid] + 1
+                    nxt.append(t)
+        frontier = nxt
+    return seen
+
+
+@action('nearby_fleets', '周边舰队情报（只读，近似战争迷雾）：我方星系、离我方星系 sensor_jumps 跳以内、我方舰队所在星系里，'
+        '别国 / 怪物 / 海盗的舰队和战力。未接触的国家只标"未知势力"。空间站默认不列',
+        params={'sensor_jumps': '我方星系外多少跳算"看得见"，默认 1（近似恒星基地传感器）', 'include_stations': '默认 false',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = s.player_country_id()
+    fleets = s._section('fleet')
+    seen = _visible_systems(s, sensor_jumps)
+    _, mine = s.country(me)
+    my_power = 0.0
+    for ref in (mine.get('fleets_manager') or {}).get('owned_fleets') or []:
+        fid = ref.get('fleet') if isinstance(ref, dict) else ref
+        f = fleets.get(str(fid))
+        if isinstance(f, dict):
+            loc = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+            if loc is not None and str(loc) not in seen:
+                seen[str(loc)] = 'fleet'
+            if f.get('ship_class') == 'shipclass_military':
+                my_power = max(my_power, float(f.get('military_power') or 0))
+    countries = s.countries()
+    owner = {}
+    for cid, c in countries.items():
+        if isinstance(c, dict):
+            for ref in (c.get('fleets_manager') or {}).get('owned_fleets') or []:
+                owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = cid
+    known = s.known_country_ids()
+    out = []
+    for fid, f in fleets.items():
+        if not isinstance(f, dict):
+            continue
+        o = owner.get(fid)
+        if o == me:
+            continue
+        cls = f.get('ship_class')
+        if cls in s._STATION_CLASSES and not include_stations:
+            continue
+        loc = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+        if loc is None or str(loc) not in seen:
+            continue
+        c = countries.get(o) if o else None
+        ctype = c.get('type') if isinstance(c, dict) else None
+        is_empire = ctype in ('default', 'fallen_empire')
+        if is_empire:
+            who = render(c.get('name')) if o in known else '未知势力（未接触）'
+            kind = '帝国' if ctype == 'default' else '堕落帝国'
+        elif ctype == 'pirate':
+            who, kind = '海盗', '海盗'
+        elif ctype in _MONSTER_TYPES:
+            who, kind = ctype, '太空生物 / 怪物'
+        else:
+            who = kind = ctype or '未知'
+        ships = f.get('ships')
+        power = float(f.get('military_power') or 0)
+        where = seen[str(loc)]
+        out.append({'fleet_id': fid, 'owner': who, 'owner_id': o if (not is_empire or o in known) else None,
+                    'kind': kind, 'class': cls, 'ships': len(ships) if isinstance(ships, (list, tuple)) else 1,
+                    'military_power': round(power, 1),
+                    'vs_my_strongest_fleet': round(power / my_power, 2) if my_power else None,
+                    'system_id': str(loc), 'system': s._system_name(loc),
+                    'jumps_from_border': '我方舰队所在' if where == 'fleet' else where})
+    out.sort(key=lambda x: -x['military_power'])
+    return {'snapshot_date': s.date, 'my_strongest_fleet_power': round(my_power, 1), 'fleets': out,
+            'note': '战力 = 存档 military_power。是否敌对看外交（get_diplomacy）；怪物多数原地不动，进攻姿态的舰队进入其星系会开战'}
+
+
+# ---------------- 恒星基地：模块 / 建筑 / 升级（命令层，和恒星基地界面点按钮一样，进恒星基地建造队列） ----------------
+
+_SB_DEFS: dict = {}
+
+
+def _starbase_defs() -> dict:
+    """读游戏定义：等级（next_level、模块槽数、建筑槽数）、全部模块键、全部建筑键。"""
+    if _SB_DEFS:
+        return _SB_DEFS
+    from . import config
+    from .clausewitz import parse_bytes
+
+    def load(folder):
+        out = {}
+        for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
+            try:
+                d = parse_bytes(f.read_bytes())
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(d, dict):
+                for k, v in d.items():
+                    if isinstance(v, dict) and not k.startswith('@'):
+                        out[k] = v
+        return out
+
+    lv = load('starbase_levels')
+    _SB_DEFS['levels'] = {k: {'next': v.get('next_level'),
+                              'modules': len(v['module_slots']) if isinstance(v.get('module_slots'), (list, tuple)) else 0,
+                              'buildings': len(v['building_slots']) if isinstance(v.get('building_slots'), (list, tuple)) else 0}
+                          for k, v in lv.items()}
+    _SB_DEFS['modules'] = sorted(load('starbase_modules'))
+    _SB_DEFS['buildings'] = sorted(load('starbase_buildings'))
+    return _SB_DEFS
+
+
+def _our_starbases(s) -> dict:
+    """我方恒星基地：{starbase_id: {system_id, 存档条目}}（我方星系 → galactic_object.starbases）。"""
+    go = s._section('galactic_object')
+    sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+    out = {}
+    for sysid in s.owned_system_ids():
+        for sb in (go.get(sysid) or {}).get('starbases') or []:
+            if str(sb) in sm:
+                out[str(sb)] = {'system_id': sysid, 'entry': sm[str(sb)]}
+    return out
+
+
+def _slots(entry: dict, key: str, n: int) -> tuple[dict, list[int]]:
+    used = entry.get(key) or {}
+    used = {int(k): v for k, v in used.items()} if isinstance(used, dict) else {}
+    return used, [i for i in range(n) if i not in used]
+
+
+@action('list_starbase_options', '恒星基地（只读，游戏校验）：我方每个恒星基地的等级、已装模块 / 建筑、空槽，以及现在能装的模块 / 建筑'
+        '（在第一个空槽上 dry-run，带花费）和能否升级到下一级',
+        params={'starbase_id': '只看这一个（默认全部我方恒星基地）', 'include_unaffordable': '列出钱不够的，默认 true',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = True, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    defs = _starbase_defs()
+    mine = _our_starbases(s)
+    if starbase_id is not None:
+        if str(starbase_id) not in mine:
+            raise ValueError(f'恒星基地 {starbase_id} 不是我方的（我方：{sorted(mine)}）')
+        mine = {str(starbase_id): mine[str(starbase_id)]}
+    pipe = ctx.pipe()
+    out = []
+    for sid, info in sorted(mine.items(), key=lambda x: int(x[0])):
+        e = info['entry']
+        lvl = e.get('level')
+        ld = defs['levels'].get(lvl, {})
+        mods, free_m = _slots(e, 'modules', ld.get('modules', 0))
+        blds, free_b = _slots(e, 'buildings', ld.get('buildings', 0))
+        row = {'starbase_id': int(sid), 'system_id': info['system_id'], 'system': s._system_name(info['system_id']),
+               'level': lvl, 'next_level': ld.get('next'), 'modules': mods, 'free_module_slots': free_m,
+               'buildings': blds, 'free_building_slots': free_b}
+
+        def opts(kind, keys, slot):
+            res = pipe.request('build_dry_batch', kind=kind, keys=','.join(keys), starbase_id=int(sid), zone_id=slot)
+            got = []
+            for k, v in (res.get('results') or {}).items():
+                msg = v.get('msg', '')
+                if v.get('ok') or (include_unaffordable and msg.startswith('not enough resources')):
+                    got.append({'type': k, 'ok_now': bool(v.get('ok')), 'msg': msg})
+            return got
+
+        if free_m:
+            row['module_options'] = opts('sb_module', defs['modules'], free_m[0])
+        if free_b:
+            row['building_options'] = opts('sb_building', defs['buildings'], free_b[0])
+        if ld.get('next'):
+            r = pipe.request('build_dry_batch', kind='sb_upgrade', keys=ld['next'], starbase_id=int(sid))
+            v = (r.get('results') or {}).get(ld['next']) or {}
+            row['upgrade'] = {'to': ld['next'], 'ok_now': bool(v.get('ok')), 'msg': v.get('msg')}
+        out.append(row)
+    return {'snapshot_date': s.date, 'starbases': out,
+            'note': '下令：run_action starbase_build {starbase_id, kind: module|building|upgrade, type?, slot?}。'
+                    '槽位编号从 0 起；默认只往空槽装，替换已有模块须 replace=true'}
+
+
+@action('starbase_build', '【会改动游戏】恒星基地建造——和恒星基地界面点按钮一样（游戏校验、扣资源、进恒星基地建造队列）。'
+        'kind=module / building：type 为模块 / 建筑键，slot 默认第一个空槽，占用的槽须 replace=true；kind=upgrade：升到下一级（type 可省略）',
+        params={'starbase_id': '我方恒星基地 ID（list_starbase_options 里的）', 'kind': 'module | building | upgrade',
+                'type': '模块 / 建筑键，如 anchorage、crew_quarters', 'slot': '槽位（0 起），默认第一个空槽',
+                'replace': '允许替换已占用的槽，默认 false', 'dry_run': '只校验，默认 false'})
+def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=None, replace: bool = False,  # noqa: A002
+                    dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    defs = _starbase_defs()
+    mine = _our_starbases(s)
+    sid = str(starbase_id)
+    if sid not in mine:
+        raise ValueError(f'恒星基地 {starbase_id} 不是我方的（我方：{sorted(mine)}）')
+    e = mine[sid]['entry']
+    ld = defs['levels'].get(e.get('level'), {})
+    if kind == 'upgrade':
+        nxt = ld.get('next')
+        if not nxt:
+            raise ValueError(f'{e.get("level")} 已是最高级（或不能升级）')
+        if type and type != nxt:
+            raise ValueError(f'只能升到下一级 {nxt}，不能跳级到 {type}')
+        type, slot = nxt, 0  # noqa: A001
+    elif kind in ('module', 'building'):
+        if not type:
+            raise ValueError('需要 type（模块 / 建筑键）')
+        used, free = _slots(e, kind + 's', ld.get(kind + 's', 0))
+        if slot is None:
+            if not free:
+                raise ValueError(f'没有空的{"模块" if kind == "module" else "建筑"}槽（已装：{used}）；要替换请给 slot 和 replace=true')
+            slot = free[0]
+        slot = int(slot)
+        if slot in used and not replace:
+            raise ValueError(f'槽 {slot} 已有 {used[slot]}；替换须 replace=true')
+    else:
+        raise ValueError('kind 只能是 module / building / upgrade')
+    r = ctx.pipe().request('starbase_build', kind=kind, starbase_id=int(sid), type=type, slot=int(slot), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'kind': kind, 'type': type, 'slot': slot,
+            'dry_run': bool(dry_run)}

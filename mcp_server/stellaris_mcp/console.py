@@ -21,6 +21,28 @@ GAME_LOG = config.USER_DIR / 'logs' / 'game.log'
 _LOG_EFFECT = re.compile(r'Log effect, file:.*?line: \d+\. (.*)$')
 _DATE = re.compile(r'\]: \[(\d+\.\d+\.\d+)\] Log effect')
 
+# 公平模式（2026-11-30，皇帝定的规矩："按规则打赢"）：默认开。只放行不改变游戏结果的控制台命令——暂停 / 调速 / 帮助 /
+# 导出快照 / 纯 log 求值；exec_effect、加资源、play、trigger（能读到迷雾外的信息）一律拒绝。
+# 关掉：环境变量 STELLARIS_FAIR_PLAY=0（只给改动游戏的测试用，如 tests/e2e_stdio.py）。
+import os as _os  # noqa: E402
+
+FAIR_PLAY = _os.environ.get('STELLARIS_FAIR_PLAY', '1') != '0'
+_FAIR_OK = [re.compile(x) for x in (r'^game_paused( (true|false))?$', r'^speed [0-9]$', r'^help( [a-z_]+)?$',
+                                     r'^debug_dumpgamestate [A-Za-z0-9_]*$', r'^effect log = "[^"]*"$')]
+
+
+class FairPlayError(ValueError):
+    pass
+
+
+def check_fair(cmds: list[str]) -> None:
+    if not FAIR_PLAY:
+        return
+    for c in cmds:
+        if not any(r.match(c) for r in _FAIR_OK):
+            raise FairPlayError(f'公平模式：不允许执行 "{c}"。只允许 game_paused / speed / help / 导出快照；'
+                                '改动游戏请用 run_action 里和界面操作等价的命令（会正常扣资源、受游戏规则约束）')
+
 
 class ConsoleError(RuntimeError):
     pass
@@ -98,6 +120,7 @@ class GameConsole:
         这样一次触发就同时完成执行和刷新快照（manual 模式下少按一次键）。"""
         timeout = config.ACK_TIMEOUT if timeout is None else timeout
         cmds = [_sanitize(l) for l in lines]
+        check_fair(cmds)
         # 【已验证】play/observe 是延迟到之后的帧才生效的：同一批里 `play 2` 后面的 effect 仍作用于旧国家，
         # 再跟一个 `play 0` 也不会生效。所以切换国家的命令必须单独成批。
         switching = [c for c in cmds if c.split()[0].lower() in ('play', 'observe')]
@@ -201,6 +224,8 @@ class GameConsole:
         - error.log 会对完全相同的错误去重，`effect` 的报错里文件名为空，同样的错第二次就不记了；
           effect_file 的报错带文件名（`in file: "mcp_eff_xxx.txt" near line: 3`），每次唯一。
         - 支持多行脚本，报错行号也对得上。"""
+        if FAIR_PLAY:
+            raise FairPlayError('公平模式：不允许执行效果脚本（exec_effect）。改动游戏请用 run_action 里和界面操作等价的命令')
         if not script.strip():
             raise ValueError('空脚本')
         if not script.isascii():

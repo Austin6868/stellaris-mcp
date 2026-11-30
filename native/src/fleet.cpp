@@ -1,0 +1,182 @@
+// 舰队命令：移动（虚表 0x259aa38）、合并（虚表 0x259a8c8）。布局和来历见 signatures.h。
+#include "fleet.h"
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstring>
+
+#include "commands.h"
+#include "log.h"
+#include "scan.h"
+#include "signatures.h"
+
+namespace bridge::fleet {
+namespace {
+
+using AllocFn = void*(__fastcall*)(size_t);
+using PostFn = uint64_t(__fastcall*)(void* cmd, uint8_t force);
+using ValidateFn = uint8_t(__fastcall*)(void* cmd, void* reasons);
+using CloneFn = void*(__fastcall*)(void* self);
+using DeleteFn = void(__fastcall*)(void* self, uint32_t flags);
+using VecAssignFn = void(__fastcall*)(void* vec, uint64_t unused, const uint32_t* data, int count);
+
+struct {
+    AllocFn alloc = nullptr;
+    PostFn post = nullptr;
+    const void* move_vtbl = nullptr;
+    ValidateFn move_validate = nullptr;
+    void** fleet_tbl = nullptr;
+    void** planet_tbl = nullptr;
+    const void* merge_vtbl = nullptr;
+    const void* vec_vtbl = nullptr;
+    VecAssignFn vec_assign = nullptr;
+} G;
+
+uint8_t* find_first(const char* name, const char* pat) {
+    int hits = 0;
+    uint8_t* p = scan::find(scan::main_text(), pat, &hits);
+    bridge::log::write("sig %s: %d hit(s)", name, hits);
+    return p;
+}
+
+uint8_t* table_lookup(void** global, uint32_t id, int id_off) {
+    auto* tbl = static_cast<uint8_t*>(*global);
+    if (!tbl) return nullptr;
+    uint32_t idx = id & 0xffffff;
+    if (idx >= *reinterpret_cast<uint32_t*>(tbl + 0x20)) return nullptr;
+    auto* base = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+    auto* e = *reinterpret_cast<uint8_t**>(base + idx * 16ull + 8);
+    return (e && *reinterpret_cast<uint32_t*>(e + id_off) == id) ? e : nullptr;
+}
+
+void fill_header(uint8_t* c, const void* vtbl) {
+    memset(c, 0, 0x20);
+    *reinterpret_cast<const void**>(c) = vtbl;
+    *reinterpret_cast<int32_t*>(c + 0x08) = -1;
+    *reinterpret_cast<uint32_t*>(c + 0x10) = 0xffff0000u;
+}
+
+void** vt(void* o) { return *reinterpret_cast<void***>(o); }
+
+// 舰队所有者在舰队对象 +0x448（舰队自动化命令的校验 sub_b58bc0 就比对这个）
+bool check_fleet(uint32_t fid, uint32_t player, char* msg, size_t cap) {
+    uint8_t* f = table_lookup(G.fleet_tbl, fid, 0x30);
+    if (!f) { snprintf(msg, cap, "no such fleet %u", fid); return false; }
+    if (*reinterpret_cast<uint32_t*>(f + 0x448) != player) { snprintf(msg, cap, "fleet %u is not ours", fid); return false; }
+    return true;
+}
+
+int move_raw(uint32_t fid, uint32_t target, uint8_t ttype, bool append, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        if (ttype != 1) { snprintf(msg, cap, "only target_type 1 (planet) is supported"); return 0; }
+        if (!table_lookup(G.planet_tbl, target, 0x18)) { snprintf(msg, cap, "no such planet %u", target); return 0; }
+        alignas(16) uint8_t c[0x48];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.move_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = target;
+        c[0x2c] = ttype;
+        c[0x40] = append ? 1 : 0;
+        if (!G.move_validate(c, nullptr)) {
+            snprintf(msg, cap, "game rejected moving fleet %u (fleet busy / in combat / cannot move)", fid);
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts moving fleet %u to planet %u", fid, target); return 1; }
+        void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "fleet %u ordered to %s planet %u", fid, append ? "queue a move to" : "move to", target);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the move command");
+        return -1;
+    }
+}
+
+int merge_raw(const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        for (int i = 0; i < n; ++i)
+            if (!check_fleet(ids[i], player, msg, cap)) return 0;
+        auto* c = static_cast<uint8_t*>(G.alloc(0x48));
+        memset(c, 0, 0x48);
+        fill_header(c, G.merge_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<const void**>(c + 0x28) = G.vec_vtbl;
+        G.vec_assign(c + 0x28, 0, ids, n);
+        bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, nullptr) != 0;
+        if (!ok || dry) {
+            reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
+            if (!ok) snprintf(msg, cap, "game rejected the merge (different place / not ours / disbanding / upgrading)");
+            else snprintf(msg, cap, "game accepts merging %d fleets into %u", n, ids[0]);
+            return ok ? 1 : 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "merging %d fleets (into %u)", n, ids[0]);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the merge command");
+        return -1;
+    }
+}
+
+bool posted(uint64_t before, const void* vtbl) {
+    return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
+}
+
+}  // namespace
+
+bool init(void* alloc, void* post) {
+    using namespace sig;
+    G.alloc = reinterpret_cast<AllocFn>(alloc);
+    G.post = reinterpret_cast<PostFn>(post);
+    int hits = 0;
+    if (uint8_t* m = find_first("FleetMoveCmd", kFleetMoveCmd)) {
+        G.move_vtbl = scan::rel32(m + kFmVtbl);
+        G.move_validate = reinterpret_cast<ValidateFn>(scan::rel32(m + kFmValidate));
+    }
+    if (uint8_t* t = find_first("FleetTbl", kFleetTbl)) G.fleet_tbl = reinterpret_cast<void**>(scan::rel32(t + kFtGlobal));
+    if (uint8_t* h = scan::find(scan::main_text(), kHandleResolve, &hits); h && hits == 1)
+        G.planet_tbl = reinterpret_cast<void**>(scan::rel32(h + kHrPlanetTbl));
+    if (uint8_t* g = find_first("FleetMergeCmd", kFleetMergeCmd)) {
+        G.merge_vtbl = scan::rel32(g + kFgVtbl);
+        G.vec_vtbl = scan::rel32(g + kFgVecVtbl);
+        G.vec_assign = reinterpret_cast<VecAssignFn>(scan::rel32(g + kFgVecAssign));
+    }
+    bool ok = G.alloc && G.post && G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.merge_vtbl && G.vec_vtbl &&
+              G.vec_assign;
+    bridge::log::write("fleet commands ready: %d", ok);
+    return ok;
+}
+
+bool move(uint32_t fleet_id, uint32_t target_id, uint8_t target_type, bool append, uint32_t player, bool dry, std::string& out) {
+    if (!(G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.post)) {
+        out = "fleet move not available (signature missing)";
+        return false;
+    }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = move_raw(fleet_id, target_id, target_type, append, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.move_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet move %u -> %u (type %u, append %d) rc=%d %s", fleet_id, target_id, target_type, append, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::string& out) {
+    if (!(G.merge_vtbl && G.vec_vtbl && G.vec_assign && G.fleet_tbl && G.alloc && G.post)) {
+        out = "fleet merge not available (signature missing)";
+        return false;
+    }
+    if (ids.size() < 2 || ids.size() > 64) { out = "need 2..64 fleet ids"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = merge_raw(ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.merge_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet merge %zu fleets (first %u) rc=%d %s", ids.size(), ids[0], rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+}  // namespace bridge::fleet

@@ -38,6 +38,8 @@ using GetPlannerFn = void*(__fastcall*)(void* player);
 using PlannerHasFn = uint8_t(__fastcall*)(void* planner, void* planet);
 using ReachableFn = uint8_t(__fastcall*)(void* obj);
 using VGetFn = void*(__fastcall*)(void* self);
+using SbSlotMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* type, int slot);
+using SbUpgradeMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* level);
 
 struct {
     AllocFn alloc = nullptr;
@@ -78,6 +80,13 @@ struct {
     CanColonizeFn can_colonize = nullptr;
     GetPlannerFn get_planner = nullptr;
     ReachableFn reachable = nullptr;
+    // 恒星基地
+    SbSlotMakeFn sb_module = nullptr;
+    SbSlotMakeFn sb_building = nullptr;
+    SbUpgradeMakeFn sb_upgrade = nullptr;
+    void** sb_module_db = nullptr;
+    void** sb_building_db = nullptr;
+    void** sb_level_db = nullptr;
 } G;
 bool g_ready_district = false, g_ready_building = false, g_ready_ship = false;
 void** g_district_candidate = nullptr;
@@ -492,6 +501,49 @@ int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, ui
     }
 }
 
+// kind 0 模块 / 1 建筑 / 2 升级（key = 下一级等级键）。rc 同上
+int starbase_raw(int kind, uint32_t starbase_id, const char* key, size_t klen, int slot, uint32_t player, bool dry, char* msg,
+                 size_t cap) {
+    __try {
+        uint8_t* sb = table_lookup(G.starbase_tbl, starbase_id, 0x8);
+        if (!sb) { snprintf(msg, cap, "no such starbase %u", starbase_id); return 0; }
+        void** db = kind == 0 ? G.sb_module_db : kind == 1 ? G.sb_building_db : G.sb_level_db;
+        uint8_t* t = db_find(db, key, klen);
+        if (!t) { snprintf(msg, cap, "unknown starbase %s type", kind == 0 ? "module" : kind == 1 ? "building" : "level"); return 0; }
+        alignas(16) uint8_t c[0x30];
+        fill_header(c, G.cmd_vtbl);
+        if (kind == 0) G.sb_module(c, player, sb, t, slot);
+        else if (kind == 1) G.sb_building(c, player, sb, t, slot);
+        else G.sb_upgrade(c, player, sb, t);
+        void* b = *reinterpret_cast<void**>(c + 0x20);
+        int rc;
+        int64_t cost[64];
+        int cn = 0;
+        char cs[256];
+        if (!validate_with_cost(c, cost, &cn)) {
+            describe_cost(cost, cn, true, cs, sizeof cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            else snprintf(msg, cap, "game rejected it (not our starbase / slot taken or locked / level too low / not allowed)");
+            rc = 0;
+        } else if (dry) {
+            describe_cost(cost, cn, false, cs, sizeof cs);
+            snprintf(msg, cap, "game accepts this starbase order; cost: %s", cs[0] ? cs : "?");
+            rc = 1;
+        } else {
+            void* heap = G.alloc(0x30);
+            G.copy(heap, c);
+            G.post(heap, 0);
+            snprintf(msg, cap, "queued at starbase %u (queue %u)", starbase_id, *reinterpret_cast<uint32_t*>(c + 0x2c));
+            rc = 1;
+        }
+        delete_obj(b);
+        return rc;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at rva 0x%llx", (unsigned long long)g_fault_rva);
+        return -1;
+    }
+}
+
 bool posted_check(uint64_t before) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.cmd_vtbl;
 }
@@ -557,6 +609,18 @@ bool init(void* alloc, void* post) {
         G.reachable = reinterpret_cast<ReachableFn>(scan::rel32(c3 + kCrFn));
     if (uint8_t* cd = find_one("ColonyTypeDb", kColonyTypeDb, &hits); cd && hits == 1)
         G.colony_type_db = reinterpret_cast<void**>(scan::rel32(cd + kCtdGlobal));
+    if (uint8_t* m1 = find_one("SbModuleMake", kSbModuleMake, &hits); m1 && hits == 1)
+        G.sb_module = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m1 + kSbmFn));
+    if (uint8_t* m2 = find_one("SbBuildingMake", kSbBuildingMake, &hits); m2 && hits == 1)
+        G.sb_building = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m2 + kSbbFn));
+    if (uint8_t* m3 = find_one("SbUpgradeMake", kSbUpgradeMake, &hits); m3 && hits == 1)
+        G.sb_upgrade = reinterpret_cast<SbUpgradeMakeFn>(scan::rel32(m3 + kSbuFn));
+    if (uint8_t* d1 = find_one("SbModuleDb", kSbModuleDb, &hits); d1 && hits == 1)
+        G.sb_module_db = reinterpret_cast<void**>(scan::rel32(d1 + kSbmdGlobal));
+    if (uint8_t* d2 = find_one("SbBuildingDb", kSbBuildingDb, &hits); d2 && hits == 1)
+        G.sb_building_db = reinterpret_cast<void**>(scan::rel32(d2 + kSbbdGlobal));
+    if (uint8_t* d3 = find_one("SbLevelDb", kSbLevelDb, &hits); d3 && hits == 1)
+        G.sb_level_db = reinterpret_cast<void**>(scan::rel32(d3 + kSbldGlobal));
     if (uint8_t* h = find_one("HandleResolve", kHandleResolve, &hits); h && hits == 1)
         G.planet_tbl = reinterpret_cast<void**>(scan::rel32(h + kHrPlanetTbl));
     // 区划 / 建筑数据库：只记候选全局，名字留到第一次用时再核对（ensure_dbs）——核心在游戏启动极早期就初始化，
@@ -642,6 +706,21 @@ bool colonize(uint32_t planet_id, uint32_t species_id, uint32_t design_id, uint3
     }
     if (!dry) bridge::log::write("colonize planet %u species %u design %u starbase %u '%s' -> rc=%d %s", planet_id, species_id,
                                  design_id, starbase_id, designation.c_str(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool starbase_build(int kind, uint32_t starbase_id, const std::string& key, int slot, uint32_t player, bool dry,
+                    std::string& out) {
+    bool ready = G.cmd_vtbl && G.validate && G.copy && G.alloc && G.post && G.starbase_tbl &&
+                 (kind == 0 ? (G.sb_module && G.sb_module_db) : kind == 1 ? (G.sb_building && G.sb_building_db)
+                                                                          : (G.sb_upgrade && G.sb_level_db));
+    if (!ready) { out = "starbase construction not available (signature missing)"; return false; }
+    char msg[320];
+    uint64_t before = commands::enqueue_count();
+    int rc = starbase_raw(kind, starbase_id, key.c_str(), key.size(), slot, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("starbase_build kind %d starbase %u %s slot %d -> rc=%d %s", kind, starbase_id, key.c_str(), slot, rc, msg);
     out = msg;
     return rc == 1;
 }

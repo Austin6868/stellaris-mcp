@@ -220,6 +220,21 @@ std::string handle(const std::string& line) {
             15000);
         return task_response(id, r);
     }
+    if (op->second.str == "upgrade_building") {
+        bool hp = false, hb = false;
+        double pid = num(req, "planet_id", -1, &hp);
+        double bid = num(req, "building_id", -1, &hb);
+        auto t = req.find("type");
+        if (!hp || !hb || t == req.end() || t->second.kind != json::Value::String)
+            return error_response(id, "upgrade_building needs planet_id, building_id, type");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t P = static_cast<uint32_t>(pid), B = static_cast<uint32_t>(bid);
+        std::string key = t->second.str;
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return planet_build::upgrade_building(P, B, key, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "build_zone") {
         bool hp = false, hd = false, hs = false;
         double pid = num(req, "planet_id", -1, &hp);

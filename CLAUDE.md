@@ -784,3 +784,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `find_route`：按 galactic_object.hyperlane BFS，禁行 = 对我方 closed_borders=yes（存档：对方国家 relation 里 country=我方 那条）且不在交战的国家的星系；
   星系主人 = 恒星基地 station 船所属舰队的国家。不算虫洞 / 星门。`move_fleet` 下令前先查，没路直接报失败（`force` 跳过）。
   【已验证】Sol → Iflore 被 Zithorian 关闭的边境挡死；Sol → Chiril 13 跳（交战国可通行）。
+- **建筑升级 / 城市第 2 区域槽（2026-11-30 录制）**：slot_city_02 解锁 = has_upgraded_capital（首府 capital_tier ≥ 2，即 building_capital
+  "Planetary Administration"；要 ≥1000 人口 + tech_planetary_government）。经大臣请求在界面把天狼星 colony shelter 升级（600 矿物，334 天）并录下：
+  可建造项 0x20（虚表 0x25703a8）+8 新类型、+0x10 殖民地、+0x14 区划（-1 可）、+0x18 现有建筑 ID。MCP `list_building_upgrades` / `upgrade_building`。
+  【发现】2 级建筑升级几乎都要战略资源（exotic_gases / rare_crystals / volatile_motes），本国库存全是 0。
+- **区域替换**：`build_zone` 对已有区域的槽下另一种区域，游戏校验通过（1000 矿物）= 替换；同种报 "already exists"。工具要求 `replace=true`；
+  原区域里的建筑会怎样未核实。界面上是区划详情里"专精"旁的橙色切换图标。

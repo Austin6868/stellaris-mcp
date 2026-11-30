@@ -418,6 +418,11 @@ inline constexpr int kSbbFn = 19;
 inline constexpr const char* kSbUpgradeMake =
     "41 8B 56 20 4C 8B 88 38 01 00 00 4C 8B C3 48 8D 4C 24 20 E8 ?? ?? ?? ??";
 inline constexpr int kSbuFn = 20;
+// 建筑升级（2026-11-30 录制：经大臣请求，把天狼星首府 colony shelter 升到 Planetary Administration，600 矿物 / 334 天）：
+//   CAddBuildableToQueueCommand，可建造项 0x20（虚表 0x25703a8）：+8 升级后的建筑类型、+0x10 殖民地 ID、+0x14 区划（AI 填 -1，界面填所在区划）、
+//   +0x18 现有建筑 ID（存档 buildings 段的键）。队列 = 星球建造队列。首府 2 级（has_upgraded_capital）才解锁城市区划第 2 个区域槽。
+inline constexpr const char* kUpgradeBuildable = "8B 45 08 89 44 24 38 48 8D 05 ?? ?? ?? ?? EB";
+inline constexpr int kUpgradeBuildableVtbl = 10;
 // 区域 / 区划专精（zone，2026-11-30 录制：经大臣请求，在 Iflore II 城市区划空槽建 Civilian Industry = zone_factory）：
 //   也是 CAddBuildableToQueueCommand（0x25a2038）。可建造项 0x20 字节：+0 虚表 0x2570878、+8 区域类型（区域库 0x333e840，148 项）、
 //   +0x10 殖民地 ID、+0x14 区划 ID、+0x18 区域槽 ID（存档 districts.zone_slots；槽类型 slot_city_01 等）。命令 +0x2c = 星球建造队列

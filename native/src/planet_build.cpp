@@ -89,6 +89,7 @@ struct {
     SbPlatformMakeFn sb_platform = nullptr;
     const void* army_buildable_vtbl = nullptr;
     const void* zone_buildable_vtbl = nullptr;
+    const void* upgrade_buildable_vtbl = nullptr;
     void** zone_db = nullptr;
     void** army_db = nullptr;
     void** sb_module_db = nullptr;
@@ -631,6 +632,62 @@ int zone_raw(uint32_t planet_id, uint32_t district_id, uint32_t slot_id, const c
     }
 }
 
+int upgrade_raw(uint32_t planet_id, uint32_t building_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        PlanetInfo pi{};
+        if (!planet_info_raw(planet_id, &pi, msg, cap)) return 0;
+        if (pi.owner != player) { snprintf(msg, cap, "planet %u is not ours (owner %u)", planet_id, pi.owner); return 0; }
+        ensure_dbs();
+        uint8_t* bt = db_find(G.building_db, key, klen);
+        if (!bt) { snprintf(msg, cap, "unknown building type"); return 0; }
+        auto* bb = static_cast<uint8_t*>(G.alloc(0x20));
+        memset(bb, 0, 0x20);
+        *reinterpret_cast<const void**>(bb + 0x00) = G.upgrade_buildable_vtbl;
+        *reinterpret_cast<void**>(bb + 0x08) = bt;
+        *reinterpret_cast<uint32_t*>(bb + 0x10) = pi.colony_id;
+        *reinterpret_cast<int32_t*>(bb + 0x14) = -1;
+        *reinterpret_cast<uint32_t*>(bb + 0x18) = building_id;
+        alignas(16) uint8_t c[0x30];
+        fill_header(c, G.cmd_vtbl);
+        *reinterpret_cast<void**>(c + 0x20) = bb;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x2c) = pi.queue_id;
+        int rc;
+        int64_t cost[64];
+        int cn = 0;
+        char cs[256];
+        if (!validate_with_cost(c, cost, &cn)) {
+            describe_cost(cost, cn, true, cs, sizeof cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            else {
+                alignas(16) uint8_t rs[game::kPdxStringSize];
+                char why[300];
+                game::pdx_string_make(rs, "");
+                G.validate(c, rs);
+                game::pdx_string_plain(rs, why, sizeof why);
+                game::pdx_string_free(rs);
+                snprintf(msg, cap, "game rejected the upgrade: %s", why[0] ? why : "(no reason text)");
+            }
+            rc = 0;
+        } else if (dry) {
+            describe_cost(cost, cn, false, cs, sizeof cs);
+            snprintf(msg, cap, "game accepts this upgrade; cost: %s", cs[0] ? cs : "?");
+            rc = 1;
+        } else {
+            void* heap = G.alloc(0x30);
+            G.copy(heap, c);
+            G.post(heap, 0);
+            snprintf(msg, cap, "upgrade of building %u queued on planet %u", building_id, planet_id);
+            rc = 1;
+        }
+        delete_obj(bb);
+        return rc;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at rva 0x%llx", (unsigned long long)g_fault_rva);
+        return -1;
+    }
+}
+
 int platform_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, char* msg, size_t cap) {
     int stage = 0;
     __try {
@@ -859,6 +916,8 @@ bool init(void* alloc, void* post) {
         G.sb_module = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m1 + kSbmFn));
     if (uint8_t* m2 = find_one("SbBuildingMake", kSbBuildingMake, &hits); m2 && hits == 1)
         G.sb_building = reinterpret_cast<SbSlotMakeFn>(scan::rel32(m2 + kSbbFn));
+    if (uint8_t* ub = find_one("UpgradeBuildable", kUpgradeBuildable, &hits); ub && hits == 1)
+        G.upgrade_buildable_vtbl = scan::rel32(ub + kUpgradeBuildableVtbl);
     if (uint8_t* zb = find_one("ZoneBuildable", kZoneBuildable, &hits); zb && hits == 1) G.zone_buildable_vtbl = scan::rel32(zb + kZoneBuildableVtbl);
     if (uint8_t* zd = find_one("ZoneDb", kZoneDb, &hits); zd && hits == 1) G.zone_db = reinterpret_cast<void**>(scan::rel32(zd + kZoneDbGlobal));
     if (uint8_t* ab = find_one("ArmyBuildable", kArmyBuildable, &hits); ab && hits == 1)
@@ -1036,6 +1095,20 @@ bool build_zone(uint32_t planet_id, uint32_t district_id, uint32_t slot_id, cons
     int rc = zone_raw(planet_id, district_id, slot_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("build_zone planet %u district %u slot %u %s -> rc=%d %s", planet_id, district_id, slot_id, key.c_str(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool upgrade_building(uint32_t planet_id, uint32_t building_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    if (!(G.upgrade_buildable_vtbl && G.planet_tbl && G.cmd_vtbl && G.validate && G.copy && G.alloc && G.post)) {
+        out = "building upgrades not available (signature missing)";
+        return false;
+    }
+    char msg[320];
+    uint64_t before = commands::enqueue_count();
+    int rc = upgrade_raw(planet_id, building_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("upgrade_building planet %u building %u -> %s rc=%d %s", planet_id, building_id, key.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

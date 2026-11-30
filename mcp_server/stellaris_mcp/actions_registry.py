@@ -461,6 +461,55 @@ def _planet_zone_layout(s, planet_id) -> tuple[dict, list]:
     return P, out
 
 
+def _building_upgrades(game_dir) -> dict:
+    """建筑类型 → 可升级成的类型列表（common/buildings 的 upgrades = { … }）。"""
+    import re
+    out = {}
+    for f in sorted((game_dir / 'common' / 'buildings').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        for m in re.finditer(r'^(building_[A-Za-z0-9_]+)\s*=\s*\{', txt, re.M):
+            start = m.end()
+            nxt = re.search(r'^building_[A-Za-z0-9_]+\s*=\s*\{', txt[start:], re.M)
+            body = txt[start:start + (nxt.start() if nxt else len(txt))]
+            u = re.search(r'\bupgrades\s*=\s*\{([^}]*)\}', body)
+            if u:
+                out[m.group(1)] = re.findall(r'building_[A-Za-z0-9_]+', u.group(1))
+    return out
+
+
+@action('list_building_upgrades', '我方星球上现有建筑能升级成什么（只读，游戏逐个校验，带花费）。首府 colony shelter → Planetary Administration（2 级）'
+        '才解锁城市区划第 2 个区域槽',
+        params={'planet_id': '我方星球 ID（省略 = 全部星球）'})
+def _list_building_upgrades(ctx, planet_id=None) -> dict:
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    P = s._section('planets')['planet']
+    C = s._section('colony')
+    B = s._section('buildings') or {}
+    ups = _building_upgrades(ctx.config.GAME_DIR)
+    pids = [str(int(planet_id))] if planet_id is not None else [k for k, v in P.items() if isinstance(v, dict)
+                                                                and str(v.get('owner')) == me and v.get('colony') is not None]
+    pipe = ctx.pipe()
+    out = []
+    for pid in pids:
+        col = C.get(str(P[pid]['colony'])) or {}
+        for bid in col.get('buildings_cache') or []:
+            t = (B.get(str(bid)) or {}).get('type')
+            for to in ups.get(t, []):
+                r = pipe.request('upgrade_building', planet_id=int(pid), building_id=int(bid), type=to, dry_run=True)
+                out.append({'planet_id': int(pid), 'planet': _planet_label(P[pid]), 'building_id': int(bid), 'from': t, 'to': to,
+                            'ok': bool(r.get('game_ok')), 'detail': r.get('output')})
+    return {'upgrades': out, 'note': '升级：run_action upgrade_building {planet_id, building_id, to}'}
+
+
+@action('upgrade_building', '【会改动游戏】升级星球上的一座建筑——和界面点建筑上的"升级"一样（游戏校验，扣资源）',
+        params={'planet_id': '我方星球 ID', 'building_id': '现有建筑 ID（list_building_upgrades 里的）', 'to': '升级后的建筑类型',
+                'dry_run': '只校验，默认 false'})
+def _upgrade_building(ctx, planet_id, building_id, to: str, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('upgrade_building', planet_id=int(planet_id), building_id=int(building_id), type=str(to), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
 @action('list_zone_slots', '某颗我方星球的区划和区域槽（只读）：每个区划有哪些槽、槽里建了什么区域（zone，界面叫"专精"），'
         '空槽现在能建哪些区域（游戏逐个校验，带花费）。4.x 的工厂 / 铸造厂等建筑要建在对应区域里：先 build_zone，再在那个区划 build 建筑',
         params={'planet_id': '我方星球 ID'})
@@ -491,8 +540,13 @@ def _list_zone_slots(ctx, planet_id) -> dict:
 
 @action('build_zone', '【会改动游戏】在区划的空区域槽上建区域（zone / 专精）——和星球界面点"Specialization Available"一样（游戏校验，扣矿物，约 1000）',
         params={'planet_id': '我方星球 ID', 'district_id': '区划 ID（list_zone_slots 里的）', 'slot_id': '区域槽 ID',
-                'zone': '区域类型（如 zone_factory / zone_foundry / zone_industrial）', 'dry_run': '只校验，默认 false'})
-def _build_zone(ctx, planet_id, district_id, slot_id, zone: str, dry_run: bool = False) -> dict:
+                'zone': '区域类型（如 zone_factory / zone_foundry / zone_industrial）', 'dry_run': '只校验，默认 false',
+                'replace': '槽里已有区域时换成新的（游戏允许，约 1000 矿物；原区域里的建筑会怎样未核实），默认 false'})
+def _build_zone(ctx, planet_id, district_id, slot_id, zone: str, dry_run: bool = False, replace: bool = False) -> dict:
+    _, layout = _planet_zone_layout(ctx.snapshot(120), planet_id)
+    cur = next((sl['zone_type'] for d in layout for sl in d['slots'] if sl['slot_id'] == int(slot_id)), None)
+    if cur and not replace and not dry_run:
+        raise ValueError(f'槽 {slot_id} 已有区域 {cur}。要替换就加 replace=true（原区域里的建筑会怎样未核实）')
     r = ctx.pipe().request('build_zone', planet_id=int(planet_id), district_id=int(district_id), slot_id=int(slot_id), type=str(zone),
                            dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

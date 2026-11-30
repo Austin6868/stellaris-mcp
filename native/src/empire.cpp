@@ -65,6 +65,13 @@ struct {
     int war_count_off = -1;
     void*(__fastcall* peace_builder)(void* view, void* out_cmd, uint32_t target) = nullptr;
     int peace_view_war_off = -1;
+    int(__fastcall* save_fn)(void* mgr, void* name, bool cloud, bool overwrite) = nullptr;
+    int save_mgr_off = -1;
+    void** ingame_idler = nullptr;
+    void** cur_idler = nullptr;
+    void(__fastcall* exit_to_menu)(void* idler) = nullptr;
+    int launch_flag_off = -1;
+    uint8_t* frontend_update_site = nullptr;
 } G;
 
 std::map<std::string, int> g_action_ids;
@@ -550,6 +557,19 @@ bool init(void* alloc, void* post) {
         G.u32vec_vtbl = scan::rel32(p + kEmbarkVecVtbl);
         G.vec_push = reinterpret_cast<void(__fastcall*)(void*, const uint32_t*)>(scan::rel32(p + kEmbarkPush));
     }
+    if (uint8_t* p = find_first("SaveGameCall", kSaveGameCall, &hits); p && hits == 1) {
+        G.save_mgr_off = *reinterpret_cast<int32_t*>(p + kSaveMgrOff);
+        G.save_fn = reinterpret_cast<decltype(G.save_fn)>(scan::rel32(p + kSaveFn));
+    }
+    if (uint8_t* p = find_first("InGameIdler", kInGameIdler, &hits); p && hits == 1)
+        G.ingame_idler = reinterpret_cast<void**>(scan::rel32(p + kInGameIdlerGlobal));
+    if (uint8_t* p = find_first("ExitToMenu", kExitToMenu, &hits); p && hits == 1)
+        G.exit_to_menu = reinterpret_cast<void(__fastcall*)(void*)>(scan::rel32(p + kExitToMenuFn));
+    if (uint8_t* p = find_first("FrontEndLaunch", kFrontEndLaunch, &hits); p && hits == 1) {
+        G.launch_flag_off = *reinterpret_cast<int32_t*>(p + kFrontEndLaunchFlag);
+        G.cur_idler = reinterpret_cast<void**>(scan::rel32(p + kCurIdlerGlobal));
+        G.frontend_update_site = p;
+    }
     if (uint8_t* p = find_first("DisbandFleetCmd", kDisbandFleetCmd, &hits); p && hits == 1) G.disband_fleet_vtbl = scan::rel32(p + kDisbandFleetVtbl);
     if (uint8_t* p = find_first("DisbandShipCmd", kDisbandShipCmd, &hits); p && hits == 1) G.disband_ship_vtbl = scan::rel32(p + kDisbandShipVtbl);
     // 多处命中，都是 call sub_21da1ac（释放）；取第一处
@@ -704,6 +724,111 @@ bool disband(bool ships, const std::vector<uint32_t>& ids, uint32_t player, bool
     if (!dry) bridge::log::write("disband %s x%zu -> rc=%d %s", ships ? "ships" : "fleets", ids.size(), rc, msg);
     out = msg;
     return rc == 1;
+}
+
+// ---- 存档 / 回主菜单 / 开新局 ----
+namespace {
+uintptr_t image_base() { return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)); }
+
+// 当前 idler 的虚表里有没有一项指向"前端每帧更新"函数（它包含 frontend_update_site，函数体约 0xab0 字节）
+bool is_frontend(void* idler) {
+    if (!idler || !G.frontend_update_site) return false;
+    __try {
+        auto** vt = *reinterpret_cast<uint8_t***>(idler);
+        for (int i = 0; i < 128; ++i) {
+            uint8_t* f = vt[i];
+            if (f <= G.frontend_update_site && G.frontend_update_site - f < 0x1000) return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
+unsigned long long vtbl_rva(void* o) {
+    if (!o) return 0;
+    __try {
+        return (unsigned long long)(*reinterpret_cast<uintptr_t*>(o) - image_base());
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+int save_raw(void* mgr, void* s, bool overwrite) {
+    __try {
+        return G.save_fn(mgr, s, false, overwrite);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1001;
+    }
+}
+
+bool in_game(void** ig_out) {
+    void* ig = G.ingame_idler ? *G.ingame_idler : nullptr;
+    void* cur = G.cur_idler ? *G.cur_idler : nullptr;
+    if (ig_out) *ig_out = ig;
+    return ig && cur == ig;
+}
+}  // namespace
+
+std::string lifecycle_status_json() {
+    void* ig = G.ingame_idler ? *G.ingame_idler : nullptr;
+    void* cur = G.cur_idler ? *G.cur_idler : nullptr;
+    const char* state = "unknown";
+    if (in_game(nullptr)) state = "in_game";
+    else if (cur && is_frontend(cur)) state = "front_end";
+    char buf[400];
+    snprintf(buf, sizeof buf,
+             "{\"state\":\"%s\",\"ingame_idler_vtbl\":\"0x%llx\",\"cur_idler_vtbl\":\"0x%llx\",\"save\":%s,\"exit\":%s,\"launch\":%s}", state,
+             vtbl_rva(ig), vtbl_rva(cur), (G.save_fn && G.ingame_idler) ? "true" : "false", G.exit_to_menu ? "true" : "false",
+             (G.cur_idler && G.launch_flag_off > 0) ? "true" : "false");
+    return buf;
+}
+
+bool save_game(const std::string& name, bool overwrite, std::string& out) {
+    if (!(G.save_fn && G.ingame_idler && G.save_mgr_off > 0)) { out = "save not available (signature missing)"; return false; }
+    if (name.empty() || name.size() > 100 || name.find_first_of("\\/:*?\"<>|") != std::string::npos) { out = "bad file name"; return false; }
+    void* ig = nullptr;
+    if (!in_game(&ig)) { out = "not in a game"; return false; }
+    void* mgr = *reinterpret_cast<void**>(static_cast<uint8_t*>(ig) + G.save_mgr_off);
+    if (!mgr) { out = "save manager missing"; return false; }
+    alignas(16) uint8_t s[game::kPdxStringSize];
+    game::pdx_string_make(s, name.c_str());
+    int rc = save_raw(mgr, s, overwrite);
+    game::pdx_string_free(s);
+    char msg[200];
+    snprintf(msg, sizeof msg, "save requested: %s (game returned %d)", name.c_str(), rc);
+    bridge::log::write("save_game %s overwrite=%d -> %d", name.c_str(), overwrite ? 1 : 0, rc);
+    out = msg;
+    return rc != -1001;
+}
+
+bool exit_to_menu(std::string& out) {
+    if (!(G.exit_to_menu && G.ingame_idler)) { out = "exit not available (signature missing)"; return false; }
+    void* ig = nullptr;
+    if (!in_game(&ig)) { out = "not in a game"; return false; }
+    bool ok = true;
+    __try {
+        G.exit_to_menu(ig);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    bridge::log::write("exit_to_menu -> %d", ok ? 1 : 0);
+    out = ok ? "exit to main menu requested" : "exception in exit to menu";
+    return ok;
+}
+
+bool launch_new_game(std::string& out) {
+    if (!(G.cur_idler && G.launch_flag_off > 0)) { out = "new game not available (signature missing)"; return false; }
+    void* cur = *G.cur_idler;
+    if (!cur || in_game(nullptr) || !is_frontend(cur)) { out = "not in the main menu"; return false; }
+    bool ok = true;
+    __try {
+        static_cast<uint8_t*>(cur)[G.launch_flag_off] = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    bridge::log::write("launch_new_game -> %d", ok ? 1 : 0);
+    out = ok ? "new game launch requested (uses the game setup's current settings)" : "exception setting launch flag";
+    return ok;
 }
 
 bool enact_decision(const std::string& key, uint32_t planet_id, uint32_t player, bool dry, std::string& out) {

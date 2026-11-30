@@ -75,6 +75,15 @@ class Checker:
         self.record('game_info probe gives a known answer',
                     r.get('ok') and ((self.in_game and out.startswith('in game (player country ')) or
                                      (not self.in_game and out == 'no game')), repr(out))
+        # 4b. 生命周期状态（只读）：在局里 = in_game，主菜单 = front_end；存档 / 回主菜单 / 开新局的特征码都解析到了
+        r = self.c.request('lifecycle_status')
+        try:
+            ls = json.loads(r.get('output') or '{}')
+        except ValueError:
+            ls = {}
+        self.record('lifecycle_status matches game_info',
+                    ls.get('state') == ('in_game' if self.in_game else 'front_end') and ls.get('save') and ls.get('exit') and ls.get('launch'),
+                    repr(r.get('output')))
         if self.in_game:
             r = self.c.exec_console('effect log = "mcp_health_check"')
             self.record('effect script executes', r.get('ok') and r.get('output') == 'Executing effect script.',

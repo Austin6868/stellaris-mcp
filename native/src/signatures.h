@@ -484,6 +484,28 @@ inline constexpr int kDisbandFleetVtbl = 39;
 inline constexpr const char* kDisbandShipCmd =
     "48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 48 8D 2D ?? ?? ?? ?? 48 89 6C 24 40 48 89 74 24 48 48 89 74 24 50 4C 8D 87 30 03 00 00";
 inline constexpr int kDisbandShipVtbl = 3;
+// 存档 / 回主菜单 / 开新局（2026-11-30，静态；经大臣转达皇帝"把开游戏这套也跑通"）：
+//   存档函数 sub_b7e410(存档任务管理器, PdxString* 文件名, bool 云存档, bool 允许覆盖) → int。界面存档按钮 sub_1303b80 和自动存档 sub_a3d990
+//   都调它；管理器 = 游戏内 idler（全局 0x3341140，debug_dumpgamestate 也这么取）+0x1078。不允许覆盖时游戏自己查同名文件 / 存档数上限。
+//   路径 = 存档目录 / 帝国文件夹 / 文件名 + .sav（游戏拼）。下面这个特征码是自动存档调用处：+3 设置全局、+0x19 管理器偏移、+0x1e call。
+inline constexpr const char* kSaveGameCall =
+    "48 8B 05 ?? ?? ?? ?? 41 B1 01 44 0F B6 80 58 0A 00 00 48 8D 55 F7 48 8B 8F 78 10 00 00 E8 ?? ?? ?? ??";
+inline constexpr int kSaveMgrOff = 25;
+inline constexpr int kSaveFn = 30;
+//   游戏内 idler 全局（debug_dumpgamestate sub_fe4900 开头）：mov rax,[rip+全局]; mov rcx,[rax+0x1078]
+inline constexpr const char* kInGameIdler = "48 8B 05 ?? ?? ?? ?? 48 8B 88 78 10 00 00 48 85 C9 0F 84 ?? ?? ?? ??";
+inline constexpr int kInGameIdlerGlobal = 3;
+//   回主菜单：退出确认框（standard_dialog_quit_to_menu，sub_14ca730 建）的确认槽 sub_14ca950：mov rcx,[rcx+0xa8]; jmp sub_a3dd80(idler)。
+//   sub_a3dd80 = 界面 Resign -> Exit to Menu 真正做的事（含铁人存档 sub_a3dc00、拆掉游戏内状态）。
+inline constexpr const char* kExitToMenu = "48 8B 89 A8 00 00 00 E9 ?? ?? ?? ?? 48 83 E9 38 E9 ?? ?? ?? ??";
+inline constexpr int kExitToMenuFn = 8;
+//   开新局：前端 idler 每帧更新 sub_9cc410 里 cmp byte [this+0x218],0 非 0 时（非多人：设置 +0x50 != 0xe）调 LaunchNewGame（sub_9ce740，
+//   "START_NEW_GAME" 载入画面）。+2 = 标志偏移；+0x10 = 当前 idler 全局（0x3341138；游戏内时与上面那个全局相同）。
+//   TODO(RE)：谁正常设置 +0x218（界面 Play 按钮）未找到；直接置位时用的是游戏设置对象里现有的设置（上次开局记住的），未验证。
+inline constexpr const char* kFrontEndLaunch =
+    "80 BF 18 02 00 00 00 0F 84 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 ?? 48 8B 89 40 01 00 00 48 8B 01 FF 50 70 48 8B 0D ?? ?? ?? ?? EB ?? 48 8B C6 83 78 50 0E";
+inline constexpr int kFrontEndLaunchFlag = 2;
+inline constexpr int kCurIdlerGlobal = 16;
 // 陆军上船（CMoveArmyToOrbitCommand，2026-11-30 静态）：命令虚表 0x25ac438（0x40）：+0x20 游戏 CVector<u32> 陆军 ID（虚表 0x24d32d0、+0x28 数据、
 //   +0x30 容量、+0x34 条数），+0x38 u8（日志 "IsRetrat"，界面填 0）。界面星球陆军页 sub_1345870：sub_33bb90(&向量, &陆军ID) 追加，
 //   每支先过 sub_8eddb0(陆军) 再克隆（sub_d2f050）投递；之后用 sub_21da1ac 释放栈上向量的数据。上船后陆军进轨道编成运兵舰队。

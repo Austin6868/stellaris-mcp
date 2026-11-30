@@ -50,4 +50,10 @@ int64_t naval_cap_max_raw();
 // 求和（界面战争页同款；war_id < 0 = 我方第一场战争）。对方 AI 决定是否接受
 bool offer_peace(int32_t war_id, uint32_t target_country, int32_t term, bool dry_run, std::string& out);
 
+// 游戏生命周期：状态（in_game / front_end）、存本地档（不走云）、回主菜单、开新局（前端置位，用游戏设置里现有的设置）
+std::string lifecycle_status_json();
+bool save_game(const std::string& name, bool overwrite, std::string& out);
+bool exit_to_menu(std::string& out);
+bool launch_new_game(std::string& out);
+
 }  // namespace bridge::empire

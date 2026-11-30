@@ -400,6 +400,27 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "lifecycle_status") {
+        auto r = mainthread::run_task([](std::string& out) { out = empire::lifecycle_status_json(); return true; }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "save_game") {
+        auto k = req.find("name");
+        if (k == req.end() || k->second.kind != json::Value::String) return error_response(id, "save_game needs name");
+        auto o = req.find("overwrite");
+        bool ow = o != req.end() && o->second.kind == json::Value::Bool && o->second.b;
+        std::string name = k->second.str;
+        auto r = mainthread::run_task([=](std::string& out) { return empire::save_game(name, ow, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "exit_to_menu") {
+        auto r = mainthread::run_task([](std::string& out) { return empire::exit_to_menu(out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "launch_new_game") {
+        auto r = mainthread::run_task([](std::string& out) { return empire::launch_new_game(out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "disband") {
         auto k = req.find("ids");
         auto w = req.find("what");

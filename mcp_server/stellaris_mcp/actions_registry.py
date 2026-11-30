@@ -2528,3 +2528,191 @@ def _recruit_army(ctx, planet_id, army_type: str = 'assault_army', count=1, spec
             break
         done += 1
     return {'ok': done == n, 'queued': done, 'requested': n, 'output': (last or {}).get('output'), 'species_id': sp}
+
+
+# ---------------- 游戏生命周期：存档 / 读档 / 回主菜单 / 开新局（2026-11-30） ----------------
+
+def _lifecycle(pipe) -> dict:
+    import json as _json
+    return _json.loads(pipe.request('lifecycle_status').get('output') or '{}')
+
+
+def _save_meta(path) -> dict:
+    import zipfile
+    out = {}
+    try:
+        with zipfile.ZipFile(path) as z:
+            text = z.read('meta').decode('utf-8', 'replace')
+        for line in text.splitlines():
+            if '=' in line and line[:1] not in ' \t{}':
+                k, v = line.split('=', 1)
+                if k in ('name', 'date', 'version'):
+                    out[k] = v.strip().strip('"')
+    except Exception as e:  # 云存档占位 / 写到一半
+        out['error'] = str(e)
+    return out
+
+
+def _all_saves() -> list:
+    from . import config
+    rows = []
+    for p in config.SAVE_DIR.glob('*/*.sav'):
+        st = p.stat()
+        rows.append({'save': f'{p.parent.name}/{p.name}', 'mtime': st.st_mtime, 'size_kb': st.st_size // 1024, '_path': p})
+    rows.sort(key=lambda r: r['mtime'], reverse=True)
+    return rows
+
+
+@action('list_saves', '本地存档列表（只读）：最新的在前，带存档名、帝国名、游戏日期。云存档不在本地，列不出来',
+        params={'limit': '最多列多少个，默认 20', 'folder': '只看这个帝国文件夹（save 字段斜杠前那段）'})
+def _list_saves(ctx, limit: int = 20, folder: str | None = None) -> dict:
+    import time as _t
+    rows = [r for r in _all_saves() if not folder or r['save'].split('/')[0] == folder][: int(limit)]
+    out = []
+    for r in rows:
+        m = _save_meta(r['_path'])
+        out.append({'save': r['save'], 'empire': m.get('name'), 'game_date': m.get('date'),
+                    'saved_at': _t.strftime('%Y-%m-%d %H:%M', _t.localtime(r['mtime'])), 'size_kb': r['size_kb']})
+    return {'saves': out, 'note': '读档：run_action load_game {save, confirm:true}（会重启游戏）'}
+
+
+@action('save_game', '【会写存档文件】存一个本地存档（不走云存档），放在当前帝国的存档文件夹里，和界面"存档"一样',
+        params={'name': '存档名（不含 .sav；不能有 \\ / : * ? " < > |）', 'overwrite': '同名存档已存在时覆盖，默认 false'})
+def _save_game(ctx, name: str, overwrite: bool = False) -> dict:
+    import time as _t
+    pipe = ctx.pipe()
+    before = {r['save']: r['mtime'] for r in _all_saves()}
+    r = pipe.request('save_game', name=str(name), overwrite=bool(overwrite))
+    out = r.get('output') or ''
+    if not r.get('game_ok'):
+        return {'ok': False, 'output': out}
+    if out.endswith('returned 1)'):
+        return {'ok': False, 'output': out, 'error': f'存档 {name}.sav 已存在；要覆盖请加 overwrite=true'}
+    t0 = _t.time()
+    while _t.time() - t0 < 60:  # 游戏后台线程写文件
+        _t.sleep(1)
+        for row in _all_saves():
+            if row['save'].endswith('/' + str(name) + '.sav') and row['mtime'] != before.get(row['save']):
+                _t.sleep(1)
+                return {'ok': True, 'save': row['save'], 'meta': _save_meta(row['_path'])}
+    return {'ok': False, 'output': out, 'error': '60 秒内没看到存档文件（游戏返回值含义未全核对）'}
+
+
+@action('exit_to_menu', '【会改动游戏】退出当前这局回到主菜单（= 界面 Resign → Exit to Menu）。不会自动存档，先 save_game',
+        params={'confirm': '必须为 true（防误调）'})
+def _exit_to_menu(ctx, confirm: bool = False) -> dict:
+    import time as _t
+    if not confirm:
+        return {'ok': False, 'error': '会离开当前这局；先 save_game，再带 confirm=true 调用'}
+    pipe = ctx.pipe()
+    r = pipe.request('exit_to_menu')
+    if not r.get('game_ok'):
+        return {'ok': False, 'output': r.get('output')}
+    for _ in range(30):
+        _t.sleep(1)
+        if _lifecycle(pipe).get('state') == 'front_end':
+            return {'ok': True, 'state': 'front_end'}
+    return {'ok': False, 'error': '30 秒内没回到主菜单', 'state': _lifecycle(pipe).get('state')}
+
+
+@action('new_game', '【会改动游戏】在主菜单开新局：点 New Game → Select（列表默认的帝国 = 联合国 UNE）→ Play。'
+        '难度 / 铁人 / 星系大小 / 胜利年份沿用游戏记住的上次设置（现在：ensign、非铁人、medium、victory_year 300），开局后读出来给你核对。'
+        '会短暂把游戏窗口切到前台并点鼠标。在局里时先 save_game + exit_to_menu',
+        params={})
+def _new_game(ctx) -> dict:
+    import re as _re
+    import time as _t
+    from . import game_ui
+    from .localisation import render
+    pipe = ctx.pipe()
+    st = _lifecycle(pipe).get('state')
+    if st != 'front_end':
+        return {'ok': False, 'error': f'不在主菜单（state={st}）；先 save_game + exit_to_menu'}
+    res = game_ui.new_game_from_menu(pipe)
+    if not res.get('ok'):
+        return res
+    _t.sleep(2)
+    s = ctx.snapshot(0)
+    me = s.player_country_id()
+    settings = {}
+    try:
+        text = s.path.read_text('utf-8', errors='replace')
+        i = text.find('victory_year=')
+        blk = text[max(0, i - 2500): i + 40]
+        for k in ('difficulty', 'ironman', 'victory_year', 'aggressiveness'):
+            m = _re.search(r'\b' + k + r'=(\S+)', blk)
+            if m:
+                settings[k] = m.group(1)
+    except Exception as e:
+        settings['error'] = str(e)
+    if me is None:
+        res.update({'ok': False, 'error': '开局了但没有玩家国家（观察者局）：选帝国那一下可能没点中'})
+        return res
+    _, c = s.country(me)
+    res.update({'date': s.date, 'player_country': me, 'empire': render(c.get('name')), 'settings': settings})
+    return res
+
+
+@action('load_game', '【会改动游戏，重启游戏】读一个本地存档：退回主菜单 → 关游戏 → 带 -quick=存档 重新启动游戏直接读档（实测约 40 秒进局）。'
+        '当前这局没存的进度会丢，先 save_game。公平：只用于崩溃 / 换局恢复，不用来悔棋',
+        params={'save': 'list_saves 里的 save 字段（文件夹/文件名.sav）', 'confirm': '必须为 true'})
+def _load_game(ctx, save: str, confirm: bool = False) -> dict:
+    import os
+    import subprocess
+    import time as _t
+    from . import config, keyboard
+    if not confirm:
+        return {'ok': False, 'error': '会关掉并重启游戏；当前进度先 save_game，再带 confirm=true 调用'}
+    target = next((r for r in _all_saves() if r['save'] == str(save).replace('\\', '/')), None)
+    if not target:
+        return {'ok': False, 'error': f'没有这个本地存档：{save}（看 list_saves）'}
+    meta = _save_meta(target['_path'])
+    pipe = ctx.pipe()
+    steps = []
+    try:
+        if _lifecycle(pipe).get('state') == 'in_game':
+            pipe.request('exit_to_menu')
+            for _ in range(30):
+                _t.sleep(1)
+                if _lifecycle(pipe).get('state') == 'front_end':
+                    break
+            steps.append('exited to menu')
+    except Exception as e:
+        steps.append(f'exit skipped: {e}')
+    hwnd = keyboard.find_game_window()
+    if hwnd:
+        keyboard.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        steps.append('sent WM_CLOSE')
+    t0 = _t.time()
+    while keyboard.find_game_window() and _t.time() - t0 < 90:
+        _t.sleep(1)
+    if keyboard.find_game_window():
+        return {'ok': False, 'steps': steps, 'error': '90 秒内游戏没退出（可能弹了确认框）'}
+    steps.append('game closed')
+    _t.sleep(3)
+    # 启动参数 -quick=<存档目录下的相对路径>：命令行解析 sub_166920 把它写进"待读存档"全局（0x2a29bc0），前端每帧更新 sub_9cc410 读到后直接读档。
+    # （-continuelastsave 读 continue_game.json，那个文件平时被 debug_dumpgamestate 改成 dump_mcp.sav.txt，实测不读档。）
+    exe = config.GAME_DIR / 'stellaris.exe'
+    subprocess.Popen([str(exe), '-gdpr-compliant', '-quick=' + target['save']], cwd=str(config.GAME_DIR))
+    steps.append('launched with -quick=' + target['save'])
+    t0 = _t.time()
+    state = None
+    while _t.time() - t0 < 240:
+        _t.sleep(3)
+        try:
+            state = _lifecycle(pipe).get('state')
+            if state == 'in_game':
+                break
+        except Exception:
+            pass
+    else:
+        return {'ok': False, 'steps': steps, 'error': f'4 分钟内没进局（state={state}）'}
+    steps.append(f'in game after {_t.time() - t0:.0f}s')
+    hwnd = keyboard.find_game_window()
+    if hwnd:  # 后台启动的游戏会最小化
+        keyboard.user32.ShowWindow(hwnd, 9)
+    _t.sleep(3)
+    s = ctx.snapshot(0)
+    ok = s.date == meta.get('date')
+    return {'ok': ok, 'steps': steps, 'loaded_date': s.date, 'expected_date': meta.get('date'), 'save': target['save'],
+            'note': None if ok else '日期对不上：游戏读的可能不是这个存档'}

@@ -812,3 +812,21 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   【已核对】第二局对 Endurga 宣战被 Alvothari（防御协定）+ Allied Nagyari（Alvothari 的附庸）拉进来，与工具列出的一致。实际参战规则未核对。
 - **占领**：`list_wars.occupation`：星系控制方 = 星系第一个天体（恒星）的 `controller`。没有殖民地的星系，舰队把恒星基地打瘫即占领，之后基地不再开火、船体回满。
 - **第三局**：2026-11-30 第二局 2277 年对 Endurga 战败后重开（同设置：UNE / ensign / 非铁人 / 中型 / victory_year 300）。
+
+## 游戏生命周期：存档 / 读档 / 回主菜单 / 开新局（2026-11-30，静态 + 实测；皇帝："把开游戏这套也跑通"）
+- **存档**：`sub_b7e410(存档任务管理器, PdxString* 名字, bool 云存档, bool 允许覆盖) → int`（界面存档按钮 sub_1303b80、自动存档 sub_a3d990 都调它）。
+  管理器 = 游戏内 idler（全局 0x3341140，debug_dumpgamestate 也这样取）+0x1078。返回 0 = 已开始存，1 = 同名已存在且没允许覆盖。
+  文件 = save games/<帝国文件夹>/<名字>.sav（游戏后台线程写，约 1 秒）。【已验证】run3_backup_2204 等。云存档永远传 false。
+- **回主菜单**：退出确认框（standard_dialog_quit_to_menu，sub_14ca730）的确认槽 sub_14ca950 = `jmp sub_a3dd80(idler)`。直接调它，【已验证】立刻回到主菜单。
+- **状态**：当前 idler 全局 0x3341138（游戏内 = 0x3341140 那个对象，虚表 0x2588648；主菜单 = 前端 idler，虚表 0x2582c88、0x3341140 为空）。
+  前端判断：虚表里有一项指向前端每帧更新 sub_9cc410。管道 op `lifecycle_status` → `{state: in_game|front_end|unknown}`。健康检查 38 项。
+- **读档**：启动参数 **`-quick=<存档目录下的相对路径>`**（命令行解析 sub_166920："quick=" → 待读存档全局 0x2a29bc0 + 标志 0x333708a），前端更新读到就直接读档。
+  【已验证】约 40 秒进局，日期对得上，cheated_on_save=no。**`-continuelastsave` 不行**：它读 continue_game.json，而游戏每次 debug_dumpgamestate
+  都把那个文件改成 dump_mcp.sav.txt；改写 continue_game.json 指向真存档后也没读（原因未查）。
+- **开新局**：前端更新里 `[前端+0x218] != 0` → LaunchNewGame（sub_9ce740，"START_NEW_GAME"）。直接置位能开局，但**没有玩家帝国**（观察者局，实测）：
+  玩家帝国是在选帝国界面点 Select 时写进游戏设置的（CSelectEmpireDesignView 的 "next" 按钮），这一步没逆向出来（TODO(RE)）。
+  所以 `new_game` 用鼠标点三下（`mcp_server/stellaris_mcp/game_ui.py`：主菜单 New Game → Select → Play，客户区比例坐标，本机 3440x1440 量的），
+  再用管道核对进局 + 有玩家国家 + 读出难度 / 铁人 / 胜利年份。难度等沿用游戏记住的上次设置。【已验证】两次都 6–8 秒进局，UNE、ensign、非铁人、victory_year 300。
+  管道 op `launch_new_game`（置位，留作以后接上选帝国后用）。
+- MCP：`list_saves`（只读）/ `save_game {name, overwrite}` / `exit_to_menu {confirm}` / `new_game` / `load_game {save, confirm}`（关游戏 → `-quick=` 重启）。
+  公平：load_game 只用于崩溃 / 换局恢复，不用来悔棋。

@@ -1379,7 +1379,7 @@ def _offer_peace(ctx, country_id, dry_run: bool = False) -> dict:
 
 
 @action('list_ground_forces', '地面防御（只读）：我方每颗星球上的陆军（数量、血量、类型），已经登陆到我方星球的外国陆军，'
-        '以及载在外国舰船上的陆军（运兵舰，按所在星系，只列我方视野内）。招募陆军的工具还没做通',
+        '以及载在外国舰船上的陆军（运兵舰，按所在星系，只列我方视野内）。招募用 list_army_options / recruit_army',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
     from collections import defaultdict
@@ -1428,3 +1428,57 @@ def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
                                                  'armies': v['armies'], 'health': round(v['health'])} for k, v in embarked.items()],
         'note': '入侵：对方陆军总血量 > 我方星球陆军总血量时容易失守。我方舰队把运兵舰打掉最有效（attack_fleet / move_fleet）',
     }
+
+
+def _army_type_keys(game_dir) -> list[str]:
+    """common/armies 里的陆军类型键（防御 / 突击两个文件；事件、占领陆军不能招）。"""
+    import re
+    keys = []
+    for name in ('00_defense_armies.txt', '01_assault_armies.txt'):
+        f = game_dir / 'common' / 'armies' / name
+        if f.exists():
+            keys += re.findall(r'^([A-Za-z0-9_]+)\s*=\s*\{', f.read_text(encoding='utf-8-sig', errors='replace'), re.M)
+    return list(dict.fromkeys(keys))
+
+
+def _founder_species(ctx) -> int:
+    _, c = ctx.snapshot(300).country(None)
+    return int(c.get('founder_species_ref') or 0)
+
+
+@action('list_army_options', '某颗我方星球现在能招哪些陆军（只读，游戏校验逐个 dry-run，带花费）。兵源默认创始物种',
+        params={'planet_id': '我方星球 ID', 'species_id': '兵源物种 ID，默认创始物种'})
+def _list_army_options(ctx, planet_id, species_id=None) -> dict:
+    sp = int(species_id) if species_id is not None else _founder_species(ctx)
+    keys = _army_type_keys(ctx.config.GAME_DIR)
+    pipe = ctx.pipe()
+    out = []
+    for k in keys:
+        r = pipe.build_army(int(planet_id), k, sp, dry_run=True)
+        if r.get('game_ok'):
+            out.append({'type': k, 'detail': r.get('output')})
+    return {'planet_id': int(planet_id), 'species_id': sp, 'recruitable': out, 'checked': len(keys),
+            'note': '招募：run_action recruit_army {planet_id, army_type, count}。突击陆军（assault_army）才能上运兵船去入侵；'
+                    '防御陆军只守本星球（本帝国界面目前只给突击陆军）'}
+
+
+@action('recruit_army', '【会改动游戏】招募陆军——和星球界面陆军页点招募一样：进该星球建造队列，扣矿物（突击陆军 100 矿物）。'
+        '造好后出现在星球上；突击陆军可上运兵船入侵。dry_run=true 只校验',
+        params={'planet_id': '我方星球 ID', 'army_type': '陆军类型，默认 assault_army（list_army_options 里的）',
+                'count': '招几支，默认 1（最多 20）', 'species_id': '兵源物种 ID，默认创始物种', 'dry_run': '只校验，默认 false'})
+def _recruit_army(ctx, planet_id, army_type: str = 'assault_army', count=1, species_id=None, dry_run: bool = False) -> dict:
+    n = int(count)
+    if not 1 <= n <= 20:
+        raise ValueError('count 须在 1–20 之间')
+    sp = int(species_id) if species_id is not None else _founder_species(ctx)
+    pipe = ctx.pipe()
+    if dry_run:
+        r = pipe.build_army(int(planet_id), str(army_type), sp, dry_run=True)
+        return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': True}
+    done, last = 0, None
+    for _ in range(n):
+        last = pipe.build_army(int(planet_id), str(army_type), sp, dry_run=False)
+        if not last.get('game_ok'):
+            break
+        done += 1
+    return {'ok': done == n, 'queued': done, 'requested': n, 'output': (last or {}).get('output'), 'species_id': sp}

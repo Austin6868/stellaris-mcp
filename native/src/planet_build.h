@@ -20,8 +20,8 @@ bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool 
 bool colonize(uint32_t planet_id, uint32_t species_id, uint32_t design_id, uint32_t starbase_id,
               const std::string& designation, uint32_t player, bool dry_run, std::string& out);
 
-// 招募陆军：在我方星球排一支陆军（key = common/armies 的键，如 defense_army / assault_army），进星球建造队列
-bool build_army(uint32_t planet_id, const std::string& army_type, uint32_t player, bool dry_run, std::string& out);
+// 招募陆军：在我方星球排一支陆军（key = common/armies 的键，如 defense_army / assault_army；species_id = 兵源物种，界面默认创始物种）
+bool build_army(uint32_t planet_id, const std::string& army_type, uint32_t species_id, uint32_t player, bool dry_run, std::string& out);
 
 // 防御平台：在恒星基地造（design_id = 本国 military_station_* 设计），进恒星基地建造队列
 bool build_platform(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry_run, std::string& out);

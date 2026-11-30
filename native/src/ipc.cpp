@@ -176,7 +176,7 @@ std::string handle(const std::string& line) {
                         ok = planet_build::starbase_build(kind == "sb_module" ? 0 : kind == "sb_building" ? 1 : 2, sid, keys[i],
                                                           zid == 0xffffffffu ? 0 : static_cast<int>(zid), me, true, msg);
                     else if (kind == "perk") ok = empire::pick_perk(keys[i], me, true, msg);
-                    else if (kind == "army") ok = planet_build::build_army(pid, keys[i], me, true, msg);
+                    else if (kind == "army") ok = planet_build::build_army(pid, keys[i], spc, me, true, msg);
                     else if (kind == "designation") ok = planet_build::set_designation(pid, keys[i], me, true, msg);
                     else if (kind == "recruit")
                         ok = empire::recruit_leader(static_cast<uint32_t>(strtoul(keys[i].c_str(), nullptr, 10)), me, true, msg);
@@ -220,7 +220,8 @@ std::string handle(const std::string& line) {
         bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
         uint32_t P = static_cast<uint32_t>(pid);
         std::string key = t->second.str;
-        auto r = mainthread::run_task([=](std::string& out) { return planet_build::build_army(P, key, actions::player_country_id(), dry, out); },
+        uint32_t S = static_cast<uint32_t>(num(req, "species_id", -1));
+        auto r = mainthread::run_task([=](std::string& out) { return planet_build::build_army(P, key, S, actions::player_country_id(), dry, out); },
                                       15000);
         return task_response(id, r);
     }

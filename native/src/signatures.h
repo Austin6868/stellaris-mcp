@@ -418,14 +418,17 @@ inline constexpr int kSbbFn = 19;
 inline constexpr const char* kSbUpgradeMake =
     "41 8B 56 20 4C 8B 88 38 01 00 00 4C 8B C3 48 8D 4C 24 20 E8 ?? ?? ?? ??";
 inline constexpr int kSbuFn = 20;
-// 招募陆军（2026-11-30）：也是 CAddBuildableToQueueCommand。sub_bd5c40(&cmd, 国家, 殖民地表项, 陆军类型, 区划类型【第 5 参】)
-// → sub_bab740(&可建造项, 殖民地 ID, 陆军类型, 区划类型)，队列 = 星球建造队列（殖民地 +0x10f8 → 星球子对象 +0xc4）。
-// 界面陆军页 sub_13445d0：区划类型按序号从区划库取，取不到用全局 0x333e990 指向的默认项。陆军类型库 0x333e4f8（首项 defense_army）。
-inline constexpr const char* kArmyBuild =
-    "48 8B 35 ?? ?? ?? ?? 48 8B 9B C0 00 00 00 49 8B 01 48 8D 54 24 70 49 8B C9 FF 50 58 48 89 74 24 20 4C 8B CB 4C 8B C7 8B 10 48 8D "
-    "4C 24 30 E8 ?? ?? ?? ??";
-inline constexpr int kAbDefaultDistrict = 0x03;
-inline constexpr int kAbFn = 0x2f;
+// 招募陆军（2026-11-30，录制界面招募 + 读界面陆军页处理函数 sub_1347050）：也是 CAddBuildableToQueueCommand（虚表 0x25a2038）。
+// 可建造项 0x28 字节，界面自己 new 出来：+0 虚表 0x254b888、+0x08 陆军类型（陆军类型库项，界面 +0xc0）、+0x10 u32 物种 ID
+// （界面 +0xc8，物种表 0x3340f68 项 +0x10；录到 0x56000001 = 创始物种）、+0x18 殖民地 ID（星球子对象 +0xc0）、+0x20 -1。
+// 命令 +0x28 = 星球所有者，+0x2c 队列：星球子对象 +0x128 → +0x648 的第 18 位为 1 时用星球子对象 +0xc4，否则用殖民地表项 +0xc0
+// （录到 0x87000000 = 地球殖民地自己的队列，走的是后者）。之后 sub_bd48f0 校验 → sub_bd4760 复制 → PostCommand，
+// 最后删可建造项（等于全局 0x333ef38 时不删）。
+// 【坑】旧写法 sub_bd5c40(…, 陆军类型, 区划类型) 是别的东西，校验时在 0x4cdc62 访问冲突。
+// 特征码锚在 "mov ecx,0x28; call new; …; lea rcx,[vtbl]"，虚表 lea 的 disp32 在 +0x19。
+inline constexpr const char* kArmyBuildable =
+    "B9 28 00 00 00 E8 ?? ?? ?? ?? 0F 10 44 24 20 0F 11 40 08 89 78 18 48 8D 0D ?? ?? ?? ?? 48 89 08 C7 40 20 FF FF FF FF";
+inline constexpr int kArmyBuildableVtbl = 0x19;
 inline constexpr const char* kArmyDb = "48 8B 3D ?? ?? ?? ?? 33 F6 48 63 47 64 85 C0 7E ?? 4C 8B E8 48 8B 7F 58";
 inline constexpr int kAdGlobal = 0x03;
 // 防御平台（2026-11-30）：sub_bd6140(&cmd, 国家, 恒星基地表项, (不用), 设计引用【第 5 参，栈上】) → 0x548 可建造项

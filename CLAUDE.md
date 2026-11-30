@@ -576,9 +576,14 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   **【坑】校验不查对方是否参战**：对无关的 1 号国家也"通过"——Python 层只允许对主战国。MCP `offer_peace {country_id}` 只开放维持现状。
   【已验证】dry-run 后导出存档，游戏正常。**实投未测**。
 - **地面防御（只读）** `list_ground_forces`：存档 army 段，`colony` = 所在殖民地、`ship` = 所在运兵船。2233：只有地球有 5 支防御陆军。
-- **招募陆军（未做通，未开放）**：`sub_bd5c40(&cmd, 国家, 殖民地表项, ?, ?)` → `sub_bab740`。我按"第 4 参陆军类型、第 5 参区划类型
-  （默认全局 0x333e990）"传，**校验算花费时在 0x4cdc62 访问冲突**（被 SEH 兜住，游戏没崩）——参数含义理解错了。
-  TODO(RE)：界面陆军页 `sub_13445d0` 里第 4 参来自 UI 项 +0xc0、第 5 参按序号从区划库取；先录制一次界面招募再说。**别再盲试**。
+- **招募陆军（2026-11-30 做通，录制 + 静态分析）**：旧写法 `sub_bd5c40(…, 陆军类型, 区划类型)` 是错的（校验时 0x4cdc62 访问冲突，SEH 兜住）。
+  经皇帝同意用电脑操控在地球真招了 1 支突击陆军并录制（录制器对虚表 0x25a2038 额外转储 +0x20 指向的可建造项 0x60 字节），
+  再读界面陆军页处理函数 `sub_1347050`：可建造项 0x28 字节自己 new——+0 虚表 0x254b888、+8 陆军类型、+0x10 物种 ID（录到 0x56000001 = 创始物种）、
+  +0x18 殖民地 ID、+0x20 -1；命令 +0x28 = 星球所有者、+0x2c 队列（星球子对象 +0x128 → +0x648 第 18 位为 1 用星球 +0xc4，否则殖民地表项 +0xc0；
+  地球录到 0x87000000 = 后者）。校验 → 复制 → 投递 → 删可建造项。特征码 `kArmyBuildable`。
+  【已验证，dry-run】地球 / 302 号星球 assault_army 通过（100 矿物）；defense_army、物种 -1 被拒（无原因文本）。界面也只给突击陆军。**工具实投未测**（交给大臣）。
+  管道 op `build_army {planet_id, type, species_id, dry_run}`；`build_dry_batch kind=army`（species_id 参数）。
+  MCP：`run_action list_army_options {planet_id}`（只读，逐类 dry-run）/ `recruit_army {planet_id, army_type, count, species_id?, dry_run}`（会改动游戏）。
 
 ## DLL 热更换（桥接版本 M4）+ 确定性健康检查 —— 已完成 2026-11-29
 **结构**：`version.dll` 降级为**加载器**（`native/src/loader.cpp`，尽量不再改）：转发 version.dll 导出 + 把 `bridge_core.dll`

@@ -505,6 +505,22 @@ inline constexpr int kDaVtbl = 0x14;  // 两处（接受 / 拒绝）字节相同
 inline constexpr const char* kDiploPending = "39 51 20 74 ?? 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B F8 48 85 C0";
 inline constexpr int kDpFn = 0x0d;    // call sub_7cc750
 
+// 发外交提案（2026-11-30，静态分析：控制台 peace 命令 sub_fe0b70，"Posted Peace Offer Command"）：
+//   行动对象 = sub_acb620(行动编号)（所有外交行动的工厂，按编号 switch）；行动 vtbl[0xa8](行动, 对方国家表项) 设接收方、
+//   vtbl[0xb0](行动, 我方国家对象) 设发起方，行动 +0x64 = 0；然后命令（虚表 0x2596110，0x28 字节）+0x20 = 行动 → PostCommand。
+//   行动编号是代码里写死的常量，注册处形如 "lea r8,[\"action_offer_peace\"]; mov edx, 0x2d7f"（sub_185940）——运行时按名字找。
+inline constexpr const char* kDiploPropose =
+    "BD 01 00 00 00 89 6C 24 20 B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 8B F0 48 8B 05 ?? ?? ?? ?? 49 8B 0E 4C 8B 89 A8 00 00 00 48 8B "
+    "15 ?? ?? ?? ?? 48 85 D2 74 ?? 48 8B 80 50 03 00 00 44 8B 40 04 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B "
+    "42 18 48 8B 54 C8 08 48 85 D2 74 ?? 44 39 42 20 74 ?? 48 8B 15 ?? ?? ?? ?? 49 8B CE 41 FF D1 49 8B 06 48 8B 98 B0 00 00 00 "
+    "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B D0 49 8B CE FF D3 41 89 76 64";
+inline constexpr int kDprFactory = 0x0f;
+inline constexpr int kDprCountryTbl = 0x2a;
+inline constexpr const char* kDiploCmd =
+    "41 89 76 64 B9 28 00 00 00 E8 ?? ?? ?? ?? 48 89 44 24 60 C7 44 24 20 03 00 00 00 C7 40 08 FF FF FF FF 89 70 0C C7 40 10 00 "
+    "00 FF FF 66 C7 40 14 00 00 C6 40 16 00 89 70 18 48 8D 0D ?? ?? ?? ?? 48 89 08 48 89 74 24 60";
+inline constexpr int kDcVtbl = 0x3c;
+
 // ---------------- 舰队：移动 / 合并（2026-11-29，静态分析 + 录制样本） ----------------
 // 移动命令（虚表 0x259aa38，0x48 字节；录到过）。星球右键菜单 sub_10553c0 的"移动到"分支（0x1056eb6）在栈上组装：
 //   +0x20 舰队 ID（舰队表 0x333e920，项 +0x30 = ID）；+0x28 目标 ID、+0x2c 目标类型（1 = 星球；AI 移动也全用 1）、

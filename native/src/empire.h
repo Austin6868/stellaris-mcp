@@ -23,4 +23,7 @@ bool assign_leader(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t tar
 std::string diplo_pending_json(uint32_t player);
 bool diplo_answer(uint64_t key, bool accept, bool dry_run, std::string& out);
 
+// 发外交提案 / 行动（action = common 里的行动键，如 action_offer_peace、action_form_non_aggression_pact、action_embassy）
+bool propose(const std::string& action, uint32_t target_country, uint32_t player, bool dry_run, std::string& out);
+
 }  // namespace bridge::empire

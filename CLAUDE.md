@@ -519,7 +519,16 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   每项 +8 对象指针；对象 +0x28 状态（==1 才答复）、+0x30 键（低 32 位 = 对方国家）。偏移运行时从 `sub_7cc750` 指令字节读出。
 - 【已验证】2217 年全部国家两张表都空（AI 之间的提案当场处理，只有等玩家答复的才挂着）；随便编的键被游戏校验拒绝（校验查提案是否存在）。
 - 管道 op `diplo_pending`、`diplo_answer {key, accept, dry_run}`；MCP `run_action list_diplomatic_proposals` / `answer_proposal`。健康检查 37 项。
-- 还没做：主动发提案（每种外交行动有各自的工厂函数，如 `sub_1119470`）、宣战 / 和谈。
+- 主动发提案（已写好、**已停用**）：控制台 `peace`（`sub_fe0b70`）的写法——`sub_acb620(行动编号)` 通用工厂造行动对象、
+  vtbl[0xa8](行动, 对方国家表项) / vtbl[0xb0](行动, 我方国家对象)、+0x64 = 0，装进命令 0x2596110 投递。行动编号在注册处
+  "lea r8,[名字]; mov edx, 编号"（`sub_185940`）运行时按名字找（action_offer_peace = 0x2d7f、action_embassy = 0x33b9 …）。
+  dry-run 时校验能返回原话（"We are not at war…"、"Requires an Embassy OR an Envoy Improving Relations"）。
+- **【事故】2026-11-30 00:55**：对 4 个国家做了二十几次提案 dry-run（造行动对象 → 校验 → 用命令虚表槽 0 析构），约 10 秒后
+  大臣导出存档时游戏访问冲突崩溃（crashes/stellaris_20261130_005536，崩在存档序列化里写一个命令对象：`sub_1d5f6d0` →
+  `sub_3e6a30`）。推断行动对象在设双方时把自己登记到了别处，析构留下悬空指针。已在 DLL 和 Python 两层停用 `diplo_propose`；
+  用 00:54 的自动存档 2221.07.01 恢复（Load Game → Load Latest Save）。TODO(RE)：查 vtbl[0xa8]/[0xb0] 做了什么、
+  命令析构是否释放行动；在弄清之前**不要再造游戏对象做 dry-run 后析构**（之前的命令都只是栈上 POD 或游戏自己的复制函数）。
+- `run_action list_wars`（只读）：我方参与的战争、双方、战争目标、厌战度、最近战斗。
 
 ## 游戏给的拒绝原因（2026-11-30，重要通用技巧）
 - **命令校验（虚表槽 0x40）和各种"能否…"判断函数的第 2 / 3 参是"原因收集对象"= 游戏字符串对象 PdxString（0x30）**：

@@ -269,6 +269,20 @@ std::string handle(const std::string& line) {
         if (!r.executed) return task_response(id, r);
         return "{\"id\":" + id + ",\"ok\":true,\"pending\":" + js + "}";
     }
+    if (op->second.str == "diplo_propose") {
+        auto a = req.find("action");
+        bool ht = false;
+        double tgt = num(req, "target_country", -1, &ht);
+        if (a == req.end() || a->second.kind != json::Value::String || !ht || tgt < 0)
+            return error_response(id, "diplo_propose needs action (e.g. action_offer_peace) and target_country");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        std::string act = a->second.str;
+        uint32_t T = static_cast<uint32_t>(tgt);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::propose(act, T, actions::player_country_id(), dry, out); },
+                                      15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "diplo_answer") {
         auto k = req.find("key");
         if (k == req.end() || k->second.kind != json::Value::String) return error_response(id, "diplo_answer needs key (string) and accept");

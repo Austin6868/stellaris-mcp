@@ -1199,3 +1199,102 @@ def _list_diplomatic_proposals(ctx) -> dict:
 def _answer_proposal(ctx, key, accept: bool, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('diplo_answer', key=str(key), accept=bool(accept), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 战争（只读）+ 外交提案（命令层，和外交界面发提案一样：游戏校验、对方决定） ----------------
+
+# 不走 propose_diplomacy 的：宣战要战争目标、贸易协定 / 重新谈判要条款、使节类（改善 / 恶化关系、间谍网）是指派而不是提案、
+# 地图上的辅助视图项。
+_DIPLO_BLOCK = {'action_declare_war', 'action_start_proxy_war', 'action_offer_trade_deal', 'action_cancel_trade_deal',
+                'action_negotiate_existing_agreement', 'action_improve_relation', 'action_harm_relation',
+                'action_build_spy_network', 'action_manage_spy_network', 'action_offer_peace_diplomacy_view',
+                'action_make_claims_diplomacy_view', 'action_accept_trade_deal_vote', 'action_demand_subjugation'}
+
+
+def _diplo_keys() -> list[str]:
+    return [k for k in _game_keys('diplomatic_actions', 'action_') if k not in _DIPLO_BLOCK]
+
+
+@action('list_wars', '我方参与的战争（只读）：交战双方、我方阵营、战争目标、双方厌战度（0–100%）、最近的战斗。被宣战后先看这里。'
+        '求和：run_action propose_diplomacy {action:"action_offer_peace", country_id: 对方主战国}',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_wars(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    countries = s.countries()
+
+    def cname(cid):
+        c = countries.get(str(cid))
+        return render(c.get('name')) if isinstance(c, dict) else str(cid)
+
+    out = []
+    for wid, w in (s._section('war') or {}).items():
+        if not isinstance(w, dict):
+            continue
+        att = [x for x in (w.get('attackers') or []) if isinstance(x, dict)]
+        dfn = [x for x in (w.get('defenders') or []) if isinstance(x, dict)]
+        side = 'attacker' if any(str(x.get('country')) == me for x in att) else (
+            'defender' if any(str(x.get('country')) == me for x in dfn) else None)
+        if not side:
+            continue
+
+        def pct(v):
+            try:
+                return round(float(v) * 100, 1)
+            except (TypeError, ValueError):
+                return None
+
+        battles = [b for b in (w.get('battles') or []) if isinstance(b, dict)]
+        out.append({
+            'war_id': wid, 'name': render(w.get('name')), 'start_date': w.get('start_date'), 'our_side': side,
+            'attackers': [{'country_id': x.get('country'), 'name': cname(x.get('country')), 'role': x.get('call_type')} for x in att],
+            'defenders': [{'country_id': x.get('country'), 'name': cname(x.get('country')), 'role': x.get('call_type')} for x in dfn],
+            'attacker_war_goal': (w.get('attacker_war_goal') or {}).get('type'),
+            'defender_war_goal': (w.get('defender_war_goal') or {}).get('type') if w.get('have_defender_war_goal') == 'yes' else None,
+            'attacker_war_exhaustion_pct': pct(w.get('attacker_war_exhaustion')),
+            'defender_war_exhaustion_pct': pct(w.get('defender_war_exhaustion')),
+            'battles': len(battles),
+            'last_battles': [{k: b.get(k) for k in ('date', 'type', 'system', 'attacker_victory', 'attacker_losses', 'defender_losses')}
+                             for b in battles[-3:]],
+        })
+    return {'snapshot_date': s.date, 'wars': out,
+            'note': '厌战度满 100% 的一方会被迫接受现状和平（status quo）。只有主攻方 / 主守方能求和'}
+
+
+@action('list_diplomatic_options', '对某个已接触国家现在能发哪些外交提案（只读，游戏逐个校验，带被拒原因原话）。宣战不在其列',
+        params={'country_id': '对方国家 ID（get_diplomacy 里的）'})
+def _list_diplomatic_options(ctx, country_id) -> dict:
+    raise RuntimeError('暂停使用：2026-11-30 这个工具的 dry-run 造了外交行动对象又析构掉，疑似留下悬空指针，导致游戏在导出存档时崩溃。'
+                       '查清之前不要用（答复提案 answer_proposal 不受影响）')
+    s = ctx.snapshot(300)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过（战争迷雾）')
+    pipe = ctx.pipe()
+    ok, no = [], []
+    for k in _diplo_keys():
+        r = pipe.request('diplo_propose', action=k, target_country=int(cid), dry_run=True)
+        msg = r.get('output') or r.get('error') or ''
+        if r.get('game_ok'):
+            ok.append(k)
+        elif 'unknown diplomatic action' not in msg and 'could not create' not in msg:
+            no.append({'action': k, 'why_not': msg.replace('game rejected the proposal: ', '')})
+    return {'country_id': int(cid), 'can_propose_now': ok, 'cannot': no,
+            'note': '发：run_action propose_diplomacy {action, country_id}。发出后由对方 AI 决定接不接受'}
+
+
+@action('propose_diplomacy', '【会改动游戏】向已接触国家发外交提案 / 行动——和外交界面点按钮一样（游戏校验，对方 AI 决定是否接受）。'
+        '例：action_embassy（建使馆）、action_form_non_aggression_pact、action_form_research_agreement、action_offer_peace（求和）',
+        params={'action': '行动键（list_diplomatic_options 里的）', 'country_id': '对方国家 ID', 'dry_run': '只校验，默认 false'})
+def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> dict:
+    raise RuntimeError('暂停使用：2026-11-30 这个工具的 dry-run 造了外交行动对象又析构掉，疑似留下悬空指针，导致游戏在导出存档时崩溃。'
+                       '查清之前不要用（答复提案 answer_proposal 不受影响）')
+    s = ctx.snapshot(300)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过（战争迷雾）')
+    if action in _DIPLO_BLOCK:
+        raise ValueError(f'{action} 不走这里（宣战要战争目标、贸易协定要条款、使节类是指派），还没做')
+    r = ctx.pipe().request('diplo_propose', action=str(action), target_country=int(cid), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output') or r.get('error'), 'dry_run': bool(dry_run)}

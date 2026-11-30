@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <map>
 
 #include "actions.h"
 #include "commands.h"
@@ -26,6 +27,7 @@ using CanRecruitFn = uint8_t(__fastcall*)(void* country, void* leader, void* rea
 
 struct {
     PostFn post = nullptr;
+    void*(__fastcall* alloc)(size_t) = nullptr;
     const void* perk_vtbl = nullptr;
     void** perk_db = nullptr;
     const void* edict_on_vtbl = nullptr;
@@ -41,7 +43,48 @@ struct {
     const void* assign_vtbl = nullptr;
     const void* answer_vtbl = nullptr;
     int dl_arr_a = -1, dl_cnt_a = -1, dl_arr_b = -1, dl_cnt_b = -1;  // 国家对象里两张待答复表的偏移
+    void*(__fastcall* action_factory)(int id) = nullptr;
+    void** country_tbl = nullptr;
+    const void* diplo_cmd_vtbl = nullptr;
 } G;
+
+std::map<std::string, int> g_action_ids;
+
+scan::Range section(const char* name) {
+    auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    auto* sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec)
+        if (strncmp(reinterpret_cast<const char*>(sec->Name), name, 8) == 0) return {base + sec->VirtualAddress, sec->Misc.VirtualSize};
+    return {};
+}
+
+// 外交行动名 → 编号：在 .rdata 找 "\0名字\0"，再在 .text 找 "4C 8D 05 rel32(→名字) BA imm32"（sub_185940 的注册写法）。-1 = 没找到
+int action_id(const std::string& name) {
+    auto it = g_action_ids.find(name);
+    if (it != g_action_ids.end()) return it->second;
+    int id = -1;
+    scan::Range rd = section(".rdata"), tx = scan::main_text();
+    if (rd.begin && tx.begin && !name.empty() && name.size() < 100) {
+        std::string pat = std::string(1, '\0') + name + std::string(1, '\0');
+        uint8_t* str = nullptr;
+        for (size_t i = 0; i + pat.size() <= rd.size; ++i)
+            if (rd.begin[i] == 0 && memcmp(rd.begin + i, pat.data(), pat.size()) == 0) { str = rd.begin + i + 1; break; }
+        if (str) {
+            for (size_t i = 0; i + 12 <= tx.size; ++i) {
+                uint8_t* q = tx.begin + i;
+                if (q[0] == 0x4C && q[1] == 0x8D && q[2] == 0x05 && scan::rel32(q + 3) == str && q[7] == 0xBA) {
+                    memcpy(&id, q + 8, 4);
+                    break;
+                }
+            }
+        }
+    }
+    g_action_ids[name] = id;
+    bridge::log::write("diplomatic action '%s' -> id 0x%x", name.c_str(), id);
+    return id;
+}
 
 uint8_t* table_lookup(void** global, uint32_t id, int id_off) {
     auto* tbl = static_cast<uint8_t*>(*global);
@@ -291,13 +334,49 @@ int answer_raw(uint64_t key, bool accept, bool dry, char* msg, size_t cap) {
     }
 }
 
+int propose_raw(int id, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* tc = table_lookup(G.country_tbl, target, 0x20);
+        if (!tc) { snprintf(msg, cap, "no such country %u", target); return 0; }
+        if (target == player) { snprintf(msg, cap, "cannot target ourselves"); return 0; }
+        void* me = actions::player_object();
+        void* a = G.action_factory(id);
+        if (!a || !me) { snprintf(msg, cap, "the game could not create this diplomatic action"); return 0; }
+        reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xa8 / 8])(a, tc);
+        reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xb0 / 8])(a, me);
+        *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(a) + 0x64) = 0;
+        auto* c = static_cast<uint8_t*>(G.alloc(0x28));
+        memset(c, 0, 0x28);
+        fill_header(c, G.diplo_cmd_vtbl);
+        *reinterpret_cast<void**>(c + 0x20) = a;
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        game::pdx_string_make(rs, "");
+        bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, rs) != 0;
+        read_reason(rs);
+        game::pdx_string_free(rs);
+        if (!ok || dry) {
+            reinterpret_cast<void(__fastcall*)(void*, uint32_t)>(vt(c)[0])(c, 1);
+            if (!ok) snprintf(msg, cap, "game rejected the proposal: %s", why_or("(no reason text)"));
+            else snprintf(msg, cap, "game accepts sending this proposal to country %u", target);
+            return ok ? 1 : 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "proposal sent to country %u (the other side decides)", target);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the proposal");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
 
 }  // namespace
 
-bool init(void*, void* post) {
+bool init(void* alloc, void* post) {
+    G.alloc = reinterpret_cast<void*(__fastcall*)(size_t)>(alloc);
     using namespace sig;
     G.post = reinterpret_cast<PostFn>(post);
     int hits = 0;
@@ -338,6 +417,11 @@ bool init(void*, void* post) {
         }
         bridge::log::write("diplomacy pending lists: A +0x%x/+0x%x, B +0x%x/+0x%x", G.dl_arr_a, G.dl_cnt_a, G.dl_arr_b, G.dl_cnt_b);
     }
+    if (uint8_t* p = find_first("DiploPropose", kDiploPropose, &hits); p && hits == 1) {
+        G.action_factory = reinterpret_cast<void*(__fastcall*)(int)>(scan::rel32(p + kDprFactory));
+        G.country_tbl = reinterpret_cast<void**>(scan::rel32(p + kDprCountryTbl));
+    }
+    if (uint8_t* p = find_first("DiploCmd", kDiploCmd, &hits); p && hits == 1) G.diplo_cmd_vtbl = scan::rel32(p + kDcVtbl);
     bool ok = G.post && G.perk_vtbl && G.perk_db && G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db;
     bridge::log::write("empire commands ready: %d (perk %d, edict %d)", ok, G.perk_vtbl && G.perk_db,
                        G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db);
@@ -400,6 +484,27 @@ bool diplo_answer(uint64_t key, bool accept, bool dry, std::string& out) {
     int rc = answer_raw(key, accept, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.answer_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("diplo_answer key %llu accept %d -> rc=%d %s", (unsigned long long)key, accept, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool propose(const std::string& action, uint32_t target, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.alloc && G.action_factory && G.country_tbl && G.diplo_cmd_vtbl)) {
+        out = "diplomatic proposals not available (signature missing)";
+        return false;
+    }
+    // 2026-11-30：dry-run 造行动对象再析构后，游戏导出存档时崩溃（疑似行动对象在 vtbl[0xa8]/[0xb0] 里把自己登记到了别处，
+    // 析构留下悬空指针）。查清对象生命周期之前整体停用。
+    (void)action; (void)target; (void)player; (void)dry;
+    out = "diplomatic proposals are disabled (caused a crash on save; under investigation)";
+    return false;
+    int id = action_id(action);
+    if (id < 0) { out = "unknown diplomatic action (expect a key like action_offer_peace)"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = propose_raw(id, target, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("propose %s (0x%x) -> country %u rc=%d %s", action.c_str(), id, target, rc, msg);
     out = msg;
     return rc == 1;
 }

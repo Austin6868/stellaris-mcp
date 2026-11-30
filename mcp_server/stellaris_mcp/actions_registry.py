@@ -1384,12 +1384,16 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
             'defender_war_goal': (w.get('defender_war_goal') or {}).get('type') if w.get('have_defender_war_goal') == 'yes' else None,
             'attacker_war_exhaustion_pct': pct(w.get('attacker_war_exhaustion')),
             'defender_war_exhaustion_pct': pct(w.get('defender_war_exhaustion')),
+            # 存档原样字段：*_force_peace = yes 时带日期（ENFORCE_STATUS_QUO_MONTHS = 24）；哪一方能强制现状、到期后怎样，未在游戏里核实
+            'force_peace': {k: w.get(k) for k in ('attacker_force_peace', 'attacker_force_peace_date',
+                                                   'defender_force_peace', 'defender_force_peace_date') if w.get(k) is not None} or None,
             'battles': len(battles),
             'last_battles': [{k: b.get(k) for k in ('date', 'type', 'system', 'attacker_victory', 'attacker_losses', 'defender_losses')}
                              for b in battles[-3:]],
         })
     return {'snapshot_date': s.date, 'wars': out,
-            'note': '厌战度满 100% 的一方会被迫接受现状和平（status quo）。只有主攻方 / 主守方能求和'}
+            'note': '厌战度满 100% 的一方会被迫接受现状和平（status quo）。只有主攻方 / 主守方能求和。'
+                    'AI 接受现状求和的倾向（defines）：-75 + 100×对方厌战度，厌战度高再 +100，僵持战争再 +75'}
 
 
 @action('list_diplomatic_options', '对某个已接触国家现在能发哪些外交提案（只读，游戏逐个校验，带被拒原因原话）。宣战不在其列',

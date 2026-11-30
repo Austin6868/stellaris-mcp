@@ -557,9 +557,19 @@ class Snapshot:
             raise FogError('战争迷雾：不能整段浏览，请指定我方对象的 id（如 country.<我方id>.xxx）')
         if sec == 'country' and oid == pid:
             return
+        owned_sys = self.owned_system_ids()
+        if sec == 'galactic_object' and oid in owned_sys:
+            return  # 我方星系（有我方恒星基地）
+        if sec == 'starbase_mgr' and oid == 'starbases' and len(parts) > 2:
+            go = self._section('galactic_object')
+            if any(parts[2] in [str(x) for x in _as_list((go.get(s) or {}).get('starbases'))] for s in owned_sys):
+                return
         if sec == 'planets' and oid == 'planet' and len(parts) > 2:
             p = (self._section('planets').get('planet') or {}).get(parts[2]) or {}
             if p.get('owner') == pid:
+                return
+            # 我方星系里的星球（界面上看得见）
+            if str((p.get('coordinate') or {}).get('origin')) in owned_sys:
                 return
         if sec == 'colony':
             planet = (self._section('planets').get('planet') or {}).get(self._colony_to_planet().get(oid, ''), {})

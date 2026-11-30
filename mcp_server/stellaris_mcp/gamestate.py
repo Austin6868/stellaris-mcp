@@ -284,6 +284,10 @@ class Snapshot:
             for it in items.values():
                 if isinstance(it, dict) and str(it.get('queue')) == queue_id:
                     what = {k: v for k, v in it.items() if k.startswith('buildable_')}
+                    # 存档里可建造项的 "planet" 字段其实是殖民地 ID（如 Concord：星球 216 / 殖民地 60），换成星球 ID 免得误会
+                    for v in what.values():
+                        if isinstance(v, dict) and str(v.get('planet')) == str(p.get('colony')):
+                            v['planet'] = str(planet_id)
                     q_list.append({'what': json.dumps(what, ensure_ascii=False)[:200],
                                    'progress': f"{it.get('progress')}/{it.get('progress_needed')}",
                                    'cost': _resources(it.get('resources'))})

@@ -1092,6 +1092,64 @@ def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), **extra}
 
 
+# ---------------- 使节（envoy；就是 class=envoy 的领袖，走领袖指派命令） ----------------
+# 【已验证，读内存】AI 使节的岗位结构：改善关系 = {4 empire, 任务 0, 对方国家 ID}；破坏关系 = {4, 任务 1, 国家 ID}；
+# 间谍网 = {7, 任务 8, 间谍网 ID}；首次接触 = {8, 任务 5, 星系}；闲置 = {0, 10, -1}。
+# 【坑】游戏校验连不存在的国家都放行，这里只允许已接触、非我方的国家。
+_ENVOY_TASK = {'improve': 0, 'harm': 1}
+
+
+@action('list_envoys', '我方使节（只读）：每个使节现在在干什么（闲置 / 改善关系 / 破坏关系 / 间谍网 / 首次接触）、对哪个国家',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_envoys(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    mine, _ = _leader_pool(s)
+    names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+    out = []
+    for lid, l in mine.items():
+        if l.get('class') != 'envoy':
+            continue
+        loc = l.get('location') if isinstance(l.get('location'), dict) else {}
+        row = {'leader_id': int(lid), 'name': s._leader_name(lid), 'level': l.get('level'),
+               'assignment': loc.get('assignment') or 'idle'}
+        if loc.get('type') == 'empire':
+            row['country_id'] = loc.get('id')
+            from .localisation import render
+            row['country'] = render(names.get(str(loc.get('id'))))
+        elif loc:
+            row['target_id'] = loc.get('id')
+        out.append(row)
+    return {'envoys': out, 'note': '派遣：run_action assign_envoy {leader_id, country_id, mission: improve|harm}；撤回：assign_envoy {leader_id, recall: true}'}
+
+
+@action('assign_envoy', '【会改动游戏】派使节去某国改善关系 / 破坏关系，或撤回——和外交界面派使节一样（领袖指派命令）。'
+        '改善关系每月涨对方看法，也满足"有使馆 OR 有使节在改善关系"这类条件',
+        params={'leader_id': '我方使节 ID（list_envoys 里的）', 'country_id': '对方国家 ID（已接触）',
+                'mission': 'improve（改善关系，默认）/ harm（破坏关系）', 'recall': '撤回（变闲置），默认 false',
+                'dry_run': '只校验，默认 false'})
+def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', recall: bool = False, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, pool = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid not in mine:
+        raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
+    if mine[lid].get('class') != 'envoy':
+        raise ValueError(f'领袖 {lid} 是 {mine[lid].get("class")}，不是使节（envoy）')
+    if recall:
+        ty, task, target = 0, 10, 0xffffffff
+    else:
+        if mission not in _ENVOY_TASK:
+            raise ValueError("mission 只能是 improve / harm")
+        if country_id is None:
+            raise ValueError('要给 country_id（或 recall=true）')
+        cid = str(int(country_id))
+        if cid == str(s.player_country_id()) or cid not in s.known_country_ids():
+            raise ValueError(f'国家 {cid} 不是已接触的他国')
+        ty, task, target = 4, _ENVOY_TASK[mission], int(cid)
+    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
 # ---------------- 星球规划方向（designation；命令层，和星球界面选规划方向一样） ----------------
 
 @action('list_designations', '某颗我方星球现在能选的规划方向（只读，游戏判断：和界面列表同款 potential 过滤 + 游戏校验）',

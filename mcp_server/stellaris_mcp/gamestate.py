@@ -508,6 +508,15 @@ class Snapshot:
                      ('owner', 'country', 'contact', 'communications', 'trust', 'threat', 'shared_rivals', 'border_range')}
             if extra:
                 row['other_fields'] = extra
+            # 对方对我方的看法（对方国家 relations_manager 里 country=我方 的那条；外交界面"对方对你的意见"能看到，不算越过迷雾）
+            row['our_view_of_them'] = _f(r.get('relation_current'))
+            theirs = next((x for x in _as_list((other.get('relations_manager') or {}).get('relation'))
+                           if isinstance(x, dict) and str(x.get('country')) == str(pid)), None)
+            if theirs:
+                mods = [m for m in _as_list(theirs.get('modifier')) if isinstance(m, dict)]
+                row['their_view_of_us'] = _f(theirs.get('relation_current'))
+                row['their_trust_in_us'] = _f(theirs.get('trust'))
+                row['their_opinion_modifiers'] = {m.get('modifier'): _f(m.get('value')) for m in mods}
             rels.append(row)
         return {
             'date': self.date,

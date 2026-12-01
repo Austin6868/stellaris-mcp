@@ -194,7 +194,9 @@ Campaign 5 sat at research ~178 from 2229 to 2237 before building them.
 planets, not with buildings: more colonies and habitats (tech_habitat_1, voidcraft category, needs
 tech_starbase_3; set `engineering_research_policy` to voidcraft to draw it) beat any growth building.
 Civilians migrate (10/month per planet) only to planets with free jobs, housing and >=20% habitability.
-Spare unity goes to Colony Ascension (cap = number of ascension perks; boosts designation, cuts sprawl).
+Colony Ascension (`list_colony_ascension` / `ascend_colony`) boosts designation and cuts sprawl, but tier cap =
+perk slots - 2 (first tier needs 3 perks) and cost = empire size x 10 x (1 + 0.6 x tiers taken); in 2259 tier 1
+cost 2030 unity. Until the 3rd perk, unity goes to finishing tradition trees (each finished tree = a perk slot).
 
 **Clone Vats are a trap here (tested 2241-2242, campaign 5):** 500 minerals + 500 food, upkeep
 15 food + 2 energy each. Two vats on 4-5-pop colonies added ~+2 and ~+13 internal pops in four

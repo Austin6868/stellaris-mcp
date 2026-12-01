@@ -97,6 +97,10 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
   Pick the target nearest each constructor: `scripts/routes.py 2,366 s541,p3398` prints jump counts
   for every fleet/target pair in one MCP session (one `find_route` call per process is ~5 s each).
   "jumps" in tick's OUTPOST line is from our border, not from the constructor; real trips can be 10+ jumps.
+- **Station upkeep grows.** By 2254 campaign 5's ~70 stations cost 126 energy/month (not 1 each) and
+  energy went -52 while minerals piled up unused. Once colonies are pop-capped, extra minerals have
+  no sink: stop building mineral stations and sell the mineral surplus for energy.
+  `scripts/budget.py <resource>` prints last month's income/expenses by category.
 - `set_fleet_stance aggressive` on the starting fleet. **Every newly built or event-gifted fleet
   defaults to passive and will never engage** — set aggressive after every build.
 

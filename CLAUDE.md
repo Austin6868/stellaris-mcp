@@ -756,7 +756,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   决议类型数据库全局 0x333e558（标准数据库布局，281 条，`kResolutionDb`）。
   **【坑】投票校验对不在表决的决议也放行**（dry-run 给 0 号投票说接受）——Python 只允许 `voting` 那个。**【坑】提新决议的校验不查决议自己的 allow**
   （废除一条没生效的法律也说接受），返回里带警告。有目标的决议（制裁 / 谴责）目标字段格式未逆向，Python 拦着。
-  【已验证 dry-run，2254】支持 / 反对 / 弃权 / 投票都拿到游戏原文原因（"already abstaining"、"has already been proposed by …"、"has not been proposed yet"）。实投未测。
+  【已验证 dry-run，2254】支持 / 反对 / 弃权 / 投票都拿到游戏原文原因（"already abstaining"、"has already been proposed by …"、"has not been proposed yet"）。
+  【已验证，实投（大臣，约 2255.01）】vote_support 决议 2（Form the Galactic Market）"posted vote"；提案表态 support 0/1/4/5/7、oppose 6 都 posted。
+  max_age_s=0 重读：决议 2 our_vote=support，六个 our_stance 全对上。提新决议（propose）还没实投。
   MCP `galactic_community`（只读，`available=true` 列全部决议类型 + 效果修正）/ `galactic_community_act {what, resolution_id, type, dry_run}`。
 - **边境地图 `border_map {country_id?, top}`（2026-11-30，只读）**：只用星图看得见的——我方探索过的星系（`galactic_object.<id>.discovery` 含我方）
   的主人（按恒星基地，`_system_owners`）和航道；没探索的邻居只报"有航道"，不给主人、BFS 不穿过。给 country_id 时多源 BFS（不管边境开关）

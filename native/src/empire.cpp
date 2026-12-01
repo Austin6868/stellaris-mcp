@@ -63,6 +63,13 @@ struct {
     const void* gc_abstain_vtbl = nullptr;
     const void* gc_propose_vtbl = nullptr;
     void** resolution_db = nullptr;
+    const void* rights_vtbl = nullptr;
+    void** rights_default_module = nullptr;
+    void* (__fastcall* rights_get)(void* module, void* species) = nullptr;
+    void (__fastcall* rights_ctor)(void* settings) = nullptr;
+    void (__fastcall* rights_copy)(void* dst, const void* src, uint8_t a, uint8_t b) = nullptr;
+    void** species_tbl = nullptr;
+    void** citizenship_db = nullptr;
     const void* answer_vtbl = nullptr;
     int dl_arr_a = -1, dl_cnt_a = -1, dl_arr_b = -1, dl_cnt_b = -1;  // 国家对象里两张待答复表的偏移
     void*(__fastcall* action_factory)(int id) = nullptr;
@@ -606,6 +613,55 @@ int gc_raw(int what, uint32_t resolution_id, int vote, const char* key, size_t k
     }
 }
 
+// 定义对象（标准数据库项）的键：+0x20 std::string
+bool def_key_is(const uint8_t* d, const char* prefix) {
+    uint64_t size = *reinterpret_cast<const uint64_t*>(d + 0x30), cap = *reinterpret_cast<const uint64_t*>(d + 0x38);
+    if (size > 200) return false;
+    const char* s = cap >= 16 ? *reinterpret_cast<const char* const*>(d + 0x20) : reinterpret_cast<const char*>(d + 0x20);
+    size_t n = strlen(prefix);
+    return size >= n && memcmp(s, prefix, n) == 0;
+}
+
+// 物种公民身份：复制物种当前权利设置，只换"公民身份"那一格（按定义键前缀 citizenship_ 找格），校验 + 投递
+int rights_raw(uint32_t species_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* sp = table_lookup(G.species_tbl, species_id, 0x10);
+        if (!sp) { snprintf(msg, cap, "no such species %u", species_id); return 0; }
+        uint8_t* country = table_lookup(G.country_tbl, player, 0x20);
+        if (!country) { snprintf(msg, cap, "player country not found"); return 0; }
+        void* module = *reinterpret_cast<void**>(country + 0x2f30);
+        if (!(module && reinterpret_cast<uint8_t(__fastcall*)(void*)>(vt(module)[0x88 / 8])(module))) module = *G.rights_default_module;
+        void* cur = G.rights_get(module, sp);
+        if (!cur) { snprintf(msg, cap, "no current rights settings for species %u", species_id); return 0; }
+        uint8_t* want = db_find(G.citizenship_db, key, klen);
+        if (!want) { snprintf(msg, cap, "unknown citizenship type %.*s", static_cast<int>(klen), key); return 0; }
+        alignas(16) uint8_t c[0xf8];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.rights_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = species_id;
+        G.rights_ctor(c + 0x28);
+        G.rights_copy(c + 0x28, cur, 1, 0);
+        int slot = -1;
+        for (int off = 0x10; off <= 0x50; off += 8) {
+            auto* d = *reinterpret_cast<uint8_t**>(c + 0x28 + off);
+            if (d && def_key_is(d, "citizenship_")) { slot = off; break; }
+        }
+        if (slot < 0) { snprintf(msg, cap, "could not find the citizenship slot in the rights settings"); return 0; }
+        auto** field = reinterpret_cast<uint8_t**>(c + 0x28 + slot);
+        if (*field == want) { snprintf(msg, cap, "species %u already has %.*s", species_id, static_cast<int>(klen), key); return 0; }
+        *field = want;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the species rights change: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s citizenship %.*s for species %u (slot +0x%x)%s%s", dry ? "game accepts" : "posted",
+                      static_cast<int>(klen), key, species_id, slot, g_why[0] ? " | " : "", g_why);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the species rights command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -687,6 +743,17 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("GcPropose", kGcPropose, &hits); p && hits == 1) G.gc_propose_vtbl = scan::rel32(p + kGcProposeVtbl);
     if (uint8_t* p = find_first("ResolutionDb", kResolutionDb, &hits); p && hits == 1)
         G.resolution_db = reinterpret_cast<void**>(scan::rel32(p + kRdGlobal));
+    if (uint8_t* p = find_first("SpeciesRightsUi", kSpeciesRightsUi, &hits); p && hits == 1) {
+        G.rights_default_module = reinterpret_cast<void**>(scan::rel32(p + kSrDefaultModule));
+        G.rights_get = reinterpret_cast<void*(__fastcall*)(void*, void*)>(scan::rel32(p + kSrGetSettings));
+        G.rights_vtbl = scan::rel32(p + kSrVtbl);
+        G.rights_ctor = reinterpret_cast<void(__fastcall*)(void*)>(scan::rel32(p + kSrCtor));
+        G.rights_copy = reinterpret_cast<void(__fastcall*)(void*, const void*, uint8_t, uint8_t)>(scan::rel32(p + kSrCopy));
+    }
+    if (uint8_t* p = find_first("SpeciesTbl", kSpeciesTbl, &hits); p && hits == 1)
+        G.species_tbl = reinterpret_cast<void**>(scan::rel32(p + kStTbl));
+    if (uint8_t* p = find_first("CitizenshipDb", kCitizenshipDb, &hits); p && hits == 1)
+        G.citizenship_db = reinterpret_cast<void**>(scan::rel32(p + kCdGlobal));
     if (uint8_t* p = find_first("DiploAnswer", kDiploAnswer, &hits); p && hits >= 1) G.answer_vtbl = scan::rel32(p + kDaVtbl);
     if (uint8_t* p = find_first("DiploPending", kDiploPending, &hits); p && hits == 1) {
         auto* f = static_cast<uint8_t*>(scan::rel32(p + kDpFn));
@@ -994,6 +1061,21 @@ bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& 
     int rc = dismiss_raw(leader_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.dismiss_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("dismiss_leader %u -> rc=%d %s", leader_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool set_citizenship(uint32_t species_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.rights_vtbl && G.rights_get && G.rights_ctor && G.rights_copy && G.species_tbl && G.citizenship_db &&
+          G.country_tbl && G.rights_default_module)) {
+        out = "species rights not available (signature missing)";
+        return false;
+    }
+    char msg[600];
+    uint64_t before = commands::enqueue_count();
+    int rc = rights_raw(species_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.rights_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("set_citizenship %u %s -> rc=%d %s", species_id, key.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

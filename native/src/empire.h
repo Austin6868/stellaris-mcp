@@ -32,6 +32,8 @@ bool edict(const std::string& key, bool activate, uint32_t player, bool dry_run,
 bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
 // 解雇我方领袖（界面 Dismiss；游戏按领袖扣解雇花费）
 bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
+// 物种公民身份（物种权利界面）：只换公民身份一格，其余权利照旧。游戏校验不查 allow，调用方先查
+bool set_citizenship(uint32_t species_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 // 银河议会：what = vote_support / vote_oppose / vote_abstain（表决中的决议）、support / oppose / abstain（提案队列表态），都要 resolution_id；
 // propose（type_key = common/resolutions 的键，只支持无目标决议）
 bool galactic_community(const std::string& what, uint32_t resolution_id, const std::string& type_key, uint32_t player, bool dry_run,

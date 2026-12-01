@@ -643,6 +643,35 @@ inline constexpr const char* kResolutionDb =
     "48 83 C4 40 5B";
 inline constexpr int kRdGlobal = 0x1b;
 
+// 物种权利（2026-11-30，静态）：命令虚表 0x25712c0（"Country %u setting species command %s"），0xf8 字节：+0x20 国家、+0x24 物种 ID、
+//   +0x28 权利设置对象（0xc8：构造 sub_430b80、复制 sub_431680(dst, src, 1, 0)；+0x10..+0x50 九个当前类型定义指针，+0x58..+0x98 九个
+//   former_*，+0xa0 物种，+0xa4.. 八个 last_changed 日期）、+0xf0 u8（界面 0 / AI 1）。界面投递 sub_165b580：权利模块 = 国家 +0x2f30
+//   （虚表 +0x88 判可用，否则全局默认 0x333fae8），当前设置 = sub_8d3b90(模块, 物种)。**校验 sub_792d30 只查国家 / 模块 / 物种存在，
+//   不查各权利类型的 potential / allow**（执行 sub_792e30 也不查）——条件由界面把关，所以 Python 侧自己查。
+inline constexpr const char* kSpeciesRightsUi =
+    "48 8B 1D ?? ?? ?? ?? 41 F6 85 3C 05 00 00 01 0F 84 ?? ?? ?? ?? 49 8B D5 48 8B CB E8 ?? ?? ?? ?? 84 C0 0F 85 ?? ?? ?? ?? 49 8B D5 "
+    "48 8B CB E8 ?? ?? ?? ?? 48 89 45 77 49 8B CD E8 ?? ?? ?? ?? 4C 3B E8 74 ?? 49 8B CD E8 ?? ?? ?? ?? 48 8B F8 48 8D 48 08 48 8B 11 "
+    "FF 52 08 84 C0 74 ?? 48 8B D7 48 8B CB E8 ?? ?? ?? ?? 84 C0 74 ?? 4C 8D 45 67 48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 89 45 77 B9 F8 "
+    "00 00 00 E8 ?? ?? ?? ?? 48 8B F8 48 89 45 7F C7 40 08 FF FF FF FF 33 C0 89 47 0C C7 47 10 00 00 FF FF 66 89 47 14 88 47 16 89 47 "
+    "18 48 8D 05 ?? ?? ?? ?? 48 89 07 C7 47 20 FF FF FF FF 41 8B 44 24 20 89 47 20 C7 47 24 FF FF FF FF 41 8B 45 10 89 47 24 48 8D 4F "
+    "28 E8 ?? ?? ?? ?? C6 87 F0 00 00 00 00 45 33 C9 41 B0 01 48 8B 55 77 48 8D 4F 28 E8 ?? ?? ?? ?? 33 D2 48 8B CF";
+inline constexpr int kSrDefaultModule = 0x03;
+inline constexpr int kSrGetSettings = 0x2f;
+inline constexpr int kSrVtbl = 0xb0;
+inline constexpr int kSrCtor = 0xd9;
+inline constexpr int kSrCopy = 0xf3;
+// 物种表（ID 在 +0x10）：命令校验 sub_792d30 里
+inline constexpr const char* kSpeciesTbl =
+    "48 8B 8B 30 2F 00 00 48 8B 01 FF 90 88 00 00 00 84 C0 74 ?? 48 8B 8B 30 2F 00 00 EB ?? 48 8B 0D ?? ?? ?? ?? 48 8B 01 FF 90 88 00 "
+    "00 00 84 C0 74 ?? 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 47 24 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 8B 42 18 48 03 "
+    "C9 48 8B 4C C8 08 48 85 C9 74 ?? 44 39 41 10 74 ??";
+inline constexpr int kStTbl = 0x34;
+// 公民身份类型数据库（标准布局，15 条）：sub_431980 开头
+inline constexpr const char* kCitizenshipDb =
+    "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 4C 8B 0D ?? ?? ?? ?? 48 8B D9 49 83 C1 50 E8 ?? ?? ?? ?? 48 8B 73 10 48 8B C8 48 8B "
+    "F8 48 8B 10";
+inline constexpr int kCdGlobal = 0x12;
+
 // 指派领袖（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位（16 字节，同领袖对象 +0x110 的"当前位置"结构）、+0x34 = 1。
 //   岗位结构【已验证，peek.py 读内存对照存档 location】：+0 u8 类型（0 无 / 1 planet / 2 ship / 3 army / 4 empire /
 //   7 spy_network / 8 first_contact_system）、+4 u32 任务（10 = none；1 harm_relations、5 first_contact、8 spy_network）、

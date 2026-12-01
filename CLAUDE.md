@@ -774,6 +774,13 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `common/intel_levels` 值 → 等级 → 各类别档位（军事：30+ 档 1，60+ 档 2，90+ 档 3，99+ 档 4），`intel_categories/04_intel_military.txt`：
   档 1 相对舰队实力 / 恒星基地，档 2 舰队详情（看得见的舰队的构成），档 3 全部舰队，档 4 指令 / 隐形。MCP `intel_report {country_id}` 只给已解锁的档。
   舰船设计 = `ships.<id>.ship_design_implementation.design`（不是 ship_design）。
+- **物种权利 / 公民身份（2026-11-30，静态 + dry-run）**：存档 `country.modules.standard_species_rights_module = {default, primary, built_species,
+  species_rights: [{species_index, citizenship, living_standard, military_service, …, last_changed_*}]}`，没单独条目的物种用 default。
+  命令虚表 0x25712c0（0xf8）：+0x20 国家、+0x24 物种、+0x28 权利设置对象（0xc8；+0x10..+0x50 九个当前类型定义指针，**公民身份在 +0x10**
+  【已验证 dry-run，按键前缀找格】）、+0xf0 0。做法同界面：sub_8d3b90(权利模块, 物种) 取当前设置 → 构造 + 复制 → 换一格 → 校验 / 投递。
+  特征码 kSpeciesRightsUi / kSpeciesTbl（物种表，ID 在 +0x10）/ kCitizenshipDb。**【坑】命令校验和执行都不查权利类型的 potential / allow**
+  （建国物种降为居民也说接受），Python `set_citizenship` 按 citizenship_types 文件自己查 full / limited 的条件。limited 界面说明 "can not produce Leaders"。
+  `pop_groups.<id>.planet` 是**殖民地 ID**，不是星球 ID。MCP `list_species_rights`（只读）/ `set_citizenship {species_id, citizenship: full|limited}`。实投未测。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

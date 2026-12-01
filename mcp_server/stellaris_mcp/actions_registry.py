@@ -3316,3 +3316,125 @@ def _intel_report(ctx, country_id, max_age_s: float = 60) -> dict:
         out['military']['note'] = '军事情报未解锁（情报 30+ 才有相对实力）'
     out['how_to_raise'] = '派使节建间谍网：run_action assign_envoy {leader_id, country_id, mission: "spy_network"}'
     return out
+
+
+# ---------------- 物种权利（物种权利界面） ----------------
+# 存档：country.modules.standard_species_rights_module = {default, primary, built_species, species_rights: [..]}，每条 {species_index,
+# citizenship, living_standard, military_service, slavery, purge, …, last_changed_*}；没有单独条目的物种用 default。
+# 游戏的命令校验【不查】权利类型的 potential / allow（界面把关），所以下面自己查公民身份 full / limited 两种的条件
+# （common/species_rights/citizenship_types/00_citizenship_types.txt，4.6）。limited 的界面说明："the species can not produce Leaders"。
+_RIGHT_KEYS = ('citizenship', 'living_standard', 'military_service', 'slavery', 'purge', 'population_control',
+               'colonization_control', 'migration_control', 'subspecies_integration')
+
+
+def _rights_of(c: dict, species_id: str) -> tuple[dict, str]:
+    m = ((c.get('modules') or {}).get('standard_species_rights_module') or {})
+    for k in ('primary', 'built_species'):
+        e = m.get(k)
+        if isinstance(e, dict) and str(e.get('species_index')) == species_id:
+            return e, k
+    for e in _as_list_any(m.get('species_rights')):
+        if isinstance(e, dict) and str(e.get('species_index')) == species_id:
+            return e, 'species_rights'
+    return (m.get('default') or {}), 'default'
+
+
+def _species_pops(s, me: str) -> dict:
+    # pop_groups.<id>.planet 是殖民地（colony）ID，不是星球 ID
+    planets = (s._section('planets').get('planet') or {})
+    c2p = s._colony_to_planet()
+    out = {}
+    for g in (s._section('pop_groups') or {}).values():
+        if isinstance(g, dict) and str((planets.get(str(c2p.get(str(g.get('planet'))))) or {}).get('owner')) == me:
+            sp = str((g.get('key') or {}).get('species'))
+            out[sp] = out.get(sp, 0) + (_f_int(g.get('size')) or 0)
+    return out
+
+
+@action('list_species_rights', '我方各物种（只读）：名字、类别、特质、人口（游戏内部数值）、当前权利（公民身份 / 生活标准 / 兵役 …）、'
+        '是否建国物种、该物种的领袖数和是否统治者物种',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_species_rights(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    sp_db = s._section('species_db')
+    pops = _species_pops(s, me)
+    mine, _ = _leader_pool(s)
+    ruler = (s._section('leaders').get(str(c.get('ruler'))) or {})
+    rows = []
+    for sid in [str(x) for x in _as_list_any(c.get('owned_species_refs'))]:
+        sp = sp_db.get(sid) or {}
+        rights, src = _rights_of(c, sid)
+        rows.append({'species_id': int(sid), 'name': render(sp.get('name')), 'class': sp.get('class'),
+                     'traits': _as_list_any((sp.get('traits') or {}).get('trait')),
+                     'pops_internal': pops.get(sid, 0), 'founder': sid == str(c.get('founder_species_ref')),
+                     'rights': {k: rights.get(k) for k in _RIGHT_KEYS}, 'rights_entry': src,
+                     'leaders': sum(1 for l in mine.values() if str(l.get('species')) == sid),
+                     'ruler_species': str(ruler.get('species')) == sid})
+    rows.sort(key=lambda r: -r['pops_internal'])
+    return {'species': rows, 'note': '改公民身份：run_action set_citizenship {species_id, citizenship: full | limited, dry_run}。'
+            'limited（居民）= 该物种不能产生领袖（游戏原文 "can not produce Leaders"）'}
+
+
+@action('set_citizenship', '【dry_run=false 时会改动游戏】改某物种的公民身份（物种权利界面同款命令，只改这一项）：full（完全公民）/ limited（居民，'
+        '不能产生领袖）。游戏命令校验不查权利条件，这里按游戏文件自己查（建国物种不能降为居民、狂热净化者 / 公民服役 / 选择性亲缘 / 排外等）',
+        params={'species_id': '物种 ID（list_species_rights 里的）', 'citizenship': 'full / limited',
+                'dry_run': '只校验不执行，默认 false', 'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _set_citizenship(ctx, species_id, citizenship: str, dry_run: bool = False, max_age_s: float = 30) -> dict:
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    sid = str(int(species_id))
+    if sid not in [str(x) for x in _as_list_any(c.get('owned_species_refs'))]:
+        raise ValueError(f'物种 {sid} 不在我方（list_species_rights）')
+    key = {'full': 'citizenship_full', 'limited': 'citizenship_limited'}.get(str(citizenship))
+    if not key:
+        raise ValueError('citizenship 只支持 full / limited（其他类型的条件还没核对）')
+    sp_db = s._section('species_db')
+    sp = sp_db.get(sid) or {}
+    founder = str(c.get('founder_species_ref'))
+    fsp = sp_db.get(founder) or {}
+    traits = set(_as_list_any((sp.get('traits') or {}).get('trait')))
+    gov = c.get('government') or {}
+    civics = set(_as_list_any(gov.get('civics')))
+    ethics = set(_as_list_any((c.get('ethos') or {}).get('ethics')))
+    rights, _src = _rights_of(c, sid)
+    same_species = sid == founder or str(sp.get('base_ref')) == founder or str(fsp.get('base_ref')) == sid
+    same_class = sp.get('class') == fsp.get('class')
+    problems = []
+    if gov.get('authority') in ('auth_hive_mind', 'auth_machine_intelligence'):
+        problems.append('蜂巢 / 机械国家不适用')
+    if any(t.startswith('trait_presapient') for t in traits) or 'trait_wilderness' in traits:
+        problems.append('前智慧 / 荒野物种')
+    if 'civic_fanatic_purifiers' in civics and not same_species:
+        problems.append('FANATIC_PURIFIERS_MUST_PURIFY')
+    if key == 'citizenship_limited':
+        if same_species:
+            problems.append('same_species_disallowed：建国物种不能降为居民')
+        if 'civic_citizen_service' in civics and rights.get('military_service') == 'military_service_full':
+            problems.append('yes_service_yes_citizenship：公民服役下，先把该物种兵役改成非完全')
+        if 'civic_selective_kinship' in civics and same_class:
+            problems.append('selective_kinship_must_citizen')
+    else:
+        if ({'ethic_xenophobe', 'ethic_fanatic_xenophobe'} & ethics) and not same_species and \
+                not ('civic_selective_kinship' in civics and same_class):
+            problems.append('too_alien（排外）')
+        if 'civic_selective_kinship' in civics and not same_class:
+            problems.append('wrong_species_class')
+        if 'civic_citizen_service' in civics and rights.get('military_service') != 'military_service_full':
+            problems.append('no_service_no_citizenship')
+        if {'trait_mechanical', 'trait_machine_unit'} & traits:
+            problems.append('ROBOTS_NO_RIGHTS（机器人要 AI 完全权利政策，这里不处理）')
+    if problems:
+        return {'ok': False, 'output': '条件不满足：' + '；'.join(problems), 'species_id': int(sid), 'citizenship': key}
+    r = ctx.pipe().request('set_citizenship', species_id=int(sid), citizenship=key, dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'species_id': int(sid), 'citizenship': key,
+           'previous': rights.get('citizenship'), 'dry_run': bool(dry_run)}
+    if key == 'citizenship_limited':
+        warn = ['现任领袖 / 统治者是否被撤换未核实（游戏说明只讲"不能产生领袖"）']
+        if {'ethic_egalitarian', 'ethic_fanatic_egalitarian', 'ethic_xenophile', 'ethic_fanatic_xenophile'} & ethics:
+            warn.append('我方是平等 / 亲外思潮：给外星物种降权会让相关派系不满、该物种幸福度下降')
+        out['warnings'] = warn
+    return out

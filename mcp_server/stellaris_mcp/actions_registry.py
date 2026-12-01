@@ -3438,3 +3438,59 @@ def _set_citizenship(ctx, species_id, citizenship: str, dry_run: bool = False, m
             warn.append('我方是平等 / 亲外思潮：给外星物种降权会让相关派系不满、该物种幸福度下降')
         out['warnings'] = warn
     return out
+
+
+# ---------------- 轨道栖息地（只读：可建位置） ----------------
+# common/megastructures/habitats.txt 的 habitat_central_complex（4.6，无 DLC 门槛，potential = tech_habitat_1）：
+# 花费 200 影响力 + 1500 合金（生物船国家另算），工期 1800 天；星系：我方境内、有恒星基地、星系里还没有栖息地、无毁坏环世界、无轨道残骸；
+# 星球：我方已勘测、无异常、无巨构、不是小行星 / 卫星、不是星界伤痕。
+# 建造命令（虚表 0x259a2e8，0x50 字节，界面 sub_1168600）：+0x20 排队方式（sub_1152bb0：0/1/2）、+0x28 舰队 ID 向量、+0x40 国家、
+# +0x48 新建的巨构实体（0x5d8，sub_e117f0(内存, 巨构类型) 后写入位置字段 +0x5b8 坐标 / +0x5c4.. 三个整数，来自界面 +0x598 / +0x5a4..）。
+# 位置字段含义未逆向，TODO(RE)——打算录一次界面建造来确定。
+_HAB_BAD_CLASSES = ('pc_habitat', 'pc_ringworld_habitable', 'pc_ringworld_habitable_damaged', 'pc_ringworld_tech',
+                    'pc_ringworld_tech_damaged', 'pc_ringworld_seam', 'pc_ringworld_seam_damaged', 'pc_cosmogenesis_world')
+
+
+@action('habitat_targets', '轨道栖息地可建位置（只读，按游戏文件 habitats.txt 的条件近似；最终以游戏校验为准）：我方星系、每个星系可放的星球、花费与我方库存',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    techs = (c.get('tech_status') or {}).get('technology') or []
+    G = s._section('galactic_object')
+    pl = s._section('planets').get('planet') or {}
+    ms = s._section('megastructures') or {}
+    ruined_ring = {str((m.get('coordinate') or {}).get('origin')) for m in ms.values()
+                   if isinstance(m, dict) and str(m.get('type', '')).startswith('ring_world_ruined')}
+    rows = []
+    for sid in sorted(s.owned_system_ids(), key=int):
+        g = G.get(sid) or {}
+        pids = [str(x) for x in _as_list_any(g.get('planet'))]
+        if any((pl.get(p) or {}).get('planet_class') == 'pc_habitat' for p in pids):
+            continue
+        if sid in ruined_ring:
+            continue
+        ok = []
+        for p in pids:
+            x = pl.get(p) or {}
+            cls = str(x.get('planet_class') or '')
+            if cls in _HAB_BAD_CLASSES or 'asteroid' in cls or x.get('anomaly') or x.get('megastructures'):
+                continue
+            mo = x.get('moon_of')
+            if mo is not None and not str((pl.get(str(mo)) or {}).get('planet_class', '')).endswith('_star'):
+                continue  # 卫星（绕恒星的伴星行星不算）
+            if me not in [str(v) for v in _as_list_any(x.get('surveyed_by'))] and x.get('owner') != me:
+                continue
+            ok.append({'planet_id': int(p), 'name': render(x.get('name')), 'class': cls,
+                       'colonized': x.get('owner') is not None})
+        if ok:
+            rows.append({'system_id': int(sid), 'system': s._system_name(sid), 'planets': ok})
+    stock = s.empire_summary(me).get('stockpile') or {}
+    cost = {'influence': 200, 'alloys': 1500}
+    return {'has_tech_habitat_1': 'tech_habitat_1' in techs, 'cost': cost, 'build_days': 1800,
+            'stockpile': {k: stock.get(k) for k in cost}, 'can_afford': all((stock.get(k) or 0) >= v for k, v in cost.items()),
+            'systems': rows,
+            'note': '每个星系只能有一个栖息地。建造命令（build_habitat）还没做完：位置字段要录一次界面建造确定。'
+                    '近似：轨道残骸 / 星界伤痕没查；花费没算修正'}

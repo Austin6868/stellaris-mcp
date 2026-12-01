@@ -788,6 +788,12 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   397 是事件 country.200 "Hijacked Fleet"（激进邪教），脚本 `queue_actions = { repeat = { wait = { duration = 100 } } }` 无限循环，被收回后保留；
   是否干扰移动未证实（16778132 没有这个动作也一样慢）。破产修正 country_defaulted 只减武器伤害 / 影响力 / 凝聚力，不减速度。
   【已确认，大臣 2267.12.04】两支都到了 Cyteen。真正原因：航速慢 + 大星系，再加上中途反复改令（两次召回 Sol 让行程重来）。
+- **轨道栖息地（2026-11-30，静态，未完成）**：habitat_central_complex 无 DLC 门槛（potential = tech_habitat_1），200 影响力 + 1500 合金，1800 天。
+  建巨构命令 = 虚表 0x259a2e8（catalog 线索 "on_army_recruited" 是误导），0x50 字节，界面 sub_1168600（"build_megastructure" 统计标签处）：
+  +0x20 排队方式（sub_1152bb0，按 Shift 0/1/2）、+0x28 舰队 ID 向量（虚表 0x24d32d0，sub_21c390 填）、+0x40 国家、
+  +0x48 新建巨构实体（G.alloc 0x5d8 → sub_e117f0(实体, 巨构类型) → 实体 +0x5b8 坐标 xy / +0x5c4 / +0x5c8 / +0x5cc 抄界面 +0x598 / +0x5a4..0x5ac
+  → sub_de8df0(实体+0x98)）；堆复制 sub_b59010(0x50)。**位置字段含义 TODO(RE)**：静态没查清，打算付得起时录一次界面建造。
+  MCP `habitat_targets`（只读）。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

@@ -1,0 +1,206 @@
+"""盯办清单（watchlist）：大臣要持续盯的事，一条一条存起来，每轮对照游戏状态提醒；不盯了就删。
+
+存储：.claude/skills/stellaris-minister/watchlist.json（和大臣的 skill 放一起）。条目：
+  {id, note, check?, added_date, until?}
+check（可选，按 check 字段区分类型）：
+  runway        {check: runway, resource, min_months}            库存 / 月支出 < min_months 个月时提醒（月收入 >= 0 不提醒）
+  stockpile     {check: stockpile, resource, below?, above?}        库存低于 / 高于
+  fleet         {check: fleet, fleet_id, power_below?, expect_system?}   舰队没了 / 战力低于 / 不在指定星系
+  pact          {check: pact, country_id, pact}   和某国的协定没了（pact = defensive_pact / research_agreement / commercial_pact / embassy …，
+                                                  = 存档 relation 里的布尔字段名）
+  situation     {check: situation, situation_id? | type?, progress_above?, alert_when_gone?}   局势进度超过 N / 局势结束
+  war           {check: war, war_id, side: ours|theirs, exhaustion_above}   厌战度超过 N%
+  queued        {check: queued, build_kind: building|district|ship, planet_id?, type?, starbase_id?}   排的单从建造队列里消失了（建成或悄悄失败，去核对）
+  (无 check)    纯提醒：每轮都列出
+until（游戏日期 "2295.01.01"）：到期提醒。
+评估只读存档快照（不触发导出），结果带快照日期。
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+STORE = ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'watchlist.json'
+KINDS = ('runway', 'stockpile', 'fleet', 'pact', 'situation', 'war', 'queued')
+
+
+def load() -> list[dict]:
+    try:
+        return json.loads(STORE.read_text(encoding='utf-8')).get('items', [])
+    except (FileNotFoundError, ValueError):
+        return []
+
+
+def save(items: list[dict]) -> None:
+    STORE.parent.mkdir(parents=True, exist_ok=True)
+    STORE.write_text(json.dumps({'items': items}, ensure_ascii=False, indent=1), encoding='utf-8')
+
+
+def add(note: str, check: dict | None = None, until: str | None = None, game_date: str | None = None) -> dict:
+    if check is not None:
+        if not isinstance(check, dict) or check.get('check') not in KINDS:
+            raise ValueError(f'check.check 只能是 {KINDS}（或不给 check = 纯提醒）')
+    items = load()
+    nid = max([int(i['id']) for i in items] + [0]) + 1
+    item = {'id': nid, 'note': str(note), 'check': check, 'added_date': game_date, 'added_at': time.strftime('%Y-%m-%d %H:%M'),
+            'until': until}
+    items.append(item)
+    save(items)
+    return item
+
+
+def remove(item_id: int) -> bool:
+    items = load()
+    keep = [i for i in items if int(i['id']) != int(item_id)]
+    save(keep)
+    return len(keep) != len(items)
+
+
+def _date_key(d: str | None) -> tuple:
+    try:
+        y, m, dd = (int(x) for x in str(d).split('.'))
+        return (y, m, dd)
+    except (TypeError, ValueError):
+        return (0, 0, 0)
+
+
+def _num(x, default=None):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return default
+
+
+def evaluate(s, item: dict) -> dict:
+    """返回 {triggered: bool, status: 一句话}。s = gamestate.Snapshot。"""
+    from . import actions_registry as A
+    from .gamestate import _as_list
+    me = str(s.player_country_id())
+    c = item.get('check') or None
+    msgs, trig = [], False
+    if item.get('until') and _date_key(s.date) >= _date_key(item['until']):
+        trig, msgs = True, [f'到期（{item["until"]}）']
+    if c is None:
+        return {'triggered': True if not msgs else trig, 'status': '; '.join(msgs) or '提醒', 'reminder': not msgs}
+    k = c.get('check')
+    try:
+        if k in ('runway', 'stockpile'):
+            e = s.empire_summary(me)
+            res = c.get('resource')
+            stock = _num((e.get('stockpile') or {}).get(res), 0.0)
+            monthly = _num((e.get('monthly_balance') or {}).get(res), 0.0)
+            if k == 'runway':
+                need = _num(c.get('min_months'), 12)
+                if monthly < 0:
+                    months = stock / -monthly if monthly else float('inf')
+                    if months < need:
+                        trig = True
+                    msgs.append(f'{res} 库存 {stock:.0f}，月 {monthly:+.1f}，可撑 {months:.1f} 月（要求 {need:g}）')
+                else:
+                    msgs.append(f'{res} 库存 {stock:.0f}，月 {monthly:+.1f}（不缺）')
+            else:
+                b, a = _num(c.get('below')), _num(c.get('above'))
+                if b is not None and stock < b:
+                    trig = True
+                if a is not None and stock > a:
+                    trig = True
+                msgs.append(f'{res} 库存 {stock:.0f}（below {b}, above {a}）')
+        elif k == 'fleet':
+            fid = str(int(c['fleet_id']))
+            f = (s._section('fleet') or {}).get(fid)
+            owner_ok = fid in {str(r.get('fleet') if isinstance(r, dict) else r)
+                               for r in _as_list((s.country(me)[1].get('fleets_manager') or {}).get('owned_fleets'))}
+            if not isinstance(f, dict) or not owner_ok:
+                trig = True
+                msgs.append(f'舰队 {fid} 不在了')
+            else:
+                power = _num(f.get('military_power'), 0.0)
+                loc = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+                pb, es = _num(c.get('power_below')), c.get('expect_system')
+                if pb is not None and power < pb:
+                    trig = True
+                if es is not None and loc != str(int(es)):
+                    trig = True
+                msgs.append(f'舰队 {fid} 战力 {power:.0f} 在 {s._system_name(loc)}({loc})')
+        elif k == 'pact':
+            cid, kind = str(int(c['country_id'])), str(c.get('pact'))
+            r = next((r for r in s._relations(me) if str(r.get('country')) == cid), {})
+            has = r.get(kind) == 'yes' or (kind in r and r.get(kind) not in (None, 'no'))
+            if not has:
+                trig = True
+            msgs.append(f'与 {cid} 的 {kind}：{"在" if has else "没有了"}')
+        elif k == 'situation':
+            sits = ((s._section('situations') or {}).get('situations') or {})
+            hit = None
+            for sid, v in sits.items():
+                if isinstance(v, dict) and str(v.get('country')) == me and (
+                        (c.get('situation_id') is not None and str(sid) == str(int(c['situation_id']))) or
+                        (c.get('type') and v.get('type') == c.get('type'))):
+                    hit = v
+                    break
+            if hit is None:
+                trig = bool(c.get('alert_when_gone', True))
+                msgs.append('局势已结束 / 不存在')
+            else:
+                p = _num(hit.get('progress'), 0.0)
+                pa = _num(c.get('progress_above'))
+                if pa is not None and p > pa:
+                    trig = True
+                msgs.append(f'{hit.get("type")} 进度 {p:g}（上月 {hit.get("last_month_progress")}），做法 {hit.get("approach")}')
+        elif k == 'war':
+            w = (s._section('war') or {}).get(str(int(c['war_id'])))
+            if not isinstance(w, dict):
+                trig = True
+                msgs.append('战争已结束')
+            else:
+                att = [str(x.get('country')) for x in _as_list(w.get('attackers')) if isinstance(x, dict)]
+                ours = 'attacker' if me in att else 'defender'
+                side = ours if c.get('side', 'ours') == 'ours' else ('defender' if ours == 'attacker' else 'attacker')
+                ex = _num(w.get(f'{side}_war_exhaustion'), 0.0) * 100
+                lim = _num(c.get('exhaustion_above'))
+                if lim is not None and ex > lim:
+                    trig = True
+                msgs.append(f'{"我方" if side == ours else "对方"}厌战度 {ex:.1f}%（阈值 {lim}）')
+        elif k == 'queued':
+            bk = c.get('build_kind')
+            n = A._queued_count(s, bk, c.get('planet_id'), None, c.get('type'), c.get('starbase_id'))
+            if n == 0:
+                trig = True
+                msgs.append(f'{c.get("type") or bk} 已不在建造队列（建成了？还是悄悄失败？去核对）')
+            else:
+                msgs.append(f'{c.get("type") or bk} 仍在队列（{n} 个）')
+    except Exception as e:  # noqa: BLE001
+        trig, msgs = True, msgs + [f'检查出错：{type(e).__name__}: {e}']
+    return {'triggered': trig, 'status': '; '.join(msgs)}
+
+
+def check_all(s) -> dict:
+    out = []
+    for it in load():
+        r = evaluate(s, it)
+        out.append({**it, **r})
+    trig = [o for o in out if o['triggered'] and not o.get('reminder')]
+    rem = [o for o in out if o.get('reminder')]
+    quiet = [o for o in out if not o['triggered']]
+    return {'snapshot_date': s.date, 'triggered': trig, 'reminders': rem, 'quiet': quiet}
+
+
+def render(res: dict, max_quiet: int = 0) -> str:
+    """给 hook 注入的短文本：触发的在前，纯提醒其次，安静的只给条数。"""
+    lines = []
+    if res['triggered']:
+        lines.append(f'【盯办清单】快照 {res["snapshot_date"]}，{len(res["triggered"])} 条触发：')
+        lines += [f'  ⚠ #{o["id"]} {o["note"]} — {o["status"]}' for o in res['triggered']]
+    if res['reminders']:
+        if not lines:
+            lines.append(f'【盯办清单】快照 {res["snapshot_date"]}：')
+        lines += [f'  • #{o["id"]} {o["note"]}' for o in res['reminders']]
+    if res['quiet']:
+        if not lines:
+            lines.append(f'【盯办清单】快照 {res["snapshot_date"]}：无触发')
+        lines.append(f'  （另有 {len(res["quiet"])} 条正常：{", ".join("#" + str(o["id"]) for o in res["quiet"][:20])}）')
+        for o in res['quiet'][:max_quiet]:
+            lines.append(f'    #{o["id"]} {o["note"]} — {o["status"]}')
+    return '\n'.join(lines)

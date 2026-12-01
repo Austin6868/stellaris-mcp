@@ -3930,3 +3930,33 @@ def _set_situation_approach(ctx, situation_id, approach: str, dry_run: bool = Fa
         raise ValueError(f'{v.get("type")} 没有做法 {approach}；可选：{names}')
     r = ctx.pipe().request('set_situation_approach', situation_id=int(situation_id), approach=str(approach), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'previous': v.get('approach'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 盯办清单（watchlist；见 watchlist.py 文档） ----------------
+
+@action('watchlist_add', '盯办清单加一条：要持续盯的事（每轮提醒，不盯了用 watchlist_rm 删）。check 可选（check 字段 = 类型）：'
+        '{check: runway, resource, min_months} / {check: stockpile, resource, below?, above?} / '
+        '{check: fleet, fleet_id, power_below?, expect_system?} / {check: pact, country_id, pact: defensive_pact|research_agreement|commercial_pact|embassy…} / '
+        '{check: situation, situation_id|type, progress_above?, alert_when_gone?} / {check: war, war_id, side: ours|theirs, exhaustion_above} / '
+        '{check: queued, build_kind: building|district|ship, planet_id?|starbase_id?, type?}；不给 check = 每轮都列出的纯提醒',
+        params={'note': '这一条要盯什么（中文可）', 'check': '检查条件（dict，kind 见说明），可省略', 'until': '到这个游戏日期提醒（"2295.01.01"），可省略'})
+def _watchlist_add(ctx, note: str, check: dict | None = None, until: str | None = None) -> dict:
+    from . import watchlist
+    s = ctx.snapshot(None)
+    item = watchlist.add(note, check, until, s.date)
+    return {'added': item, 'now': watchlist.evaluate(s, item)}
+
+
+@action('watchlist_rm', '盯办清单删一条（不盯了）', params={'id': '条目 id'})
+def _watchlist_rm(ctx, id) -> dict:  # noqa: A002
+    from . import watchlist
+    return {'removed': watchlist.remove(int(id)), 'remaining': len(watchlist.load())}
+
+
+@action('watchlist_check', '盯办清单全部检查一遍（只读）：触发的在前、纯提醒、正常的。默认用现有快照（不导出）',
+        params={'max_age_s': '快照最大陈旧秒数；省略 = 用现有快照'})
+def _watchlist_check(ctx, max_age_s=None) -> dict:
+    from . import watchlist
+    s = ctx.snapshot(max_age_s)
+    res = watchlist.check_all(s)
+    return {**res, 'text': watchlist.render(res, max_quiet=50)}

@@ -867,6 +867,12 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   存档 `situations.situations.<ID> = {country, type, progress, last_month_progress, approach, stage}`；做法定义在 common/situations 各局势里的 `approach = { name … }`。
   **【坑】校验不查归属**（对别国局势也说接受）——Python 只允许我方。资源亏空局势每月进度：收入 >= 0 时 −5，有库存但收入为负时只 −1（2288 晶体收入 −2.1 → 每月 −1）。
   【已验证 dry-run】晶体亏空 33554448：do_nothing / recycling / invest_in_crystal_producers 都可选。实投未测。MCP `list_situations` / `set_situation_approach`。
+- **盯办清单 watchlist（2026-12-01，皇帝提议）**：`mcp_server/stellaris_mcp/watchlist.py`，存 `.claude/skills/stellaris-minister/watchlist.json`。
+  条目 {id, note, check?, until?}；check 按 `check` 字段：runway / stockpile / fleet / pact（`pact` = relation 布尔字段名）/ situation / war（厌战度）/ queued
+  （`build_kind`）；没 check = 每轮列出的纯提醒。只读存档快照（不导出），结果带快照日期。MCP `watchlist_add / watchlist_rm / watchlist_check`；
+  CLI `tools/watchlist.py list|add|rm|check [--hook EVENT]`（hook 模式按快照 + 清单修改时间缓存：首次 ~2.9 秒、命中 0.3 秒；PostToolUse 只在命令含
+  wait_month 时出声；清单空时不输出）。hook 配置样例 `tools/watchlist_hooks.example.json`——**装进 .claude/settings.json 要皇帝本人批准**。
+  和谈接受度检查没做：offer_peace dry-run 不返回 AI 接受度数值。
 - **星球决议（2026-11-30，静态分析）**：命令虚表 0x256ff70（0x38）：+0x20 决议（库 0x333e440，127 项）、+0x28 u64 星球句柄（= 星球 ID，高位类型 0 = 星球；
   解析见 sub_de29c0）、+0x30 国家。校验 sub_77e8e0 带原因（"Lacking |1 375" = 缺资源，图标被剥成 |1；条件不符时多数无原因）。
   【已验证 dry-run】四颗星球都能 decision_discourage_growth，Concord / 天狼星能 decision_planet_luxuries_boost。实投未测。

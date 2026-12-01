@@ -397,12 +397,13 @@ def _list_ship_options(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
         'kind=district：{planet_id, type}；kind=building：{planet_id, zone_id, type}（zone_id 来自 list_build_options）；kind=ship：{starbase_id, design_id}。'
         'dry_run=true 只校验并返回花费',
         params={'kind': 'district / building / ship', 'planet_id': '星球 ID', 'zone_id': '建筑所在区域 ID（list_build_options 里的 zone_id）',
+                'replace_building_id': 'kind=building：替换这座现有建筑（list_planet_buildings 里的 building_id；同界面点建筑换建）',
                 'district_id': '（旧名，按区域 ID 处理）',
                 'type': '区划 / 建筑类型名（list_build_options 里的）', 'starbase_id': '恒星基地 ID', 'design_id': '舰船设计 ID',
                 'ship_size': '或者给舰船尺寸（constructor / science / colonizer / corvette …），自动取最新设计',
                 'dry_run': '只校验，默认 false'})
 def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase_id=None,  # noqa: A002
-           design_id=None, ship_size: str | None = None, dry_run: bool = False, zone_id=None) -> dict:
+           design_id=None, ship_size: str | None = None, dry_run: bool = False, zone_id=None, replace_building_id=None) -> dict:
     pipe = ctx.pipe()
     # 实投前后数一遍建造队列里同类的单：游戏校验通过、命令也入队了，执行时仍可能悄悄丢掉
     # （2026-11-30 大臣实测：同一区划已有建筑在排时，第二单建筑不进队列；Concord 要塞重复下单同样）
@@ -413,6 +414,19 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
     elif kind == 'building':
         # 建筑命令要的是区域（zone）ID（区划 ID 和区域 ID 数字会撞，见 list_build_options）。只接受本星球区划槽里真实存在的区域
         zid = zone_id if zone_id is not None else district_id
+        slot = -1
+        if replace_building_id is not None:
+            # 替换现有建筑（界面点建筑 → 换建）：从存档找它所在的区域和位置
+            hit = next((b for b in _planet_buildings(ctx.snapshot(120), planet_id) if b['building_id'] == int(replace_building_id)), None)
+            if hit is None:
+                raise ValueError(f'建筑 {replace_building_id} 不在星球 {planet_id} 上（list_planet_buildings）')
+            fl = _building_flags().get(str(hit['type']), {})
+            if not fl.get('can_demolish', True) or fl.get('capital'):
+                # 游戏的命令校验会放行（实测换 System Capital-Complex 也说接受），但界面不让拆 / 换这类建筑
+                raise ValueError(f'{hit["type"]} 是首府 / 不可拆除建筑（can_demolish = no），界面不允许替换')
+            if zid is not None and int(zid) != hit['zone_id']:
+                raise ValueError(f'建筑 {replace_building_id} 在区域 {hit["zone_id"]}，不是 {zid}')
+            zid, slot = hit['zone_id'], hit['position']
         if zid is None:
             raise ValueError('kind=building 要给 zone_id（list_build_options 里的）')
         snap = ctx.snapshot(120)
@@ -421,7 +435,7 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
         zones = {str((zsec.get(str(sl['slot_id'])) or {}).get('zone')): sl['zone_type'] for d in layout for sl in d['slots'] if sl['zone_type']}
         if str(int(zid)) not in zones:
             raise ValueError(f'区域 {zid} 不在星球 {planet_id} 上。本星球的区域：{zones}（区划 ID 不能当区域 ID 用；没有区域的区划先 build_zone）')
-        r = pipe.build_building(int(planet_id), int(zid), str(type), dry_run=bool(dry_run))
+        r = pipe.build_building(int(planet_id), int(zid), str(type), dry_run=bool(dry_run), slot=slot)
     elif kind == 'ship':
         designs = _designs_of(ctx.snapshot(60))
         if design_id is None and ship_size:
@@ -3722,3 +3736,60 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
     return {'snapshot_date': s.date, 'checked_with_fleet': fleet_id, 'targets': rows,
             'note': '价值分见 system_survey 说明；unsurveyed_planets > 0 的分数偏低（没勘测的不计）。'
                     'game_check 是用 checked_with_fleet 让游戏 dry-run 的结果（"This Ship is already performing this order" = 这艘船正在修）'}
+
+
+def _planet_buildings(s, planet_id) -> list:
+    """星球上的建筑：区划 → 区域槽 → 区域（zones.<id>.buildings）→ 建筑（buildings.<id> = {type, position}）。"""
+    _, layout = _planet_zone_layout(s, planet_id)
+    ZS = s._section('zone_slots') or {}
+    Z = s._section('zones') or {}
+    B = s._section('buildings') or {}
+    out = []
+    for d in layout:
+        for sl in d['slots']:
+            zid = (ZS.get(str(sl['slot_id'])) or {}).get('zone')
+            z = Z.get(str(zid)) if zid is not None else None
+            if not isinstance(z, dict):
+                continue
+            for bid in _as_list_any(z.get('buildings')):
+                b = B.get(str(bid)) or {}
+                out.append({'building_id': int(bid), 'type': b.get('type'), 'position': _f_int(b.get('position')),
+                            'zone_id': int(zid), 'zone_type': z.get('type'), 'zone_slot': sl['slot_type'],
+                            'district_id': d['district_id'], 'district_type': d['district_type'], 'ruined': b.get('ruined') == 'yes'})
+    return out
+
+
+@action('list_planet_buildings', '星球上的现有建筑（只读）：建筑 ID、类型、所在区域 zone_id / 区域类型 / 槽位 position、所在区划。'
+        '要换建：run_action build {kind: "building", planet_id, type, replace_building_id, dry_run}（同界面点建筑换建，游戏校验并给原因）',
+        params={'planet_id': '我方星球 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_planet_buildings(ctx, planet_id, max_age_s: float = 60) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(max_age_s)
+    loc = table()
+    rows = _planet_buildings(s, planet_id)
+    flags = _building_flags()
+    for r in rows:
+        r['name'] = loc.get(str(r['type']))
+        fl = flags.get(str(r['type']), {})
+        r['replaceable'] = fl.get('can_demolish', True) and not fl.get('capital', False)
+    return {'planet_id': int(planet_id), 'buildings': rows,
+            'note': 'replace：build {kind: building, planet_id, type, replace_building_id, dry_run: true} 先校验。首府建筑 building_system_capital 一类游戏不让换'}
+
+
+_BUILDING_FLAGS: dict = {}
+
+
+def _building_flags() -> dict:
+    """common/buildings：{键: {'can_demolish': bool, 'capital': bool}}（界面不让拆 / 换的建筑）"""
+    if _BUILDING_FLAGS:
+        return _BUILDING_FLAGS
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'buildings').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(building_[A-Za-z0-9_]+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            _BUILDING_FLAGS[m.group(1)] = {'can_demolish': not re.search(r'^\s*can_demolish\s*=\s*no', body, re.M),
+                                           'capital': bool(re.search(r'^\s*capital\s*=\s*yes', body, re.M))}
+    return _BUILDING_FLAGS

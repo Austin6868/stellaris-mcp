@@ -368,6 +368,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **区划**（界面 `sub_13337d0`）：可建造项 0x18 字节 {虚表 0x2570718, +8 区划类型, +0x10 殖民地 ID}。
 - **建筑**（界面 `sub_16a36a0`）：`sub_bd5b60(&cmd, 国家, 殖民地, 区划, 建筑类型, 现有建筑, 替换?)`；现有建筑 = `sub_ef3990(…, 槽位 -1, …)` → "无建筑"默认对象。
   下单前先调界面建造列表的过滤 `sub_4a68d0(建筑类型, 玩家, 殖民地, 区划, 现有建筑, 1, 0, 0)`（列表生成 `sub_169f320`），不在列表里的不让建。
+  **换建（2026-11-30）**：现有建筑 = `sub_ef3990(殖民地, 区域, 槽位, 类别, 国家)`，槽位 = 存档 `buildings.<id>.position`（建筑在 `zones.<区域>.buildings` 里，
+  区域经 `zone_slots.<槽>.zone` 挂在区划下）。**第 7 参是"升级"不是"替换"**：传 1 报 "Building cannot be upgraded in this way"；传 0 + 现有建筑 = 换建，
+  【已验证 dry-run，2284】地球 Holo-Theatres / Administrative Offices → building_robot_assembly_plant 通过（600 矿物）。**实投未测**（换的是不是这一格要实投后核对）。
+  【坑】游戏校验连 System Capital-Complex 也让换——Python 按建筑定义 `can_demolish = no` / `capital = yes` 拦。花费检查 `sub_…(cmd, 花费包, 原因)` 第 3 参
+  是原因 PdxString，现在传进去，拒绝时给游戏原文。MCP `list_planet_buildings`（只读，带 replaceable）/ `build {kind: building, planet_id, type, replace_building_id}`。
 - **造船**（界面造船列表项 `sub_1742670`，"queuing_ship"）：`sub_bab840(&可建造项, &建造地点, &设计引用)`。
   设计引用 = 0x538 字节对象（虚表 0x251ecd8，+0x530 设计 ID），照 `sub_296fc0` 在栈上构造（`sub_de87a0` / `sub_1c93d0`），
   再用它自己的 vtbl[0x20]（`sub_de8b20`）设设计 ID。建造地点 = {u32 ID, u8 类型}：1 星球 / 2 恒星基地 / 3、4 其他（`sub_f55ac0`）。

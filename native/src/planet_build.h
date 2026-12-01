@@ -9,8 +9,9 @@ bool init(void* alloc, void* post);  // alloc / post 由 actions 模块解析后
 
 // player = 当前玩家国家 ID（只允许在自己的星球上建）。dry_run = 只问游戏校验能否通过，不投递。
 bool build_district(uint32_t planet_id, const std::string& district_type, uint32_t player, bool dry_run, std::string& out);
+// slot：-1 = 建在空槽；>=0 = 替换该区域里这个位置（存档 buildings.<id>.position）的现有建筑（同界面点已有建筑换建）
 bool build_building(uint32_t planet_id, uint32_t zone_id, const std::string& building_type, uint32_t player, bool dry_run,
-                    std::string& out);
+                    std::string& out, int slot = -1);
 
 // 在恒星基地造船（design_id = 国家的舰船设计 ID，见存档 country.ship_design_collection）
 bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry_run, std::string& out);

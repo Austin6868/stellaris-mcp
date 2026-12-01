@@ -733,10 +733,12 @@ std::string handle(const std::string& line) {
         bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
         uint32_t p = static_cast<uint32_t>(pid), z = static_cast<uint32_t>(zid);
         std::string key = t->second.str;
+        bool has_s = false;
+        int slot = static_cast<int>(num(req, "slot", -1, &has_s));
         auto r = mainthread::run_task(
-            [is_b, p, z, key, dry](std::string& out) {
+            [is_b, p, z, key, dry, slot](std::string& out) {
                 uint32_t me = actions::player_country_id();
-                return is_b ? planet_build::build_building(p, z, key, me, dry, out)
+                return is_b ? planet_build::build_building(p, z, key, me, dry, out, slot)
                             : planet_build::build_district(p, key, me, dry, out);
             },
             15000);

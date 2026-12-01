@@ -102,10 +102,10 @@ class PipeClient:
     def build_district(self, planet_id: int, district_type: str, dry_run: bool = False) -> dict:
         return self.request('build_district', planet_id=int(planet_id), type=district_type, dry_run=bool(dry_run))
 
-    def build_building(self, planet_id: int, district_id: int, building_type: str, dry_run: bool = False) -> dict:
-        """district_id = 建筑所在区划（星球 colony.districts 里的 ID；游戏按建筑类型自己选区划里的区域 / 槽位）。"""
+    def build_building(self, planet_id: int, district_id: int, building_type: str, dry_run: bool = False, slot: int = -1) -> dict:
+        """district_id = 建筑所在区域（zone）ID。slot = -1 建在空槽；>= 0 替换该区域里这个位置的现有建筑（界面点已有建筑换建）。"""
         return self.request('build_building', planet_id=int(planet_id), zone_id=int(district_id), type=building_type,
-                            dry_run=bool(dry_run))
+                            dry_run=bool(dry_run), slot=int(slot))
 
     def build_ship(self, starbase_id: int, design_id: int, dry_run: bool = False) -> dict:
         return self.request('build_ship', starbase_id=int(starbase_id), design_id=int(design_id), dry_run=bool(dry_run))

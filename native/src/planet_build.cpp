@@ -205,8 +205,12 @@ int planet_info_raw(uint32_t planet_id, PlanetInfo* pi, char* msg, size_t cap) {
 
 // 照 sub_bd48f0 造资源包，调 sub_bd4d20：返回游戏的校验结果，并把花费（定点 ×100000，按资源数据库顺序）写进 cost。
 // cost_n = 资源种数（0 = 拿不到花费，此时退回直接调 validate）。
+// 最近一次校验的拒绝原因（校验第 3 参 = 原因收集对象 PdxString，同其他命令；2026-11-30 加，换建时游戏不给花费以外的原因才发现）
+char g_why[300];
+
 bool validate_with_cost(uint8_t* cmd, int64_t* cost, int* cost_n) {
     *cost_n = 0;
+    g_why[0] = 0;
     if (!G.cost_check || !G.resource_db || !G.bundle_vtbl) return G.validate(cmd, nullptr) != 0;
     auto* db = static_cast<uint8_t*>(*G.resource_db);
     int n = db ? *reinterpret_cast<int*>(db + 0x64) : 0;
@@ -221,7 +225,11 @@ bool validate_with_cost(uint8_t* cmd, int64_t* cost, int* cost_n) {
     *reinterpret_cast<const void**>(b + 0x20) = G.bundle_vtbl;
     *reinterpret_cast<void**>(b + 0x28) = buf;
     *reinterpret_cast<int*>(b + 0x30) = n;
-    bool ok = G.cost_check(cmd, b, nullptr) != 0;
+    alignas(16) uint8_t rs[game::kPdxStringSize];
+    game::pdx_string_make(rs, "");
+    bool ok = G.cost_check(cmd, b, rs) != 0;
+    game::pdx_string_plain(rs, g_why, sizeof g_why);
+    game::pdx_string_free(rs);
     for (int i = 0; i < n; ++i) cost[i] = buf[i];
     *cost_n = n;
     return ok;
@@ -292,7 +300,7 @@ int district_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t play
 }
 
 int building_raw(uint32_t planet_id, uint32_t zone_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg,
-                 size_t cap) {
+                 size_t cap, int slot) {
     __try {
         PlanetInfo pi{};
         if (!planet_info_raw(planet_id, &pi, msg, cap)) return 0;
@@ -306,7 +314,8 @@ int building_raw(uint32_t planet_id, uint32_t zone_id, const char* key, size_t k
         uint8_t* btype = db_find(G.building_db, key, klen);
         if (!btype) { snprintf(msg, cap, "unknown building type"); return 0; }
         int category = *reinterpret_cast<int*>(btype + 0x1990);
-        void* existing = G.existing(colony, zone, -1, category, pi.owner);
+        // 界面 sub_16a36a0：existing = sub_ef3990(殖民地, 区域, 槽位, 类别, 国家)，替换标志 = 槽位 != -1（点已有建筑 → 替换）
+        void* existing = G.existing(colony, zone, slot, category, pi.owner);
         // 界面建造列表的过滤（sub_169f320）：不在列表里的不让建
         if (!G.can_build(btype, actions::player_object(), colony, zone, existing, 1, 0, nullptr)) {
             snprintf(msg, cap, "building not available in this district (the game's build list would not offer it)");
@@ -314,7 +323,7 @@ int building_raw(uint32_t planet_id, uint32_t zone_id, const char* key, size_t k
         }
         alignas(16) uint8_t c[0x30];
         memset(c, 0, sizeof c);
-        G.make_building_cmd(c, pi.owner, colony, zone, btype, existing, 0);
+        G.make_building_cmd(c, pi.owner, colony, zone, btype, existing, 0);  // 第 7 参是"升级"（传 1 报 "Building cannot be upgraded in this way"）
         void* b = *reinterpret_cast<void**>(c + 0x20);
         int rc;
         int64_t cost[64];
@@ -325,8 +334,8 @@ int building_raw(uint32_t planet_id, uint32_t zone_id, const char* key, size_t k
         } else if (!validate_with_cost(c, cost, &cn)) {
             char cs[256];
             describe_cost(cost, cn, true, cs, sizeof cs);
-            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
-            else snprintf(msg, cap, "game rejected the building (no suitable free slot in this district / not allowed)");
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
+            else snprintf(msg, cap, "game rejected the building: %s", g_why[0] ? g_why : "(no reason text) no suitable free slot / not allowed");
             rc = 0;
         } else if (dry) {
             char cs[256];
@@ -977,15 +986,15 @@ bool build_district(uint32_t planet_id, const std::string& key, uint32_t player,
 }
 
 bool build_building(uint32_t planet_id, uint32_t zone_id, const std::string& key, uint32_t player, bool dry,
-                    std::string& out) {
+                    std::string& out, int slot) {
     if (!g_ready_building) { out = "building construction not available (signature missing)"; return false; }
     char msg[256];
     uint64_t before = commands::enqueue_count();
-    int rc = building_raw(planet_id, zone_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    int rc = building_raw(planet_id, zone_id, key.c_str(), key.size(), player, dry, msg, sizeof msg, slot);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     out = msg;
-    if (!dry) bridge::log::write("build_building %u zone %u %s%s -> rc=%d %s", planet_id, zone_id, key.c_str(), dry ? " (dry)" : "",
-                       rc, msg);
+    if (!dry) bridge::log::write("build_building %u zone %u slot %d %s%s -> rc=%d %s", planet_id, zone_id, slot, key.c_str(),
+                       dry ? " (dry)" : "", rc, msg);
     return rc == 1;
 }
 

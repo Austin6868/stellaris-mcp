@@ -126,7 +126,11 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 
 1. **Only attack targets rated 略弱 / 远弱 (weaker / far weaker).** "与我相当" (equal) badly understates the
    real fleet — campaign 3 lost ~15 ships to an "equal" neighbour whose two fleets were 1693 + 1035 vs our 2260.
-2. Before declaring: scout their fleets (`nearby_fleets`), check `list_country_allies` and
+2. To fortify against a hostile neighbour, `run_action border_map {country_id}` gives the
+   chokepoints (`our_exit_systems`) from map-visible data; upgrade those starbases and add gun
+   modules. find_route treats hostile and rival borders as closed, so it usually says "unreachable"
+   there; use border_map for geography instead.
+   Before declaring: scout their fleets (`nearby_fleets`), check `list_country_allies` and
    `list_war_options.likely_joiners` (assume all of them join), and `find_route` to the targets —
    routes through neutral closed borders or rivals' space (always closed) are dead ends.
 3. Expansion recipe that works: `claim_system` their outpost systems → declare `wg_conquest` →

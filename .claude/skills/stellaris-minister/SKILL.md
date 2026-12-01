@@ -140,6 +140,33 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).
 - Budget detail: `query_gamestate country.0.budget.current_month.expenses`.
 
+## Growth first (campaign 4 retrospective, docs/retro_campaign4.md)
+
+Campaign 4 never lost a war, yet sat at rank 11-12 for 80 years with 3 planets, flat pops and ~370
+research/month. "Nothing went wrong" is not the goal; growth is. Rules:
+- **First 50 years: claim space.** Grab outposts while they are cheap. Research habitability /
+  colonization techs early and colonize every planet the game accepts (`list_colony_targets
+  {species: all}`). Build habitats as soon as tech_habitat_1 lands; don't wait for spare influence.
+  Influence income is the expansion bottleneck, so take Expansion / Diplomacy traditions and the
+  Interstellar Dominion perk early.
+- **Every resource needs its own source.** Strategic resources come from a refinery or mining station
+  before any level-2 building needs them. The market tops up only small shortfalls. Don't dump
+  minerals: 20+ lots at once crashed the price from ~1.0 to 0.3 trade per unit.
+- **Growth check every 5 game years:** pops, research/month, colonies, rank, empty building slots,
+  unemployed pops. If any is flat, find out why before doing anything else. Pop growth stalled for
+  8 years unnoticed in campaign 4, because emigration outran growth on the capital.
+- **Don't hoard.** A stockpile above ~1 year of income means a missing plan. Keep edicts on whenever
+  unity allows; bankruptcy silently cancelled all edicts and nobody turned them back on for ~20 years.
+- **Do the math before locking choices.** For policies (10-year lock), building replacements and
+  upgrades, compare the monthly delta of every resource, including strategic upkeep.
+  economic_policy_military traded −70 consumer goods for +7 alloys.
+- **Consumer-goods trick:** bureaucrats / politicians eat consumer goods. Replacing a surplus
+  Administrative Office or Holo-Theatre with Civilian Industries
+  (`build {kind: building, replace_building_id}`) helps on both sides.
+- **Verify every order in game state.** After a build, outpost, colonize or merge, check the queue,
+  fleet or stockpile. Several tools have reported false success or false failure. Add a `queued`
+  watchlist item for anything slow.
+
 ## Diplomacy
 
 - New contacts need an envoy: `assign_envoy {leader_id, mission: first_contact, country_id}`; check
@@ -147,6 +174,9 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 - Get embassies early, then defensive pacts with friendly neighbours (`propose_diplomacy`; dry-run first —
   the result includes the AI acceptance breakdown). Answer incoming proposals (`list_diplomatic_proposals`).
 - Use spare envoys on `improve` relations with the strongest neighbour.
+- Pacts can lapse silently. A Giroid defensive pact vanished before the 2285 war and was only noticed
+  after war was declared. Put every pact you rely on into the watchlist (`check: pact`).
+- Independence guarantees offered by strong neighbours are free protection: accept them.
 
 ## War doctrine (each line is a lost battle or campaign)
 

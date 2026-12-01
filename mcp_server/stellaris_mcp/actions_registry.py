@@ -601,7 +601,9 @@ def _queued_count(s, kind, planet_id, district_id, btype, starbase_id) -> int:
         if not isinstance(it, dict):
             continue
         if kind == 'building':
-            b = it.get('buildable_planet_building') or {}
+            # 新建 = buildable_planet_building；换建 = buildable_planet_replace_building {building, planet, zone, replace_building}
+            # （2284 大臣实投：换建进队列、扣了 600 矿物，旧检测只认前一种，误报"没进队列"）
+            b = it.get('buildable_planet_building') or it.get('buildable_planet_replace_building') or {}
             n += str(b.get('planet')) == col and b.get('building') == btype
         elif kind == 'district':
             b = it.get('buildable_district') or {}

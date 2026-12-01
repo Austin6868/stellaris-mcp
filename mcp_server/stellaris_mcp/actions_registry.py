@@ -160,6 +160,11 @@ def _with_confirmation(fn, name):
                 break
         res['changes'] = changes
         res['confirmed'] = bool(changes)
+        already = res.pop('already_in_state', False)
+        if not changes and already:
+            res['confirmed'] = True
+            res['note'] = '本来就是这个状态，存档没有变化是正常的'
+            return res
         ok = res.get('ok')
         if ok is None and isinstance(res.get('results'), list):
             ok = all(bool(r.get('ok')) for r in res['results'] if isinstance(r, dict))
@@ -1002,8 +1007,12 @@ def _set_fleet_stance(ctx, fleet_ids, stance: str, dry_run: bool = False) -> dic
     for fid in _id_list(fleet_ids):
         before = (F.get(str(fid)) or {}).get('fleet_stance') or 'passive'
         r = pipe.request('fleet_stance', fleet_id=int(fid), stance=_STANCES[stance], dry_run=bool(dry_run))
-        out.append({'fleet_id': fid, 'was': before, 'ok': bool(r.get('game_ok')), 'output': r.get('output')})
-    return {'results': out, 'dry_run': bool(dry_run)}
+        out.append({'fleet_id': fid, 'was': before, 'ok': bool(r.get('game_ok')), 'output': r.get('output'),
+                    'already': before == stance})
+    res = {'results': out, 'dry_run': bool(dry_run)}
+    if all(o['already'] for o in out):
+        res['already_in_state'] = True  # 本来就是这个姿态：存档不会有变化，核对层别报"没变化"
+    return res
 
 
 @action('disband_fleet', '【会改动游戏，不可逆】解散我方舰队（整支舰队的船全部拆掉）——和舰队界面"解散"一样（游戏校验）。'
@@ -4211,3 +4220,16 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
     planets.sort(key=lambda r: -r['pops'])
     return {'snapshot_date': s.date, 'issues': issues, 'empire': empire, 'planets': planets,
             'note': '人口是游戏内部数值；建筑空位按区域定义 max_buildings 估（不含星球类型上限 / 修正）；法令容量不在存档里，只给已启用数'}
+
+
+
+@action('close_start_screen', '关掉开局介绍窗口（"<Origin> … BEGIN!"）：往游戏窗口投递一次 RETURN（BEGIN 按钮的快捷键），不抢焦点。'
+        '只在确知最上层是这个窗口时用（刚开局）——很多窗口的 RETURN 是"接受"。new_game 已自动做',
+        params={})
+def _close_start_screen(ctx) -> dict:
+    from . import keyboard
+    hwnd = keyboard.find_game_window()
+    if not hwnd:
+        return {'ok': False, 'error': '找不到游戏窗口'}
+    keyboard.post_key(hwnd, 0x0D, 0x1C)
+    return {'ok': True, 'output': 'posted RETURN to the game window', 'note': '看不到窗口状态（界面窗口不在存档里），请皇帝看一眼是否关掉'}

@@ -169,6 +169,15 @@ The first zone of each type on a planet adds 3 building slots. Colonies' city di
 `zone_research` (1000 minerals, no tech needed). That is the next research lever once the capital's
 civilians are employed. Check `list_zone_slots` on every colony at each growth check.
 
+**Once civilians are gone, new jobs only re-sort existing pops.** Pops fill specialist jobs before
+worker jobs, and 4.x growth is slow and proportional to planet size (roughly pops/400 per month, per a
+2238 web search), so extra jobs never "pull" new pops. Check `get_planet {planet_id: "<id>"}` jobs: if
+worker jobs (Miner, Technician, Farmer) show `workforce < max_workforce` while researchers are full,
+one more `district_city` level (500 minerals) on that planet turns idle worker capacity into
+researchers. That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
+stations** on `d_physics/society/engineering` deposits (100 minerals for +2-3 research each).
+Campaign 5 sat at research ~178 from 2229 to 2237 before building them.
+
 Campaign 4 never lost a war, yet sat at rank 11-12 for 80 years with 3 planets, flat pops and ~370
 research/month. "Nothing went wrong" is not the goal; growth is. Rules:
 - **First 50 years: claim space.** Grab outposts while they are cheap. Research habitability /

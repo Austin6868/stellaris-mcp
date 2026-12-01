@@ -88,6 +88,15 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 - A new colony can't build anything while its pops still work the "Colonist" job (~4 game years in
   campaign 4: every district order is rejected as "no free district slot"). Check
   `list_build_options` each tick and queue districts the moment it opens.
+- Strategic resources (exotic gases, rare crystals, volatile motes) can't be bought on the internal
+  market until you produce them yourself (before the Galactic Market exists). Level-2 buildings need
+  them, so early on build `building_refinery` (unlocked by tech_exotic_gases) or mine a deposit; the
+  market buy only opens once you have income.
+- District caps (4.x): a resource district's slot takes a specialisation zone (e.g. `zone_minerals`
+  via `build_zone`, 1000 minerals). Its building (`building_mining_districts_1` …) raises that
+  district's max by +2. Finishing the Expansion tradition tree gives +1 to every planet. Check
+  `list_zone_slots` whenever `list_build_options` shows no districts.
+- Colonies grow mostly by migration in 4.x; get tech_cloning early in Society.
 - Outposts cost influence, which is the real expansion limit (~+4.7/month early on). Spend it on
   outposts first; a "Lacking |1 N" rejection on build_outpost means influence.
 - Expand early: colonies (`list_colony_targets` → `colonize`), outposts, upgrade the capital

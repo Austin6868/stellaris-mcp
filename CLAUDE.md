@@ -770,7 +770,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   2255 核对：我方 Ydria(322) 与 Commonwealth of Man 的 Tiyun Ort(17) 直接相邻。
 - **间谍网 / 情报（2026-11-30，存档核对；无 DLC 门槛：action_build_spy_network 只要双方 default 国家）**：存档顶层 `spy_networks.<ID> = {owner, target,
   leader?, power?, formed?}`——**每对国家都预先有一条**，派使节 = 领袖岗位 {7, 任务 8, 间谍网 ID}。MCP `assign_envoy {mission: "spy_network", country_id}`
-  （Python 找 owner=我方、target=对方 的那条）。【已验证 dry-run，2258】。情报值 = `country.intel_manager.intel` 里 {_tag 国家, _value.intel}；
+  （Python 找 owner=我方、target=对方 的那条）。【已验证 dry-run，2258】【已验证，实投（大臣，2260）】使节 687865865 → Commonwealth of Man，"leader 687865865 assigned"，间谍网 136。情报值 = `country.intel_manager.intel` 里 {_tag 国家, _value.intel}；
   `common/intel_levels` 值 → 等级 → 各类别档位（军事：30+ 档 1，60+ 档 2，90+ 档 3，99+ 档 4），`intel_categories/04_intel_military.txt`：
   档 1 相对舰队实力 / 恒星基地，档 2 舰队详情（看得见的舰队的构成），档 3 全部舰队，档 4 指令 / 隐形。MCP `intel_report {country_id}` 只给已解锁的档。
   舰船设计 = `ships.<id>.ship_design_implementation.design`（不是 ship_design）。

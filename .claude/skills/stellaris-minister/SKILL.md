@@ -79,6 +79,8 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 
 ## Opening (2200.01.01)
 
+- Campaign 5 started with **3 idle envoys** and they sat idle for 4 years. On day 1 run
+  `list_envoys` and use them: first contacts as they appear, otherwise `improve` relations.
 - Pause. Pick all three research slots (`set_research {tech_key}`; options from `get_research`).
   Good early picks: administrative_ai, planetary_unification, mining_1, then housing, genome_mapping,
   effective_bureaucracy, ship armor/weapons.

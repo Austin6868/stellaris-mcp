@@ -65,6 +65,9 @@ watcher prints. Defaults that worked:
 would actually see (check list_popups `shown_options` / the event file). `scripts/answer_any.py`
 (tries indexes until one is accepted) is only for single-"OK" result popups such as
 operation.7000, never for real decisions.
+**Decide events only from what the player sees** (title, description, option text and the option's
+tooltip effects). Don't open events/*.txt to read hidden follow-ups, random_list odds or later
+branches: that is metagaming (the emperor flagged it in 2281). Game files for rules and costs are fine.
 **Answering a popup can unpause the game** (the game's event auto-pause resumes when the popup closes):
 2281.01 the game ran a month on its own after answer_event while paused. After answering, send
 `exec_console game_paused true` unless a wait timer is running.

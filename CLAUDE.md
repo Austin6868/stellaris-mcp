@@ -747,6 +747,17 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   完成前 relation `communications` 为 false，宣称报 "Cannot claim systems we haven't visited or don't have intel on."。
   **【坑】游戏校验对任何编号都放行**（99999、对方那条都过）——Python 只允许 owner = 我方、status = in_progress 的。
   MCP `list_first_contacts`（只读）/ `assign_envoy {mission: first_contact, country_id | first_contact_id}`。dry-run 通过，实投未测。
+- **银河议会（2026-11-30，存档核对 + 静态）**：存档顶层 `galactic_community = {members, proposed（提案队列，决议 ID）, voting（正在表决的 ID，
+  没有就不写）, days（表决剩余天数）, cooldown（休会剩余天数）, focus, emissaries, community_formed …}`；顶层 `resolution.<ID> = {type, country（提案国）,
+  supporters, opponents}`——表决中时 supporters / opponents 就是已投的票。**注意**：社区成立前这个块也在，只有 election / emergency_fund，看 members 判断。
+  外交权重不在存档里，TODO(RE)。命令（docs/command_catalog.md，各自特征码见 signatures.h 的 kGc*）：
+  投票 0x25a0880（0x30：+0x20 决议、+0x24 国家、+0x28 0 支持 / 1 反对 / 2 弃权）；提案表态 支持 0x25a0938 / 反对 0x25a09f0 / 弃权 0x259ffd8
+  （0x30：+0x20 决议、+0x24 国家）；提新决议 0x25a0598（0x38：+0x20 决议类型指针、+0x28 国家、+0x2c 目标，无目标 {-1, 0}）；
+  决议类型数据库全局 0x333e558（标准数据库布局，281 条，`kResolutionDb`）。
+  **【坑】投票校验对不在表决的决议也放行**（dry-run 给 0 号投票说接受）——Python 只允许 `voting` 那个。**【坑】提新决议的校验不查决议自己的 allow**
+  （废除一条没生效的法律也说接受），返回里带警告。有目标的决议（制裁 / 谴责）目标字段格式未逆向，Python 拦着。
+  【已验证 dry-run，2254】支持 / 反对 / 弃权 / 投票都拿到游戏原文原因（"already abstaining"、"has already been proposed by …"、"has not been proposed yet"）。实投未测。
+  MCP `galactic_community`（只读，`available=true` 列全部决议类型 + 效果修正）/ `galactic_community_act {what, resolution_id, type, dry_run}`。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

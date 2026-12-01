@@ -610,6 +610,39 @@ inline constexpr const char* kLeaderDismiss =
     "89 43 20 48 85 C9 75 04 8B C8 EB 03 8B 49 20 89 4B 20 89 43 24 48 85 FF 74 03 8B 47 20 89 43 24 33 D2 48 8B CB 48 8B 5C 24 38 48 83 C4 20 5F E9";
 inline constexpr int kLdVtbl = 0x20;
 
+// 银河议会（2026-11-30，静态；docs/command_catalog.md）。命令都是"公共头 + 字段"，校验槽 0x40 带原因 PdxString，克隆槽 0x60。
+//   投票（表决中的决议）：虚表 0x25a0880，0x30 字节：+0x20 决议 ID（存档 resolution 的键）、+0x24 国家、+0x28 票：0 支持 / 1 反对 /
+//     2 弃权（校验 sub_b9b9e0 按 0/1/2 分别查 ALREADY_SUPPORTING / ALREADY_OPPOSING / ALREADY_ABSTAINING）、+0x2c u8 0。
+//     界面 sub_1093650 / sub_1093740 / sub_1093830 三个按钮只差 +0x28 = 0 / 1 / 2；决议取自议会对象（[0x3340908]+0x550）+0x2d0。
+//   提案队列表态：支持 0x25a0938、反对 0x25a09f0、弃权 0x259ffd8（校验查 ALREADY_ABSTAINING），0x30 字节：+0x20 决议 ID、
+//     +0x24 国家、+0x28 u8 0。界面 sub_10a02e0 按钮类型 switch。
+//   提新决议：虚表 0x25a0598，0x38 字节：+0x20 决议类型定义指针（标准数据库，全局 0x333e558，281 条）、+0x28 国家、
+//     +0x2c 目标 {u32 国家 ID, u8 ?}，无目标 = {0xFFFFFFFF, 0}（AI 投递处 sub_cf3550 这么填）。界面 sub_10a19e0。
+inline constexpr const char* kGcProposalCmds =
+    "C7 45 D8 FF FF FF FF 33 DB 89 5D DC C7 45 E0 00 00 FF FF 66 89 5D E4 88 5D E6 89 5D E8 48 8D 05 ?? ?? ?? ?? 48 89 45 D0 8B 47 08 "
+    "89 45 F0 4D 85 C0 75 ?? BF FF FF FF FF 89 7D F4 EB ?? 41 8B 40 20 89 45 F4 88 5D F8 33 D2 48 8D 4D D0 E8 ?? ?? ?? ?? 84 C0 0F 84 "
+    "?? ?? ?? ?? 48 8D 4D D0 E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? C7 45 D8 FF FF FF FF 33 DB 89 5D DC C7 45 E0 00 00 FF FF 66 89 5D E4 88 5D "
+    "E6 89 5D E8 48 8D 05 ?? ?? ?? ?? 48 89 45 D0 8B 47 08 89 45 F0 4D 85 C0 75 ?? BF FF FF FF FF 89 7D F4 EB ?? 41 8B 40 20 89 45 F4 "
+    "88 5D F8 33 D2 48 8D 4D D0 E8 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? 48 8D 4D D0 E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? C7 45 D8 FF FF FF FF "
+    "33 DB 89 5D DC C7 45 E0 00 00 FF FF 66 89 5D E4 88 5D E6 89 5D E8 4C 8D 3D ?? ?? ?? ??";
+inline constexpr int kGcSupportVtbl = 0x20;
+inline constexpr int kGcOpposeVtbl = 0x88;
+inline constexpr int kGcAbstainVtbl = 0xf0;
+inline constexpr const char* kGcVote =
+    "C7 44 24 28 FF FF FF FF 33 D2 89 54 24 2C C7 44 24 30 00 00 FF FF 66 89 54 24 34 88 54 24 36 89 54 24 38 48 8D 05 ?? ?? ?? ?? "
+    "48 89 44 24 20 48 85 C9 75 ?? C7 44 24 40 FF FF FF FF EB ?? 8B 41 08 89 44 24 40 4D 85 C9 75 ?? C7 44 24 44 FF FF FF FF EB ?? "
+    "41 8B 41 20 89 44 24 44 89 54 24 48 88 54 24 4C 33 D2 48 8D 4C 24 20";
+inline constexpr int kGcVoteVtbl = 0x26;
+inline constexpr const char* kGcPropose =
+    "48 8B 8B 98 00 00 00 48 8B 93 90 00 00 00 C7 45 C8 FF FF FF FF 33 FF 89 7D CC C7 45 D0 00 00 FF FF 66 89 7D D4 40 88 7D D6 "
+    "89 7D D8 48 8D 35 ?? ?? ?? ?? 48 89 75 C0 48 89 55 E0 48 85 C0 75 ?? C7 45 E8 FF FF FF FF EB ?? 8B 40 20 89 45 E8 48 89 4D EC";
+inline constexpr int kGcProposeVtbl = 0x2f;
+// 决议类型数据库全局：提案命令读档处（sub_b9a540 附近）"mov rdx,[rip+] ; call 查找 ; mov [rbx+20h],rax"。
+inline constexpr const char* kResolutionDb =
+    "40 5B E9 ?? ?? ?? ?? 48 8D 51 28 49 8B C9 48 83 C4 40 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 49 8B C9 E8 ?? ?? ?? ?? 48 89 43 20 "
+    "48 83 C4 40 5B";
+inline constexpr int kRdGlobal = 0x1b;
+
 // 指派领袖（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位（16 字节，同领袖对象 +0x110 的"当前位置"结构）、+0x34 = 1。
 //   岗位结构【已验证，peek.py 读内存对照存档 location】：+0 u8 类型（0 无 / 1 planet / 2 ship / 3 army / 4 empire /
 //   7 spy_network / 8 first_contact_system）、+4 u32 任务（10 = none；1 harm_relations、5 first_contact、8 spy_network）、

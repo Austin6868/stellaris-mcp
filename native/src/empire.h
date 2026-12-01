@@ -32,6 +32,10 @@ bool edict(const std::string& key, bool activate, uint32_t player, bool dry_run,
 bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
 // 解雇我方领袖（界面 Dismiss；游戏按领袖扣解雇花费）
 bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
+// 银河议会：what = vote_support / vote_oppose / vote_abstain（表决中的决议）、support / oppose / abstain（提案队列表态），都要 resolution_id；
+// propose（type_key = common/resolutions 的键，只支持无目标决议）
+bool galactic_community(const std::string& what, uint32_t resolution_id, const std::string& type_key, uint32_t player, bool dry_run,
+                        std::string& out);
 
 // 指派领袖到岗位：type 1 planet / 2 ship / 3 army / 4 empire …，task 一般 10（none），target = 船 ID / 殖民地 ID 等（见 signatures.h）
 bool assign_leader(uint32_t leader_id, uint8_t type, uint32_t task, uint32_t target, uint32_t player, bool dry_run, std::string& out);

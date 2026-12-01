@@ -411,6 +411,23 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "galactic_community") {
+        auto w = req.find("what");
+        if (w == req.end() || w->second.kind != json::Value::String) return error_response(id, "galactic_community needs what");
+        std::string what = w->second.str, key;
+        auto k = req.find("type");
+        if (k != req.end() && k->second.kind == json::Value::String) key = k->second.str;
+        bool hr = false;
+        double rid = num(req, "resolution_id", -1, &hr);
+        if (what == "propose" ? key.empty() : (!hr || rid < 0))
+            return error_response(id, "galactic_community needs resolution_id (or type for propose)");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t R = hr && rid >= 0 ? static_cast<uint32_t>(rid) : 0;
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::galactic_community(what, R, key, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "lifecycle_status") {
         auto r = mainthread::run_task([](std::string& out) { out = empire::lifecycle_status_json(); return true; }, 15000);
         return task_response(id, r);

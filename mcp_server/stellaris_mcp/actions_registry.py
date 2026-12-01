@@ -2968,6 +2968,7 @@ def _galactic_community(ctx, available: bool = False, category: str | None = Non
     out = {'formed': gc.get('community_formed'), 'we_are_member': me in members,
            'members': [{'country_id': int(m), 'country': names.get(m)} for m in members],
            'focus': gc.get('focus'), 'cooldown_days': _f_int(gc.get('cooldown')), 'election_days': _f_int(gc.get('election')),
+           'vote_days_left': _f_int(gc.get('days')) if gc.get('voting') is not None else None,
            'voting': [_resolution_row(s, r, names) for r in _as_list_any(gc.get('voting'))],
            'proposed': [_resolution_row(s, r, names) for r in _as_list_any(gc.get('proposed'))]}
     for k in ('passed', 'laws', 'council', 'council_established', 'category_timers', 'type_timers', 'emissaries', 'emergency_fund'):
@@ -2978,9 +2979,17 @@ def _galactic_community(ctx, available: bool = False, category: str | None = Non
     if favors:
         out['favors_raw'] = favors
     out['diplomatic_weight'] = None
-    out['notes'] = ['voting 为空 = 现在没有决议在表决（cooldown_days 大概是休会剩余天数，之后队列第一个上会，表决期 1440 天）',
+    for row in out['voting']:  # 表决中：supporters / opponents / abstain 就是已投的票
+        row['our_vote'] = ('support' if any(x['country_id'] == int(me) for x in row['supporters']) else
+                           'oppose' if any(x['country_id'] == int(me) for x in row['opponents']) else
+                           'abstain' if any(x['country_id'] == int(me) for x in row['abstain']) else None)
+    for row in out['proposed']:
+        row['our_stance'] = ('support' if any(x['country_id'] == int(me) for x in row['supporters']) else
+                             'oppose' if any(x['country_id'] == int(me) for x in row['opponents']) else None)
+    out['notes'] = ['voting 为空 = 现在没有决议在表决（cooldown_days 是休会剩余天数，之后队列里支持最多的上会，表决期 1440 天）；'
+                    'vote_days_left = 当前表决剩余天数',
                     '外交权重游戏实时算、不在存档里，暂不可读（TODO(RE)）',
-                    '投票 / 支持提案 / 提新决议：工具在做，暂不可用']
+                    '投票 / 对提案表态 / 提新决议：run_action galactic_community_act']
     if available:
         loc = table()
         rows = []
@@ -2989,4 +2998,56 @@ def _galactic_community(ctx, available: bool = False, category: str | None = Non
                 continue
             rows.append({'type': k, 'name': _strip_fmt_any(loc.get(k)), **d})
         out['resolution_types'] = rows
+    return out
+
+
+@action('galactic_community_act', '【dry_run=false 时会改动游戏】银河议会操作（和界面同一套命令，游戏校验并给出拒绝原因）。'
+        'what：vote_support / vote_oppose / vote_abstain = 给正在表决的决议投票（resolution_id 默认取当前表决的那个）；'
+        'support / oppose / abstain = 对提案队列里的决议表态（影响谁先上会）；propose = 提新决议（type = 决议键，只支持无目标决议，花影响力）。'
+        '注意：游戏对 propose 的校验只查成员 / 已有待决提案 / 已被提过 / 类别冷却，【不查决议自己的 allow 条件】'
+        '（如废除一条没通过的法律也会说接受）——提之前自己确认条件',
+        params={'what': 'vote_support / vote_oppose / vote_abstain / support / oppose / abstain / propose',
+                'resolution_id': '决议 ID（galactic_community 返回里的 resolution_id）', 'type': 'propose 用：决议键',
+                'dry_run': '只让游戏校验不执行，默认 false', 'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _galactic_community_act(ctx, what: str, resolution_id=None, type: str | None = None, dry_run: bool = False,
+                            max_age_s: float = 30) -> dict:
+    s = ctx.snapshot(max_age_s)
+    gc = s._section('galactic_community') or {}
+    me = str(s.player_country_id())
+    if me not in [str(m) for m in _as_list_any(gc.get('members'))]:
+        raise ValueError('我方不是银河议会成员')
+    what = str(what)
+    if what.startswith('vote_'):
+        voting = gc.get('voting')
+        if voting is None:
+            raise ValueError('现在没有决议在表决（看 galactic_community 的 cooldown_days）')
+        if resolution_id is None:
+            resolution_id = voting
+        if str(resolution_id) != str(voting):
+            # 游戏对"给不在表决的决议投票"的 dry_run 也会说接受，所以这里先拦
+            raise ValueError(f'决议 {resolution_id} 不在表决；正在表决的是 {voting}')
+    elif what in ('support', 'oppose', 'abstain'):
+        if resolution_id is None:
+            raise ValueError('需要 resolution_id（提案队列里的）')
+        if str(resolution_id) not in [str(x) for x in _as_list_any(gc.get('proposed'))]:
+            raise ValueError(f'决议 {resolution_id} 不在提案队列：{_as_list_any(gc.get("proposed"))}')
+    elif what == 'propose':
+        if not type:
+            raise ValueError('propose 需要 type（决议键，见 galactic_community available=true）')
+        d = _resolution_defs().get(str(type))
+        if d is None:
+            raise ValueError(f'没有决议类型 {type}')
+        if d.get('target'):
+            raise ValueError('有目标的决议（制裁 / 谴责等）还不支持：目标字段格式未逆向，TODO(RE)')
+    else:
+        raise ValueError('what 只能是 vote_support / vote_oppose / vote_abstain / support / oppose / abstain / propose')
+    kw = {'what': what, 'dry_run': bool(dry_run)}
+    if resolution_id is not None:
+        kw['resolution_id'] = int(resolution_id)
+    if type:
+        kw['type'] = str(type)
+    r = ctx.pipe().request('galactic_community', **kw)
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'request': kw}
+    if what == 'propose':
+        out['warning'] = '游戏校验不查决议的 allow 条件（如废除需要对应法律已生效），请自行确认'
     return out

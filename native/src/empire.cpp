@@ -57,6 +57,12 @@ struct {
     const void* recruit_vtbl = nullptr;
     const void* assign_vtbl = nullptr;
     const void* dismiss_vtbl = nullptr;
+    const void* gc_vote_vtbl = nullptr;
+    const void* gc_support_vtbl = nullptr;
+    const void* gc_oppose_vtbl = nullptr;
+    const void* gc_abstain_vtbl = nullptr;
+    const void* gc_propose_vtbl = nullptr;
+    void** resolution_db = nullptr;
     const void* answer_vtbl = nullptr;
     int dl_arr_a = -1, dl_cnt_a = -1, dl_arr_b = -1, dl_cnt_b = -1;  // 国家对象里两张待答复表的偏移
     void*(__fastcall* action_factory)(int id) = nullptr;
@@ -560,6 +566,46 @@ int propose_raw(int id, bool is_peace, uint32_t target, uint32_t player, bool dr
     }
 }
 
+// 银河议会命令。what：0 vote（表决中的决议，vote 0 支持 / 1 反对 / 2 弃权）、1/2/3 support / oppose / abstain（提案队列表态）、
+// 4 propose（key = 决议类型）
+int gc_raw(int what, uint32_t resolution_id, int vote, const char* key, size_t klen, uint32_t player, bool dry, char* msg,
+           size_t cap, const void** vt_out) {
+    __try {
+        alignas(16) uint8_t c[0x38];
+        memset(c, 0, sizeof c);
+        const void* vt = nullptr;
+        if (what == 0) {
+            vt = G.gc_vote_vtbl;
+            fill_header(c, vt);
+            *reinterpret_cast<uint32_t*>(c + 0x20) = resolution_id;
+            *reinterpret_cast<uint32_t*>(c + 0x24) = player;
+            *reinterpret_cast<int32_t*>(c + 0x28) = vote;
+        } else if (what >= 1 && what <= 3) {
+            vt = what == 1 ? G.gc_support_vtbl : what == 2 ? G.gc_oppose_vtbl : G.gc_abstain_vtbl;
+            fill_header(c, vt);
+            *reinterpret_cast<uint32_t*>(c + 0x20) = resolution_id;
+            *reinterpret_cast<uint32_t*>(c + 0x24) = player;
+        } else {
+            uint8_t* t = db_find(G.resolution_db, key, klen);
+            if (!t) { snprintf(msg, cap, "unknown resolution type %.*s", static_cast<int>(klen), key); return 0; }
+            vt = G.gc_propose_vtbl;
+            fill_header(c, vt);
+            *reinterpret_cast<uint8_t**>(c + 0x20) = t;
+            *reinterpret_cast<uint32_t*>(c + 0x28) = player;
+            *reinterpret_cast<uint32_t*>(c + 0x2c) = 0xffffffffu;  // 无目标（AI 投递处同款）
+        }
+        *vt_out = vt;
+        int rc = validate_post(c, dry);
+        static const char* names[] = {"vote", "support proposal", "oppose proposal", "abstain on proposal", "propose"};
+        if (!rc) snprintf(msg, cap, "game rejected %s: %s", names[what], why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s %s%s%s", dry ? "game accepts" : "posted", names[what], g_why[0] ? " | " : "", g_why);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the galactic community command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -632,6 +678,15 @@ bool init(void* alloc, void* post) {
     }
     if (uint8_t* p = find_first("LeaderAssign", kLeaderAssign, &hits); p && hits == 1) G.assign_vtbl = scan::rel32(p + kLaVtbl);
     if (uint8_t* p = find_first("LeaderDismiss", kLeaderDismiss, &hits); p && hits == 1) G.dismiss_vtbl = scan::rel32(p + kLdVtbl);
+    if (uint8_t* p = find_first("GcProposalCmds", kGcProposalCmds, &hits); p && hits == 1) {
+        G.gc_support_vtbl = scan::rel32(p + kGcSupportVtbl);
+        G.gc_oppose_vtbl = scan::rel32(p + kGcOpposeVtbl);
+        G.gc_abstain_vtbl = scan::rel32(p + kGcAbstainVtbl);
+    }
+    if (uint8_t* p = find_first("GcVote", kGcVote, &hits); p && hits == 1) G.gc_vote_vtbl = scan::rel32(p + kGcVoteVtbl);
+    if (uint8_t* p = find_first("GcPropose", kGcPropose, &hits); p && hits == 1) G.gc_propose_vtbl = scan::rel32(p + kGcProposeVtbl);
+    if (uint8_t* p = find_first("ResolutionDb", kResolutionDb, &hits); p && hits == 1)
+        G.resolution_db = reinterpret_cast<void**>(scan::rel32(p + kRdGlobal));
     if (uint8_t* p = find_first("DiploAnswer", kDiploAnswer, &hits); p && hits >= 1) G.answer_vtbl = scan::rel32(p + kDaVtbl);
     if (uint8_t* p = find_first("DiploPending", kDiploPending, &hits); p && hits == 1) {
         auto* f = static_cast<uint8_t*>(scan::rel32(p + kDpFn));
@@ -939,6 +994,30 @@ bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& 
     int rc = dismiss_raw(leader_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.dismiss_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("dismiss_leader %u -> rc=%d %s", leader_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool galactic_community(const std::string& what, uint32_t resolution_id, const std::string& type_key, uint32_t player, bool dry,
+                        std::string& out) {
+    int w = -1, vote = 0;
+    if (what == "vote_support") w = 0, vote = 0;
+    else if (what == "vote_oppose") w = 0, vote = 1;
+    else if (what == "vote_abstain") w = 0, vote = 2;
+    else if (what == "support") w = 1;
+    else if (what == "oppose") w = 2;
+    else if (what == "abstain") w = 3;
+    else if (what == "propose") w = 4;
+    if (w < 0) { out = "unknown galactic community action " + what; return false; }
+    const void* need = w == 0 ? G.gc_vote_vtbl : w == 1 ? G.gc_support_vtbl : w == 2 ? G.gc_oppose_vtbl
+                     : w == 3 ? G.gc_abstain_vtbl : G.gc_propose_vtbl;
+    if (!(G.post && need && (w != 4 || G.resolution_db))) { out = "galactic community command not available (signature missing)"; return false; }
+    char msg[600];
+    const void* vt = nullptr;
+    uint64_t before = commands::enqueue_count();
+    int rc = gc_raw(w, resolution_id, vote, type_key.c_str(), type_key.size(), player, dry, msg, sizeof msg, &vt);
+    if (rc == 1 && !dry && !posted(before, vt)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("galactic_community %s %u %s -> rc=%d %s", what.c_str(), resolution_id, type_key.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

@@ -144,6 +144,14 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 
 ## Growth first (campaign 4 retrospective, docs/retro_campaign4.md)
 
+**4.x research comes from city districts.** Web research in 2206, campaign 5. Researcher jobs come
+mainly from the research zone inside the capital's *city district*, and every city district level
+adds jobs to it. The capital starts with a large pool of unemployed Civilians: 1592 internal in
+campaign 5, against only 100 jobs per research field. So spend minerals on `district_city` on the
+capital (500 minerals each) until the civilians are employed; that is the early research lever,
+not labs, which are tech-gated. Surplus civilians also emigrate to new colonies, so colonize early.
+The first zone of each type on a planet adds 3 building slots.
+
 Campaign 4 never lost a war, yet sat at rank 11-12 for 80 years with 3 planets, flat pops and ~370
 research/month. "Nothing went wrong" is not the goal; growth is. Rules:
 - **First 50 years: claim space.** Grab outposts while they are cheap. Research habitability /

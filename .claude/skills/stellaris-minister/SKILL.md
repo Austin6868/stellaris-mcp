@@ -155,7 +155,9 @@ adds jobs to it. The capital starts with a large pool of unemployed Civilians: 1
 campaign 5, against only 100 jobs per research field. So spend minerals on `district_city` on the
 capital (500 minerals each) until the civilians are employed; that is the early research lever,
 not labs, which are tech-gated. Surplus civilians also emigrate to new colonies, so colonize early.
-The first zone of each type on a planet adds 3 building slots.
+The first zone of each type on a planet adds 3 building slots. Colonies' city districts have empty `slot_city_01/02` that take
+`zone_research` (1000 minerals, no tech needed). That is the next research lever once the capital's
+civilians are employed. Check `list_zone_slots` on every colony at each growth check.
 
 Campaign 4 never lost a war, yet sat at rank 11-12 for 80 years with 3 planets, flat pops and ~370
 research/month. "Nothing went wrong" is not the goal; growth is. Rules:

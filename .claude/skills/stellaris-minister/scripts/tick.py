@@ -13,7 +13,13 @@ async def extra():
             ot = await call(s, 'list_outpost_targets', {'max_age_s': 60})
             print('OUTPOST ready:', [(x['system_id'], x['name'], x['jumps']) for x in ot.get('targets', []) if x.get('fully_surveyed')][:8])
             st = await call(s, 'run_action', {'name': 'list_station_targets', 'params': {'max_age_s': 60}})
-            print('STATIONS:', [(x['planet_id'], x['name'], x['system'], x['station']) for x in st.get('targets', [])][:10])
+            # Rank unbuilt stations by deposit size (d_energy_4 -> 4); energy first. 100 minerals, 1 energy upkeep each.
+            def _dep(x):
+                d = (x.get('deposits') or [''])[0]
+                n = int(d.rsplit('_', 1)[-1]) if d[-1:].isdigit() else 0
+                return (0 if 'energy' in d else 1, -n)
+            sts = sorted(st.get('targets', []), key=_dep)
+            print(f'STATIONS unbuilt ({len(sts)}, best first):', [(x['planet_id'], x['name'], (x.get('deposits') or ['?'])[0]) for x in sts][:10])
             ct = await call(s, 'list_countries', {'max_age_s': 60})
             print('COUNTRIES:', [(c['country_id'], c['name'][:20], c.get('military_power_vs_us')) for c in ct.get('countries', []) if not c.get('is_player')])
 

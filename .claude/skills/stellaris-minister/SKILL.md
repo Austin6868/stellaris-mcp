@@ -90,6 +90,10 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
   re-post the automation after assigning. Queue a 2nd science ship and a 2nd constructor (`run_action build {kind: ship, ship_size}`).
 - Constructor: home-system stations first (`list_station_targets` → `build_station {fleet_id, planet_id, append}`),
   then outposts on **fully surveyed** systems (`list_outpost_targets` → `build_outpost`).
+- **Every new outpost brings deposits — station them.** A mining station costs 100 minerals and 1 energy
+  upkeep, so `d_energy_4` nets +3/month. Campaign 5 hit a −33 energy deficit in 2229 with ~50 unbuilt
+  stations (seven energy 3–4 deposits) inside its own borders, because tick's STATIONS line was skimmed.
+  Never leave a constructor idle while tick lists unbuilt stations; energy deposits first.
 - `set_fleet_stance aggressive` on the starting fleet. **Every newly built or event-gifted fleet
   defaults to passive and will never engage** — set aggressive after every build.
 

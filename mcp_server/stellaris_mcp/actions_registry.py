@@ -2876,6 +2876,34 @@ def _strip_fmt_any(t):
     return re.sub(r'§.|£\w+£', '', t)
 
 
+# 已装 DLC（游戏目录 dlc/ 下的文件夹名）。脚本里的 DLC 触发器（has_federations_dlc、has_nemesis …）按名字里的关键词对应；
+# 对不上的一律当没装（宁可拦）。2026-11-30 本机只有 dlc013_horizon_signal、dlc014_utopia，脚本里没有对应它们的触发器。
+_DLC_ALIAS = {'ancrel': 'ancient_relics', 'paragon': 'paragons', 'force_of_will': 'force_of_will', 'nemesis': 'nemesis',
+              'lithoids': 'lithoids', 'megacorp': 'megacorp', 'overlord': 'overlord'}
+
+
+def _installed_dlc_folders() -> list:
+    from . import config
+    d = config.GAME_DIR / 'dlc'
+    return [x.name.lower() for x in d.iterdir()] if d.is_dir() else []
+
+
+def _dlc_trigger_installed(trigger: str) -> bool:
+    tok = trigger[len('has_'):]
+    if tok.endswith('_dlc'):
+        tok = tok[:-len('_dlc')]
+    if tok.startswith('nemesis'):  # has_nemesis_or_control_fragment 等脚本触发器
+        tok = 'nemesis'
+    tok = _DLC_ALIAS.get(tok, tok)
+    return any(tok in f for f in _installed_dlc_folders())
+
+
+def _dlc_requirements(block) -> list:
+    """potential 里要求"= yes"的 DLC 触发器名。"""
+    import re
+    return sorted(set(re.findall(r"'(has_(?:\w+_dlc|nemesis\w*|ancrel|lithoids))': 'yes'", str(block))))
+
+
 def _resolution_defs() -> dict:
     """common/resolutions + resolution_categories + static_modifiers：{键: {category, group, level, cost_influence, target, modifiers}}"""
     if _RESOLUTION_DEFS:
@@ -2927,8 +2955,11 @@ def _resolution_defs() -> dict:
             if isinstance(sm, dict):
                 m.update({a: b for a, b in sm.items() if not isinstance(b, dict)})
         cat, group = cats.get(k, (None, None))
+        req = _dlc_requirements(v.get('potential'))
+        # 近似：要求的 DLC 里装了任意一个就算满足（potential 里多是 OR）；一个都没装 = 不可能提
         _RESOLUTION_DEFS[k] = {'category': cat, 'group': group, 'level': v.get('level'), 'cost_influence': cost,
-                               'target': v.get('target') == 'yes', 'modifiers': m or None}
+                               'target': v.get('target') == 'yes', 'modifiers': m or None,
+                               'requires_dlc': req or None, 'dlc_ok': (not req) or any(_dlc_trigger_installed(t) for t in req)}
     return _RESOLUTION_DEFS
 
 
@@ -2957,8 +2988,10 @@ def _resolution_row(s, rid, names) -> dict:
 @action('galactic_community', '银河议会（只读）：成员、正在表决的决议（谁支持 / 反对 / 弃权）、提案队列、已通过的法律、议会状态（重心 / 冷却天数）、'
         '我方是否成员；available=true 时另列游戏里全部决议类型（名字、类别、花费、效果修正），供提案参考（是否满足条件游戏会在提交时校验）',
         params={'available': '是否列出全部决议类型（默认 false）', 'category': '只列这个类别（如 resolution_category_commerce）',
+                'include_unavailable': '也列出需要没装 DLC 的决议（默认 false，不列）',
                 'max_age_s': '快照最大陈旧秒数，默认 60'})
-def _galactic_community(ctx, available: bool = False, category: str | None = None, max_age_s: float = 60) -> dict:
+def _galactic_community(ctx, available: bool = False, category: str | None = None, max_age_s: float = 60,
+                        include_unavailable: bool = False) -> dict:
     from .localisation import render, table
     s = ctx.snapshot(max_age_s)
     gc = s._section('galactic_community') or {}
@@ -2995,6 +3028,8 @@ def _galactic_community(ctx, available: bool = False, category: str | None = Non
         rows = []
         for k, d in sorted(_resolution_defs().items()):
             if category and d.get('category') != category:
+                continue
+            if not d.get('dlc_ok') and not include_unavailable:
                 continue
             rows.append({'type': k, 'name': _strip_fmt_any(loc.get(k)), **d})
         out['resolution_types'] = rows
@@ -3037,6 +3072,9 @@ def _galactic_community_act(ctx, what: str, resolution_id=None, type: str | None
         d = _resolution_defs().get(str(type))
         if d is None:
             raise ValueError(f'没有决议类型 {type}')
+        if not d.get('dlc_ok'):
+            # 游戏的提案校验不查 potential，这里不拦就等于绕过 DLC 限制（不公平）
+            raise ValueError(f'{type} 需要没装的 DLC（{d.get("requires_dlc")}），按规则不能提')
         if d.get('target'):
             raise ValueError('有目标的决议（制裁 / 谴责等）还不支持：目标字段格式未逆向，TODO(RE)')
     else:

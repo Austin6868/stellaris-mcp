@@ -759,6 +759,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   【已验证 dry-run，2254】支持 / 反对 / 弃权 / 投票都拿到游戏原文原因（"already abstaining"、"has already been proposed by …"、"has not been proposed yet"）。
   【已验证，实投（大臣，约 2255.01）】vote_support 决议 2（Form the Galactic Market）"posted vote"；提案表态 support 0/1/4/5/7、oppose 6 都 posted。
   max_age_s=0 重读：决议 2 our_vote=support，六个 our_stance 全对上。提新决议（propose）还没实投。
+  **DLC 门槛**（2026-11-30）：本机只装 Utopia + Horizon Signal。决议 `potential` 里的 DLC 触发器（has_federations_dlc、has_nemesis* …）
+  对照 `dlc/` 文件夹名，没装 → `dlc_ok=false`：`available` 默认不列、propose 直接拦（游戏校验不查 potential，不拦就等于绕过 DLC）。
+  271 种里 97 种可用。**谴责（denounce）两种都要 Federations / Nemesis**，制裁不是按国家定目标的——本局没有合法的"针对某国"决议，
+  所以没做目标字段（+0x2c {u32 国家, u8 ?} 格式仍是 TODO(RE)）。
   MCP `galactic_community`（只读，`available=true` 列全部决议类型 + 效果修正）/ `galactic_community_act {what, resolution_id, type, dry_run}`。
 - **边境地图 `border_map {country_id?, top}`（2026-11-30，只读）**：只用星图看得见的——我方探索过的星系（`galactic_object.<id>.discovery` 含我方）
   的主人（按恒星基地，`_system_owners`）和航道；没探索的邻居只报"有航道"，不给主人、BFS 不穿过。给 country_id 时多源 BFS（不管边境开关）

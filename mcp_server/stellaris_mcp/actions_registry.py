@@ -3630,7 +3630,7 @@ def _deposit_defs() -> dict:
     return _DEPOSIT_DEFS
 
 
-def _survey_system(s, sid: str, species: dict | None = None) -> dict:
+def _system_intel(s, sid: str, species: dict | None = None) -> dict:
     """单个星系的勘测情报（只含我方已勘测的星球）。species = 用来估宜居度的物种（默认建国物种）。"""
     from .localisation import render, table
     me = str(s.player_country_id())
@@ -3690,7 +3690,7 @@ def _survey_system(s, sid: str, species: dict | None = None) -> dict:
             'station_yield_per_month': {k: round(v, 2) for k, v in yields.items()}, 'value_score': round(score, 1)}
 
 
-def _founder_species(s) -> dict:
+def _founder_species_obj(s) -> dict:
     _, c = s.country(None)
     return s._section('species_db').get(str(c.get('founder_species_ref'))) or {}
 
@@ -3700,7 +3700,7 @@ def _founder_species(s) -> dict:
         params={'system_id': '星系 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
-    out = _survey_system(s, str(int(system_id)), _founder_species(s))
+    out = _system_intel(s, str(int(system_id)), _founder_species_obj(s))
     out['note'] = ('value_score = 站点每月产出加权（能量 / 矿物 / 食物 1、科研 2、合金 3、稀有资源 4）+ 可殖民理想星球 5 / 同气候 2；'
                    '宜居度是按物种偏好的粗估，产出不含科技 / 修正')
     return out
@@ -3712,13 +3712,13 @@ def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
                 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
-    sp = _founder_species(s)
+    sp = _founder_species_obj(s)
     if fleet_id is None:
         cons = _constructors(s)
         fleet_id = cons[0]['fleet_id'] if cons else None
     rows = []
     for t in s.outpost_targets(max(1, min(int(max_jumps), 5))):
-        sv = _survey_system(s, str(t['system_id']), sp)
+        sv = _system_intel(s, str(t['system_id']), sp)
         if not sv.get('discovered'):
             continue
         unsurveyed = sum(1 for p in sv['planets'] if p.get('surveyed') is False)

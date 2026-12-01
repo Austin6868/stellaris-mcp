@@ -823,6 +823,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **【坑，2281 大臣踩到】MCP 工具 `build_outpost` 原来没有 dry_run 参数，FastMCP 把多余参数静默丢掉 → "dry run" 真下了令**（Iflillon 535 修成，
   扣 52 影响力 + 90 合金）。已给 server.py 的 build_outpost 加 dry_run（**要重连 MCP 才生效**）；可热加载的 `run_action outpost {fleet_id, system_id, dry_run}`
   （run_action 对未知参数直接 TypeError）。`check_outpost` 现在附 `game_check`（游戏 dry-run：能查出 "There is no route…" 等存档推断不出的情况）。
+- **【坑，2285 陆军工具全挂】actions_registry.py 是一个大文件，往末尾追加的辅助函数重名会悄悄覆盖前面的同名函数**（system_survey 加的
+  `_founder_species(s)` 覆盖了陆军用的 `_founder_species(ctx)`，敌国宣战时招不了兵）。已改名（`_founder_species_obj` / `_system_intel`），
+  加了 `tests/test_registry_unique_names.py`（直接运行）检查顶层函数 / 常量重名。**往这个文件加代码后跑一次。**
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

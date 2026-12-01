@@ -166,11 +166,15 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
    Keep one doomstack. **Never split or chase fleets.** Retreated fleets go MIA for months.
 5. Move orders issued before the war starts are dropped if the route crosses closed borders — reissue
    them after declaring.
-6. Invasions: research army techs first, recruit assault armies on several planets in parallel (each
+6. Newly recruited armies spawn in orbit as transport fleets (UI "Deploy in orbit"), so they do not
+   defend the planet. To garrison, `land_armies` them on your own colony.
+   `economic_policy_military` cost ~70 consumer goods/month for ~7 alloys in 2285 and locks policy
+   changes for 10 years; check budgets before switching.
+7. Invasions: research army techs first, recruit assault armies on several planets in parallel (each
    colony has its own one-at-a-time army queue), `embark_armies`, land everything at once
    (`list_invasion_targets` → `land_armies`). 6 defence armies beat 11 of ours in campaign 1.
-7. If losing, take status-quo peace early rather than bleeding systems.
-8. **Don't park fleets in frontier systems next to roaming monsters.** In 2283 the roaming amoeba swarm
+8. If losing, take status-quo peace early rather than bleeding systems.
+9. **Don't park fleets in frontier systems next to roaming monsters.** In 2283 the roaming amoeba swarm
    (`amoeba_borderless`, 30 ships, ~4600 power) wandered from Yanduz into Dilen. It hit our two
    aggressive-stance fleets parked there (~1580 total): 6 ships lost, both fleets emergency-FTL'd (MIA).
    When `nearby_fleets` shows a roaming monster stronger than a parked fleet within 1–2 jumps, pull the

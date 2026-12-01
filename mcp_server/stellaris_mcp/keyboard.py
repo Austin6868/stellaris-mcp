@@ -216,3 +216,14 @@ def run_console_line(line: str, *, settle: float = 0.25) -> None:
     finally:
         if prev and prev != hwnd:
             focus(prev)
+
+
+
+def post_key(hwnd: int, vk: int, scan: int) -> None:
+    """往游戏窗口直接投递按键消息（PostMessage，不抢前台焦点）。2026-12-01 实测：开局介绍窗口（start_screen_window，
+    BEGIN 按钮 shortCut = "RETURN"）能用这个关掉。只在确知最上层是哪个窗口时用——很多窗口的 RETURN 是"接受"。"""
+    import time
+    WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
+    user32.PostMessageW(hwnd, WM_KEYDOWN, vk, 1 | (scan << 16))
+    time.sleep(0.08)
+    user32.PostMessageW(hwnd, WM_KEYUP, vk, 1 | (scan << 16) | (1 << 30) | (1 << 31))

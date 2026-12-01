@@ -877,6 +877,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   实投（非 dry_run / list）前后各 `snapshot(0)` 一次，对比 `_facts`（库存、建造队列、舰队指令 + 姿态、领袖岗位、法令、政策、传统 / 天赋、
   研究队列、谍报行动、局势做法、公民身份、协定、战争目标、宣称、巨构），返回 `changes` + `confirmed`；ok 但没变化 / 报失败但有变化时给 `warning`。
   【已验证】**游戏暂停时命令也会执行**（舰队姿态改了、日期没动）。每次写操作多约 3–4 秒（两次导出）。
+  舰队事实含排队指令数（`fleet.order` 里 Shift 追加的单）和 `order_id`（每下一单 +1）——原来追加建站被误判 confirmed=false。
+- **开局介绍窗口**（"<Origin> … BEGIN!"，interface/start_screen.gui 的 start_screen_window，BEGIN = shortCut "RETURN"）以前每局都没关。
+  【已验证 2026-12-01】往游戏窗口 PostMessage 一次 RETURN（`keyboard.post_key`，不抢焦点）就关；`new_game` 最后一步自动做。
+  通用"列出 / 关闭打开的界面窗口"没做：窗口在 GUI 树里，存档里没有，要另外逆向；盲按 RETURN 很危险（很多窗口 RETURN = 接受）。
 - **拒绝原因不再截断**：planet_build / empire 的原因缓冲区 300/400 → 1500、消息 256/320/600 → 1600/2000；"资源不够"时也附游戏其余原因
   （如升级首府 "Lacking … Colonial Centralization" = 缺科技）。
 - **盯办清单加 `peace` 检查**（求和 AI 接受度，走 diplo_propose dry-run）。**`growth_report`**（只读体检：各星球增长按原因拆、空区域槽 / 建筑空位、

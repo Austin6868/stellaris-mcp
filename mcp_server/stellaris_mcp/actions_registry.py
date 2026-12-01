@@ -63,8 +63,12 @@ def _facts(s) -> dict:
     fl = {}
     fsec = s._section('fleet') or {}
     for f in s.fleets_of(me, include_stations=False, _skip_fog=True):
-        stance = (fsec.get(str(f['fleet_id'])) or {}).get('fleet_stance') or 'passive'  # 存档省略默认值
-        fl[str(f['fleet_id'])] = f"{f.get('order')}/{f.get('sub_order')}->{f.get('heading_to')} [{stance}]"
+        raw = fsec.get(str(f['fleet_id'])) or {}
+        stance = raw.get('fleet_stance') or 'passive'  # 存档省略默认值
+        # 排队的后续指令在 fleet.order（按住 Shift 追加的），当前指令里看不到；order_id 每下一单 +1（2026-12-01 大臣报追加建站被误判未确认）
+        queued = sum(len(_as_list_any(v)) for v in (raw.get('order') or {}).values()) if isinstance(raw.get('order'), dict) else 0
+        fl[str(f['fleet_id'])] = (f"{f.get('order')}/{f.get('sub_order')}->{f.get('heading_to')} [{stance}] "
+                                  f"queued={queued} order_id={raw.get('order_id')}")
     out['fleets'] = fl
     out['leaders'] = {}
     for lid, l in (s._section('leaders') or {}).items():
@@ -2897,6 +2901,17 @@ def _new_game(ctx) -> dict:
     if not res.get('ok'):
         return res
     _t.sleep(2)
+    # 开局介绍窗口（"<Origin> … BEGIN!"，interface/start_screen.gui，BEGIN = shortCut RETURN）以前每局都没关（2026-12-01 皇帝发现）。
+    # 刚进局时最上层就是它，往游戏窗口投递一次 RETURN 关掉（PostMessage，不抢焦点）
+    try:
+        from . import keyboard
+        hwnd = keyboard.find_game_window()
+        if hwnd:
+            _t.sleep(1.5)
+            keyboard.post_key(hwnd, 0x0D, 0x1C)
+            res.setdefault('steps', []).append('closed the origin intro window (posted RETURN)')
+    except Exception as e:  # noqa: BLE001
+        res.setdefault('steps', []).append(f'could not close the intro window: {e}')
     s = ctx.snapshot(0)
     me = s.player_country_id()
     settings = {}

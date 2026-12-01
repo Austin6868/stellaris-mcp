@@ -144,6 +144,12 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 
 ## Growth first (campaign 4 retrospective, docs/retro_campaign4.md)
 
+**4.x pop growth.** Learned from web research in 2224, campaign 5. Colonies mostly grow by migration;
+natural growth is roughly capped (~5/month) and then multiplied by growth modifiers. Levers are
+growth techs (frontier_health, cloning, eco_simulation…), medical buildings (`building_medical_1`,
+healthcare jobs), habitability, and free housing. Watch for negative amenities on new colonies,
+which hurt stability and growth. `growth_report` shows growth vs migration per planet.
+
 **Read rejection text carefully:** `Lacking |1 146 |1 Scientific Method` means 146 minerals short;
 the trailing name is just the building's tech label, **not** a missing tech. Campaign 5 misread this
 as tech-gated and left Earth's lab slots empty for 8 years. Compare against a planet where the same

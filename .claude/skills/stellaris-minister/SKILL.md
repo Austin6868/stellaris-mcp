@@ -144,6 +144,11 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 
 ## Growth first (campaign 4 retrospective, docs/retro_campaign4.md)
 
+**Read rejection text carefully:** `Lacking |1 146 |1 Scientific Method` means 146 minerals short;
+the trailing name is just the building's tech label, **not** a missing tech. Campaign 5 misread this
+as tech-gated and left Earth's lab slots empty for 8 years. Compare against a planet where the same
+building shows `ok`.
+
 **4.x research comes from city districts.** Web research in 2206, campaign 5. Researcher jobs come
 mainly from the research zone inside the capital's *city district*, and every city district level
 adds jobs to it. The capital starts with a large pool of unemployed Civilians: 1592 internal in

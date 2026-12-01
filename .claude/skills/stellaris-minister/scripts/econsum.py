@@ -27,6 +27,15 @@ async def main():
             for k in ['energy', 'minerals', 'food', 'consumer_goods', 'alloys', 'unity', 'influence', 'trade']:
                 print(f'  {k}: {round(st.get(k, 0))} ({mb.get(k, 0):+})')
             print('  research/mo', mb.get('physics_research'), mb.get('society_research'), mb.get('engineering_research'))
+            # Runway warning for every stockpiled resource with a negative monthly balance (strategic ones included).
+            low = []
+            for k in sorted(set(st) | set(mb)):
+                bal = mb.get(k, 0) or 0
+                if bal < 0 and k not in ('physics_research', 'society_research', 'engineering_research'):
+                    months = (st.get(k, 0) or 0) / -bal
+                    if months < 24:
+                        low.append(f'{k} {round(st.get(k, 0))} ({bal:+}) ~{months:.0f} mo')
+            print('LOW RUNWAY (<24 mo):', low or 'none')
             rs = await call(s, 'get_research', {'max_age_s': 60})
             idle = [k for k, v in (rs.get('current') or {}).items() if not v]
             print('RESEARCH idle:', idle)

@@ -783,6 +783,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `pop_groups.<id>.planet` 是**殖民地 ID**，不是星球 ID。MCP `list_species_rights`（只读）/ `set_citizenship {species_id, citizenship: full|limited}`。
   【已验证，实投（大臣，2261）】Kroll 2281701379 → limited，"posted …"，两个月后存档里 citizenship_limited，人类 / Giroid 不变；
   **现任统治者（Kroll 的 Mori J'Dumak）没被撤**——降为居民不影响在任领袖 / 统治者。
+- **舰队"卡住"排查（2026-11-30）**：`fleet.movement_manager.path.date` = 预计到达日期；`ships.<id>.speed` = 当前亚光速（我方 ~6.6，AI 军舰 9–15）。
+  2267 大臣报 397 / 16778132 在半人马座 α（367）卡多年：实测 10.04 → 11.03 坐标 (−82,−76) → (−10,−267)，在往跳跃点 (20,−346) 走，ETA 2268.02——是慢不是卡。
+  397 是事件 country.200 "Hijacked Fleet"（激进邪教），脚本 `queue_actions = { repeat = { wait = { duration = 100 } } }` 无限循环，被收回后保留；
+  是否干扰移动未证实（16778132 没有这个动作也一样慢）。破产修正 country_defaulted 只减武器伤害 / 影响力 / 凝聚力，不减速度。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

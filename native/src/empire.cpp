@@ -70,6 +70,10 @@ struct {
     void (__fastcall* rights_copy)(void* dst, const void* src, uint8_t a, uint8_t b) = nullptr;
     void** species_tbl = nullptr;
     void** citizenship_db = nullptr;
+    const void* espop_vtbl = nullptr;
+    const void* espop_vec_vtbl = nullptr;
+    const void* espop_target_vtbl = nullptr;
+    void** espop_db = nullptr;
     const void* answer_vtbl = nullptr;
     int dl_arr_a = -1, dl_cnt_a = -1, dl_arr_b = -1, dl_cnt_b = -1;  // 国家对象里两张待答复表的偏移
     void*(__fastcall* action_factory)(int id) = nullptr;
@@ -662,6 +666,33 @@ int rights_raw(uint32_t species_id, const char* key, size_t klen, uint32_t playe
     }
 }
 
+// 发起谍报行动（界面 Launch 同款）
+int espop_raw(const char* key, size_t klen, uint32_t network, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* op = db_find(G.espop_db, key, klen);
+        if (!op) { snprintf(msg, cap, "unknown operation %.*s", static_cast<int>(klen), key); return 0; }
+        alignas(16) uint8_t c[0x78];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.espop_vtbl);
+        *reinterpret_cast<uint8_t**>(c + 0x20) = op;
+        *reinterpret_cast<const void**>(c + 0x28) = G.espop_vec_vtbl;
+        *reinterpret_cast<uint32_t*>(c + 0x40) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x44) = network;
+        *reinterpret_cast<const void**>(c + 0x48) = G.espop_target_vtbl;
+        *reinterpret_cast<uint64_t*>(c + 0x50) = 4;
+        *reinterpret_cast<uint32_t*>(c + 0x58) = target;
+        *reinterpret_cast<int32_t*>(c + 0x6c) = -1;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the operation: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s operation %.*s via spy network %u%s%s", dry ? "game accepts" : "launched",
+                      static_cast<int>(klen), key, network, g_why[0] ? " | " : "", g_why);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the espionage command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -754,6 +785,13 @@ bool init(void* alloc, void* post) {
         G.species_tbl = reinterpret_cast<void**>(scan::rel32(p + kStTbl));
     if (uint8_t* p = find_first("CitizenshipDb", kCitizenshipDb, &hits); p && hits == 1)
         G.citizenship_db = reinterpret_cast<void**>(scan::rel32(p + kCdGlobal));
+    if (uint8_t* p = find_first("EspOpCtor", kEspOpCtor, &hits); p && hits == 1) {
+        G.espop_vtbl = scan::rel32(p + kEoCmdVtbl);
+        G.espop_vec_vtbl = scan::rel32(p + kEoVecVtbl);
+        G.espop_target_vtbl = scan::rel32(p + kEoTargetVtbl);
+    }
+    if (uint8_t* p = find_first("EspOpDb", kEspOpDb, &hits); p && hits == 1)
+        G.espop_db = reinterpret_cast<void**>(scan::rel32(p + kEodGlobal));
     if (uint8_t* p = find_first("DiploAnswer", kDiploAnswer, &hits); p && hits >= 1) G.answer_vtbl = scan::rel32(p + kDaVtbl);
     if (uint8_t* p = find_first("DiploPending", kDiploPending, &hits); p && hits == 1) {
         auto* f = static_cast<uint8_t*>(scan::rel32(p + kDpFn));
@@ -1061,6 +1099,20 @@ bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& 
     int rc = dismiss_raw(leader_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.dismiss_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("dismiss_leader %u -> rc=%d %s", leader_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool start_operation(const std::string& key, uint32_t network, uint32_t target, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.espop_vtbl && G.espop_vec_vtbl && G.espop_target_vtbl && G.espop_db)) {
+        out = "espionage operations not available (signature missing)";
+        return false;
+    }
+    char msg[600];
+    uint64_t before = commands::enqueue_count();
+    int rc = espop_raw(key.c_str(), key.size(), network, target, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.espop_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("start_operation %s net %u target %u -> rc=%d %s", key.c_str(), network, target, rc, msg);
     out = msg;
     return rc == 1;
 }

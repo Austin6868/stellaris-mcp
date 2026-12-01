@@ -777,7 +777,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   **情报卡 50**（2026-11-30，大臣 2269–2272 报）：defines `SPY_NETWORK_LEVELS = 50` 是间谍网等级基础上限（spy_network_levels_add、解密 vs 加密可加，
   绝对上限 100）；存档 `power`（6376.9）不是 0–100 的等级。突破办法 = 谍报行动 Gather Information（operation_gather_information，基础游戏，
   20 影响力 + 4 能量/月，成功：情报 +10/15，网络得 gather_information_infiltration_5→20 = spy_network_levels_add +5..+20 叠加，网络 −5 级）。
-  "开始行动"命令还没找到（静态只找到取消 0x25ad2e8、自动接受 0x26151d0），TODO(RE)：打算录一次界面。
+  **发起行动**【已录制，2272.06】界面 联系人(F10) → Commonwealth of Man → Espionage → Gather Information → Launch：命令虚表 0x2615340（0x78），
+  布局见 signatures.h `kEspOpCtor`（+0x20 行动类型、+0x40 国家、+0x44 间谍网 ID、+0x48 目标 {4, 国家 ID}）。存档出现
+  espionage_operations {spy_network 136, type operation_gather_information, days_left 30}，影响力 166 → 146。
+  MCP `start_operation {country_id, operation, dry_run, list}`：【已验证 dry-run】对已有行动的网 → "only one active operation at a time"；
+  情报不够 → "Requires Infiltration Level to be 10.00 or higher."；需要 Nemesis 的行动（steal_technology 等）Python 拦。31 种里 15 种可用。
 - **物种权利 / 公民身份（2026-11-30，静态 + dry-run）**：存档 `country.modules.standard_species_rights_module = {default, primary, built_species,
   species_rights: [{species_index, citizenship, living_standard, military_service, …, last_changed_*}]}`，没单独条目的物种用 default。
   命令虚表 0x25712c0（0xf8）：+0x20 国家、+0x24 物种、+0x28 权利设置对象（0xc8；+0x10..+0x50 九个当前类型定义指针，**公民身份在 +0x10**

@@ -3494,3 +3494,57 @@ def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
             'systems': rows,
             'note': '每个星系只能有一个栖息地。建造命令（build_habitat）还没做完：位置字段要录一次界面建造确定。'
                     '近似：轨道残骸 / 星界伤痕没查；花费没算修正'}
+
+
+# ---------------- 谍报行动（间谍网界面 Launch） ----------------
+_ESPOP_DEFS: dict = {}
+
+
+def _espop_defs() -> dict:
+    if _ESPOP_DEFS:
+        return _ESPOP_DEFS
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'espionage_operation_types').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if not (isinstance(v, dict) and k.startswith('operation_')):
+                continue
+            res = v.get('resources') if isinstance(v.get('resources'), dict) else {}
+            req = _dlc_requirements(v.get('potential'))
+            _ESPOP_DEFS[k] = {'cost': res.get('cost'), 'upkeep': res.get('upkeep'), 'spy_power_cost': v.get('spy_power_cost'),
+                              'stages': v.get('stages'), 'requires_dlc': req or None,
+                              'dlc_ok': (not req) or any(_dlc_trigger_installed(t) for t in req)}
+    return _ESPOP_DEFS
+
+
+@action('start_operation', '【dry_run=false 时会改动游戏】对某国发起谍报行动（间谍网界面 Launch 同款命令，游戏校验情报等级 / 花费 / 一次一个等）。'
+        '默认 operation_gather_information（20 影响力，成功加情报并临时提高间谍网等级上限）。list=true 只列可用行动',
+        params={'country_id': '目标国家 ID', 'operation': '行动键，默认 operation_gather_information', 'dry_run': '只校验，默认 false',
+                'list': '只列出行动类型（花费、需要的 DLC）'})
+def _start_operation(ctx, country_id=None, operation: str = 'operation_gather_information', dry_run: bool = False,
+                     list: bool = False) -> dict:  # noqa: A002
+    defs = _espop_defs()
+    if list:
+        return {'operations': [{'operation': k, **v} for k, v in sorted(defs.items()) if v['dlc_ok']]}
+    if country_id is None:
+        raise ValueError('要给 country_id')
+    d = defs.get(str(operation))
+    if d is None:
+        raise ValueError(f'没有行动 {operation}（start_operation list=true）')
+    if not d['dlc_ok']:
+        raise ValueError(f'{operation} 需要没装的 DLC {d["requires_dlc"]}')
+    s = ctx.snapshot(30)
+    me = str(s.player_country_id())
+    cid = str(int(country_id))
+    net = next((k for k, v in (s._section('spy_networks') or {}).items()
+                if isinstance(v, dict) and str(v.get('owner')) == me and str(v.get('target')) == cid), None)
+    if net is None:
+        raise ValueError(f'没有我方对 {cid} 的间谍网')
+    r = ctx.pipe().request('start_operation', operation=str(operation), network_id=int(net), target_country=int(cid),
+                           dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'spy_network_id': int(net), 'operation': operation,
+            'cost': d['cost'], 'dry_run': bool(dry_run)}

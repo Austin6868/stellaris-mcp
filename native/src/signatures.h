@@ -672,6 +672,24 @@ inline constexpr const char* kCitizenshipDb =
     "F8 48 8B 10";
 inline constexpr int kCdGlobal = 0x12;
 
+// 发起谍报行动（2026-11-30，【已录制】界面 Espionage → Gather Information → Launch，录到 1 条命令）：虚表 0x2615340，0x78 字节。
+//   构造 sub_1ed15f0(cmd, 国家, 间谍网 ID, 行动类型, &资产向量, &目标, 自动开始)：+0x20 行动类型定义指针（数据库全局 0x333e3e0，31 条）、
+//   +0x28 资产向量（虚表 0x24d32d0，空 = 全 0）、+0x40 国家、+0x44 间谍网 ID（存档 spy_networks 的键）、+0x48 目标对象（虚表 0x2548908）：
+//   +0x50 qword 4（= 国家类目标）、+0x58 目标国家 ID、+0x5c..+0x6b 0、+0x6c -1；+0x74 u8"准备好就开始"。校验槽 0x40 = sub_1ed18f0，
+//   克隆槽 0x60 = sub_144d9a0（new 0x78）。录到：+0x40 = 0、+0x44 = 136、+0x58 = 234881036（Commonwealth of Man）、+0x74 = 0。
+inline constexpr const char* kEspOpCtor =
+    "C7 41 08 FF FF FF FF 33 ED 89 69 0C C7 41 10 00 00 FF FF 66 89 69 14 40 88 69 16 89 69 18 48 8D 05 ?? ?? ?? ?? 48 89 01 4C 89 49 20 "
+    "48 83 C1 28 48 8D 05 ?? ?? ?? ?? 48 89 01 48 89 69 08 48 89 69 10 48 8B 44 24 58 44 8B 48 14 4C 8B 40 08 33 D2 E8 ?? ?? ?? ?? 89 5E "
+    "40 89 7E 44 48 8D 05 ?? ?? ?? ?? 48 89 46 48 48 89 6E 50 89 6E 58 48 89 6E 5C 48 89 6E 64";
+inline constexpr int kEoCmdVtbl = 0x21;
+inline constexpr int kEoVecVtbl = 0x33;
+inline constexpr int kEoTargetVtbl = 0x5f;
+// 谍报行动类型数据库（标准布局）
+inline constexpr const char* kEspOpDb =
+    "48 8B C4 48 89 58 18 48 89 68 20 48 89 50 10 48 89 48 08 56 57 41 54 41 56 41 57 48 83 EC 50 48 8B 35 ?? ?? ?? ?? 48 8B 52 48 33 DB "
+    "89 58 A8 0F 57 C0 F3 0F 7F 40 B0 48 89 58 C8";
+inline constexpr int kEodGlobal = 0x22;
+
 // 指派领袖（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位（16 字节，同领袖对象 +0x110 的"当前位置"结构）、+0x34 = 1。
 //   岗位结构【已验证，peek.py 读内存对照存档 location】：+0 u8 类型（0 无 / 1 planet / 2 ship / 3 army / 4 empire /
 //   7 spy_network / 8 first_contact_system）、+4 u32 任务（10 = none；1 harm_relations、5 first_contact、8 spy_network）、

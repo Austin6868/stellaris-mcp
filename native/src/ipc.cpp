@@ -411,6 +411,20 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "start_operation") {
+        bool hn = false, ht = false;
+        double net = num(req, "network_id", -1, &hn), tgt = num(req, "target_country", -1, &ht);
+        auto k = req.find("operation");
+        if (!hn || !ht || net < 0 || tgt < 0 || k == req.end() || k->second.kind != json::Value::String)
+            return error_response(id, "start_operation needs operation, network_id, target_country");
+        std::string key = k->second.str;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t N = static_cast<uint32_t>(net), T = static_cast<uint32_t>(tgt);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::start_operation(key, N, T, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "set_citizenship") {
         bool hs = false;
         double sid = num(req, "species_id", -1, &hs);

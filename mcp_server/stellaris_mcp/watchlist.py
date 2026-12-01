@@ -10,7 +10,8 @@ check（可选，按 check 字段区分类型）：
                                                   = 存档 relation 里的布尔字段名）
   situation     {check: situation, situation_id? | type?, progress_above?, alert_when_gone?}   局势进度超过 N / 局势结束
   war           {check: war, war_id, side: ours|theirs, exhaustion_above}   厌战度超过 N%
-  queued        {check: queued, build_kind: building|district|ship, planet_id?, type?, starbase_id?}   排的单从建造队列里消失了（建成或悄悄失败，去核对）
+  queued        {check: queued, build_kind: building|district|ship, planet_id?, type?, starbase_id?}
+  peace         {check: peace, country_id, acceptance_above}   对方 AI 接受"求和"的分数超过 N（游戏 dry-run action_offer_peace，读实时游戏）   排的单从建造队列里消失了（建成或悄悄失败，去核对）
   (无 check)    纯提醒：每轮都列出
 until（游戏日期 "2295.01.01"）：到期提醒。
 评估只读存档快照（不触发导出），结果带快照日期。
@@ -23,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 STORE = ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'watchlist.json'
-KINDS = ('runway', 'stockpile', 'fleet', 'pact', 'situation', 'war', 'queued')
+KINDS = ('runway', 'stockpile', 'fleet', 'pact', 'situation', 'war', 'queued', 'peace')
 
 
 def load() -> list[dict]:
@@ -163,6 +164,15 @@ def evaluate(s, item: dict) -> dict:
                 if lim is not None and ex > lim:
                     trig = True
                 msgs.append(f'{"我方" if side == ours else "对方"}厌战度 {ex:.1f}%（阈值 {lim}）')
+        elif k == 'peace':
+            from .pipe import PipeClient
+            r = PipeClient().request('diplo_propose', action='action_offer_peace', target_country=int(c['country_id']), dry_run=True)
+            msg, acc = A._split_acceptance(r.get('output') or r.get('error') or '')
+            val = (acc or {}).get('value') if isinstance(acc, dict) else None
+            lim = _num(c.get('acceptance_above'), 0)
+            if val is not None and val > lim:
+                trig = True
+            msgs.append(f'对 {c["country_id"]} 求和：AI 接受度 {val}（阈值 {lim:g}）' + ('' if val is not None else f'；{msg}'))
         elif k == 'queued':
             bk = c.get('build_kind')
             n = A._queued_count(s, bk, c.get('planet_id'), None, c.get('type'), c.get('starbase_id'))

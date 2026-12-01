@@ -192,7 +192,7 @@ void** vt(void* o) { return *reinterpret_cast<void***>(o); }
 
 // 游戏给的拒绝原因（最近一次校验）：校验 / 判断函数的"原因收集对象"= 游戏字符串对象 PdxString（2026-11-30 实测合并舰队拿到了
 // "over our Command Limit of 50"）。去掉颜色控制符（\x11 / § + 字母），换行变空格。
-char g_why[400];
+char g_why[1500];
 
 void read_reason(uint8_t* rs) { game::pdx_string_plain(rs, g_why, sizeof g_why); }
 
@@ -1142,7 +1142,7 @@ bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& 
 
 bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& out) {
     if (!(G.post && G.leader_tbl && G.dismiss_vtbl)) { out = "leader dismissal not available (signature missing)"; return false; }
-    char msg[600];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = dismiss_raw(leader_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.dismiss_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1154,7 +1154,7 @@ bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& 
 bool set_situation_approach(uint32_t situation_id, const std::string& approach, uint32_t player, bool dry, std::string& out) {
     if (!(G.post && G.sitapp_vtbl)) { out = "situation approach not available (signature missing)"; return false; }
     if (approach.empty() || approach.size() > 120) { out = "bad approach name"; return false; }
-    char msg[600];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = sitapp_raw(situation_id, approach.c_str(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.sitapp_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1165,7 +1165,7 @@ bool set_situation_approach(uint32_t situation_id, const std::string& approach, 
 
 bool set_war_goal(uint32_t war_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
     if (!(G.post && G.setwg_vtbl && G.wg_ctor && G.wg_db)) { out = "set war goal not available (signature missing)"; return false; }
-    char msg[600];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = setwg_raw(war_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.setwg_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1179,7 +1179,7 @@ bool start_operation(const std::string& key, uint32_t network, uint32_t target, 
         out = "espionage operations not available (signature missing)";
         return false;
     }
-    char msg[600];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = espop_raw(key.c_str(), key.size(), network, target, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.espop_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1194,7 +1194,7 @@ bool set_citizenship(uint32_t species_id, const std::string& key, uint32_t playe
         out = "species rights not available (signature missing)";
         return false;
     }
-    char msg[600];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = rights_raw(species_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.rights_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1217,7 +1217,7 @@ bool galactic_community(const std::string& what, uint32_t resolution_id, const s
     const void* need = w == 0 ? G.gc_vote_vtbl : w == 1 ? G.gc_support_vtbl : w == 2 ? G.gc_oppose_vtbl
                      : w == 3 ? G.gc_abstain_vtbl : G.gc_propose_vtbl;
     if (!(G.post && need && (w != 4 || G.resolution_db))) { out = "galactic community command not available (signature missing)"; return false; }
-    char msg[600];
+    char msg[2000];
     const void* vt = nullptr;
     uint64_t before = commands::enqueue_count();
     int rc = gc_raw(w, resolution_id, vote, type_key.c_str(), type_key.size(), player, dry, msg, sizeof msg, &vt);

@@ -206,7 +206,7 @@ int planet_info_raw(uint32_t planet_id, PlanetInfo* pi, char* msg, size_t cap) {
 // 照 sub_bd48f0 造资源包，调 sub_bd4d20：返回游戏的校验结果，并把花费（定点 ×100000，按资源数据库顺序）写进 cost。
 // cost_n = 资源种数（0 = 拿不到花费，此时退回直接调 validate）。
 // 最近一次校验的拒绝原因（校验第 3 参 = 原因收集对象 PdxString，同其他命令；2026-11-30 加，换建时游戏不给花费以外的原因才发现）
-char g_why[300];
+char g_why[1500];
 
 bool validate_with_cost(uint8_t* cmd, int64_t* cost, int* cost_n) {
     *cost_n = 0;
@@ -277,7 +277,7 @@ int district_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t play
         char cs[256];
         if (!validate_with_cost(c, cost, &cn)) {
             describe_cost(cost, cn, true, cs, sizeof cs);
-            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
             else snprintf(msg, cap, "game rejected the district (no free district slot / not allowed here)");
             rc = 0;
         } else if (dry) {
@@ -423,7 +423,7 @@ int ship_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry
             if (!validate_with_cost(c, cost, &cn)) {
                 stage = 6;
                 describe_cost(cost, cn, true, cs, sizeof cs);
-                if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+                if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
                 else snprintf(msg, cap, "game rejected the ship (not our starbase / no shipyard / design not buildable here)");
                 rc = 0;
             } else if (dry) {
@@ -555,10 +555,10 @@ int army_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t species_
         char cs[256];
         if (!validate_with_cost(c, cost, &cn)) {
             describe_cost(cost, cn, true, cs, sizeof cs);
-            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
             else {
                 alignas(16) uint8_t rs[game::kPdxStringSize];
-                char why[300];
+                char why[1500];
                 game::pdx_string_make(rs, "");
                 G.validate(c, rs);
                 game::pdx_string_plain(rs, why, sizeof why);
@@ -611,10 +611,10 @@ int zone_raw(uint32_t planet_id, uint32_t district_id, uint32_t slot_id, const c
         char cs[256];
         if (!validate_with_cost(c, cost, &cn)) {
             describe_cost(cost, cn, true, cs, sizeof cs);
-            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
             else {
                 alignas(16) uint8_t rs[game::kPdxStringSize];
-                char why[300];
+                char why[1500];
                 game::pdx_string_make(rs, "");
                 G.validate(c, rs);
                 game::pdx_string_plain(rs, why, sizeof why);
@@ -667,10 +667,10 @@ int upgrade_raw(uint32_t planet_id, uint32_t building_id, const char* key, size_
         char cs[256];
         if (!validate_with_cost(c, cost, &cn)) {
             describe_cost(cost, cn, true, cs, sizeof cs);
-            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
             else {
                 alignas(16) uint8_t rs[game::kPdxStringSize];
-                char why[300];
+                char why[1500];
                 game::pdx_string_make(rs, "");
                 G.validate(c, rs);
                 game::pdx_string_plain(rs, why, sizeof why);
@@ -726,11 +726,11 @@ int platform_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool
         char cs[256];
         if (!validate_with_cost(c, cost, &cn)) {
             describe_cost(cost, cn, true, cs, sizeof cs);
-            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
             else {
                 // 取游戏给的原因：校验 sub_bd48f0 的第 2 参是原因收集对象（PdxString）
                 alignas(16) uint8_t rs[game::kPdxStringSize];
-                char why[300];
+                char why[1500];
                 game::pdx_string_make(rs, "");
                 G.validate(c, rs);
                 game::pdx_string_plain(rs, why, sizeof why);
@@ -826,7 +826,7 @@ int starbase_raw(int kind, uint32_t starbase_id, const char* key, size_t klen, i
         char cs[256];
         if (!validate_with_cost(c, cost, &cn)) {
             describe_cost(cost, cn, true, cs, sizeof cs);
-            if (cs[0]) snprintf(msg, cap, "not enough resources: %s", cs);
+            if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
             else snprintf(msg, cap, "game rejected it (not our starbase / slot taken or locked / level too low / not allowed)");
             rc = 0;
         } else if (dry) {
@@ -976,7 +976,7 @@ bool init(void* alloc, void* post) {
 
 bool build_district(uint32_t planet_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
     if (!g_ready_district) { out = "district building not available (signature missing)"; return false; }
-    char msg[256];
+    char msg[1600];
     uint64_t before = commands::enqueue_count();
     int rc = district_raw(planet_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -988,7 +988,7 @@ bool build_district(uint32_t planet_id, const std::string& key, uint32_t player,
 bool build_building(uint32_t planet_id, uint32_t zone_id, const std::string& key, uint32_t player, bool dry,
                     std::string& out, int slot) {
     if (!g_ready_building) { out = "building construction not available (signature missing)"; return false; }
-    char msg[256];
+    char msg[1600];
     uint64_t before = commands::enqueue_count();
     int rc = building_raw(planet_id, zone_id, key.c_str(), key.size(), player, dry, msg, sizeof msg, slot);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1000,7 +1000,7 @@ bool build_building(uint32_t planet_id, uint32_t zone_id, const std::string& key
 
 bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, std::string& out) {
     if (!g_ready_ship) { out = "ship building not available (signature missing)"; return false; }
-    char msg[256];
+    char msg[1600];
     uint64_t before = commands::enqueue_count();
     int rc = ship_raw(starbase_id, design_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1037,7 +1037,7 @@ bool starbase_build(int kind, uint32_t starbase_id, const std::string& key, int 
                  (kind == 0 ? (G.sb_module && G.sb_module_db) : kind == 1 ? (G.sb_building && G.sb_building_db)
                                                                           : (G.sb_upgrade && G.sb_level_db));
     if (!ready) { out = "starbase construction not available (signature missing)"; return false; }
-    char msg[320];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = starbase_raw(kind, starbase_id, key.c_str(), key.size(), slot, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1051,7 +1051,7 @@ bool set_designation(uint32_t planet_id, const std::string& key, uint32_t player
         out = "planet designation not available (signature missing)";
         return false;
     }
-    char msg[256];
+    char msg[1600];
     uint64_t before = commands::enqueue_count();
     int rc = designation_raw(planet_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !(commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.desig_vtbl)) {
@@ -1069,7 +1069,7 @@ bool build_platform(uint32_t starbase_id, uint32_t design_id, uint32_t player, b
         out = "defense platforms not available (signature missing)";
         return false;
     }
-    char msg[256];
+    char msg[1600];
     uint64_t before = commands::enqueue_count();
     int rc = platform_raw(starbase_id, design_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1084,7 +1084,7 @@ bool build_army(uint32_t planet_id, const std::string& key, uint32_t species_id,
         out = "army recruitment not available (signature missing)";
         return false;
     }
-    char msg[320];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = army_raw(planet_id, key.c_str(), key.size(), species_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1099,7 +1099,7 @@ bool build_zone(uint32_t planet_id, uint32_t district_id, uint32_t slot_id, cons
         out = "zones not available (signature missing)";
         return false;
     }
-    char msg[320];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = zone_raw(planet_id, district_id, slot_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
@@ -1113,7 +1113,7 @@ bool upgrade_building(uint32_t planet_id, uint32_t building_id, const std::strin
         out = "building upgrades not available (signature missing)";
         return false;
     }
-    char msg[320];
+    char msg[2000];
     uint64_t before = commands::enqueue_count();
     int rc = upgrade_raw(planet_id, building_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }

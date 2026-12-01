@@ -873,6 +873,14 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   CLI `tools/watchlist.py list|add|rm|check [--hook EVENT]`（hook 模式按快照 + 清单修改时间缓存：首次 ~2.9 秒、命中 0.3 秒；PostToolUse 只在命令含
   wait_month 时出声；清单空时不输出）。hook 配置样例 `tools/watchlist_hooks.example.json`——**装进 .claude/settings.json 要皇帝本人批准**。
   和谈接受度检查没做：offer_peace dry-run 不返回 AI 接受度数值。
+- **写操作统一核对（2026-12-01，第 4 局复盘第 1 项）**：`action` 装饰器把说明里带"会改动游戏"的操作（41 个，生命周期操作除外）包一层：
+  实投（非 dry_run / list）前后各 `snapshot(0)` 一次，对比 `_facts`（库存、建造队列、舰队指令 + 姿态、领袖岗位、法令、政策、传统 / 天赋、
+  研究队列、谍报行动、局势做法、公民身份、协定、战争目标、宣称、巨构），返回 `changes` + `confirmed`；ok 但没变化 / 报失败但有变化时给 `warning`。
+  【已验证】**游戏暂停时命令也会执行**（舰队姿态改了、日期没动）。每次写操作多约 3–4 秒（两次导出）。
+- **拒绝原因不再截断**：planet_build / empire 的原因缓冲区 300/400 → 1500、消息 256/320/600 → 1600/2000；"资源不够"时也附游戏其余原因
+  （如升级首府 "Lacking … Colonial Centralization" = 缺科技）。
+- **盯办清单加 `peace` 检查**（求和 AI 接受度，走 diplo_propose dry-run）。**`growth_report`**（只读体检：各星球增长按原因拆、空区域槽 / 建筑空位、
+  住房 / 宜居、平民；全国科研、囤积资源、法令数、传统树 vs 天赋）。
 - **星球决议（2026-11-30，静态分析）**：命令虚表 0x256ff70（0x38）：+0x20 决议（库 0x333e440，127 项）、+0x28 u64 星球句柄（= 星球 ID，高位类型 0 = 星球；
   解析见 sub_de29c0）、+0x30 国家。校验 sub_77e8e0 带原因（"Lacking |1 375" = 缺资源，图标被剥成 |1；条件不符时多数无原因）。
   【已验证 dry-run】四颗星球都能 decision_discourage_growth，Concord / 天狼星能 decision_planet_luxuries_boost。实投未测。

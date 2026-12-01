@@ -27,9 +27,145 @@ REGISTRY: dict[str, Action] = {}
 
 def action(name: str, description: str, params: dict[str, str] | None = None):
     def deco(fn):
-        REGISTRY[name] = Action(name, description, params or {}, fn)
+        f = fn
+        # 会改动游戏的操作（说明里带"会改动游戏"）：实投时前后各取一次存档，对比关键事实，返回 confirmed + changes。
+        # 起因（2026-12-01 第 4 局复盘）：build_outpost 吞掉 dry_run 真下了令、换建报失败其实成功、驱逐舰单因涨价执行失败没人发现——
+        # 光看 output 不可靠。生命周期操作（读档 / 新局 / 回主菜单）不包。
+        if '会改动游戏' in description and name not in ('exit_to_menu', 'new_game', 'load_game'):
+            f = _with_confirmation(fn, name)
+        REGISTRY[name] = Action(name, description, params or {}, f)
         return fn
     return deco
+
+
+def _facts(s) -> dict:
+    """写操作前后对比用的关键事实（我方）：库存、建造队列、舰队指令、领袖岗位、法令、政策、传统 / 天赋、谍报行动、局势做法、
+    物种公民身份、协定、战争目标、宣称、巨构、研究队列。每项都是可比较的扁平 dict / set。"""
+    from collections import Counter
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    out = {}
+    try:
+        out['stockpile'] = {k: round(float(v), 1) for k, v in (s.empire_summary(me).get('stockpile') or {}).items()}
+    except Exception:  # noqa: BLE001
+        out['stockpile'] = {}
+    q = Counter()
+    for it in ((s._section('construction').get('item_mgr') or {}).get('items') or {}).values():
+        if not isinstance(it, dict) or str(it.get('paying_country')) not in (me, 'None') and it.get('paying_country') is not None:
+            continue
+        for k, v in it.items():
+            if k.startswith('buildable_') and isinstance(v, dict):
+                what = next((str(v[x]) for x in ('building', 'district', 'zone', 'starbase_module', 'starbase_building', 'army',
+                                                 'ship_design', 'design', 'level') if v.get(x) is not None), '')
+                where = next((str(v[x]) for x in ('planet', 'starbase', 'colony') if v.get(x) is not None), '')
+                q[f'{k}:{what}@{where}'] += 1
+    out['queue'] = dict(q)
+    fl = {}
+    fsec = s._section('fleet') or {}
+    for f in s.fleets_of(me, include_stations=False, _skip_fog=True):
+        stance = (fsec.get(str(f['fleet_id'])) or {}).get('fleet_stance') or 'passive'  # 存档省略默认值
+        fl[str(f['fleet_id'])] = f"{f.get('order')}/{f.get('sub_order')}->{f.get('heading_to')} [{stance}]"
+    out['fleets'] = fl
+    out['leaders'] = {}
+    for lid, l in (s._section('leaders') or {}).items():
+        if isinstance(l, dict) and str(l.get('country')) == me:
+            loc = l.get('location') if isinstance(l.get('location'), dict) else {}
+            out['leaders'][str(lid)] = f"{loc.get('assignment') or loc.get('type')}:{loc.get('id')}"
+    out['edicts'] = sorted(str(e.get('edict')) for e in _as_list_any(c.get('edicts')) if isinstance(e, dict))
+    out['policies'] = {str(p.get('policy')): str(p.get('selected')) for p in _as_list_any(c.get('active_policies')) if isinstance(p, dict)}
+    out['traditions'] = sorted(_as_list_any(c.get('traditions')))
+    out['perks'] = sorted(_as_list_any(c.get('ascension_perks')))
+    out['research_queue'] = {k: str(v) for k, v in (c.get('tech_status') or {}).items() if str(k).endswith('_queue')}
+    out['operations'] = sorted(f"{k}:{v.get('type')}" for k, v in ((s._section('espionage_operations') or {}).get('operations') or {}).items()
+                               if isinstance(v, dict) and str(v.get('spy_network')) in
+                               {str(n) for n, x in (s._section('spy_networks') or {}).items() if isinstance(x, dict) and str(x.get('owner')) == me})
+    out['situations'] = {str(k): str(v.get('approach')) for k, v in ((s._section('situations') or {}).get('situations') or {}).items()
+                         if isinstance(v, dict) and str(v.get('country')) == me}
+    rights = ((c.get('modules') or {}).get('standard_species_rights_module') or {})
+    out['citizenship'] = {str(e.get('species_index')): str(e.get('citizenship')) for e in
+                          [rights.get('primary'), rights.get('built_species'), rights.get('default')] + _as_list_any(rights.get('species_rights'))
+                          if isinstance(e, dict)}
+    pacts = {}
+    for r in s._relations(me):
+        keys = sorted(k for k in ('defensive_pact', 'research_agreement', 'commercial_pact', 'non_aggression_pledge', 'embassy',
+                                  'migration_access', 'guarantee', 'alliance', 'closed_borders') if r.get(k) not in (None, 'no'))
+        if keys:
+            pacts[str(r.get('country'))] = ','.join(keys)
+    out['pacts'] = pacts
+    out['wars'] = {}
+    for wid, w in (s._section('war') or {}).items():
+        if not isinstance(w, dict):
+            continue
+        att = [str(x.get('country')) for x in _as_list_any(w.get('attackers')) if isinstance(x, dict)]
+        dfn = [str(x.get('country')) for x in _as_list_any(w.get('defenders')) if isinstance(x, dict)]
+        if me in att or me in dfn:
+            out['wars'][str(wid)] = f"att={w.get('attacker_war_goal')} def={w.get('defender_war_goal')}"
+    out['claims'] = sorted(str(sid) for sid, g in (s._section('galactic_object') or {}).items() if isinstance(g, dict)
+                           and any(isinstance(x, dict) and str(x.get('owner')) == me for x in _as_list_any(g.get('claims'))))
+    out['megastructures'] = sorted(str(x) for x in _as_list_any(c.get('owned_megastructures')))
+    return out
+
+
+def _diff_facts(a: dict, b: dict) -> list[str]:
+    ch = []
+    for key in sorted(set(a) | set(b)):
+        x, y = a.get(key), b.get(key)
+        if x == y:
+            continue
+        if key == 'stockpile':
+            for r in sorted(set(x or {}) | set(y or {})):
+                d = (y or {}).get(r, 0) - (x or {}).get(r, 0)
+                if abs(d) >= 0.05:
+                    ch.append(f'stockpile {r} {d:+.1f}')
+        elif isinstance(x, dict) or isinstance(y, dict):
+            x, y = x or {}, y or {}
+            for k in sorted(set(x) | set(y)):
+                if x.get(k) != y.get(k):
+                    ch.append(f'{key} {k}: {x.get(k)} -> {y.get(k)}')
+        else:
+            xs, ys = set(x or []), set(y or [])
+            ch += [f'{key} +{v}' for v in sorted(ys - xs)] + [f'{key} -{v}' for v in sorted(xs - ys)]
+    return ch
+
+
+def _with_confirmation(fn, name):
+    import functools
+
+    @functools.wraps(fn)
+    def run(ctx, *args, **kwargs):
+        if kwargs.get('dry_run') or kwargs.get('list'):
+            return fn(ctx, *args, **kwargs)
+        try:
+            before = _facts(ctx.snapshot(0))
+        except Exception:  # noqa: BLE001
+            before = None
+        res = fn(ctx, *args, **kwargs)
+        if not isinstance(res, dict) or before is None:
+            return res
+        import time
+        changes = []
+        for i in range(3):  # 命令在下一帧执行；【已验证 2026-12-01】暂停时也执行（舰队姿态改了、日期没动）
+            if i:
+                time.sleep(0.5)
+            try:
+                changes = _diff_facts(before, _facts(ctx.snapshot(0)))
+            except Exception as e:  # noqa: BLE001
+                changes = [f'(对比失败：{type(e).__name__}: {e})']
+                break
+            if changes:
+                break
+        res['changes'] = changes
+        res['confirmed'] = bool(changes)
+        ok = res.get('ok')
+        if ok is None and isinstance(res.get('results'), list):
+            ok = all(bool(r.get('ok')) for r in res['results'] if isinstance(r, dict))
+        if ok and not changes:
+            res['warning'] = ('游戏接收了命令，但存档里看不到任何变化（库存 / 队列 / 舰队指令 / 领袖 / 法令 / 政策 / 协定等都没变）。'
+                              '可能执行时被游戏拒了（如涨价后付不起），也可能这类变化不在对比范围内——用相关只读工具核对，别直接重下')
+        elif ok is False and changes:
+            res['warning'] = '工具报失败，但存档里有变化（见 changes）——多半其实成功了，别重下，先核对'
+        return res
+    return run
 
 
 # ---------------- 示例 / 已有能力的别名 ----------------
@@ -3938,7 +4074,8 @@ def _set_situation_approach(ctx, situation_id, approach: str, dry_run: bool = Fa
         '{check: runway, resource, min_months} / {check: stockpile, resource, below?, above?} / '
         '{check: fleet, fleet_id, power_below?, expect_system?} / {check: pact, country_id, pact: defensive_pact|research_agreement|commercial_pact|embassy…} / '
         '{check: situation, situation_id|type, progress_above?, alert_when_gone?} / {check: war, war_id, side: ours|theirs, exhaustion_above} / '
-        '{check: queued, build_kind: building|district|ship, planet_id?|starbase_id?, type?}；不给 check = 每轮都列出的纯提醒',
+        '{check: queued, build_kind: building|district|ship, planet_id?|starbase_id?, type?} / {check: peace, country_id, acceptance_above}'
+        '（求和 AI 接受度，读实时游戏）；不给 check = 每轮都列出的纯提醒',
         params={'note': '这一条要盯什么（中文可）', 'check': '检查条件（dict，kind 见说明），可省略', 'until': '到这个游戏日期提醒（"2295.01.01"），可省略'})
 def _watchlist_add(ctx, note: str, check: dict | None = None, until: str | None = None) -> dict:
     from . import watchlist
@@ -3960,3 +4097,102 @@ def _watchlist_check(ctx, max_age_s=None) -> dict:
     s = ctx.snapshot(max_age_s)
     res = watchlist.check_all(s)
     return {**res, 'text': watchlist.render(res, max_quiet=50)}
+
+
+# ---------------- 发展体检（growth_report；第 4 局复盘：好几年没发现的问题集中查一遍） ----------------
+_ZONE_MAX_BUILDINGS: dict = {}
+
+
+def _zone_max_buildings() -> dict:
+    if _ZONE_MAX_BUILDINGS:
+        return _ZONE_MAX_BUILDINGS
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'zones').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(zone_[A-Za-z0-9_]+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            mb = re.search(r'^\s*max_buildings\s*=\s*(\d+)', body, re.M)
+            _ZONE_MAX_BUILDINGS[m.group(1)] = int(mb.group(1)) if mb else None
+    return _ZONE_MAX_BUILDINGS
+
+
+@action('growth_report', '发展体检（只读）：每颗殖民地人口、上月增长按原因拆（增长 / 移民出入 / 晋升…）、住房 / 宜居、稳定度、平民（无业）人口、'
+        '空的区域槽、区域里还有空位的建筑槽；全国：科研 / 月、殖民地数、库存超过 12 个月收入的资源、法令数、传统 / 飞升天赋（完成的传统树多于天赋 = 可能有空天赋槽）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _growth_report(ctx, max_age_s: float = 60) -> dict:
+    from collections import Counter
+    from .gamestate import _f
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    P = s._section('planets')['planet']
+    C = s._section('colony') or {}
+    G = s._section('pop_groups') or {}
+    ZS = s._section('zone_slots') or {}
+    Z = s._section('zones') or {}
+    D = s._section('districts') or {}
+    zmax = _zone_max_buildings()
+    planets, issues = [], []
+    for pid, p in P.items():
+        if not isinstance(p, dict) or str(p.get('owner')) != me or p.get('colony') is None:
+            continue
+        col = C.get(str(p['colony'])) or {}
+        growth, civ = Counter(), 0.0
+        for gid in _as_list_any(col.get('pop_groups')):
+            g = G.get(str(gid)) or {}
+            if (g.get('key') or {}).get('category') == 'civilian':
+                civ += _f(g.get('size'), 0)
+            det = g.get('last_month_growth_details') or {}
+            ks, vs = _as_list_any(det.get('key')), _as_list_any(det.get('value'))
+            for k, v in zip(ks, vs):
+                growth[str(k).replace('GROWTH_CAT_', '').lower()] += _f(v, 0)
+        empty_zone_slots, free_building_slots = 0, 0
+        for did in _as_list_any(col.get('districts')):
+            for slot in _as_list_any((D.get(str(did)) or {}).get('zone_slots')):
+                zid = (ZS.get(str(slot)) or {}).get('zone')
+                if zid is None:
+                    empty_zone_slots += 1
+                    continue
+                z = Z.get(str(zid)) or {}
+                mx = zmax.get(str(z.get('type')))
+                if mx:
+                    free_building_slots += max(0, mx - len(_as_list_any(z.get('buildings'))))
+        row = {'planet_id': int(pid), 'name': render(p.get('name')), 'pops': _f(col.get('num_pops'), 0),
+               'growth_last_month': {k: round(v, 1) for k, v in growth.items() if abs(v) >= 0.05},
+               'net_growth': round(sum(growth.values()), 1), 'free_housing': _f(col.get('free_housing')),
+               'free_amenities': _f(col.get('free_amenities')), 'stability': _f(col.get('stability')), 'civilians': civ,
+               'empty_zone_slots': empty_zone_slots, 'free_building_slots_approx': free_building_slots}
+        planets.append(row)
+        if growth.get('emigration', 0) < 0 and row['net_growth'] <= 0:
+            issues.append(f'{row["name"]}：外迁 {growth["emigration"]:.1f} 吃掉增长，净 {row["net_growth"]:+.1f}')
+        if empty_zone_slots:
+            issues.append(f'{row["name"]}：{empty_zone_slots} 个区域槽没建区域（build_zone）')
+        if free_building_slots:
+            issues.append(f'{row["name"]}：约 {free_building_slots} 个建筑空位（list_build_options）')
+        if row['free_housing'] is not None and row['free_housing'] < 0:
+            issues.append(f'{row["name"]}：住房不足 {row["free_housing"]:.0f}')
+    e = s.empire_summary(me)
+    stock, bal = e.get('stockpile') or {}, e.get('monthly_balance') or {}
+    hoard = []
+    for r, v in stock.items():
+        inc = _f(bal.get(r), 0)
+        if inc > 0 and _f(v, 0) > 12 * inc and r not in ('influence', 'unity'):
+            hoard.append({'resource': r, 'stock': round(_f(v, 0)), 'months_of_income': round(_f(v, 0) / inc, 1)})
+    research = sum(_f(bal.get(k), 0) for k in ('physics_research', 'society_research', 'engineering_research'))
+    trads = _as_list_any(c.get('traditions'))
+    finished = [t for t in trads if str(t).endswith('_finish')]
+    perks = _as_list_any(c.get('ascension_perks'))
+    empire = {'research_per_month': round(research, 1), 'colonies': len(planets), 'total_pops': sum(p['pops'] for p in planets),
+              'stockpile_over_12_months_income': hoard, 'edicts_active': len(_as_list_any(c.get('edicts'))),
+              'unity': stock.get('unity'), 'traditions': len(trads), 'finished_tradition_trees': len(finished),
+              'ascension_perks': len(perks)}
+    if len(finished) > len(perks):
+        issues.append(f'完成了 {len(finished)} 棵传统树、只有 {len(perks)} 个飞升天赋——可能有空的天赋槽（list_ascension_perks）')
+    for h in hoard:
+        issues.append(f'{h["resource"]} 囤了 {h["stock"]}（{h["months_of_income"]} 个月收入）——花掉 / 卖掉')
+    planets.sort(key=lambda r: -r['pops'])
+    return {'snapshot_date': s.date, 'issues': issues, 'empire': empire, 'planets': planets,
+            'note': '人口是游戏内部数值；建筑空位按区域定义 max_buildings 估（不含星球类型上限 / 修正）；法令容量不在存档里，只给已启用数'}

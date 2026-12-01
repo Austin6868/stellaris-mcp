@@ -177,6 +177,10 @@ one more `district_city` level (500 minerals) on that planet turns idle worker c
 researchers. That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
 stations** on `d_physics/society/engineering` deposits (100 minerals for +2-3 research each).
 Campaign 5 sat at research ~178 from 2229 to 2237 before building them.
+**Clone Vats (tech_cloning) are the colony growth lever:** 500 food, +1.5 pop growth/month on that
+planet while it has free jobs. Build one on every colony that has open jobs as soon as cloning lands;
+small colonies otherwise grow at ~0 (pops/400 per month). Buy food on the market if needed.
+Colonies whose only jobs are Colonist need a real building (factory, lab) to employ those pops.
 
 Campaign 4 never lost a war, yet sat at rank 11-12 for 80 years with 3 planets, flat pops and ~370
 research/month. "Nothing went wrong" is not the goal; growth is. Rules:

@@ -784,7 +784,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   情报不够 → "Requires Infiltration Level to be 10.00 or higher."；需要 Nemesis 的行动（steal_technology 等）Python 拦。31 种里 15 种可用。
   行动进度：存档 `espionage_operations.<ID> = {spy_network, type, log: [{roll, skill, info, difficulty, date}], days_left（到下次掷骰的天数）,
   info}`——每 30 天掷一次 d10，失败慢慢累积 info，成功分 ESPIONAGE_OPERATION_SUCCESS_SCORE = 14（精确公式未核实）。
-  2272.06–12 六次 roll（skill 0，1 级使节）都没成，info 0→3。技能来自使节 / 诡道传统 espionage_operation_skill_add。
+  2272.06–12 六次 roll（skill 0，1 级使节）都没成，info 0→3。【已验证，实投（大臣，2275.09）】第二次 Gather Information 成功，对 CoM 情报 49→55（突破 50 上限）。技能来自使节 / 诡道传统 espionage_operation_skill_add。
 - **物种权利 / 公民身份（2026-11-30，静态 + dry-run）**：存档 `country.modules.standard_species_rights_module = {default, primary, built_species,
   species_rights: [{species_index, citizenship, living_standard, military_service, …, last_changed_*}]}`，没单独条目的物种用 default。
   命令虚表 0x25712c0（0xf8）：+0x20 国家、+0x24 物种、+0x28 权利设置对象（0xc8；+0x10..+0x50 九个当前类型定义指针，**公民身份在 +0x10**

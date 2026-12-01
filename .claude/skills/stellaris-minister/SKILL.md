@@ -122,6 +122,10 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
   district's max by +2. Finishing the Expansion tradition tree gives +1 to every planet. Check
   `list_zone_slots` whenever `list_build_options` shows no districts.
 - Colonies grow mostly by migration in 4.x; get tech_cloning early in Society.
+- The `build_outpost` MCP tool has **no dry_run** (an extra `dry_run` argument is silently dropped and
+  the order is posted). Use `check_outpost` / `rank_outpost_targets` to evaluate. Note that "no route"
+  (closed borders) only shows up in the real order's rejection.
+- With Interstellar Dominion + expansionist stance an outpost cost only 52 influence (2281).
 - Outposts cost influence, which is the real expansion limit (~+4.7/month early on). Spend it on
   outposts first; a "Lacking |1 N" rejection on build_outpost means influence.
 - Expand early: colonies (`list_colony_targets` → `colonize`), outposts, upgrade the capital

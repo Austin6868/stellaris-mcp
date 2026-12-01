@@ -690,6 +690,26 @@ inline constexpr const char* kEspOpDb =
     "89 58 A8 0F 57 C0 F3 0F 7F 40 B0 48 89 58 C8";
 inline constexpr int kEodGlobal = 0x22;
 
+// 建巨构（2026-11-30，【已录制】UNS Yukon 在 Procyon IV 建 Habitat Central Complex）：命令虚表 0x259a2e8，0x50 字节：
+//   +0x20 排队方式（2 = 普通下令，sub_1152bb0 按 Shift 给 0/1/2）、+0x28 舰队 ID 向量（虚表 0x24d32d0）、+0x40 国家、
+//   +0x48 巨构实体（0x5d8）。实体由 sub_e117f0(实体, 巨构类型, 星球对象, 0) 构造：+0x30 类型、+0x40/+0x48 星球坐标 ×100000（int64）、
+//   +0x58 星系、+0x60 星球 ID（录到 −4427865 / −19020105 / 34 / 408）。命令复制（sub_b59010）用实体虚表 +0x100 深拷贝实体，
+//   析构顺带删实体。巨构类型数据库全局 0x333e2d0（173 条）。
+inline constexpr const char* kMegaEntityCtor =
+    "48 89 5C 24 10 48 89 74 24 18 48 89 4C 24 08 57 48 83 EC 20 41 8B F9 49 8B D8 48 8B F1 48 8B 05 ?? ?? ?? ?? 48 89 41 08 66 C7 41 "
+    "10 00 01 C7 41 12 FF FF FF FF C7 41 18 E5 37 00 00 C7 41 1C FF FF FF FF C6 41 20 00 48 8D 05 ?? ?? ?? ?? 48 89 01 B8 FF FF 00 00 "
+    "66 89 41 28 48 89 51 30 49 8D 48 20 48 8B 01 FF 50 08";
+// 命令复制构造的尾部 + 析构开头（含命令虚表 lea）
+inline constexpr const char* kMegaCmdVtbl =
+    "FF 50 38 84 C0 74 ?? 48 8B 4F 48 48 8B 01 FF 90 00 01 00 00 EB ?? 48 8B 05 ?? ?? ?? ?? 48 89 43 48 48 8B C3 48 8B 5C 24 38 48 83 "
+    "C4 20 5F C3 CC CC CC CC CC CC CC CC CC CC CC 40 53 48 83 EC 20 48 8B D9 48 8D 05 ?? ?? ?? ?? 48 89 01 48 8B 49 48 48 8B 01";
+inline constexpr int kMcVtbl = 0x46;
+// 巨构类型数据库：sub_792170（存档读巨构类型）里
+inline constexpr const char* kMegaDb =
+    "48 8B C2 48 8B D9 41 83 F8 41 74 ?? 41 81 F8 E1 00 00 00 74 ?? 41 81 F8 F7 3C 00 00 75 ?? 48 8D 51 20 48 8B C8 48 83 C4 20 5B E9 "
+    "?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 89 43 28 48 83 C4 20 5B";
+inline constexpr int kMdGlobal = 0x32;
+
 // 指派领袖（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位（16 字节，同领袖对象 +0x110 的"当前位置"结构）、+0x34 = 1。
 //   岗位结构【已验证，peek.py 读内存对照存档 location】：+0 u8 类型（0 无 / 1 planet / 2 ship / 3 army / 4 empire /
 //   7 spy_network / 8 first_contact_system）、+4 u32 任务（10 = none；1 harm_relations、5 first_contact、8 spy_network）、

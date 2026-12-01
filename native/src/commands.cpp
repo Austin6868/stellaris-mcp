@@ -167,6 +167,25 @@ uint8_t __fastcall enqueue_detour(void* session, void* cmd) {
                     bridge::log::write("    +%03x %s", off, line);
                 }
             }
+            // 建巨构命令（0x259a2e8，2026-11-30 逆向栖息地用）：命令 0x50 字节 + +0x48 的巨构实体（0x5d8）+ +0x28 舰队向量的数据，全记进日志
+            if (vtbl && reinterpret_cast<uintptr_t>(vtbl) - reinterpret_cast<uintptr_t>(g_base) == 0x259a2e8) {
+                auto dump = [&](const char* what, const uint8_t* p, int len) {
+                    bridge::log::write("  %s of cmd #%llu at %p (0x%x bytes):", what, r.seq, p, len);
+                    for (int off = 0; off < len; off += 0x10) {
+                        uint8_t tmp[0x10];
+                        if (!safe_copy(tmp, p + off, 0x10)) { bridge::log::write("    +%03x <unreadable>", off); break; }
+                        char line[0x10 * 2 + 1];
+                        hexdump(tmp, 0x10, line, sizeof line);
+                        bridge::log::write("    +%03x %s", off, line);
+                    }
+                };
+                auto* c8 = static_cast<uint8_t*>(cmd);
+                dump("megastructure cmd", c8, 0x50);
+                uint8_t* ent = nullptr;
+                if (safe_copy(&ent, c8 + 0x48, sizeof ent) && ent) dump("megastructure entity", ent, 0x5d8);
+                uint8_t* vec = nullptr;
+                if (safe_copy(&vec, c8 + 0x30, sizeof vec) && vec) dump("fleet vector data", vec, 0x20);
+            }
             // 加入建造队列命令（0x25a2038，逆向用）：+0x20 是可建造项对象，入队时还活着——连同它的虚表和前 0x60 字节一起记下
             // （招募陆军的参数在可建造项里；2026-11-30 加）。数据库项指针事后可用 tools/re/peek.py 读名字。
             if (vtbl && reinterpret_cast<uintptr_t>(vtbl) - reinterpret_cast<uintptr_t>(g_base) == 0x25a2038) {

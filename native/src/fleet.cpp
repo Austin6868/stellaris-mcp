@@ -31,6 +31,9 @@ struct {
     void** planet_tbl = nullptr;
     const void* merge_vtbl = nullptr;
     const void* vec_vtbl = nullptr;
+    const void* mega_vtbl = nullptr;
+    void (__fastcall* mega_ctor)(void* ent, void* type, void* planet, uint32_t x) = nullptr;
+    void** mega_db = nullptr;
     VecAssignFn vec_assign = nullptr;
     const void* build_vtbl = nullptr;
     const void* survey_vtbl = nullptr;
@@ -69,6 +72,23 @@ void** vt(void* o) { return *reinterpret_cast<void***>(o); }
 
 // 调游戏校验并取回拒绝原因：校验第 2 参是"原因收集对象"= 游戏字符串对象 PdxString（0x30；sub_2d5450 换行、sub_1ce2220 追加，
 // 同 sub_50ef20 的用法）。原因文本带颜色控制符（\x11 + 字母、§X）和本地化键，这里只去掉控制符。
+uint8_t* db_find_key(void** global, const char* key, size_t klen) {
+    auto* db = global ? static_cast<uint8_t*>(*global) : nullptr;
+    if (!db) return nullptr;
+    int n = *reinterpret_cast<int*>(db + 0x64);
+    auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+    if (!arr || n <= 0 || n > 20000) return nullptr;
+    for (int i = 0; i < n; ++i) {
+        uint8_t* t = arr[i];
+        if (!t) continue;
+        uint64_t size = *reinterpret_cast<uint64_t*>(t + 0x30), cap = *reinterpret_cast<uint64_t*>(t + 0x38);
+        if (size != klen) continue;
+        const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
+        if (memcmp(s, key, klen) == 0) return t;
+    }
+    return nullptr;
+}
+
 bool validate_with_reason(void* cmd, char* why, size_t cap) {
     alignas(16) uint8_t rs[game::kPdxStringSize];
     game::pdx_string_make(rs, "");
@@ -111,6 +131,43 @@ int move_raw(uint32_t fid, uint32_t target, uint8_t ttype, bool append, uint32_t
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the move command");
+        return -1;
+    }
+}
+
+// 建造船在星球处建巨构（栖息地等）：堆上建命令（同界面），不通过 / dry_run 时用命令析构一并删掉实体和向量
+int mega_raw(uint32_t fid, uint32_t planet, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        uint8_t* pl = table_lookup(G.planet_tbl, planet, 0x18);
+        if (!pl) { snprintf(msg, cap, "no such planet %u", planet); return 0; }
+        uint8_t* type = db_find_key(G.mega_db, key, klen);
+        if (!type) { snprintf(msg, cap, "unknown megastructure type %.*s", static_cast<int>(klen), key); return 0; }
+        auto* ent = static_cast<uint8_t*>(G.alloc(0x5d8));
+        memset(ent, 0, 0x5d8);
+        G.mega_ctor(ent, type, pl, 0);
+        auto* c = static_cast<uint8_t*>(G.alloc(0x50));
+        memset(c, 0, 0x50);
+        fill_header(c, G.mega_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = 2;
+        *reinterpret_cast<const void**>(c + 0x28) = G.vec_vtbl;
+        G.vec_assign(c + 0x28, 0, &fid, 1);
+        *reinterpret_cast<uint32_t*>(c + 0x40) = player;
+        *reinterpret_cast<uint8_t**>(c + 0x48) = ent;
+        char why[300];
+        bool ok = validate_with_reason(c, why, sizeof why);
+        if (!ok || dry) {
+            reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
+            if (!ok) snprintf(msg, cap, "game rejected the megastructure: %s", why[0] ? why : "(no reason text)");
+            else snprintf(msg, cap, "game accepts building %.*s at planet %u with fleet %u%s%s", static_cast<int>(klen), key, planet, fid,
+                          why[0] ? " | " : "", why);
+            return ok ? 1 : 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "fleet %u ordered to build %.*s at planet %u", fid, static_cast<int>(klen), key, planet);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the megastructure command");
         return -1;
     }
 }
@@ -303,6 +360,9 @@ bool init(void* alloc, void* post) {
         G.vec_assign = reinterpret_cast<VecAssignFn>(scan::rel32(g + kFgVecAssign));
     }
     if (uint8_t* o = find_first("OutpostBuilder", kOutpostBuilder)) G.build_vtbl = scan::rel32(o + kObVtbl);
+    if (uint8_t* m = find_first("MegaEntityCtor", kMegaEntityCtor)) G.mega_ctor = reinterpret_cast<decltype(G.mega_ctor)>(m);
+    if (uint8_t* m = find_first("MegaCmdVtbl", kMegaCmdVtbl)) G.mega_vtbl = scan::rel32(m + kMcVtbl);
+    if (uint8_t* m = find_first("MegaDb", kMegaDb)) G.mega_db = reinterpret_cast<void**>(scan::rel32(m + kMdGlobal));
     if (uint8_t* sv = find_first("SurveyCmd", kSurveyCmd)) {
         G.survey_vtbl = scan::rel32(sv + kSvVtbl);
         G.target_vtbl = scan::rel32(sv + kSvTarget);
@@ -327,6 +387,20 @@ bool move(uint32_t fleet_id, uint32_t target_id, uint8_t target_type, bool appen
     int rc = move_raw(fleet_id, target_id, target_type, append, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.move_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet move %u -> %u (type %u, append %d) rc=%d %s", fleet_id, target_id, target_type, append, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool build_megastructure(uint32_t fleet_id, uint32_t planet_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    if (!(G.alloc && G.post && G.fleet_tbl && G.planet_tbl && G.vec_vtbl && G.vec_assign && G.mega_vtbl && G.mega_ctor && G.mega_db)) {
+        out = "megastructure building not available (signature missing)";
+        return false;
+    }
+    char msg[600];
+    uint64_t before = commands::enqueue_count();
+    int rc = mega_raw(fleet_id, planet_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.mega_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("build_megastructure %s fleet %u planet %u -> rc=%d %s", key.c_str(), fleet_id, planet_id, rc, msg);
     out = msg;
     return rc == 1;
 }

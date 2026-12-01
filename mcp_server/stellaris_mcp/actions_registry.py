@@ -3492,7 +3492,7 @@ def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
     return {'has_tech_habitat_1': 'tech_habitat_1' in techs, 'cost': cost, 'build_days': 1800,
             'stockpile': {k: stock.get(k) for k in cost}, 'can_afford': all((stock.get(k) or 0) >= v for k, v in cost.items()),
             'systems': rows,
-            'note': '每个星系只能有一个栖息地。建造命令（build_habitat）还没做完：位置字段要录一次界面建造确定。'
+            'note': '每个星系只能有一个栖息地。下令：run_action build_habitat {fleet_id, planet_id, dry_run}。'
                     '近似：轨道残骸 / 星界伤痕没查；花费没算修正'}
 
 
@@ -3548,3 +3548,14 @@ def _start_operation(ctx, country_id=None, operation: str = 'operation_gather_in
                            dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'spy_network_id': int(net), 'operation': operation,
             'cost': d['cost'], 'dry_run': bool(dry_run)}
+
+
+@action('build_habitat', '【dry_run=false 时会改动游戏】让建造船在某星球处建轨道栖息地（和界面"建造巨构 → Habitat Central Complex → 点星球"同一条命令，'
+        '游戏校验位置 / 花费 / 是否已有船在建，拒绝时给原因）。可选位置见 habitat_targets',
+        params={'fleet_id': '建造船舰队 ID', 'planet_id': '星球 ID（habitat_targets 里的）', 'dry_run': '只校验，默认 false',
+                'type': '巨构键，默认 habitat_central_complex'})
+def _build_habitat(ctx, fleet_id, planet_id, dry_run: bool = False, type: str = 'habitat_central_complex') -> dict:  # noqa: A002
+    r = ctx.pipe().request('build_megastructure', fleet_id=int(fleet_id), planet_id=int(planet_id), type=str(type),
+                           dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
+            'note': '"Cost: |1 200 |1 1500" = 影响力 / 合金不够（200 / 1500）'}

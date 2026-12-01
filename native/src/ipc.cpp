@@ -645,6 +645,20 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "build_megastructure") {
+        bool hf = false, hp = false;
+        double fid = num(req, "fleet_id", -1, &hf), pid = num(req, "planet_id", -1, &hp);
+        auto k = req.find("type");
+        if (!hf || !hp || fid < 0 || pid < 0 || k == req.end() || k->second.kind != json::Value::String)
+            return error_response(id, "build_megastructure needs fleet_id, planet_id, type");
+        std::string key = k->second.str;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t F = static_cast<uint32_t>(fid), P = static_cast<uint32_t>(pid);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return fleet::build_megastructure(F, P, key, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "fleet_upgrade") {
         bool hf = false, hs = false;
         double fid = num(req, "fleet_id", -1, &hf);

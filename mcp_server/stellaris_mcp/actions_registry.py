@@ -2845,3 +2845,148 @@ def _load_game_locked(ctx, target, meta) -> dict:
     ok = s.date == meta.get('date')
     return {'ok': ok, 'steps': steps, 'loaded_date': s.date, 'expected_date': meta.get('date'), 'save': target['save'],
             'note': None if ok else '日期对不上：游戏读的可能不是这个存档'}
+
+
+# ---------------- 银河议会（Galactic Community） ----------------
+# 存档：顶层 galactic_community = {members, proposed（提案队列，决议 ID）, voting（正在表决的决议 ID，没有就不写）, passed / laws,
+# council, focus, cooldown, election, community_formed, category_timers, type_timers …}；顶层 resolution = {ID: {type, country（提案国）,
+# supporters, opponents, abstain …}}。【2026-11-30 第 4 局 2252.04 实看】members / proposed / emissaries / focus / cooldown / community_formed
+# 和 resolution.{type, country, supporters}；voting / opponents / laws 等键名来自游戏可执行文件里的字符串，还没在存档里见过。
+# 外交权重（diplomatic weight）不在存档里（游戏实时算），TODO(RE)：从内存读。
+_RESOLUTION_DEFS: dict = {}
+
+
+def _as_list_any(x) -> list:
+    if x is None:
+        return []
+    return list(x) if isinstance(x, list) else [x]
+
+
+def _f_int(x):
+    try:
+        return int(float(x))
+    except (TypeError, ValueError):
+        return None
+
+
+def _strip_fmt_any(t):
+    import re
+    if not t:
+        return t
+    return re.sub(r'§.|£\w+£', '', t)
+
+
+def _resolution_defs() -> dict:
+    """common/resolutions + resolution_categories + static_modifiers：{键: {category, group, level, cost_influence, target, modifiers}}"""
+    if _RESOLUTION_DEFS:
+        return _RESOLUTION_DEFS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    gd = config.GAME_DIR / 'common'
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    vars_ = {}
+    for f in sorted((gd / 'scripted_variables').glob('*.txt')):
+        vars_.update(dict(num.findall(f.read_bytes().decode('utf-8-sig', errors='ignore'))))
+
+    def load(folder):
+        out = {}
+        for f in sorted((gd / folder).glob('*.txt')):
+            raw = f.read_bytes()
+            local = dict(vars_)
+            local.update(dict(num.findall(raw.decode('utf-8-sig', errors='ignore'))))
+            try:
+                d = parse_bytes(raw)
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(d, dict):
+                for k, v in d.items():
+                    if isinstance(v, dict):
+                        out[k] = (v, local)
+        return out
+
+    cats = {}
+    for ck, (cv, _) in load('resolution_categories').items():
+        for t in _as_list_any(cv.get('resolution_types')):
+            cats[str(t)] = (ck, cv.get('group'))
+    mods = {k: v for k, (v, _) in load('static_modifiers').items()}
+    for k, (v, local) in load('resolutions').items():
+        if not k.startswith('resolution_'):
+            continue
+        res = v.get('resources') if isinstance(v.get('resources'), dict) else {}
+        cost = (res.get('cost') or {}).get('influence') if isinstance(res.get('cost'), dict) else None
+        if isinstance(cost, str):
+            cost = local.get(cost, cost)
+        try:
+            cost = float(cost) if cost is not None else None
+        except (TypeError, ValueError):
+            pass
+        m = {}
+        for mk in (v.get('modifier') if isinstance(v.get('modifier'), dict) else {}):
+            sm = mods.get(mk)
+            if isinstance(sm, dict):
+                m.update({a: b for a, b in sm.items() if not isinstance(b, dict)})
+        cat, group = cats.get(k, (None, None))
+        _RESOLUTION_DEFS[k] = {'category': cat, 'group': group, 'level': v.get('level'), 'cost_influence': cost,
+                               'target': v.get('target') == 'yes', 'modifiers': m or None}
+    return _RESOLUTION_DEFS
+
+
+def _resolution_row(s, rid, names) -> dict:
+    from .localisation import table
+    r = (s._section('resolution') or {}).get(str(rid))
+    if not isinstance(r, dict):
+        return {'resolution_id': int(rid), 'missing': True}
+    t = r.get('type')
+    loc = table()
+    d = _resolution_defs().get(t, {})
+
+    def who(key):
+        return [{'country_id': int(c), 'country': names.get(str(c))} for c in _as_list_any(r.get(key))]
+    row = {'resolution_id': int(rid), 'type': t, 'name': _strip_fmt_any(loc.get(t)), 'desc': _strip_fmt_any(loc.get(f'{t}_desc')),
+           'proposer_id': int(r['country']) if r.get('country') is not None else None,
+           'proposer': names.get(str(r.get('country'))),
+           'supporters': who('supporters'), 'opponents': who('opponents'), 'abstain': who('abstain'),
+           'category': d.get('category'), 'cost_influence': d.get('cost_influence'), 'modifiers': d.get('modifiers')}
+    extra = {k: v for k, v in r.items() if k not in ('type', 'country', 'supporters', 'opponents', 'abstain')}
+    if extra:
+        row['other_fields'] = extra
+    return row
+
+
+@action('galactic_community', '银河议会（只读）：成员、正在表决的决议（谁支持 / 反对 / 弃权）、提案队列、已通过的法律、议会状态（重心 / 冷却天数）、'
+        '我方是否成员；available=true 时另列游戏里全部决议类型（名字、类别、花费、效果修正），供提案参考（是否满足条件游戏会在提交时校验）',
+        params={'available': '是否列出全部决议类型（默认 false）', 'category': '只列这个类别（如 resolution_category_commerce）',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _galactic_community(ctx, available: bool = False, category: str | None = None, max_age_s: float = 60) -> dict:
+    from .localisation import render, table
+    s = ctx.snapshot(max_age_s)
+    gc = s._section('galactic_community') or {}
+    names = {str(k): render(v.get('name')) for k, v in s.countries().items() if isinstance(v, dict)}
+    me = str(s.player_country_id())
+    members = [str(m) for m in _as_list_any(gc.get('members'))]
+    out = {'formed': gc.get('community_formed'), 'we_are_member': me in members,
+           'members': [{'country_id': int(m), 'country': names.get(m)} for m in members],
+           'focus': gc.get('focus'), 'cooldown_days': _f_int(gc.get('cooldown')), 'election_days': _f_int(gc.get('election')),
+           'voting': [_resolution_row(s, r, names) for r in _as_list_any(gc.get('voting'))],
+           'proposed': [_resolution_row(s, r, names) for r in _as_list_any(gc.get('proposed'))]}
+    for k in ('passed', 'laws', 'council', 'council_established', 'category_timers', 'type_timers', 'emissaries', 'emergency_fund'):
+        if gc.get(k) is not None:
+            out[k] = gc.get(k)
+    favors = [{'country_id': int(r['country']), 'country': names.get(str(r['country'])), 'num_favors': _f_int(r.get('num_favors'))}
+              for r in s._relations(me) if r.get('num_favors') not in (None, '0') and r.get('country') is not None]
+    if favors:
+        out['favors_raw'] = favors
+    out['diplomatic_weight'] = None
+    out['notes'] = ['voting 为空 = 现在没有决议在表决（cooldown_days 大概是休会剩余天数，之后队列第一个上会，表决期 1440 天）',
+                    '外交权重游戏实时算、不在存档里，暂不可读（TODO(RE)）',
+                    '投票 / 支持提案 / 提新决议：工具在做，暂不可用']
+    if available:
+        loc = table()
+        rows = []
+        for k, d in sorted(_resolution_defs().items()):
+            if category and d.get('category') != category:
+                continue
+            rows.append({'type': k, 'name': _strip_fmt_any(loc.get(k)), **d})
+        out['resolution_types'] = rows
+    return out

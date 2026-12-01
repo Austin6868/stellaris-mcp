@@ -28,12 +28,19 @@ async def main():
             start = (await console(s, 'game_paused false')).get('game_date', '0.0.0')
             target = ym(start) + MONTHS
             t0 = time.time()
+            last, last_change, stalled = start, time.time(), False
             while time.time() - t0 < 600:
                 await asyncio.sleep(1.0)
                 d = (await console(s, 'effect log = "mcp_month_probe"')).get('game_date')
                 if d and ym(d) >= target:
                     break
+                if d and d != last:
+                    last, last_change = d, time.time()
+                elif time.time() - last_change > 15:
+                    # Date frozen: an event popup (or something else) paused the game. Stop and report.
+                    stalled = True
+                    break
             end = (await console(s, 'game_paused true')).get('game_date')
-            print('paused', start, '->', end)
+            print('paused', start, '->', end, '(STALLED: date frozen 15 s, check list_popups)' if stalled else '')
 
 asyncio.run(main())

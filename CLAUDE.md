@@ -774,6 +774,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `common/intel_levels` 值 → 等级 → 各类别档位（军事：30+ 档 1，60+ 档 2，90+ 档 3，99+ 档 4），`intel_categories/04_intel_military.txt`：
   档 1 相对舰队实力 / 恒星基地，档 2 舰队详情（看得见的舰队的构成），档 3 全部舰队，档 4 指令 / 隐形。MCP `intel_report {country_id}` 只给已解锁的档。
   舰船设计 = `ships.<id>.ship_design_implementation.design`（不是 ship_design）。
+  **情报卡 50**（2026-11-30，大臣 2269–2272 报）：defines `SPY_NETWORK_LEVELS = 50` 是间谍网等级基础上限（spy_network_levels_add、解密 vs 加密可加，
+  绝对上限 100）；存档 `power`（6376.9）不是 0–100 的等级。突破办法 = 谍报行动 Gather Information（operation_gather_information，基础游戏，
+  20 影响力 + 4 能量/月，成功：情报 +10/15，网络得 gather_information_infiltration_5→20 = spy_network_levels_add +5..+20 叠加，网络 −5 级）。
+  "开始行动"命令还没找到（静态只找到取消 0x25ad2e8、自动接受 0x26151d0），TODO(RE)：打算录一次界面。
 - **物种权利 / 公民身份（2026-11-30，静态 + dry-run）**：存档 `country.modules.standard_species_rights_module = {default, primary, built_species,
   species_rights: [{species_index, citizenship, living_standard, military_service, …, last_changed_*}]}`，没单独条目的物种用 default。
   命令虚表 0x25712c0（0xf8）：+0x20 国家、+0x24 物种、+0x28 权利设置对象（0xc8；+0x10..+0x50 九个当前类型定义指针，**公民身份在 +0x10**

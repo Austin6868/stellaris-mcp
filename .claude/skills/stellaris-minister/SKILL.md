@@ -94,6 +94,9 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
   upkeep, so `d_energy_4` nets +3/month. Campaign 5 hit a −33 energy deficit in 2229 with ~50 unbuilt
   stations (seven energy 3–4 deposits) inside its own borders, because tick's STATIONS line was skimmed.
   Never leave a constructor idle while tick lists unbuilt stations; energy deposits first.
+  Pick the target nearest each constructor: `scripts/routes.py 2,366 s541,p3398` prints jump counts
+  for every fleet/target pair in one MCP session (one `find_route` call per process is ~5 s each).
+  "jumps" in tick's OUTPOST line is from our border, not from the constructor; real trips can be 10+ jumps.
 - `set_fleet_stance aggressive` on the starting fleet. **Every newly built or event-gifted fleet
   defaults to passive and will never engage** — set aggressive after every build.
 

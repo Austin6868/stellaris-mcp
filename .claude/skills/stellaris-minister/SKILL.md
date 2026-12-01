@@ -79,6 +79,13 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 
 ## Economy checklist (every tick)
 
+- **Deficit situations end in bankruptcy.** When any resource (including strategic ones such as exotic
+  gases consumed by level-2 labs) runs out, the game opens a deficit situation with popups
+  (deficit.2xx). Never pick the "we can live with it" option and walk away. Fix the monthly balance at
+  once: buy enough on the market and/or remove the consumer. If it escalates to deficit.220
+  "Bankruptcy", country_defaulted_effect deletes each military ship with 50% chance, downgrades every
+  building and applies a 10-year malus. This happened in campaign 4 (2258) and cost half the fleet.
+  Check the monthly balance of every resource in stock each tick, not just the big five.
 - Read the real budget when a balance goes negative: `query_gamestate country.0.budget.current_month.expenses`.
   In campaign 4 (2242) the energy drains were: ~1.5 per mining station (69 total), planet buildings
   64, starbases 36, edicts 20 (edict cost scales up over time). Don't build mining stations on

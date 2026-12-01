@@ -179,7 +179,10 @@ worker jobs (Miner, Technician, Farmer) show `workforce < max_workforce` while r
 one more `district_city` level (500 minerals) on that planet turns idle worker capacity into
 researchers. **Only if that city district already has a `zone_research`** (`list_zone_slots`): city levels
 feed jobs into the zones in their slots. Campaign 5 raised New Roanoke's city to level 5 with both city
-slots empty, which added nothing until the research zone went in (2248). That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
+slots empty, which added nothing until the research zone went in (2248).
+Researchers consume consumer goods: filling New Roanoke's new zone took CG from -7 to -32/month
+within six months (2250). Line up CG production (factory zone / factory buildings) before adding
+research jobs, and re-check CG the tick after any research zone completes. That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
 stations** on `d_physics/society/engineering` deposits (100 minerals for +2-3 research each).
 Campaign 5 sat at research ~178 from 2229 to 2237 before building them.
 **Clone Vats are a trap here (tested 2241-2242, campaign 5):** 500 minerals + 500 food, upkeep

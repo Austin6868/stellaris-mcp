@@ -144,7 +144,11 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
    aggressive doomstack disables each starbase (counts as occupied, no armies needed) → watch
    `propose_diplomacy action_offer_peace dry_run` until AI acceptance > 0 → `offer_peace` (status quo).
    Claimed + occupied systems transfer; unclaimed ones go back. Claim cost escalates (70 → 200–350 influence).
-4. Keep one doomstack. **Never split or chase fleets.** Retreated fleets go MIA for months.
+4. Early warships are slow (speed ~6.6) and big systems take months to cross. Once a move is
+   issued, do not re-issue or recall it: each new order restarts the trip (campaign 4 lost years
+   that way). Check `fleet.<id>.movement_manager.coordinate` over time before calling a fleet
+   stuck, and research thrusters.
+   Keep one doomstack. **Never split or chase fleets.** Retreated fleets go MIA for months.
 5. Move orders issued before the war starts are dropped if the route crosses closed borders — reissue
    them after declaring.
 6. Invasions: research army techs first, recruit assault armies on several planets in parallel (each

@@ -758,6 +758,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   （废除一条没生效的法律也说接受），返回里带警告。有目标的决议（制裁 / 谴责）目标字段格式未逆向，Python 拦着。
   【已验证 dry-run，2254】支持 / 反对 / 弃权 / 投票都拿到游戏原文原因（"already abstaining"、"has already been proposed by …"、"has not been proposed yet"）。实投未测。
   MCP `galactic_community`（只读，`available=true` 列全部决议类型 + 效果修正）/ `galactic_community_act {what, resolution_id, type, dry_run}`。
+- **边境地图 `border_map {country_id?, top}`（2026-11-30，只读）**：只用星图看得见的——我方探索过的星系（`galactic_object.<id>.discovery` 含我方）
+  的主人（按恒星基地，`_system_owners`）和航道；没探索的邻居只报"有航道"，不给主人、BFS 不穿过。给 country_id 时多源 BFS（不管边境开关）
+  到对方最近的已知星系，给路径和我方出口星系（修防御的咽喉）。`find_route` 不同：它避开关闭边境，所以对宿敌常常"不可达"。
+  2255 核对：我方 Ydria(322) 与 Commonwealth of Man 的 Tiyun Ort(17) 直接相邻。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

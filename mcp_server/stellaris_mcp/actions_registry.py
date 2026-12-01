@@ -3051,3 +3051,102 @@ def _galactic_community_act(ctx, what: str, resolution_id=None, type: str | None
     if what == 'propose':
         out['warning'] = '游戏校验不查决议的 allow 条件（如废除需要对应法律已生效），请自行确认'
     return out
+
+
+# ---------------- 边境地图（只读） ----------------
+# 公平性：只用界面星图上看得到的东西——我方探索过的星系（galactic_object.<id>.discovery 含我方）的主人和航道；
+# 没探索过的邻居只给"有一条航道通向它"（星图上也画得出来），不给主人、不从它再往外走。
+def _known_systems(s) -> set:
+    me = str(s.player_country_id())
+    G = s._section('galactic_object')
+    out = set(s.owned_system_ids())
+    for sid, g in G.items():
+        if isinstance(g, dict) and me in [str(x) for x in _as_list_any(g.get('discovery'))]:
+            out.add(str(sid))
+    return out
+
+
+def _lanes(G, sid) -> list:
+    return [h for h in _as_list_any((G.get(str(sid)) or {}).get('hyperlane')) if isinstance(h, dict) and h.get('to') is not None]
+
+
+@action('border_map', '边境地图（只读，按星图上看得见的算）：我方边境星系和它们的航道邻居（主人、是否已探索）；'
+        '给 country_id 时再算从我方领土到该国最近已知星系的跳数和路径（不管边境开关，只看航道），'
+        '以及路径离开我方领土的出口星系（适合修防御的咽喉）',
+        params={'country_id': '对方国家 ID（可选）', 'top': '列出该国最近的几个星系的路径，默认 5', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _border_map(ctx, country_id=None, top: int = 5, max_age_s: float = 60) -> dict:
+    from collections import deque
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    G = s._section('galactic_object')
+    owners = _system_owners(s)
+    known = _known_systems(s)
+    mine = {k for k, v in owners.items() if v == me} | set(s.owned_system_ids())
+    names = {str(k): render(v.get('name')) for k, v in s.countries().items() if isinstance(v, dict)}
+
+    def sysinfo(sid):
+        sid = str(sid)
+        disc = sid in known
+        o = owners.get(sid) if disc else None
+        return {'system_id': int(sid), 'system': s._system_name(sid), 'discovered': disc,
+                'owner_id': int(o) if o is not None else None,
+                'owner': ('us' if o == me else names.get(o)) if o is not None else ('unclaimed' if disc else 'unknown (unexplored)')}
+
+    border = []
+    for sid in sorted(mine, key=int):
+        nbrs = []
+        for h in _lanes(G, sid):
+            t = str(h.get('to'))
+            if t in mine:
+                continue
+            row = sysinfo(t)
+            if h.get('bridge') == 'yes':
+                row['lane'] = 'bridge'
+            nbrs.append(row)
+        if nbrs:
+            border.append({**sysinfo(sid), 'outside_neighbours': nbrs})
+    out = {'our_systems': len(mine), 'known_systems': len(known), 'border_systems': border}
+
+    if country_id is not None:
+        target = str(int(country_id))
+        tsys = {k for k, v in owners.items() if v == target and k in known}
+        out['target'] = {'country_id': int(target), 'country': names.get(target), 'known_systems': len(tsys)}
+        if not tsys:
+            out['target']['note'] = '我方没探索过该国任何星系，算不出路径（先派科研船 / 拿星图）'
+            return out
+        # 多源 BFS：从我方全部星系出发，只走已探索星系（未探索的星系看不到它的航道）
+        prev = {sid: None for sid in mine}
+        dist = {sid: 0 for sid in mine}
+        q = deque(mine)
+        while q:
+            cur = q.popleft()
+            if cur in tsys:
+                continue  # 到对方领土就停，不穿过
+            for h in _lanes(G, cur):
+                t = str(h.get('to'))
+                if t in dist or t not in known:
+                    continue
+                dist[t] = dist[cur] + 1
+                prev[t] = cur
+                q.append(t)
+        reach = sorted((t for t in tsys if t in dist), key=lambda t: (dist[t], int(t)))
+        paths, exits = [], {}
+        for t in reach[:max(1, int(top))]:
+            path, cur = [], t
+            while cur is not None:
+                path.append(cur)
+                cur = prev[cur]
+            path.reverse()
+            exit_sys = path[0]
+            for x in path:
+                if x in mine:
+                    exit_sys = x
+            exits.setdefault(exit_sys, []).append(int(t))
+            paths.append({'to': sysinfo(t), 'jumps': dist[t], 'path': [sysinfo(x) for x in path]})
+        out['target']['reachable_known_systems'] = len(reach)
+        out['target']['nearest'] = paths
+        out['target']['our_exit_systems'] = [{**sysinfo(e), 'leads_to': v} for e, v in exits.items()]
+        if not reach:
+            out['target']['note'] = '已探索的航道里没有连到该国的路（中间有没探索的星系）；先探索 border_systems 里 discovered=false 的邻居'
+    return out

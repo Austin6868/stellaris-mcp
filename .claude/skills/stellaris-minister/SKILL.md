@@ -177,7 +177,9 @@ worker jobs, and 4.x growth is slow and proportional to planet size (roughly pop
 2238 web search), so extra jobs never "pull" new pops. Check `get_planet {planet_id: "<id>"}` jobs: if
 worker jobs (Miner, Technician, Farmer) show `workforce < max_workforce` while researchers are full,
 one more `district_city` level (500 minerals) on that planet turns idle worker capacity into
-researchers. That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
+researchers. **Only if that city district already has a `zone_research`** (`list_zone_slots`): city levels
+feed jobs into the zones in their slots. Campaign 5 raised New Roanoke's city to level 5 with both city
+slots empty, which added nothing until the research zone went in (2248). That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
 stations** on `d_physics/society/engineering` deposits (100 minerals for +2-3 research each).
 Campaign 5 sat at research ~178 from 2229 to 2237 before building them.
 **Clone Vats are a trap here (tested 2241-2242, campaign 5):** 500 minerals + 500 food, upkeep

@@ -79,6 +79,10 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 
 ## Economy checklist (every tick)
 
+- Read the real budget when a balance goes negative: `query_gamestate country.0.budget.current_month.expenses`.
+  In campaign 4 (2242) the energy drains were: ~1.5 per mining station (69 total), planet buildings
+  64, starbases 36, edicts 20 (edict cost scales up over time). Don't build mining stations on
+  mineral deposits when minerals are already in surplus; prefer energy and research deposits.
 - Energy must never hit 0 (military power collapses). Drains: mining stations (~1.4 each), building
   upkeep, ships. Fix by selling surplus minerals/food/alloys on the market (`run_action market`, currency
   is trade value) and by `set_designation` (e.g. a generator world).

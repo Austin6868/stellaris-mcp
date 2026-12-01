@@ -8,6 +8,7 @@
 
 #include "actions.h"
 #include "commands.h"
+#include "game.h"
 #include "log.h"
 #include "scan.h"
 #include "signatures.h"
@@ -79,10 +80,23 @@ int trade_raw(const char* key, size_t klen, int lots, bool sell, uint32_t player
         *reinterpret_cast<uint32_t*>(c + 0x30) = sell ? 1 : 0;
         *reinterpret_cast<uint32_t*>(c + 0x34) = player;
         *reinterpret_cast<int32_t*>(c + 0x38) = lots;
-        bool ok = sell ? G.can_sell(market, c + 0x20, lots, nullptr) : G.can_buy(market, c + 0x20, lots, nullptr);
+        // 【静态分析，未逐字段验证】可交易判断 sub_a04a00：资源自身可交易（sub_9b26f0）+ 前置条件（sub_9b27c0，不过则写
+        // "RESOURCE_TRADEABLE"）；之后不在银河市场时，看国家 +0x23d0 表里该资源 > 0（推测 = 月收入），否则若资源 +0x460 类别是 1/2
+        // 再看 +0x23f0 表——这两步失败不写原因。实测（2228）：有 tech_exotic_gases、无奇异气体产出时买奇异气体就是无原因拒绝。
+        // 第 4 个参数 = 原因收集对象（PdxString，和命令校验同一种；sub_a05790 里不可交易时走 sub_2d5450 追加
+        // "RESOURCE_TRADEABLE"、贸易值不够时追加 "TRADE_MISSING_RESOURCE"）。传空指针时游戏只回真假。
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        game::pdx_string_make(rs, "");
+        bool ok = sell ? G.can_sell(market, c + 0x20, lots, rs) : G.can_buy(market, c + 0x20, lots, rs);
+        char why[300] = "";
+        game::pdx_string_plain(rs, why, sizeof why);
+        game::pdx_string_free(rs);
         if (!ok) {
-            snprintf(msg, cap, "game refuses: %s %d lot(s) of %.*s (%.0f units) — not enough trade value / stock, or not tradable",
-                     sell ? "sell" : "buy", lots, static_cast<int>(klen), key, lots * lot);
+            snprintf(msg, cap, "game refuses: %s %d lot(s) of %.*s (%.0f units): %s", sell ? "sell" : "buy", lots,
+                     static_cast<int>(klen), key, lots * lot,
+                     why[0] ? why
+                             : "(no reason text) resource not tradable for us here — on the Internal Market a strategic resource "
+                               "seems to unlock only once we produce it (positive monthly income), see CLAUDE.md");
             return 0;
         }
         // 报价：游戏自己的 sub_a04f20（买入检查里就是用它算总价再和贸易值比）。

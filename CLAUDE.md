@@ -768,6 +768,12 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   的主人（按恒星基地，`_system_owners`）和航道；没探索的邻居只报"有航道"，不给主人、BFS 不穿过。给 country_id 时多源 BFS（不管边境开关）
   到对方最近的已知星系，给路径和我方出口星系（修防御的咽喉）。`find_route` 不同：它避开关闭边境，所以对宿敌常常"不可达"。
   2255 核对：我方 Ydria(322) 与 Commonwealth of Man 的 Tiyun Ort(17) 直接相邻。
+- **间谍网 / 情报（2026-11-30，存档核对；无 DLC 门槛：action_build_spy_network 只要双方 default 国家）**：存档顶层 `spy_networks.<ID> = {owner, target,
+  leader?, power?, formed?}`——**每对国家都预先有一条**，派使节 = 领袖岗位 {7, 任务 8, 间谍网 ID}。MCP `assign_envoy {mission: "spy_network", country_id}`
+  （Python 找 owner=我方、target=对方 的那条）。【已验证 dry-run，2258】。情报值 = `country.intel_manager.intel` 里 {_tag 国家, _value.intel}；
+  `common/intel_levels` 值 → 等级 → 各类别档位（军事：30+ 档 1，60+ 档 2，90+ 档 3，99+ 档 4），`intel_categories/04_intel_military.txt`：
+  档 1 相对舰队实力 / 恒星基地，档 2 舰队详情（看得见的舰队的构成），档 3 全部舰队，档 4 指令 / 隐形。MCP `intel_report {country_id}` 只给已解锁的档。
+  舰船设计 = `ships.<id>.ship_design_implementation.design`（不是 ship_design）。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

@@ -1517,7 +1517,7 @@ def _list_envoys(ctx, max_age_s: float = 60) -> dict:
         '改善关系每月涨对方看法，也满足"有使馆 OR 有使节在改善关系"这类条件；'
         '首次接触（first_contact）= 派使节去推进首次接触，完成后才能和对方通讯（communications），之后才能宣称 / 外交',
         params={'leader_id': '我方使节 ID（list_envoys 里的）', 'country_id': '对方国家 ID（已接触；first_contact 时用它找进行中的首次接触）',
-                'mission': 'improve（改善关系，默认）/ harm（破坏关系）/ first_contact（首次接触）',
+                'mission': 'improve（改善关系，默认）/ harm（破坏关系）/ first_contact（首次接触）/ spy_network（建 / 维护间谍网，提高情报等级）',
                 'first_contact_id': 'first_contact 时可直接给首次接触编号（list_first_contacts 里的），代替 country_id',
                 'recall': '撤回（变闲置），默认 false', 'dry_run': '只校验，默认 false'})
 def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', recall: bool = False, dry_run: bool = False,
@@ -1548,8 +1548,23 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
             ty, task, target = 8, 5, fc['first_contact_id']
             r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
             return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'first_contact': fc}
+        if mission == 'spy_network':
+            # 间谍网对每对国家都预先存在（存档 spy_networks.<ID> = {owner, target, leader?, power?}），派使节 = 岗位 {7, 任务 8, 间谍网 ID}
+            # （AI 使节岗位同款，CLAUDE.md "使节"条）
+            if country_id is None:
+                raise ValueError('spy_network 要给 country_id')
+            cid = str(int(country_id))
+            if cid == str(s.player_country_id()) or cid not in s.known_country_ids():
+                raise ValueError(f'国家 {cid} 不是已接触的他国')
+            me = str(s.player_country_id())
+            net = next((k for k, v in (s._section('spy_networks') or {}).items()
+                        if isinstance(v, dict) and str(v.get('owner')) == me and str(v.get('target')) == cid), None)
+            if net is None:
+                raise ValueError(f'存档里没有我方对 {cid} 的间谍网对象')
+            r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=7, target=int(net), task=8, dry_run=bool(dry_run))
+            return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'spy_network_id': int(net)}
         if mission not in _ENVOY_TASK:
-            raise ValueError("mission 只能是 improve / harm / first_contact")
+            raise ValueError("mission 只能是 improve / harm / first_contact / spy_network")
         if country_id is None:
             raise ValueError('要给 country_id（或 recall=true）')
         cid = str(int(country_id))
@@ -2208,7 +2223,7 @@ def _war_backers(s, cid: str) -> list[dict]:
     防御协定 defensive_pact、同盟 alliance、联邦成员 / 准成员、宗主 overlord、附庸 subjects；再加这些国家各自的附庸（附庸跟宗主参战）。
     游戏实际的参战规则（谁算防守方、附庸协议条款）没核对，这里列的是"有这层关系"的国家。"""
     from .localisation import render
-    from .gamestate import _power_bucket
+    from .gamestate import _power_bucket, _f
     C = s.countries()
     me = str(s.player_country_id())
     known = set(map(str, s.known_country_ids()))
@@ -3187,4 +3202,117 @@ def _border_map(ctx, country_id=None, top: int = 5, max_age_s: float = 60) -> di
         out['target']['our_exit_systems'] = [{**sysinfo(e), 'leads_to': v} for e, v in exits.items()]
         if not reach:
             out['target']['note'] = '已探索的航道里没有连到该国的路（中间有没探索的星系）；先探索 border_systems 里 discovered=false 的邻居'
+    return out
+
+
+# ---------------- 情报（只读，按情报等级解锁，和外交界面"情报"页一样） ----------------
+# 我方对某国的情报值 = country.intel_manager.intel 里 {_tag 国家, _value {intel}}（0~100）。common/intel_levels：值 → 等级 → 各类别档位；
+# common/intel_categories/04_intel_military.txt：军事档 1 = 相对舰队实力 / 恒星基地 / 宣战理由 / AI 备战，2 = 舰队详情 / 将领，
+# 3 = 全部舰队（位置），4 = 舰队指令 / 隐形舰队。这里只给到解锁的档位。
+_INTEL_LEVELS: list = []
+
+
+def _intel_levels() -> list:
+    if _INTEL_LEVELS:
+        return _INTEL_LEVELS
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'intel_levels').glob('*.txt')):
+        d = parse_bytes(f.read_bytes())
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if isinstance(v, dict) and isinstance(v.get('intel'), list):
+                lo, hi = (int(x) for x in v['intel'][:2])
+                _INTEL_LEVELS.append({'level': k, 'min': lo, 'max': hi,
+                                      **{c: int(v.get(c, 0)) for c in ('government', 'diplomacy', 'economy', 'technology', 'military')}})
+    _INTEL_LEVELS.sort(key=lambda x: x['min'])
+    return _INTEL_LEVELS
+
+
+def _intel_on(s, cid: str) -> int:
+    _, me = s.country(None)
+    for e in (me.get('intel_manager') or {}).get('intel') or []:
+        for x in (e if isinstance(e, list) else [e]):
+            if isinstance(x, dict) and str(x.get('_tag')) == cid:
+                return _f_int((x.get('_value') or {}).get('intel')) or 0
+    return 0
+
+
+@action('intel_report', '我方对某国的情报（只读，按情报等级解锁，等同外交界面情报页）：情报值 / 等级 / 各类别档位、我方间谍网（使节、实力）；'
+        '军事档 >=1 给相对舰队实力档位和对方恒星基地，>=2 给舰队构成，>=3 给全部军用舰队位置和战力。没解锁的不给',
+        params={'country_id': '对方国家 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _intel_report(ctx, country_id, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    from .gamestate import _power_bucket, _f
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    cid = str(int(country_id))
+    if cid == me or cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 不是已接触的他国')
+    val = _intel_on(s, cid)
+    lv = next((x for x in _intel_levels() if x['min'] <= val <= x['max']), None) or {'level': None, 'military': 0}
+    mil = lv.get('military', 0)
+    _, them = s.country(cid)
+    _, us = s.country(me)
+    out = {'country_id': int(cid), 'country': render(them.get('name')), 'intel': val, 'intel_level': lv.get('level'),
+           'category_tiers': {c: lv.get(c) for c in ('government', 'diplomacy', 'economy', 'technology', 'military')}}
+    net = next(((k, v) for k, v in (s._section('spy_networks') or {}).items()
+                if isinstance(v, dict) and str(v.get('owner')) == me and str(v.get('target')) == cid), None)
+    if net:
+        k, v = net
+        lid = v.get('leader')
+        out['our_spy_network'] = {'spy_network_id': int(k), 'envoy_id': int(lid) if lid else None,
+                                  'envoy': s._leader_name(lid) if lid else None,
+                                  'power': round(float(v.get('power') or 0), 1), 'formed': v.get('formed')}
+    nxt = {1: 30, 2: 60, 3: 90, 4: 99}
+    out['military'] = {'tier': mil, 'next_tier_at_intel': nxt.get(mil + 1)}
+    if mil >= 1:
+        out['military']['relative_fleet_power'] = _power_bucket(_f(them.get('military_power')), _f(us.get('military_power')))
+        owners = _system_owners(s)
+        sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+        G = s._section('galactic_object')
+        sbs = []
+        for sysid, o in owners.items():
+            if o != cid:
+                continue
+            for sb in _as_list_any((G.get(sysid) or {}).get('starbases')):
+                lvl = (sm.get(str(sb)) or {}).get('level')
+                if lvl and lvl != 'starbase_level_outpost':
+                    sbs.append({'system_id': int(sysid), 'system': s._system_name(sysid), 'level': lvl.replace('starbase_level_', '')})
+        out['military']['starbases_above_outpost'] = sorted(sbs, key=lambda x: x['level'])
+        out['military']['outposts'] = sum(1 for o in owners.values() if o == cid)
+    if mil >= 2:
+        fleets = s._section('fleet')
+        ships = s._section('ships') or {}
+        sd = s.gs.section('ship_design')
+        rows = []
+        # 档 2（舰队详情）= 看得见的舰队能看构成；看全部舰队要档 3。所以档 2 只列我方传感器内（近似：我方星系 1 跳内）的
+        seen = None if mil >= 3 else _visible_systems(s, 1)
+        for ref in (them.get('fleets_manager') or {}).get('owned_fleets') or []:
+            fid = str(ref.get('fleet') if isinstance(ref, dict) else ref)
+            f = fleets.get(fid)
+            if not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military':
+                continue
+            loc0 = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+            if seen is not None and str(loc0) not in seen:
+                continue
+            comp = {}
+            for sh in _as_list_any(f.get('ships')):
+                d = sd.get(str(((ships.get(str(sh)) or {}).get('ship_design_implementation') or {}).get('design')))
+                gs = d.get('growth_stages') if isinstance(d, dict) else None
+                gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+                size = gs.get('ship_size') or '?'
+                comp[size] = comp.get(size, 0) + 1
+            row = {'fleet_id': int(fid), 'ships': sum(comp.values()), 'composition': comp}
+            if mil >= 3:
+                loc = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+                row.update({'military_power': round(float(f.get('military_power') or 0), 1),
+                            'system_id': int(loc) if loc is not None else None, 'system': s._system_name(loc)})
+            rows.append(row)
+        rows.sort(key=lambda r: -r['ships'])
+        out['military']['fleets'] = rows
+        if mil < 3:
+            out['military']['note'] = '档 2：只列我方传感器内的舰队、只有构成；全部舰队的位置 / 战力要情报 90+'
+    if mil < 1:
+        out['military']['note'] = '军事情报未解锁（情报 30+ 才有相对实力）'
+    out['how_to_raise'] = '派使节建间谍网：run_action assign_envoy {leader_id, country_id, mission: "spy_network"}'
     return out

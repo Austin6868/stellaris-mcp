@@ -122,9 +122,10 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
   district's max by +2. Finishing the Expansion tradition tree gives +1 to every planet. Check
   `list_zone_slots` whenever `list_build_options` shows no districts.
 - Colonies grow mostly by migration in 4.x; get tech_cloning early in Society.
-- The `build_outpost` MCP tool has **no dry_run** (an extra `dry_run` argument is silently dropped and
-  the order is posted). Use `check_outpost` / `rank_outpost_targets` to evaluate. Note that "no route"
-  (closed borders) only shows up in the real order's rejection.
+- Outposts: use `run_action outpost {fleet_id, system_id, dry_run}` (run_action rejects unknown
+  parameters). Tools defined directly in server.py (e.g. old `build_outpost`) may silently drop unknown
+  arguments such as dry_run and post the real order (cost 52 influence in 2281). `rank_outpost_targets`
+  ranks targets by value and includes the game's route check (`reachable`).
 - With Interstellar Dominion + expansionist stance an outpost cost only 52 influence (2281).
 - Outposts cost influence, which is the real expansion limit (~+4.7/month early on). Spend it on
   outposts first; a "Lacking |1 N" rejection on build_outpost means influence.

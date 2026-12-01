@@ -189,6 +189,13 @@ within six months (2250). Line up CG production (factory zone / factory building
 research jobs, and re-check CG the tick after any research zone completes. That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
 stations** on `d_physics/society/engineering` deposits (100 minerals for +2-3 research each).
 Campaign 5 sat at research ~178 from 2229 to 2237 before building them.
+**Growth is capped per planet (wiki, 4.6):** each planet's natural growth is logistic and capped at
+5.0/month, minus an empire-wide Country Growth Scale penalty. So total growth scales with the number of
+planets, not with buildings: more colonies and habitats (tech_habitat_1, voidcraft category, needs
+tech_starbase_3; set `engineering_research_policy` to voidcraft to draw it) beat any growth building.
+Civilians migrate (10/month per planet) only to planets with free jobs, housing and >=20% habitability.
+Spare unity goes to Colony Ascension (cap = number of ascension perks; boosts designation, cuts sprawl).
+
 **Clone Vats are a trap here (tested 2241-2242, campaign 5):** 500 minerals + 500 food, upkeep
 15 food + 2 energy each. Two vats on 4-5-pop colonies added ~+2 and ~+13 internal pops in four
 months while food went from -16 to -33/month. They were replaced by hydroponics farms. Don't build

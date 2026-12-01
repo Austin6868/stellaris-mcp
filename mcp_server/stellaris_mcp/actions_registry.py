@@ -107,6 +107,10 @@ def _facts(s) -> dict:
     out['claims'] = sorted(str(sid) for sid, g in (s._section('galactic_object') or {}).items() if isinstance(g, dict)
                            and any(isinstance(x, dict) and str(x.get('owner')) == me for x in _as_list_any(g.get('claims'))))
     out['megastructures'] = sorted(str(x) for x in _as_list_any(c.get('owned_megastructures')))
+    cols = s._section('colony') or {}
+    out['ascension'] = {str(pid): str((cols.get(str(p.get('colony'))) or {}).get('ascension_tier'))
+                        for pid, p in ((s._section('planets') or {}).get('planet') or {}).items()
+                        if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None}
     return out
 
 
@@ -1774,6 +1778,69 @@ def _list_designations(ctx, planet_id) -> dict:
 def _set_designation(ctx, planet_id, designation: str = '', dry_run: bool = False) -> dict:
     r = ctx.pipe().request('set_designation', planet_id=int(planet_id), designation=str(designation or ''), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 殖民地飞升（Colony Ascension；命令层，和星球界面规划方向旁的"飞升"按钮一样） ----------------
+# 命令虚表 0x256f8f8（+0x20 殖民地 ID）；游戏校验 sub_ef7ca0 给原因（不控制星球 / 超过层数上限），付不起不写原因。
+# 上限 = max(已解锁飞升天赋槽数 - 2, 0)（+4 当 8 槽全开）；花费（凝聚力）= 帝国规模 × 10 × (1 + 全国已飞升层数之和 × 0.6) × 修正。
+# 效果（defines）：规划方向加成 ×(1 + 0.10 × 层数)，该星球帝国规模 −5% / 层。
+
+def _my_colonies(s) -> list[tuple[int, dict, str]]:
+    me = str(s.player_country_id())
+    out = []
+    for pid, p in ((s._section('planets') or {}).get('planet') or {}).items():
+        if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None:
+            out.append((int(pid), p, str(p.get('colony'))))
+    return out
+
+
+@action('list_colony_ascension', '殖民地飞升（Colony Ascension）一览（只读，游戏实时判断）：飞升天赋槽数、层数上限、每颗我方星球的当前层数、'
+        '下一层凝聚力花费 / 库存、能否飞升及游戏给的原因',
+        params={'planet_id': '可选：只看这颗星球'})
+def _list_colony_ascension(ctx, planet_id=None) -> dict:
+    from .localisation import render
+    s = ctx.snapshot()
+    cols_db = s._section('colony') or {}
+    rows = _my_colonies(s)
+    if planet_id is not None:
+        rows = [r for r in rows if r[0] == int(planet_id)]
+        if not rows:
+            raise ValueError(f'星球 {planet_id} 不是我方殖民地')
+    r = ctx.pipe().request('ascension_info', colony_ids=','.join(c for _, _, c in rows))
+    info = r.get('ascension')
+    if not info:
+        raise RuntimeError('DLL 里殖民地飞升不可用（特征码没找到？）')
+    by_col = {str(x['colony']): x for x in info.get('colonies') or []}
+    out = []
+    for pid, p, cid in rows:
+        x = by_col.get(cid) or {}
+        unity = (x.get('cost') or {}).get('unity') or {}
+        out.append({'planet_id': pid, 'name': render(p.get('name')),
+                    'designation': (cols_db.get(cid) or {}).get('final_designation'),
+                    'tier': x.get('tier'), 'next_tier': x.get('next_tier'),
+                    'unity_cost': unity.get('cost'), 'unity_have': unity.get('have'),
+                    'other_cost': {k: v for k, v in (x.get('cost') or {}).items() if k != 'unity'} or None,
+                    'can_ascend': bool(x.get('can')),
+                    'reason': x.get('why') or (None if x.get('can') else '游戏没给原因（多半是凝聚力不够）')})
+    tiers = sum(int(x.get('tier') or 0) for x in info.get('colonies') or [])
+    d = info.get('defines') or [3, 0, 8, 4]
+    return {'perk_slots_unlocked': info.get('perk_slots'), 'tier_cap': info.get('cap'), 'empire_tier_sum': tiers,
+            'rule': f'层数上限 = max(飞升天赋槽数 - {d[0] - 1}, {d[1]})（{d[2]} 槽全开再 +{d[3]}）；'
+                    '花费 = 帝国规模 × 10 × (1 + 全国已飞升层数之和 × 0.6) × 修正（planetary_ascension_cost_mult）；'
+                    '每层：规划方向加成 +10%，该星球帝国规模 −5%',
+            'planets': out, 'note': '下令：run_action ascend_colony {planet_id}（先 dry_run）'}
+
+
+@action('ascend_colony', '【会改动游戏】殖民地飞升一层——和星球界面"飞升"按钮一样（游戏校验、扣凝聚力）。先看 list_colony_ascension',
+        params={'planet_id': '我方星球 ID', 'dry_run': '只校验，默认 false'})
+def _ascend_colony(ctx, planet_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot()
+    hit = [r for r in _my_colonies(s) if r[0] == int(planet_id)]
+    if not hit:
+        raise ValueError(f'星球 {planet_id} 不是我方殖民地')
+    r = ctx.pipe().request('ascend_colony', colony_id=int(hit[0][2]), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
+            'planet_id': int(planet_id), 'colony_id': int(hit[0][2])}
 
 
 # ---------------- 采矿站 / 研究站、手动勘测（命令层，和地图右键"建空间站" / "勘测"一样） ----------------

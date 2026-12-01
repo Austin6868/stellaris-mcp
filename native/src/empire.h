@@ -64,6 +64,10 @@ int64_t naval_cap_max_raw();
 // 求和（界面战争页同款；war_id < 0 = 我方第一场战争）。对方 AI 决定是否接受
 bool offer_peace(int32_t war_id, uint32_t target_country, int32_t term, bool dry_run, std::string& out);
 
+// 殖民地飞升：只读信息（JSON：perk_slots / cap / 每个殖民地的层数、下一层花费、游戏校验与原因；不可用时 "null"）、飞升（colony_id = 存档 colony 表的键）
+std::string ascension_info_json(const std::vector<uint32_t>& colony_ids, uint32_t player);
+bool ascend_colony(uint32_t colony_id, bool dry_run, std::string& out);
+
 // 游戏生命周期：状态（in_game / front_end）、存本地档（不走云）、回主菜单、开新局（前端置位，用游戏设置里现有的设置）
 std::string lifecycle_status_json();
 bool save_game(const std::string& name, bool overwrite, std::string& out);

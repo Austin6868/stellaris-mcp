@@ -540,6 +540,33 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task([=](std::string& out) { return empire::embark_armies(ids, dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "ascension_info") {
+        auto k = req.find("colony_ids");
+        if (k == req.end() || k->second.kind != json::Value::String) return error_response(id, "ascension_info needs colony_ids (\"a,b,c\")");
+        std::vector<uint32_t> ids;
+        for (const char* q = k->second.str.c_str(); *q;) {
+            char* e = nullptr;
+            unsigned long v = strtoul(q, &e, 10);
+            if (e == q) break;
+            ids.push_back(static_cast<uint32_t>(v));
+            q = *e == ',' ? e + 1 : e;
+        }
+        std::string js;
+        auto r = mainthread::run_task([&](std::string& out) { js = empire::ascension_info_json(ids, actions::player_country_id()); out = "ok"; return true; },
+                                      15000);
+        if (!r.executed) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"ascension\":" + js + "}";
+    }
+    if (op->second.str == "ascend_colony") {
+        bool hc = false;
+        double cid = num(req, "colony_id", -1, &hc);
+        if (!hc || cid < 0) return error_response(id, "ascend_colony needs colony_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t C = static_cast<uint32_t>(cid);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::ascend_colony(C, dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "decision") {
         bool hp = false;
         double pid = num(req, "planet_id", -1, &hp);

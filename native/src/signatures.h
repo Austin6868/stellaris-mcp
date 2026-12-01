@@ -847,6 +847,45 @@ inline constexpr const char* kSurveyCmd =
 inline constexpr int kSvVtbl = 0x03;
 inline constexpr int kSvTarget = 0x22;
 
+// 殖民地飞升（Colony Ascension，2026-12-01，静态分析）。命令虚表 0x256f8f8（0x28 字节）：+0x20 殖民地 ID（殖民地表 0x33410f0，项 +0x10 = ID）。
+// 界面"飞升"按钮 sub_134bc40：栈上组装命令（+0x20 = 星球子对象 +0xc0）→ 克隆（槽 0x60 = sub_783240）→ 塞进确认框
+// （PLANET_ASCENSION_TIER_UPGRADE_CONFIRM_DESC），确认时投递。校验槽 0x40 = sub_783190(&cmd, 原因) → jmp sub_ef7ca0(殖民地, 原因)：
+//   不控制星球 → PLANET_ASCENSION_MUST_CONTROL_PLANET；下一层 > 上限 → PLANET_ASCENSION_EXCEED_CAP(_MIN/_MAX)（带原因）；
+//   最后 sub_811490(国家)->vtbl[0xc0](&花费包) 付不起 → 不写原因。执行 sub_782b70：sub_ef8550 算花费 → sub_8dc7f0 扣 → sub_ef79f0 升层。
+// 殖民地 +0x110 = 当前飞升层数（界面 TIER = 它 + 1）。
+inline constexpr const char* kAscensionUi =
+    "48 89 5C 24 18 55 56 57 48 8D AC 24 60 FF FF FF 48 81 EC A0 01 00 00 33 F6 89 B5 C0 00 00 00 48 8B 89 A0 00 00 00 E8 ?? ?? ?? ?? "
+    "4C 8B C0 8B 88 C0 00 00 00 C7 44 24 58 FF FF FF FF 89 74 24 5C C7 44 24 60 00 00 FF FF 66 89 74 24 64 40 88 74 24 66 89 74 24 68 "
+    "48 8D 05 ?? ?? ?? ?? 48 89 44 24 50 89 4C 24 70 41 8B 80 C0 00 00 00 4C 8B 0D ?? ?? ?? ?? 4D 85 C9 74 ?? 8B C8 81 E1 FF FF FF 00 "
+    "41 3B 49 20 73 ?? 8B D1 48 03 D2 49 8B 49 18 48 8B 4C D1 08 48 85 C9 74 ?? 39 41 10 74 ?? 48 8B 0D ?? ?? ?? ?? 8B 81 10 01 00 00 "
+    "FF C0 89 85 C0 00 00 00";
+inline constexpr int kAuVtbl = 0x59;       // lea rax, 命令虚表（0x256f8f8）
+inline constexpr int kAuColonyTbl = 0x70;  // mov r9,[rip+] 殖民地表（0x33410f0）
+inline constexpr int kAuTierOff = 0xa8;    // mov eax,[rcx+disp32] 殖民地飞升层数偏移（0x110）
+// 校验 sub_ef7ca0 中段（0xef7e3d）：造花费包（布局同 kTraditionExecute）→ sub_ef8550(殖民地, &包, 0)（返回 层数+1，把凝聚力花费加进包；
+// 花费 = 帝国规模 [国家+0x3400] × PLANET_ASCENSION_SPRAWL_SCALE × (1 + 全国已飞升层数之和 × SUM_SCALE) × (1 + planetary_ascension_cost_mult)）
+// → 上限：sub_81df00(国家) = 已解锁飞升天赋槽数（修正 0xd6，封顶 ASCENSION_PERKS_SLOTS）；
+// 上限 = max(槽数 - PLANET_ASCENSION_STARTING_POINT + 1, PLANET_ASCENSION_MIN) + (槽数 >= ASCENSION_PERKS_SLOTS ? COMPLETION_BONUS : 0)。
+// 四个 define 是 .data 里的 int（0x3341818 / 0x334180c / 0x334181c / 0x3341814），从这段指令里读地址。
+inline constexpr const char* kAscensionCap =
+    "48 8B 05 ?? ?? ?? ?? 4C 63 40 64 4A 8D 04 C5 00 00 00 00 48 8D 48 0F 48 3B C8 77 ?? 48 B9 F0 FF FF FF FF FF FF 0F 48 83 E1 F0 "
+    "48 8B C1 E8 ?? ?? ?? ?? 48 2B E1 48 8D 4C 24 30 45 85 C0 7E ?? 49 8B C4 90 4C 89 24 C1 48 FF C0 49 3B C0 7C ?? 48 8D 85 C8 00 00 00 "
+    "48 89 85 C0 00 00 00 48 8D 85 E0 00 00 00 48 89 85 D8 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 85 E0 00 00 00 48 89 8D E8 00 00 00 "
+    "44 89 85 F0 00 00 00 48 89 8D C8 00 00 00 44 89 85 D0 00 00 00 44 89 85 D4 00 00 00 45 33 C0 48 8D 95 C0 00 00 00 49 8B CF "
+    "E8 ?? ?? ?? ?? 8B D8 49 8B 8F F8 10 00 00 E8 ?? ?? ?? ?? 48 8B 08 4C 8B 41 58 48 8D 95 60 02 00 00 48 8B C8 41 FF D0 48 8B 15 "
+    "?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 00 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 48 8B 4C C8 08 48 85 C9 "
+    "74 ?? 44 39 41 20 74 ?? 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B D0 2B 15 ?? ?? ?? ?? FF C2 3B 15 ?? ?? ?? ?? 0F 4C 15 ?? ?? ?? ?? "
+    "3B 05 ?? ?? ?? ?? 7C ?? 03 15 ?? ?? ?? ?? 89 95 70 02 00 00 3B DA";
+inline constexpr int kAcResourceDb = 0x03;  // mov rax,[rip+] 资源数据库（0x333e858）
+inline constexpr int kAcBagVtbl = 0x6e;     // lea rax, 资源包虚表（0x25212c0）
+inline constexpr int kAcCostFn = 0xaa;      // call sub_ef8550(殖民地, &包, 0)
+inline constexpr int kAcCountryTbl = 0xd3;  // mov rdx,[rip+] 国家表（0x3340f38，项 +0x20 = ID）
+inline constexpr int kAcSlotsFn = 0x10d;    // call sub_81df00(国家) 飞升天赋槽数
+inline constexpr int kAcStart = 0x115;      // PLANET_ASCENSION_STARTING_POINT（3）
+inline constexpr int kAcMin = 0x11d;        // PLANET_ASCENSION_MIN（0）
+inline constexpr int kAcMaxSlots = 0x12a;   // ASCENSION_PERKS_SLOTS（8）
+inline constexpr int kAcBonus = 0x132;      // PLANET_ASCENSION_COMPLETION_BONUS（4）
+
 // TODO(RE) M3：主线程每帧调用的函数（tick），必须和控制台执行在同一线程。
 // M2 日志会记下控制台执行时的 TID，再拿它和候选（DX9 Present / EndScene）比对。
 inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)

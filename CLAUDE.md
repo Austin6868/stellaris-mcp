@@ -938,6 +938,19 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **占领**：`list_wars.occupation`：星系控制方 = 星系第一个天体（恒星）的 `controller`。没有殖民地的星系，舰队把恒星基地打瘫即占领，之后基地不再开火、船体回满。
 - **第三局**：2026-11-30 第二局 2277 年对 Endurga 战败后重开（同设置：UNE / ensign / 非铁人 / 中型 / victory_year 300）。
 
+## 殖民地飞升（Colony Ascension，2026-12-01，静态分析；特征码 `kAscensionUi` / `kAscensionCap`，代码 `empire.cpp`）
+- 命令虚表 0x256f8f8（0x28 字节）：+0x20 **殖民地 ID**（存档 planet.colony）。界面"飞升"按钮 `sub_134bc40` 栈上组装 → 克隆（槽 0x60）→ 确认框确认时投递。
+  校验槽 0x40 = `sub_783190(&cmd, 原因)` → `sub_ef7ca0(殖民地, 原因)`：不控制星球 / 下一层超上限给原因；**付不起不写原因**。
+  执行 `sub_782b70`：`sub_ef8550` 算花费 → `sub_8dc7f0` 扣 → `sub_ef79f0` 升层 → on_colony_ascension_tier_increased。
+- 殖民地 +0x110 = 当前层数（存档 colony.ascension_tier）。`sub_ef8550(殖民地, &花费包, 0)` 返回层数 +1，把花费写进包（布局同传统花费包）——只读，工具用它报花费。
+- **上限**：`sub_81df00(国家)` = 已解锁飞升天赋槽数（修正 0xd6，封顶 8）；上限 = max(槽数 - STARTING_POINT(3) + 1, MIN(0)) + (槽数 ≥ 8 ? 4 : 0)
+  （defines 注释写"Unlocked Ascension Perks Slots - 2"）。**2 个天赋槽 → 上限 0，不能飞升**（大臣原以为上限 = 天赋数）。
+  **花费** = 帝国规模 [国家+0x3400] × 10 × (1 + 全国已飞升层数之和 × 0.6) × (1 + planetary_ascension_cost_mult)，凝聚力。
+- 【已验证 dry-run，2259.08 第五局】6 颗星球都报 "You must have 3 Ascension Perk(s) to unlock Ascension: Tier 1"；花费 2030 = 规模 203 × 10，库存 600。**实投未测**（条件不够）。
+- 管道 op `ascension_info {colony_ids: "a,b"}`（只读：perk_slots / cap / defines / 每个殖民地 tier、next_tier、cost{资源:{cost,have}}、can、why）、
+  `ascend_colony {colony_id, dry_run}`。MCP `run_action list_colony_ascension {planet_id?}` / `ascend_colony {planet_id, dry_run}`（会改动游戏；写后核对新增 `_facts.ascension`）。
+- 【坑】`server.py` 热加载的 mtime 基准原来取在第一次调用时：进程启动后、第一次调用前改的模块不会重载（新操作报"没有"）。已改为导入时取基准（要重连才生效；临时办法：再 touch 一次文件）。
+
 ## 游戏生命周期：存档 / 读档 / 回主菜单 / 开新局（2026-11-30，静态 + 实测；皇帝："把开游戏这套也跑通"）
 - **存档**：`sub_b7e410(存档任务管理器, PdxString* 名字, bool 云存档, bool 允许覆盖) → int`（界面存档按钮 sub_1303b80、自动存档 sub_a3d990 都调它）。
   管理器 = 游戏内 idler（全局 0x3341140，debug_dumpgamestate 也这样取）+0x1078。返回 0 = 已开始存，1 = 同名已存在且没允许覆盖。

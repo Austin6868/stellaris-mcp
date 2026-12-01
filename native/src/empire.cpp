@@ -11,6 +11,7 @@
 #include "actions.h"
 #include "commands.h"
 #include "game.h"
+#include "json_lite.h"
 #include "log.h"
 #include "scan.h"
 #include "signatures.h"
@@ -92,6 +93,16 @@ struct {
     void(__fastcall* exit_to_menu)(void* idler) = nullptr;
     int launch_flag_off = -1;
     uint8_t* frontend_update_site = nullptr;
+    // 殖民地飞升
+    const void* asc_vtbl = nullptr;
+    void** asc_colony_tbl = nullptr;
+    int asc_tier_off = -1;
+    void** asc_res_db = nullptr;
+    const void* asc_bag_vtbl = nullptr;
+    int(__fastcall* asc_cost)(void* colony, void* bag, void* tooltip) = nullptr;
+    void** asc_country_tbl = nullptr;
+    int(__fastcall* asc_slots)(void* country) = nullptr;
+    const int* asc_def[4] = {};  // STARTING_POINT, MIN, ASCENSION_PERKS_SLOTS, COMPLETION_BONUS
 } G;
 
 std::map<std::string, int> g_action_ids;
@@ -739,6 +750,101 @@ int sitapp_raw(uint32_t situation_id, const char* approach, uint32_t player, boo
     return rc;
 }
 
+// ---- 殖民地飞升 ----
+struct AscRow {
+    uint32_t colony = 0;
+    int found = 0, tier = -1, next = -1, can = 0, n = 0;
+    char why[600] = {};
+    char names[8][32] = {};
+    double cost[8] = {}, have[8] = {};
+};
+
+// 只读：层数、下一层花费（游戏自己的 sub_ef8550，只往栈上的包里写）、游戏校验（dry，不投递）。
+int asc_row_raw(uint32_t colony_id, uint32_t player, AscRow* row) {
+    row->colony = colony_id;
+    __try {
+        uint8_t* col = table_lookup(G.asc_colony_tbl, colony_id, 0x10);
+        if (!col) return 0;
+        row->found = 1;
+        row->tier = *reinterpret_cast<int*>(col + G.asc_tier_off);
+        auto* db = static_cast<uint8_t*>(*G.asc_res_db);
+        int n = db ? *reinterpret_cast<int*>(db + 0x64) : 0;
+        auto** arr = db ? *reinterpret_cast<uint8_t***>(db + 0x58) : nullptr;
+        if (arr && n > 0 && n <= 64) {
+            alignas(16) uint64_t buf[64] = {};
+            alignas(16) uint8_t b[0x40] = {};
+            *reinterpret_cast<void**>(b + 0x00) = b + 0x08;
+            *reinterpret_cast<void**>(b + 0x08) = buf;
+            *reinterpret_cast<int*>(b + 0x10) = n;
+            *reinterpret_cast<int*>(b + 0x14) = n;
+            *reinterpret_cast<void**>(b + 0x18) = b + 0x20;
+            *reinterpret_cast<const void**>(b + 0x20) = G.asc_bag_vtbl;
+            *reinterpret_cast<void**>(b + 0x28) = buf;
+            *reinterpret_cast<int*>(b + 0x30) = n;
+            row->next = G.asc_cost(col, b, nullptr);
+            uint8_t* country = table_lookup(G.asc_country_tbl, player, 0x20);
+            auto* holder = country ? *reinterpret_cast<uint8_t**>(country + 0x2f00) : nullptr;
+            auto* stk = holder ? *reinterpret_cast<int64_t**>(holder + 0x30) : nullptr;
+            for (int i = 0; i < n && row->n < 8; ++i) {
+                if (!buf[i]) continue;
+                uint8_t* r = arr[i];
+                int k = row->n++;
+                row->cost[k] = static_cast<int64_t>(buf[i]) / 100000.0;
+                row->have[k] = stk ? stk[i] / 100000.0 : -1;
+                if (!r) continue;
+                uint64_t size = *reinterpret_cast<uint64_t*>(r + 0x30);
+                uint64_t scap = *reinterpret_cast<uint64_t*>(r + 0x38);
+                if (size == 0 || size >= 32 || size > scap) continue;
+                const char* s = scap >= 16 ? *reinterpret_cast<const char**>(r + 0x20) : reinterpret_cast<const char*>(r + 0x20);
+                memcpy(row->names[k], s, size);
+                row->names[k][size] = 0;
+            }
+        }
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.asc_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = colony_id;
+        row->can = validate_post(c, true);
+        snprintf(row->why, sizeof row->why, "%s", g_why);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(row->why, sizeof row->why, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+int asc_cap_raw(uint32_t player, int* slots) {
+    __try {
+        uint8_t* country = table_lookup(G.asc_country_tbl, player, 0x20);
+        if (!country) return -1;
+        int s = G.asc_slots(country);
+        *slots = s;
+        int cap = s - *G.asc_def[0] + 1;
+        if (cap < *G.asc_def[1]) cap = *G.asc_def[1];
+        if (s >= *G.asc_def[2]) cap += *G.asc_def[3];
+        return cap;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+int ascend_raw(uint32_t colony_id, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!table_lookup(G.asc_colony_tbl, colony_id, 0x10)) { snprintf(msg, cap, "no such colony %u", colony_id); return 0; }
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.asc_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = colony_id;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected colony ascension: %s", why_or("(no reason text) most likely cannot afford the unity cost"));
+        else snprintf(msg, cap, "%s colony %u", dry ? "game accepts ascending" : "ascension posted for", colony_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the ascension command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -871,6 +977,24 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("AtWarEval", kAtWarEval, &hits); p && hits == 1) G.war_count_off = *reinterpret_cast<int*>(p + kAwCount);
     if (uint8_t* p = find_first("NavalCapMax", kNavalCapMax, &hits); p && hits == 1)
         G.naval_cap_max = reinterpret_cast<int64_t*(__fastcall*)(void*, int64_t*, void*)>(scan::rel32(p + kNcmFn));
+    if (uint8_t* p = find_first("AscensionUi", kAscensionUi, &hits); p && hits == 1) {
+        G.asc_vtbl = scan::rel32(p + kAuVtbl);
+        G.asc_colony_tbl = reinterpret_cast<void**>(scan::rel32(p + kAuColonyTbl));
+        G.asc_tier_off = *reinterpret_cast<int32_t*>(p + kAuTierOff);
+    }
+    if (uint8_t* p = find_first("AscensionCap", kAscensionCap, &hits); p && hits == 1) {
+        G.asc_res_db = reinterpret_cast<void**>(scan::rel32(p + kAcResourceDb));
+        G.asc_bag_vtbl = scan::rel32(p + kAcBagVtbl);
+        G.asc_cost = reinterpret_cast<decltype(G.asc_cost)>(scan::rel32(p + kAcCostFn));
+        G.asc_country_tbl = reinterpret_cast<void**>(scan::rel32(p + kAcCountryTbl));
+        G.asc_slots = reinterpret_cast<decltype(G.asc_slots)>(scan::rel32(p + kAcSlotsFn));
+        G.asc_def[0] = reinterpret_cast<const int*>(scan::rel32(p + kAcStart));
+        G.asc_def[1] = reinterpret_cast<const int*>(scan::rel32(p + kAcMin));
+        G.asc_def[2] = reinterpret_cast<const int*>(scan::rel32(p + kAcMaxSlots));
+        G.asc_def[3] = reinterpret_cast<const int*>(scan::rel32(p + kAcBonus));
+    }
+    bridge::log::write("colony ascension: cmd %d, tier offset 0x%x, cost %d", G.asc_vtbl != nullptr, G.asc_tier_off,
+                       G.asc_cost != nullptr);
     bool ok = G.post && G.perk_vtbl && G.perk_db && G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db;
     bridge::log::write("empire commands ready: %d (perk %d, edict %d)", ok, G.perk_vtbl && G.perk_db,
                        G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db);
@@ -1353,6 +1477,45 @@ bool offer_peace(int32_t war_id, uint32_t target, int32_t term, bool dry, std::s
     int rc = peace_raw(war_id, target, term, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("offer_peace war %d term %d -> country %u rc=%d %s", war_id, term, target, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool ascension_ready() { return G.asc_vtbl && G.asc_colony_tbl && G.asc_tier_off > 0 && G.asc_cost && G.asc_country_tbl && G.asc_slots &&
+                                G.asc_res_db && G.asc_bag_vtbl && G.asc_def[3]; }
+
+std::string ascension_info_json(const std::vector<uint32_t>& colony_ids, uint32_t player) {
+    if (!ascension_ready()) return "null";
+    int slots = -1;
+    int cap = asc_cap_raw(player, &slots);
+    char head[200];
+    snprintf(head, sizeof head, "{\"perk_slots\":%d,\"cap\":%d,\"defines\":[%d,%d,%d,%d],\"colonies\":[", slots, cap, *G.asc_def[0],
+             *G.asc_def[1], *G.asc_def[2], *G.asc_def[3]);
+    std::string out = head;
+    for (size_t i = 0; i < colony_ids.size(); ++i) {
+        AscRow row;
+        int rc = asc_row_raw(colony_ids[i], player, &row);
+        char buf[200];
+        snprintf(buf, sizeof buf, "%s{\"colony\":%u,\"found\":%s,\"tier\":%d,\"next_tier\":%d,\"can\":%s,\"error\":%s,\"cost\":{", i ? "," : "",
+                 row.colony, row.found ? "true" : "false", row.tier, row.next, row.can ? "true" : "false", rc < 0 ? "true" : "false");
+        out += buf;
+        for (int k = 0; k < row.n; ++k) {
+            snprintf(buf, sizeof buf, "%s%s:{\"cost\":%.2f,\"have\":%.2f}", k ? "," : "", json::quote(row.names[k]).c_str(), row.cost[k],
+                     row.have[k]);
+            out += buf;
+        }
+        out += "},\"why\":" + json::quote(row.why) + "}";
+    }
+    return out + "]}";
+}
+
+bool ascend_colony(uint32_t colony_id, bool dry, std::string& out) {
+    if (!ascension_ready()) { out = "colony ascension not available (signature missing)"; return false; }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = ascend_raw(colony_id, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.asc_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("ascend colony %u -> rc=%d %s", colony_id, rc, msg);
     out = msg;
     return rc == 1;
 }

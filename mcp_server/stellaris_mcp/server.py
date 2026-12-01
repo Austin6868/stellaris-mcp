@@ -111,6 +111,10 @@ def _scan_mtimes() -> dict[str, float]:
     return out
 
 
+# 基准取在导入时：原来取在第一次调用时，进程启动后、第一次调用前改的模块不会被重载（2026-12-01 实测：新加的操作"没有"）。
+_mtimes = _scan_mtimes()
+
+
 def _maybe_reload() -> None:
     global _mtimes, console, _snap, _snap_mtime
     cur = _scan_mtimes()

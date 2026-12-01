@@ -780,7 +780,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   【已验证 dry-run，按键前缀找格】）、+0xf0 0。做法同界面：sub_8d3b90(权利模块, 物种) 取当前设置 → 构造 + 复制 → 换一格 → 校验 / 投递。
   特征码 kSpeciesRightsUi / kSpeciesTbl（物种表，ID 在 +0x10）/ kCitizenshipDb。**【坑】命令校验和执行都不查权利类型的 potential / allow**
   （建国物种降为居民也说接受），Python `set_citizenship` 按 citizenship_types 文件自己查 full / limited 的条件。limited 界面说明 "can not produce Leaders"。
-  `pop_groups.<id>.planet` 是**殖民地 ID**，不是星球 ID。MCP `list_species_rights`（只读）/ `set_citizenship {species_id, citizenship: full|limited}`。实投未测。
+  `pop_groups.<id>.planet` 是**殖民地 ID**，不是星球 ID。MCP `list_species_rights`（只读）/ `set_citizenship {species_id, citizenship: full|limited}`。
+  【已验证，实投（大臣，2261）】Kroll 2281701379 → limited，"posted …"，两个月后存档里 citizenship_limited，人类 / Giroid 不变；
+  **现任统治者（Kroll 的 Mori J'Dumak）没被撤**——降为居民不影响在任领袖 / 统治者。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

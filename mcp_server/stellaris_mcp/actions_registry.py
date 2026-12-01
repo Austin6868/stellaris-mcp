@@ -75,7 +75,20 @@ def _events_since(ctx, cursor: str | None = None, max_age_s: float = 0) -> dict:
 @action('check_outpost', '修前哨前的预检：为什么能 / 不能修（船型、归属、勘测、已有基地、资源）',
         params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID'})
 def _check_outpost(ctx, fleet_id: str, system_id: str) -> dict:
-    return ctx.snapshot().outpost_precheck(str(fleet_id), str(system_id))
+    out = ctx.snapshot().outpost_precheck(str(fleet_id), str(system_id))
+    # 存档推断之外再让游戏自己校验一次（dry_run，不下令）：能查出"没有路线"（关闭的边境等）、"已经在执行"之类存档看不出的情况
+    r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=True)
+    out['game_check'] = {'ok': bool(r.get('game_ok')), 'output': r.get('output')}
+    if not r.get('game_ok'):
+        out['likely_ok'] = False
+    return out
+
+
+@action('outpost', '【dry_run=false 时会改动游戏】修前哨（同 MCP 工具 build_outpost，但带 dry_run，且未知参数直接报错）',
+        params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID', 'dry_run': '只让游戏校验，默认 false'})
+def _outpost(ctx, fleet_id, system_id, dry_run: bool = False) -> dict:
+    r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 
 @action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令；带领袖。科学船没有科学家时标 warning（不会勘测 / 自动化不动）',
@@ -3677,11 +3690,16 @@ def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
     return out
 
 
-@action('rank_outpost_targets', '前哨候选按价值排序（只读）：list_outpost_targets 的星系逐个算 system_survey 的价值分、站点产出、邻居归属',
-        params={'max_jumps': '离我方星系几跳以内，默认 3', 'top': '列前几个，默认 15', 'max_age_s': '快照最大陈旧秒数，默认 60'})
-def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, max_age_s: float = 60) -> dict:
+@action('rank_outpost_targets', '前哨候选按价值排序（只读）：list_outpost_targets 的星系逐个算 system_survey 的价值分、站点产出、邻居归属；'
+        '再用一艘建造船让游戏 dry-run 一次（game_check：能否到达等，不下令）',
+        params={'max_jumps': '离我方星系几跳以内，默认 3', 'top': '列前几个，默认 15', 'fleet_id': '用哪艘建造船做 game_check，默认第一艘',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     sp = _founder_species(s)
+    if fleet_id is None:
+        cons = _constructors(s)
+        fleet_id = cons[0]['fleet_id'] if cons else None
     rows = []
     for t in s.outpost_targets(max(1, min(int(max_jumps), 5))):
         sv = _survey_system(s, str(t['system_id']), sp)
@@ -3694,5 +3712,13 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, max_age_s: flo
                      'unsurveyed_planets': unsurveyed, 'hyperlanes': sv['hyperlanes'],
                      'bordering': sorted({n['owner'] for n in sv['neighbours'] if n['owner'] not in ('us', 'unclaimed', 'unknown (unexplored)')})})
     rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
-    return {'snapshot_date': s.date, 'targets': rows[:max(1, int(top))],
-            'note': '价值分见 system_survey 说明；unsurveyed_planets > 0 的分数偏低（没勘测的不计）'}
+    rows = rows[:max(1, int(top))]
+    if fleet_id is not None:
+        pipe = ctx.pipe()
+        for r in rows:
+            g = pipe.build_outpost(int(fleet_id), int(r['system_id']), dry_run=True)
+            r['game_check'] = g.get('output')
+            r['reachable'] = 'no route' not in str(g.get('output', '')).lower()
+    return {'snapshot_date': s.date, 'checked_with_fleet': fleet_id, 'targets': rows,
+            'note': '价值分见 system_survey 说明；unsurveyed_planets > 0 的分数偏低（没勘测的不计）。'
+                    'game_check 是用 checked_with_fleet 让游戏 dry-run 的结果（"This Ship is already performing this order" = 这艘船正在修）'}

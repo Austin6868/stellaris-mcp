@@ -357,10 +357,11 @@ def list_outpost_targets(max_jumps: int = 2, max_age_s: float | None = None) -> 
 
 @mcp.tool()
 @_guard
-def build_outpost(fleet_id: str, system_id: str) -> dict:
+def build_outpost(fleet_id: str, system_id: str, dry_run: bool = False) -> dict:
     """命令建造船去目标星系修前哨（和在界面上点"建恒星基地"再选星系完全一样，正常扣合金和影响力）。
-    fleet_id 是建造船所在舰队（list_fleets 里 class=shipclass_constructor），system_id 来自 list_outpost_targets。"""
-    return _player_cmd('build_outpost', fleet_id=int(fleet_id), system_id=int(system_id))
+    fleet_id 是建造船所在舰队（list_fleets 里 class=shipclass_constructor），system_id 来自 list_outpost_targets。
+    dry_run=true 只让游戏校验（含能否到达），不下令。"""
+    return _player_cmd('build_outpost', fleet_id=int(fleet_id), system_id=int(system_id), dry_run=bool(dry_run))
 
 
 _SCIENCE_OPTIONS = {

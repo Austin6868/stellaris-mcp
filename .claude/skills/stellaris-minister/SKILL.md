@@ -96,6 +96,10 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
   market until you produce them yourself (before the Galactic Market exists). Level-2 buildings need
   them, so early on build `building_refinery` (unlocked by tech_exotic_gases) or mine a deposit; the
   market buy only opens once you have income.
+- Before buying strategic resources for an upgrade, dry-run the upgrade first (`upgrade_building
+  … dry_run`): it also needs a tech ("|1 <Tech Name>" in the rejection). Lab 2 needs
+  tech_basic_science_lab_2, factory 2 needs tech_luxuries_1; grep the building's `prerequisites`
+  in the game's common/buildings to get the tech key.
 - District caps (4.x): a resource district's slot takes a specialisation zone (e.g. `zone_minerals`
   via `build_zone`, 1000 minerals). Its building (`building_mining_districts_1` …) raises that
   district's max by +2. Finishing the Expansion tradition tree gives +1 to every planet. Check

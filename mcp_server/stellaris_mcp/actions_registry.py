@@ -3559,3 +3559,140 @@ def _build_habitat(ctx, fleet_id, planet_id, dry_run: bool = False, type: str = 
                            dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
             'note': '"Cost: |1 200 |1 1500" = 影响力 / 合金不够（200 / 1500）'}
+
+
+# ---------------- 星系勘测情报（只读；只给我方已勘测 / 已探索的，等同界面星系视图） ----------------
+_DEPOSIT_DEFS: dict = {}
+_RES_WEIGHT = {'energy': 1, 'minerals': 1, 'food': 1, 'trade': 1, 'physics_research': 2, 'society_research': 2,
+               'engineering_research': 2, 'alloys': 3, 'consumer_goods': 2, 'unity': 2, 'influence': 4}
+
+
+def _deposit_defs() -> dict:
+    """common/deposits：{键: {produces, station, category, is_for_colonizable}}"""
+    if _DEPOSIT_DEFS:
+        return _DEPOSIT_DEFS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    for f in sorted((config.GAME_DIR / 'common' / 'deposits').glob('*.txt')):
+        raw = f.read_bytes()
+        local = dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))
+        try:
+            d = parse_bytes(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if not (isinstance(v, dict) and k.startswith('d_')):
+                continue
+            res = v.get('resources') if isinstance(v.get('resources'), dict) else {}
+            prod = {}
+            for blk in _as_list_any(res.get('produces')):
+                if isinstance(blk, dict):
+                    for rk, rv in blk.items():
+                        if rk in ('trigger', 'mult'):
+                            continue
+                        try:
+                            prod[rk] = prod.get(rk, 0) + float(local.get(rv, rv) if isinstance(rv, str) else rv)
+                        except (TypeError, ValueError):
+                            pass
+            _DEPOSIT_DEFS[k] = {'produces': prod or None, 'station': v.get('station'), 'category': v.get('category') or res.get('category'),
+                                'is_for_colonizable': v.get('is_for_colonizable') == 'yes'}
+    return _DEPOSIT_DEFS
+
+
+def _survey_system(s, sid: str, species: dict | None = None) -> dict:
+    """单个星系的勘测情报（只含我方已勘测的星球）。species = 用来估宜居度的物种（默认建国物种）。"""
+    from .localisation import render, table
+    me = str(s.player_country_id())
+    G = s._section('galactic_object')
+    pl = s._section('planets').get('planet') or {}
+    g = G.get(sid) or {}
+    known = _known_systems(s)
+    if sid not in known:
+        return {'system_id': int(sid), 'discovered': False}
+    owners = _system_owners(s)
+    names = {str(k): render(v.get('name')) for k, v in s.countries().items() if isinstance(v, dict)}
+    defs = _deposit_defs()
+    loc = table()
+    planets, yields, score = [], {}, 0.0
+    for pid in [str(x) for x in _as_list_any(g.get('planet'))]:
+        p = pl.get(pid) or {}
+        surveyed = me in [str(v) for v in _as_list_any(p.get('surveyed_by'))] or p.get('owner') == me
+        if not surveyed:
+            planets.append({'planet_id': int(pid), 'name': render(p.get('name')), 'surveyed': False})
+            continue
+        cls = str(p.get('planet_class') or '')
+        deps = []
+        for t in _planet_deposits(s, p):
+            d = defs.get(t, {})
+            nm = (_strip_fmt_any(loc.get(t)) or '').strip()
+            deps.append({'deposit': t, 'name': nm if nm and not nm.startswith(('+', '-')) else None, 'produces': d.get('produces'),
+                         'station': {'shipclass_mining_station': 'mining', 'shipclass_research_station': 'research'}.get(d.get('station')),
+                         'blocker': 'blocker' in str(d.get('category') or ''), 'colony_deposit': d.get('is_for_colonizable')})
+            if d.get('station') and p.get('colony') is None:
+                for rk, rv in (d.get('produces') or {}).items():
+                    yields[rk] = yields.get(rk, 0) + rv
+                    score += rv * _RES_WEIGHT.get(rk, 4)  # 其余（稀有 / 战略资源）权重 4
+        row = {'planet_id': int(pid), 'name': render(p.get('name')), 'class': cls, 'size': _f_int(p.get('planet_size')),
+               'deposits': deps, 'colonized_by': names.get(str(p.get('owner'))) if p.get('owner') is not None else None,
+               'anomaly': bool(p.get('anomaly'))}
+        if species is not None and not cls.endswith('_star') and 'asteroid' not in cls and cls != 'pc_gas_giant' \
+                and p.get('colony') is None and cls in _planet_climates():
+            hab = _habitability_guess(species, cls)
+            row['habitability_guess'] = hab
+            if hab in ('理想类型', '盖亚（理想）'):
+                score += 5
+            elif hab.startswith('同气候'):
+                score += 2
+        planets.append(row)
+    nbr = []
+    for h in _as_list_any(g.get('hyperlane')):
+        t = str(h.get('to')) if isinstance(h, dict) else None
+        if not t:
+            continue
+        o = owners.get(t) if t in known else None
+        nbr.append({'system_id': int(t), 'system': s._system_name(t), 'owner': ('us' if o == me else names.get(o)) if o else
+                    ('unclaimed' if t in known else 'unknown (unexplored)')})
+    o = owners.get(sid)
+    return {'system_id': int(sid), 'system': s._system_name(sid), 'discovered': True,
+            'owner': ('us' if o == me else names.get(o)) if o else 'unclaimed', 'star_class': g.get('star_class'),
+            'hyperlanes': len(nbr), 'neighbours': nbr, 'planets': planets,
+            'station_yield_per_month': {k: round(v, 2) for k, v in yields.items()}, 'value_score': round(score, 1)}
+
+
+def _founder_species(s) -> dict:
+    _, c = s.country(None)
+    return s._section('species_db').get(str(c.get('founder_species_ref'))) or {}
+
+
+@action('system_survey', '星系勘测情报（只读，等同界面星系视图；只给我方已勘测的星球，没勘测的标 surveyed=false）：每颗星球类型 / 大小 / 资源点'
+        '（产出、可建采矿站 / 研究站、是否障碍）/ 建国物种宜居度粗估 / 异常；星系汇总：前哨 + 建站后每月产出、超空间航道数、邻居归属、价值分',
+        params={'system_id': '星系 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    out = _survey_system(s, str(int(system_id)), _founder_species(s))
+    out['note'] = ('value_score = 站点每月产出加权（能量 / 矿物 / 食物 1、科研 2、合金 3、稀有资源 4）+ 可殖民理想星球 5 / 同气候 2；'
+                   '宜居度是按物种偏好的粗估，产出不含科技 / 修正')
+    return out
+
+
+@action('rank_outpost_targets', '前哨候选按价值排序（只读）：list_outpost_targets 的星系逐个算 system_survey 的价值分、站点产出、邻居归属',
+        params={'max_jumps': '离我方星系几跳以内，默认 3', 'top': '列前几个，默认 15', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    sp = _founder_species(s)
+    rows = []
+    for t in s.outpost_targets(max(1, min(int(max_jumps), 5))):
+        sv = _survey_system(s, str(t['system_id']), sp)
+        if not sv.get('discovered'):
+            continue
+        unsurveyed = sum(1 for p in sv['planets'] if p.get('surveyed') is False)
+        colonizable = [p['name'] for p in sv['planets'] if str(p.get('habitability_guess', '')).startswith(('理想', '盖亚', '同气候'))]
+        rows.append({'system_id': sv['system_id'], 'system': sv['system'], 'jumps': t['jumps'], 'value_score': sv['value_score'],
+                     'station_yield_per_month': sv['station_yield_per_month'], 'colonizable_guess': colonizable,
+                     'unsurveyed_planets': unsurveyed, 'hyperlanes': sv['hyperlanes'],
+                     'bordering': sorted({n['owner'] for n in sv['neighbours'] if n['owner'] not in ('us', 'unclaimed', 'unknown (unexplored)')})})
+    rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
+    return {'snapshot_date': s.date, 'targets': rows[:max(1, int(top))],
+            'note': '价值分见 system_survey 说明；unsurveyed_planets > 0 的分数偏低（没勘测的不计）'}

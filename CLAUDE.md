@@ -810,6 +810,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   做法同合并舰队：命令堆上建，不通过 / dry_run 用命令析构（vt[0](c,1)）连实体一起删。特征码 kMegaEntityCtor / kMegaCmdVtbl / kMegaDb。
   【已验证 dry-run】Procyon IV → "Another Ship is performing or has finished performing this order"（实投那座）；其他星球 → "Cost: |1 200 |1 1500"
   （当时影响力 1）。**能通过的完整路径（付得起时）还没跑过**。MCP `habitat_targets`（只读）/ `build_habitat {fleet_id, planet_id, dry_run}`。
+- **星系勘测情报 / 前哨排序（2026-11-30，只读）**：`system_survey {system_id}` 只给我方已勘测的星球（`surveyed_by` 含我方）：类型 / 大小 / 资源点
+  （`deposit.<id>.type` → common/deposits 的产出、`station`、障碍类别）/ 建国物种宜居度粗估 / 异常；汇总前哨 + 建站后月产出、航道、邻居归属、价值分
+  （产出加权：能量 / 矿物 / 食物 / 贸易 1、科研 2、合金 3、其他 4；理想星球 +5、同气候 +2）。`rank_outpost_targets {max_jumps, top}` 按价值分排前哨候选。
+  2281 核对：Chibblar 19（矿 9、贸易 6、物理 2，邻 CoM）> Kazoo 13 > Hizzel 8。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

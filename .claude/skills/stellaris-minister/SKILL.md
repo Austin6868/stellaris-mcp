@@ -52,7 +52,11 @@ The game runs unpaused between ticks. One tick:
    with `run_in_background`. N = 60–90 s in peace, 8–30 s in war.
 2. When it fires: run `tick.py` (or `warsum.py` in war), act on everything it shows, then `unpause`
    and arm the next timer. Never leave a research slot idle or a civilian ship without orders.
-3. Popups arrive asynchronously via the Monitor; answer them immediately (game can be running).
+3. **Watchlist** (emperor's idea, 2292): run `run_action watchlist_check` every tick (a project hook may
+   inject it automatically). Whenever something needs following up (a runway, a queued order, a pact, a
+   situation, a fleet, a war threshold), `watchlist_add {note, check}`; `watchlist_rm {id}` once done.
+   Most past disasters were forgotten follow-ups, not bad decisions.
+4. Popups arrive asynchronously via the Monitor; answer them immediately (game can be running).
 
 ## Event popups
 

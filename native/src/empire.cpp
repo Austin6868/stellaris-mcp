@@ -75,6 +75,7 @@ struct {
     const void* espop_target_vtbl = nullptr;
     void** espop_db = nullptr;
     const void* setwg_vtbl = nullptr;
+    const void* sitapp_vtbl = nullptr;
     const void* answer_vtbl = nullptr;
     int dl_arr_a = -1, dl_cnt_a = -1, dl_arr_b = -1, dl_cnt_b = -1;  // 国家对象里两张待答复表的偏移
     void*(__fastcall* action_factory)(int id) = nullptr;
@@ -716,6 +717,28 @@ int setwg_raw(uint32_t war_id, const char* key, size_t klen, uint32_t player, bo
     }
 }
 
+// 局势换做法（界面点做法）
+int sitapp_raw(uint32_t situation_id, const char* approach, uint32_t player, bool dry, char* msg, size_t cap) {
+    (void)player;
+    alignas(16) uint8_t c[0x58];
+    memset(c, 0, sizeof c);
+    fill_header(c, G.sitapp_vtbl);
+    *reinterpret_cast<uint32_t*>(c + 0x20) = situation_id;
+    game::pdx_string_make(c + 0x28, approach);
+    int rc;
+    __try {
+        rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the approach: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s approach %s for situation %u%s%s", dry ? "game accepts" : "set", approach, situation_id,
+                      g_why[0] ? " | " : "", g_why);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the situation command");
+        rc = -1;
+    }
+    game::pdx_string_free(c + 0x28);
+    return rc;
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -814,6 +837,7 @@ bool init(void* alloc, void* post) {
         G.espop_target_vtbl = scan::rel32(p + kEoTargetVtbl);
     }
     if (uint8_t* p = find_first("SetWarGoalUi", kSetWarGoalUi, &hits); p && hits == 1) G.setwg_vtbl = scan::rel32(p + kSwgVtbl);
+    if (uint8_t* p = find_first("SituationApproach", kSituationApproach, &hits); p && hits == 1) G.sitapp_vtbl = scan::rel32(p + kSaVtbl);
     if (uint8_t* p = find_first("EspOpDb", kEspOpDb, &hits); p && hits == 1)
         G.espop_db = reinterpret_cast<void**>(scan::rel32(p + kEodGlobal));
     if (uint8_t* p = find_first("DiploAnswer", kDiploAnswer, &hits); p && hits >= 1) G.answer_vtbl = scan::rel32(p + kDaVtbl);
@@ -1123,6 +1147,18 @@ bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& 
     int rc = dismiss_raw(leader_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.dismiss_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("dismiss_leader %u -> rc=%d %s", leader_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool set_situation_approach(uint32_t situation_id, const std::string& approach, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.sitapp_vtbl)) { out = "situation approach not available (signature missing)"; return false; }
+    if (approach.empty() || approach.size() > 120) { out = "bad approach name"; return false; }
+    char msg[600];
+    uint64_t before = commands::enqueue_count();
+    int rc = sitapp_raw(situation_id, approach.c_str(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.sitapp_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("set_situation_approach %u %s -> rc=%d %s", situation_id, approach.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

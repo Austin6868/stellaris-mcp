@@ -863,6 +863,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   校验 sub_af9e90 带原因。【已验证 dry-run，战争 50331650】可设 wg_humiliation（Humiliate）/ wg_proxy_war；wg_conquest 报"没有宣称理由"；
   不是战争 → "We are not at war. Only the main defender can set the War Goal."。实投未测。对话框"Ok"只是关窗（2285.07 用电脑操控点掉了），
   不影响之后用工具设目标。MCP `list_defender_war_goals {war_id}`（全部类型逐个 dry-run，0.7 秒）/ `set_war_goal {war_id, war_goal, dry_run}`。
+- **局势换做法（2026-12-01，静态 + dry-run）**：命令虚表 0x2570e70（0x58）：+0x20 局势 ID、+0x28 做法名 PdxString；构造 sub_797e80，校验 sub_798000。
+  存档 `situations.situations.<ID> = {country, type, progress, last_month_progress, approach, stage}`；做法定义在 common/situations 各局势里的 `approach = { name … }`。
+  **【坑】校验不查归属**（对别国局势也说接受）——Python 只允许我方。资源亏空局势每月进度：收入 >= 0 时 −5，有库存但收入为负时只 −1（2288 晶体收入 −2.1 → 每月 −1）。
+  【已验证 dry-run】晶体亏空 33554448：do_nothing / recycling / invest_in_crystal_producers 都可选。实投未测。MCP `list_situations` / `set_situation_approach`。
 - **星球决议（2026-11-30，静态分析）**：命令虚表 0x256ff70（0x38）：+0x20 决议（库 0x333e440，127 项）、+0x28 u64 星球句柄（= 星球 ID，高位类型 0 = 星球；
   解析见 sub_de29c0）、+0x30 国家。校验 sub_77e8e0 带原因（"Lacking |1 375" = 缺资源，图标被剥成 |1；条件不符时多数无原因）。
   【已验证 dry-run】四颗星球都能 decision_discourage_growth，Concord / 天狼星能 decision_planet_luxuries_boost。实投未测。

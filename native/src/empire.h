@@ -32,6 +32,8 @@ bool edict(const std::string& key, bool activate, uint32_t player, bool dry_run,
 bool recruit_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
 // 解雇我方领袖（界面 Dismiss；游戏按领袖扣解雇花费）
 bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
+// 局势换做法（approach = common/situations 里该局势的 approach.name）
+bool set_situation_approach(uint32_t situation_id, const std::string& approach, uint32_t player, bool dry_run, std::string& out);
 // 防守方设定战争目标（宣战对话框 Set War Goal；key = common/war_goals 的键）
 bool set_war_goal(uint32_t war_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 // 发起谍报行动（key = common/espionage_operation_types 的键，network = 我方对目标的间谍网 ID）

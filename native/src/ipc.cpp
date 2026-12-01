@@ -411,6 +411,20 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "set_situation_approach") {
+        bool hs = false;
+        double sid = num(req, "situation_id", -1, &hs);
+        auto k = req.find("approach");
+        if (!hs || sid < 0 || k == req.end() || k->second.kind != json::Value::String)
+            return error_response(id, "set_situation_approach needs situation_id and approach");
+        std::string ap = k->second.str;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t S = static_cast<uint32_t>(sid);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::set_situation_approach(S, ap, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "set_war_goal") {
         bool hw = false;
         double wid = num(req, "war_id", -1, &hw);

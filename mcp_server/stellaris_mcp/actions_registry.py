@@ -3853,3 +3853,80 @@ def _set_war_goal(ctx, war_id, war_goal: str, dry_run: bool = False) -> dict:
         raise ValueError(f'{war_goal} 需要没装的 DLC {d["requires_dlc"]}')
     r = ctx.pipe().request('set_war_goal', war_id=int(war_id), war_goal=str(war_goal), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 局势（situations：资源亏空等；界面局势日志里选"做法"） ----------------
+_SITUATION_DEFS: dict = {}
+
+
+def _situation_defs() -> dict:
+    """common/situations：{局势类型: {'approaches': [{name, modifier, potential?, allow?, default}], 'stages': [...]}}"""
+    if _SITUATION_DEFS:
+        return _SITUATION_DEFS
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'situations').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if not isinstance(v, dict):
+                continue
+            aps = [a for a in _as_list_any(v.get('approach')) if isinstance(a, dict) and a.get('name')]
+            st = v.get('stages') if isinstance(v.get('stages'), dict) else {}
+            _SITUATION_DEFS[k] = {
+                'approaches': [{'name': a.get('name'), 'modifier': a.get('modifier'), 'has_potential': a.get('potential') is not None,
+                                'has_allow': a.get('allow') is not None, 'default': a.get('default') == 'yes'} for a in aps],
+                'stages': [{'stage': sk, 'end': sv.get('end'), 'modifier': sv.get('modifier')} for sk, sv in st.items() if isinstance(sv, dict)]}
+    return _SITUATION_DEFS
+
+
+@action('list_situations', '我方的局势（只读，等同局势日志）：类型、进度、上月变化、阶段（及阶段惩罚）、当前做法；每个做法的效果修正，'
+        '并让游戏逐个 dry-run（available = 界面能选）。资源亏空类：进度每月 −5 需要该资源月收入 >= 0，只是有库存但收入为负时每月只 −1',
+        params={'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _list_situations(ctx, max_age_s: float = 30) -> dict:
+    from .gamestate import _f
+    from .localisation import table
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    loc = table()
+    defs = _situation_defs()
+    pipe = ctx.pipe()
+    out = []
+    for sid, v in ((s._section('situations') or {}).get('situations') or {}).items():
+        if not isinstance(v, dict) or str(v.get('country')) != me:
+            continue
+        t = v.get('type')
+        d = defs.get(t, {})
+        stage = _f_int(v.get('stage'))
+        stages = d.get('stages') or []
+        aps = []
+        for a in d.get('approaches') or []:
+            r = pipe.request('set_situation_approach', situation_id=int(sid), approach=a['name'], dry_run=True)
+            aps.append({'approach': a['name'], 'name': _strip_fmt_any(loc.get(a['name'])), 'modifier': a['modifier'],
+                        'current': a['name'] == v.get('approach'), 'available': bool(r.get('game_ok')),
+                        'detail': None if r.get('game_ok') else r.get('output')})
+        out.append({'situation_id': int(sid), 'type': t, 'name': _strip_fmt_any(loc.get(t)), 'progress': _f(v.get('progress')),
+                    'last_month_change': _f(v.get('last_month_progress')), 'stage': stage,
+                    'stage_penalty': stages[stage]['modifier'] if stage is not None and 0 <= stage < len(stages) else None,
+                    'approach': v.get('approach'), 'approaches': aps})
+    return {'snapshot_date': s.date, 'situations': out,
+            'note': '换做法：run_action set_situation_approach {situation_id, approach, dry_run}'}
+
+
+@action('set_situation_approach', '【dry_run=false 时会改动游戏】给我方局势换做法（同局势日志里点做法，游戏校验）。'
+        '只允许我方局势（游戏校验不查归属，对别国局势也说接受）',
+        params={'situation_id': '局势 ID（list_situations 里的）', 'approach': '做法键', 'dry_run': '只校验，默认 false'})
+def _set_situation_approach(ctx, situation_id, approach: str, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    v = ((s._section('situations') or {}).get('situations') or {}).get(str(int(situation_id)))
+    if not isinstance(v, dict):
+        raise ValueError(f'没有局势 {situation_id}')
+    if str(v.get('country')) != str(s.player_country_id()):
+        raise ValueError(f'局势 {situation_id} 不是我方的')
+    names = [a['name'] for a in (_situation_defs().get(v.get('type'), {}).get('approaches') or [])]
+    if str(approach) not in names:
+        raise ValueError(f'{v.get("type")} 没有做法 {approach}；可选：{names}')
+    r = ctx.pipe().request('set_situation_approach', situation_id=int(situation_id), approach=str(approach), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'previous': v.get('approach'), 'dry_run': bool(dry_run)}

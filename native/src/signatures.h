@@ -719,6 +719,14 @@ inline constexpr const char* kSetWarGoalUi =
     "89 5F 24 48 8D 05 ?? ?? ?? ?? 48 89 47 28 48 8B 86 88 04 00 00 48 89 47 30 8B 86 90 04 00 00 89 47 38 8B 86 94 04 00 00 89 47 3C";
 inline constexpr int kSwgVtbl = 0x20;
 
+// 局势（situation）换做法（2026-12-01，静态）：命令虚表 0x2570e70，0x58 字节：+0x20 局势 ID（存档 situations.situations 的键）、
+//   +0x28 做法名 PdxString（0x30，如 "deficit_approach_invest_in_crystal_producers"）。没有国家字段（按发送方）。
+//   构造 sub_797e80(cmd, 局势 ID, &做法名)；界面 sub_1700e60（局势表 0x3340f80，项 +8 = ID）；校验 sub_798000(cmd, 原因)。
+inline constexpr const char* kSituationApproach =
+    "48 89 5C 24 10 4C 89 44 24 18 48 89 4C 24 08 55 56 57 48 83 EC 20 49 8B F8 48 8B D9 49 C7 C0 FF FF FF FF 44 89 41 08 33 ED 89 69 "
+    "0C C7 41 10 00 00 FF FF 66 89 69 14 40 88 69 16 89 69 18 48 8D 05 ?? ?? ?? ?? 48 89 01 89 51 20";
+inline constexpr int kSaVtbl = 0x41;
+
 // 指派领袖（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位（16 字节，同领袖对象 +0x110 的"当前位置"结构）、+0x34 = 1。
 //   岗位结构【已验证，peek.py 读内存对照存档 location】：+0 u8 类型（0 无 / 1 planet / 2 ship / 3 army / 4 empire /
 //   7 spy_network / 8 first_contact_system）、+4 u32 任务（10 = none；1 harm_relations、5 first_contact、8 spy_network）、

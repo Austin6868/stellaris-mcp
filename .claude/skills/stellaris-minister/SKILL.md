@@ -61,6 +61,10 @@ watcher prints. Defaults that worked:
 - `progress.2` → 0. `story.1` → 8 (egalitarian; also yields a hyperdrive tech option).
 - `first_contact.5` → 1 ("Keep at it!"). `first_contact.50` → 0. `first_contact.103` → 1 (3 is rejected).
 - `action.1` → try 0, fall back to 1. If an option is rejected, try the next shown one.
+`force: true` skips the "shown in the UI" check, so on real choices only pick options the player
+would actually see (check list_popups `shown_options` / the event file). `scripts/answer_any.py`
+(tries indexes until one is accepted) is only for single-"OK" result popups such as
+operation.7000, never for real decisions.
 First-contact popups don't go through the hook; the watcher polls `list_popups` every 5 s to catch them.
 
 ## Opening (2200.01.01)

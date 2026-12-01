@@ -1,4 +1,9 @@
 """Answer a popup by trying each option index until the game accepts one.
+Use ONLY for result/notification popups whose options are all the same single "OK"
+(e.g. operation.7000 "Mission accomplished."). Never use it on events with real choices:
+force=true skips the "shown in the UI" check, so it could pick a hidden option (unfair) or
+blindly take option 0. For real choices, read list_popups + the event file and pick the
+option the player would actually see.
 Usage: python answer_any.py <player_event_id> [max_options=20]"""
 import asyncio, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

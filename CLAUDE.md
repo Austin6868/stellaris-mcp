@@ -787,6 +787,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   2267 大臣报 397 / 16778132 在半人马座 α（367）卡多年：实测 10.04 → 11.03 坐标 (−82,−76) → (−10,−267)，在往跳跃点 (20,−346) 走，ETA 2268.02——是慢不是卡。
   397 是事件 country.200 "Hijacked Fleet"（激进邪教），脚本 `queue_actions = { repeat = { wait = { duration = 100 } } }` 无限循环，被收回后保留；
   是否干扰移动未证实（16778132 没有这个动作也一样慢）。破产修正 country_defaulted 只减武器伤害 / 影响力 / 凝聚力，不减速度。
+  【已确认，大臣 2267.12.04】两支都到了 Cyteen。真正原因：航速慢 + 大星系，再加上中途反复改令（两次召回 Sol 让行程重来）。
 - "Requires Positive Relations OR 20 Trust" = `requires_20_trust_or_good`（common/diplomatic_actions/00_actions.txt）：opinion_level >= good（OPINION_GOOD = 300）
   OR 对方对我方 trust >= 20；防御条约 / 商业 / 研究 / 移民 / 中转站 / 联邦准成员都用。另需使馆或外交网络传统。存档里 relation_current 两个方向读出来相同。
   `list_diplomatic_options` 默认只列可发的 + 7 项常用的不可发；`include_all` 看全部；带 `trust_or_good_gate`。

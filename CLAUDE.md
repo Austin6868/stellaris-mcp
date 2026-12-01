@@ -858,6 +858,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   **公平**：控制台在没有宣战理由时调 sub_76c740 白送一个，工具不做。【已验证 dry-run】对 Qwe'Pulci 用 wg_conquest 通过（我方宣称了它的星系）；
   Chiril / Zithorian 报停战期到 2255.02.29 / 2254.05.01；缺理由时报游戏原话。实投未测。管道 op `declare_war {target_country, war_goal, dry_run}`；
   MCP `list_war_options {country_id}` / `declare_war` / `list_truces`（存档 truce 段 + 10 年）。
+- **防守方设战争目标（2026-12-01，静态 + dry-run；Commonwealth of Man 2285.02 对我方宣战）**：宣战对话框（外交窗口，不是 player_event）的
+  "Set War Goal" = 命令虚表 0x25963f0（0x48）：+0x20 国家、+0x24 战争 ID、+0x28 战争目标对象（= `sub_90e0d0(cmd+0x28, 类型)` 就地构造）。
+  校验 sub_af9e90 带原因。【已验证 dry-run，战争 50331650】可设 wg_humiliation（Humiliate）/ wg_proxy_war；wg_conquest 报"没有宣称理由"；
+  不是战争 → "We are not at war. Only the main defender can set the War Goal."。实投未测。对话框"Ok"只是关窗（2285.07 用电脑操控点掉了），
+  不影响之后用工具设目标。MCP `list_defender_war_goals {war_id}`（全部类型逐个 dry-run，0.7 秒）/ `set_war_goal {war_id, war_goal, dry_run}`。
 - **星球决议（2026-11-30，静态分析）**：命令虚表 0x256ff70（0x38）：+0x20 决议（库 0x333e440，127 项）、+0x28 u64 星球句柄（= 星球 ID，高位类型 0 = 星球；
   解析见 sub_de29c0）、+0x30 国家。校验 sub_77e8e0 带原因（"Lacking |1 375" = 缺资源，图标被剥成 |1；条件不符时多数无原因）。
   【已验证 dry-run】四颗星球都能 decision_discourage_growth，Concord / 天狼星能 decision_planet_luxuries_boost。实投未测。

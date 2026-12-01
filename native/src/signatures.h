@@ -710,6 +710,15 @@ inline constexpr const char* kMegaDb =
     "?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 89 43 28 48 83 C4 20 5B";
 inline constexpr int kMdGlobal = 0x32;
 
+// 防守方设定战争目标（2026-12-01，静态）：宣战对话框 "Set War Goal" → 命令虚表 0x25963f0，0x48 字节：+0x20 国家、+0x24 战争 ID、
+//   +0x28 战争目标对象（0x20：虚表 0x257cbd8、+8 类型、+0x10/+0x14/+0x18 默认值、+0x1c u16；= sub_90e0d0(对象, 类型)）。
+//   界面 sub_1247510（战争 ID 在界面 +0x458，目标对象在 +0x480）；校验 sub_af9e90 原因文本：SET_WAR_GOAL_NOT_MAIN_DEFENDER /
+//   SET_WAR_GOAL_ALREADY_SET / SET_WAR_GOAL_NOT_SET；复制 sub_afb5a0。
+inline constexpr const char* kSetWarGoalUi =
+    "C7 47 08 FF FF FF FF 33 D2 89 57 0C C7 47 10 00 00 FF FF 66 89 57 14 88 57 16 89 57 18 48 8D 05 ?? ?? ?? ?? 48 89 07 89 4F 20 "
+    "89 5F 24 48 8D 05 ?? ?? ?? ?? 48 89 47 28 48 8B 86 88 04 00 00 48 89 47 30 8B 86 90 04 00 00 89 47 38 8B 86 94 04 00 00 89 47 3C";
+inline constexpr int kSwgVtbl = 0x20;
+
 // 指派领袖（虚表 0x25abb28，0x38 字节）：+0x20 领袖 ID、+0x24 岗位（16 字节，同领袖对象 +0x110 的"当前位置"结构）、+0x34 = 1。
 //   岗位结构【已验证，peek.py 读内存对照存档 location】：+0 u8 类型（0 无 / 1 planet / 2 ship / 3 army / 4 empire /
 //   7 spy_network / 8 first_contact_system）、+4 u32 任务（10 = none；1 harm_relations、5 first_contact、8 spy_network）、

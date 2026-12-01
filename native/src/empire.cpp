@@ -74,6 +74,7 @@ struct {
     const void* espop_vec_vtbl = nullptr;
     const void* espop_target_vtbl = nullptr;
     void** espop_db = nullptr;
+    const void* setwg_vtbl = nullptr;
     const void* answer_vtbl = nullptr;
     int dl_arr_a = -1, dl_cnt_a = -1, dl_arr_b = -1, dl_cnt_b = -1;  // 国家对象里两张待答复表的偏移
     void*(__fastcall* action_factory)(int id) = nullptr;
@@ -693,6 +694,28 @@ int espop_raw(const char* key, size_t klen, uint32_t network, uint32_t target, u
     }
 }
 
+// 防守方设定战争目标（宣战对话框 Set War Goal）
+int setwg_raw(uint32_t war_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* wg = db_find(G.wg_db, key, klen);
+        if (!wg) { snprintf(msg, cap, "unknown war goal %.*s", static_cast<int>(klen), key); return 0; }
+        alignas(16) uint8_t c[0x48];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.setwg_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = war_id;
+        G.wg_ctor(c + 0x28, wg);  // 战争目标对象就地构造（同界面 +0x480 那个对象的布局）
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the war goal: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s war goal %.*s for war %u%s%s", dry ? "game accepts" : "set", static_cast<int>(klen), key, war_id,
+                      g_why[0] ? " | " : "", g_why);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the war goal command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -790,6 +813,7 @@ bool init(void* alloc, void* post) {
         G.espop_vec_vtbl = scan::rel32(p + kEoVecVtbl);
         G.espop_target_vtbl = scan::rel32(p + kEoTargetVtbl);
     }
+    if (uint8_t* p = find_first("SetWarGoalUi", kSetWarGoalUi, &hits); p && hits == 1) G.setwg_vtbl = scan::rel32(p + kSwgVtbl);
     if (uint8_t* p = find_first("EspOpDb", kEspOpDb, &hits); p && hits == 1)
         G.espop_db = reinterpret_cast<void**>(scan::rel32(p + kEodGlobal));
     if (uint8_t* p = find_first("DiploAnswer", kDiploAnswer, &hits); p && hits >= 1) G.answer_vtbl = scan::rel32(p + kDaVtbl);
@@ -1099,6 +1123,17 @@ bool dismiss_leader(uint32_t leader_id, uint32_t player, bool dry, std::string& 
     int rc = dismiss_raw(leader_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.dismiss_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("dismiss_leader %u -> rc=%d %s", leader_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool set_war_goal(uint32_t war_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.setwg_vtbl && G.wg_ctor && G.wg_db)) { out = "set war goal not available (signature missing)"; return false; }
+    char msg[600];
+    uint64_t before = commands::enqueue_count();
+    int rc = setwg_raw(war_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.setwg_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("set_war_goal war %u %s -> rc=%d %s", war_id, key.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

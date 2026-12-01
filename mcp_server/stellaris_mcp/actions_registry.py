@@ -3795,3 +3795,61 @@ def _building_flags() -> dict:
             _BUILDING_FLAGS[m.group(1)] = {'can_demolish': not re.search(r'^\s*can_demolish\s*=\s*no', body, re.M),
                                            'capital': bool(re.search(r'^\s*capital\s*=\s*yes', body, re.M))}
     return _BUILDING_FLAGS
+
+
+# ---------------- 防守方战争目标（宣战对话框 "Set War Goal"） ----------------
+_WAR_GOAL_DEFS: dict = {}
+
+
+def _war_goal_defs() -> dict:
+    """common/war_goals：{键: {'requires_dlc': [...], 'dlc_ok': bool}}"""
+    if _WAR_GOAL_DEFS:
+        return _WAR_GOAL_DEFS
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'war_goals').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if isinstance(v, dict) and k.startswith('wg_'):
+                req = _dlc_requirements(v.get('potential')) + _dlc_requirements(v.get('possible'))
+                _WAR_GOAL_DEFS[k] = {'requires_dlc': sorted(set(req)) or None,
+                                     'dlc_ok': (not req) or any(_dlc_trigger_installed(t) for t in req)}
+    return _WAR_GOAL_DEFS
+
+
+@action('list_defender_war_goals', '防守方能设的战争目标（只读）：对全部战争目标类型逐个让游戏 dry-run（和宣战对话框 "Set War Goal" 同一条命令），'
+        '列出游戏接受的，以及被拒的原因（需要没装 DLC 的不试）',
+        params={'war_id': '战争 ID（list_wars 里的）', 'show_rejected': '也列出被拒的及原因，默认 true'})
+def _list_defender_war_goals(ctx, war_id, show_rejected: bool = True) -> dict:
+    from .localisation import table
+    loc = table()
+    pipe = ctx.pipe()
+    ok, bad = [], []
+    for k, d in sorted(_war_goal_defs().items()):
+        if not d['dlc_ok']:
+            continue
+        r = pipe.request('set_war_goal', war_id=int(war_id), war_goal=k, dry_run=True)
+        row = {'war_goal': k, 'name': _strip_fmt_any(loc.get('war_goal_' + k) or loc.get(k)),
+               'desc': _strip_fmt_any(loc.get('war_goal_' + k + '_desc')), 'detail': r.get('output')}
+        (ok if r.get('game_ok') else bad).append(row)
+    out = {'war_id': int(war_id), 'available': ok,
+           'note': '设定：run_action set_war_goal {war_id, war_goal, dry_run}。只能设一次（SET_WAR_GOAL_ALREADY_SET）'}
+    if show_rejected:
+        out['rejected'] = [b for b in bad if 'no reason text' not in str(b['detail'])]
+        out['rejected_without_reason'] = len([b for b in bad if 'no reason text' in str(b['detail'])])
+    return out
+
+
+@action('set_war_goal', '【dry_run=false 时会改动游戏】防守方设定战争目标（宣战对话框 "Set War Goal" 同一条命令，游戏校验并给原因；只能设一次）',
+        params={'war_id': '战争 ID', 'war_goal': '战争目标键（list_defender_war_goals 里的）', 'dry_run': '只校验，默认 false'})
+def _set_war_goal(ctx, war_id, war_goal: str, dry_run: bool = False) -> dict:
+    d = _war_goal_defs().get(str(war_goal))
+    if d is None:
+        raise ValueError(f'没有战争目标 {war_goal}')
+    if not d['dlc_ok']:
+        raise ValueError(f'{war_goal} 需要没装的 DLC {d["requires_dlc"]}')
+    r = ctx.pipe().request('set_war_goal', war_id=int(war_id), war_goal=str(war_goal), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

@@ -1122,4 +1122,4 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **收藏岗位（2026-12-02，静态）**：命令 0x256f9b0（0x30：+0x20 国家、+0x24 殖民地、+0x28 岗位类型对象 = 岗位 +0x18），执行 sub_eeabe0 = **切换**：
   殖民地 +0x1060 哈希表按岗位类型 +0xb80（阶层键）存该阶层的收藏，同一岗位再投 = 取消，别的岗位 = 替换。FAVORITE_JOB_WEIGHT_MULT = 10。
   岗位表全局 0x3340fd0（同 kFavoriteJob 特征码里取）。【已验证 dry-run 2216.09】Thinis miner / colonist / foundry 通过；岗位不在该殖民地、不存在被拒。
-  存档键 favorite_jobs 是推测（exe 字符串；当时全国都没有收藏，存档里没出现）——`set_favorite_job {planet_id, job, on}` 先按它判断当前状态再切换，实投后读回。
+  【已验证，实投（大臣，2216.09）】Thinis 收藏 miner：存档 colony.favorite_jobs = {worker: "miner"}（下一次导出才出现，立刻导出读到 null）。`set_favorite_job {planet_id, job, on}` 先按它判断当前状态再切换，读回最多重试 3 次。

@@ -6595,19 +6595,26 @@ def _set_favorite_job(ctx, planet_id, job, on: bool = True, dry_run: bool = Fals
     p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
     col_id = str(p.get('colony'))
     col = (s._section('colony') or {}).get(col_id) or {}
-    fav_raw = col.get('favorite_jobs')
-    is_fav = h['type'] is not None and h['type'] in str(fav_raw)
+    fav_raw = col.get('favorite_jobs')  # {阶层: 岗位类型}
+    is_fav = h['type'] is not None and isinstance(fav_raw, dict) and h['type'] in [str(v) for v in fav_raw.values()]
     if bool(on) == is_fav:
         return {'ok': True, 'output': f"{h['type']} 已经是{'收藏' if is_fav else '非收藏'}状态，没发命令", 'favorite_jobs_raw': fav_raw}
     r = ctx.pipe().request('favorite_job', colony_id=int(col_id), job_id=h['job_id'], dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'planet': name, 'job': h, 'on': bool(on), 'dry_run': bool(dry_run),
            'favorite_jobs_before': fav_raw}
     if not dry_run and out['ok']:
+        # 【已核对 2216.10】存档 colony.favorite_jobs = {阶层: 岗位类型}（如 {worker: miner}）。命令要等游戏处理完才进存档：
+        # 2216.09 大臣实投后立刻导出读到的是 null，下一次导出就有了——所以读回等一下、最多试 3 次
+        import time as _t
         try:
-            c2 = (ctx.snapshot(0)._section('colony') or {}).get(col_id) or {}
-            out['favorite_jobs_after'] = c2.get('favorite_jobs')
-            if (h['type'] in str(c2.get('favorite_jobs'))) != bool(on):
-                out['warning'] = '读回存档没看到预期的收藏状态（存档键 favorite_jobs 是推测的；以界面星标为准）'
+            for _i in range(3):
+                _t.sleep(1.0)
+                c2 = (ctx.snapshot(0)._section('colony') or {}).get(col_id) or {}
+                out['favorite_jobs_after'] = c2.get('favorite_jobs')
+                if (h['type'] in str(c2.get('favorite_jobs'))) == bool(on):
+                    break
+            else:
+                out['warning'] = '读回 3 次都没看到预期的收藏状态；命令可能还没执行（下次快照再看 colony.favorite_jobs）'
         except Exception as e:  # noqa: BLE001
             out['readback_error'] = str(e)
     return out

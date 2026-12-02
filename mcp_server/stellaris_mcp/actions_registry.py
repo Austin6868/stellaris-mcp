@@ -6917,8 +6917,11 @@ def _list_terraform_targets(ctx, include_colonies: bool = True, max_age_s: float
         for L in links:
             if L['from'] != cls or L['special'] or not all(m in mods for m in L['needs_mods']):
                 continue
+            # 有人住的星球另要 tech_ecological_adaptation（feature_flags terraform_inhabited；2230.07 界面原话
+            # "We need Ecological Adaptation to terraform inhabited planets."）
+            techs = list(L['techs']) + (['tech_ecological_adaptation'] if p.get('colony') is not None else [])
             opts.append({'to': L['to'], 'habitability_guess': _habitability_guess(sp, L['to']), 'energy': L['energy'], 'biomass': L['biomass'],
-                         'years': round((L['days'] or 0) / 360, 1), 'techs': L['techs'], 'tech_ok': all(t in have for t in L['techs'])})
+                         'years': round((L['days'] or 0) / 360, 1), 'techs': techs, 'tech_ok': all(t in have for t in techs)})
         if not opts:
             continue
         opts.sort(key=lambda o: (not o['tech_ok'], '理想' not in o['habitability_guess'], o['energy'] or 0))

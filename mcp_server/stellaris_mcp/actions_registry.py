@@ -2761,15 +2761,17 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
             'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path]}
 
 
-@action('build_defense_platform', '【未完成，dry-run 会被拒】在恒星基地造防御平台（走恒星基地建造队列，和"防御"页签一样）。'
-        '游戏校验目前拒绝且不给原因（可能是平台数量上限，或参数还有一项不对），先别用于实战',
+@action('build_defense_platform', '【会改动游戏】在恒星基地造防御平台——和恒星基地"Defenses"页签点平台设计一样（游戏校验花费 / 平台上限，扣合金）。'
+        '2026-12-02 更正：平台走普通造船命令（船坞 + 平台设计），花费与界面一致（Brooklyn-class 450 合金）',
         params={'starbase_id': '我方恒星基地 ID', 'ship_size': 'military_station_small / medium / large，默认 small',
                 'dry_run': '只校验，默认 true'})
 def _build_defense_platform(ctx, starbase_id, ship_size: str = 'military_station_small', dry_run: bool = True) -> dict:
+    # 【坑】原来走 sub_bd6140（0x548 可建造项）：那是"按设计造恒星基地"，只接受 starbase_* 设计（outpost 100 / starport 250 合金），
+    # 对平台设计在可建造项 vtbl[0x60]（按设计的舰船尺寸找恒星基地等级）里无原因失败。平台其实就是船：build_ship + 平台设计。
     ds = [d for d, sz in _designs_of(ctx.snapshot(60)) if sz == ship_size]
     if not ds:
         raise ValueError(f'本国没有 {ship_size} 的设计')
-    r = ctx.pipe().request('build_platform', starbase_id=int(starbase_id), design_id=ds[-1], dry_run=bool(dry_run))
+    r = ctx.pipe().request('build_ship', starbase_id=int(starbase_id), design_id=ds[-1], dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'design_id': ds[-1], 'dry_run': bool(dry_run)}
 
 

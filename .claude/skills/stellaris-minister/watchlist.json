@@ -85,43 +85,11 @@
    "until": null
   },
   {
-   "id": 18,
-   "note": "Colony Ascension: Dis tier 1 (2291.12, 2560), Earth tier 1 (2295.06, 5008). Cap 1 per planet. Next costs rise; compare with next tradition (~14900). Next candidates: New Roanoke 222, Anchor 3901.",
+   "id": 13,
+   "note": "Campaign 6 (started 2200.01.01, UNE, Ensign). Grand strategy (emperor 2026-12-02): realpolitik, national interest first, proactive, opportunistic wars on weaker neighbours OK, humans first. Day-1 checklist: SKILL.md Opening + periodic_review.md. periodic_review every 5 years (next 2205).",
    "check": null,
    "added_date": null,
-   "added_at": "2026-12-01 21:56",
-   "until": null
-  },
-  {
-   "id": 22,
-   "note": "Rare crystals: -1.2/mo (factory_2 upkeep 1.8 vs crystal plant output 0.6 via artisans/metallurgists). Just buy 2 lots/year (~13 trade/unit). No more tier-2 upgrades with crystal upkeep.",
-   "check": null,
-   "added_date": null,
-   "added_at": "2026-12-01 23:29",
-   "until": null
-  },
-  {
-   "id": 25,
-   "note": "Minerals are now the bottleneck (2327: income +15/mo, market 3.4-3.5 trade/unit). Stop selling minerals. Districts are capped per colony (Earth 16, Dis 12: game says 'This Colony can only support N Districts'), so grow output via zone buildings (*_districts_1, factory, food processing). Dis farming_districts_1 (zone 483) still to build (360 minerals).",
-   "check": null,
-   "added_date": null,
-   "added_at": "2026-12-02 00:26",
-   "until": null
-  },
-  {
-   "id": 26,
-   "note": "2333.01: agenda Evolving Society set (unity +10%); civic Meritocracy added (+10% specialist output, 4820 unity). Habitats: 9 built; Ranction 6110 colony ship queued 2333.01 (Hakalax 6109 queued 2330). Next habitat: Gilprim I 4433 when alloys allow. Council full; governors on 6 planets; automation + auto-research ON. Next periodic_review 2337.",
-   "check": null,
-   "added_date": null,
-   "added_at": "2026-12-02 01:05",
-   "until": null
-  },
-  {
-   "id": 27,
-   "note": "Machine Fallen Empire (2320): popups fallen_machine_empire.71/.73 were a demand 'no new colonies for 10 years' that we failed (we colonized). It now likely holds a punishment casus belli against us (humiliation war: lose influence, ruler killed). Don't provoke it, accept its future requests, keep fleet modest near it. Read every Fallen Empire popup's full text before answering (list_popups) - never just click OK.",
-   "check": null,
-   "added_date": null,
-   "added_at": "2026-12-02 01:11",
+   "added_at": "2026-12-02 01:23",
    "until": null
   }
  ]

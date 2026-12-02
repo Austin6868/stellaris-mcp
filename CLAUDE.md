@@ -1020,3 +1020,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   科技文件有的 tab 有的 4 空格缩进。本机基础游戏可建：戴森球、环世界、哨站阵列、科学枢纽（+ 星门，没列出）。
   第 5 局有 4 段 ring_world_ruined（Cemesta 星系 6）：修复 = 升级到 ring_world_restored，10000 合金、3600 天，要 tech_mega_engineering
   + 星系全部已勘测。升级 / 新建的下单命令没做（等有科技再录）。
+- **【更正】防御平台 = 普通造船（2026-12-02，第 6 局 2204.07）**：原来走的 `sub_bd6140`（0x548 可建造项，虚表 0x251da58）是"按设计造恒星基地"：
+  可建造项 vtbl[0x60]（sub_9d8780）按设计的舰船尺寸去恒星基地等级库找 +0x130 匹配的等级，再 sub_8b5870(恒星基地, 等级, 原因)；
+  平台设计找不到等级 → 默认项 → 无原因失败。【已验证 dry-run】同一调用对 starbase_outpost / starbase_starport 设计通过（100 / 250 合金）。
+  平台走 `build_ship`（恒星基地 + 平台设计）：Brooklyn-class（military_station_small）450 合金 "Lacking 177" = 界面完全一致
+  （Defenses 页签 0/6、设计提示 Components 210 + Sections 240）。`build_defense_platform` 已改走 build_ship。实投未测（合金不够）。
+  界面点付不起的平台设计不投递命令（录制器没收到）。

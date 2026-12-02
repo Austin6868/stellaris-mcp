@@ -30,6 +30,10 @@ async def extra():
             print('COUNCIL VACANT (fill now, -25% each):', [(t.get('position_id'), t.get('type')) for t in ir.get('todo', []) if t.get('what') == 'council_vacant'])
             ct = await call(s, 'run_action', {'name': 'list_colony_targets', 'params': {}})
             print('COLONY TARGETS:', [(t['planet_id'], t['name'], t['planet_class']) for t in ct.get('targets', [])], 'need_outpost_first:', len(ct.get('need_outpost_first', [])))
+            gr = await call(s, 'run_action', {'name': 'growth_report', 'params': {}})
+            civ = [(p['name'], int(p.get('civilians') or 0), p.get('empty_zone_slots'), p.get('free_building_slots_approx')) for p in gr.get('planets', [])]
+            print('UNEMPLOYED (civilians total', sum(c[1] for c in civ), '; build jobs if >200 on a planet):', [c for c in civ if c[1] > 200])
+            print('STOCKPILE >12mo income (spend it):', [(x['resource'], x['stock']) for x in gr.get('empire', {}).get('stockpile_over_12_months_income', [])])
             gc = await call(s, 'run_action', {'name': 'galactic_community', 'params': {}})
             print('GALCOM voting:', [(v.get('resolution_id'), v.get('type'), 'our_vote', v.get('our_vote')) for v in (gc.get('voting') or [])], 'passed:', gc.get('passed'), 'proposed:', [(p.get('resolution_id'), p.get('type'), p.get('our_stance')) for p in (gc.get('proposed') or [])][:6])
 

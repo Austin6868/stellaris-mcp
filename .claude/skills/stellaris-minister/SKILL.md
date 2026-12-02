@@ -217,6 +217,11 @@ for 75 years.
   the buy with the best points per trade = weight / buy price (2369: CG 1.06, alloys 0.93, energy 0.89, gas 0.85,
   food 0.76, crystals 0.57, motes 0.47, minerals 0.44). Spend the reserve down slowly (it must last to 2500), and
   don't buy and sell the same resource.
+  BUT only the score at victory_year counts. Monthly buys inflate the interim score and leave nothing behind, so
+  mid-game bank the trade (and unity) and put resources into permanent growth (pops, jobs, habitats, traditions /
+  perks / colony ascension); switch the big monthly buys (and score-only edicts like farming/capacity subsidies)
+  on in the final years. Campaign 6, 2373: two subsidy edicts listed at 30 unity cost ~395 unity/mo because edict
+  costs scale with sprawl over the admin cap - check the unity balance the year after enabling any edict.
 - Adopt traditions as soon as unity allows (`get_traditions` / `adopt_tradition`); pick ascension perks
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).
 - Budget detail: `query_gamestate country.0.budget.current_month.expenses`.

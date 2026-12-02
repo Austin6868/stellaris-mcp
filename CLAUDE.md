@@ -1139,3 +1139,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   之前 TypeError 被 mcp 藏成 "Error executing tool run_action"（大臣报 growth_levers {planet_id} 无原因失败）。138 个操作都没有 **kwargs。
   growth_levers 加了 planet_id 过滤；住房过半的星用城市区划 dry-run 探区划上限（原因 "This Colony can only support N Districts"），满了给 housing_hint
   （换建 building_luxury_residence：住房 + 宜居、无岗位——大臣 2225 地球 19 区划满后采用）。
+- **民用船寻路避开敌对舰队（2026-12-02，大臣 2226.12 报）**：建造船 Amazon 在 Ampal Dir（511，唯一航道连 Ijax 34），对 4 个前哨目标都报
+  "There is no route for the selected fleet to reach this system."；Ijax 有事件陨石（observation.2 "Incoming Asteroid"，asteroid_faction，fleet 1536，
+  2226.04 生成、在星系内慢慢飞向前 FTL 母星 Ijax II，预计 2228.05.03 撞上后自毁），对 Ijax 下前哨报 "Hostile fleets are present in the system."。
+  移动命令 dry-run 不查路线、find_route 只看边境，所以都说能走。2224.12 追加的前哨单"悄悄消失"多半同因。`find_route` 现在列 hostile_fleets_on_path
+  （路上非帝国国家的军用舰队，含预计离开日期）并给 warning。

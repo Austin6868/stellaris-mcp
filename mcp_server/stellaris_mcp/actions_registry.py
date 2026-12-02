@@ -2845,8 +2845,37 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
         return {'reachable': False, 'from': s._system_name(from_system), 'to': s._system_name(to_system),
                 'blocked_by': [{'country_id': o, 'country': cname(o), 'systems_seen': len(v)} for o, v in blocked.items()],
                 'note': '没有不经过关闭边境的航道。办法：外交让对方开放边境（action_open_borders 由对方决定）/ 与其交战 / 走别的路'}
-    return {'reachable': True, 'jumps': len(path) - 1,
-            'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path]}
+    out = {'reachable': True, 'jumps': len(path) - 1,
+           'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path]}
+    # 路上有非帝国（怪物 / 事件 / 海盗…）的军用舰队：民用船（建造 / 科学 / 殖民）下前哨 / 建站等指令时游戏寻路会绕开，
+    # 绕不开就报 "There is no route for the selected fleet to reach this system."（2226.12 大臣报：Ijax 里事件陨石 asteroid_faction
+    # 挡住 Ampal Dir 唯一出口，建造船 Amazon 对 4 个目标都报没路，移动命令 dry-run 却通过、本工具也说可达）
+    hz = _hostile_presence(s, set(str(x) for x in path))
+    if hz:
+        out['hostile_fleets_on_path'] = hz
+        out['warning'] = '路上有非帝国的军用舰队：军舰能走，民用船的建造 / 勘测指令很可能报"没路"（游戏寻路避开敌对舰队）'
+    return out
+
+
+def _hostile_presence(s, systems: set) -> list:
+    """这些星系里非帝国（type 不是 default）国家的军用舰队（怪物、事件陨石、海盗…）。只看存档位置，不判断外交关系。"""
+    from .localisation import render
+    owner = {}
+    for cid, c in s.countries().items():
+        if isinstance(c, dict) and c.get('type') not in ('default', None):
+            for ref in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+                owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = (cid, c.get('type'), render(c.get('name')))
+    out = []
+    for fid, f in (s._section('fleet') or {}).items():
+        if fid not in owner or not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military':
+            continue
+        mm = f.get('movement_manager') or {}
+        sysid = str((mm.get('coordinate') or {}).get('origin'))
+        if sysid in systems:
+            out.append({'fleet_id': int(fid), 'name': render(f.get('name')), 'owner_type': owner[fid][1], 'owner': owner[fid][2],
+                        'system_id': int(sysid), 'system': s._system_name(sysid), 'military_power': _f_float(f.get('military_power')),
+                        'moving_until': (mm.get('path') or {}).get('date') if mm.get('state') != 'move_idle' else None})
+    return out
 
 
 @action('build_defense_platform', '【会改动游戏】在恒星基地造防御平台——和恒星基地"Defenses"页签点平台设计一样（游戏校验花费 / 平台上限，扣合金）。'

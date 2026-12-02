@@ -1057,3 +1057,6 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   Ijax II 919：9 接受；5 / 6 报"不能建在有人居住的星球上"）。MCP `list_primitives`（接触过的、母星、是否在我方边境、有无观察站——观察站检测按
   舰队 class 含 observation，未核对）/ `build_observation_post`。观察站任务（no / passive_observation / specimen_collection）设置命令待录（先要有一座站）。
   本局政策旗标 interference_not_allowed / enlightenment_not_allowed。
+- **升级全部防御平台 / 谍报自动开始（2026-12-02，静态）**：命令 0x25ab0c0（0x28：+0x20 国家、+0x24 恒星基地 ID），校验带原因
+  （【已验证 dry-run 2209】Sol："This Starbase has no Defense Platforms"）。MCP `upgrade_defense_platforms {starbase_id}`。
+  谍报行动命令 +0x74（界面 autolaunch 勾）现在由 `start_operation {auto_start}` 传；第 6 局还没有间谍网，没测。

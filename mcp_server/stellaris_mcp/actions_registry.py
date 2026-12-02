@@ -3827,9 +3827,10 @@ def _espop_defs() -> dict:
 @action('start_operation', '【dry_run=false 时会改动游戏】对某国发起谍报行动（间谍网界面 Launch 同款命令，游戏校验情报等级 / 花费 / 一次一个等）。'
         '默认 operation_gather_information（20 影响力，成功加情报并临时提高间谍网等级上限）。list=true 只列可用行动',
         params={'country_id': '目标国家 ID', 'operation': '行动键，默认 operation_gather_information', 'dry_run': '只校验，默认 false',
-                'list': '只列出行动类型（花费、需要的 DLC）'})
+                'list': '只列出行动类型（花费、需要的 DLC）',
+                'auto_start': '界面 autolaunch 勾：条件 / 资产齐了自动开始（命令 +0x74），默认 false'})
 def _start_operation(ctx, country_id=None, operation: str = 'operation_gather_information', dry_run: bool = False,
-                     list: bool = False) -> dict:  # noqa: A002
+                     list: bool = False, auto_start: bool = False) -> dict:  # noqa: A002
     defs = _espop_defs()
     if list:
         return {'operations': [{'operation': k, **v} for k, v in sorted(defs.items()) if v['dlc_ok']]}
@@ -3848,7 +3849,7 @@ def _start_operation(ctx, country_id=None, operation: str = 'operation_gather_in
     if net is None:
         raise ValueError(f'没有我方对 {cid} 的间谍网')
     r = ctx.pipe().request('start_operation', operation=str(operation), network_id=int(net), target_country=int(cid),
-                           dry_run=bool(dry_run))
+                           dry_run=bool(dry_run), auto_start=bool(auto_start))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'spy_network_id': int(net), 'operation': operation,
             'cost': d['cost'], 'dry_run': bool(dry_run)}
 
@@ -5688,4 +5689,12 @@ def _build_observation_post(ctx, fleet_id, planet_id, append: bool = False, dry_
         raise ValueError(f'星球 {planet_id} 不是前超光速文明的星球')
     r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0, target_id=int(planet_id),
                            system_id=-1, kind=9, append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('upgrade_defense_platforms', '【会改动游戏】把某恒星基地的全部防御平台升级到最新设计——和 Defenses 页"Upgrade All"一样（游戏校验、扣合金）',
+        params={'starbase_id': '我方恒星基地 ID', 'dry_run': '只校验，默认 false'})
+def _upgrade_defense_platforms(ctx, starbase_id, dry_run: bool = False) -> dict:
+    # 命令 0x25ab0c0（signatures.h kPlatformUpgradeAll）；校验带原因（"This Starbase has no Defense Platforms" 等，2209 dry-run 核对）
+    r = ctx.pipe().request('upgrade_platforms', starbase_id=int(starbase_id), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

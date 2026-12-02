@@ -37,7 +37,10 @@ bool set_situation_approach(uint32_t situation_id, const std::string& approach, 
 // 防守方设定战争目标（宣战对话框 Set War Goal；key = common/war_goals 的键）
 bool set_war_goal(uint32_t war_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 // 发起谍报行动（key = common/espionage_operation_types 的键，network = 我方对目标的间谍网 ID）
-bool start_operation(const std::string& key, uint32_t network, uint32_t target, uint32_t player, bool dry_run, std::string& out);
+bool start_operation(const std::string& key, uint32_t network, uint32_t target, uint32_t player, bool dry_run, std::string& out,
+                     bool auto_start = false);
+// 恒星基地"升级全部防御平台"
+bool upgrade_platforms(uint32_t starbase_id, uint32_t player, bool dry_run, std::string& out);
 // 物种公民身份（物种权利界面）：只换公民身份一格，其余权利照旧。游戏校验不查 allow，调用方先查
 bool set_citizenship(uint32_t species_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 // 银河议会：what = vote_support / vote_oppose / vote_abstain（表决中的决议）、support / oppose / abstain（提案队列表态），都要 resolution_id；

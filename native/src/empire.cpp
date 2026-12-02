@@ -113,6 +113,7 @@ struct {
     const void* reform_vtbl = nullptr;
     const void* pa_set_vtbl = nullptr;
     const void* mt_new_vtbl = nullptr;
+    const void* pua_vtbl = nullptr;
     const void* mt_edit_vtbl = nullptr;
     const void* mt_remove_vtbl = nullptr;
     const void* mt_rec_vtbl = nullptr;
@@ -733,7 +734,8 @@ int rights_raw(uint32_t species_id, const char* key, size_t klen, uint32_t playe
 }
 
 // 发起谍报行动（界面 Launch 同款）
-int espop_raw(const char* key, size_t klen, uint32_t network, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
+int espop_raw(const char* key, size_t klen, uint32_t network, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap,
+              bool auto_start = false) {
     __try {
         uint8_t* op = db_find(G.espop_db, key, klen);
         if (!op) { snprintf(msg, cap, "unknown operation %.*s", static_cast<int>(klen), key); return 0; }
@@ -748,6 +750,7 @@ int espop_raw(const char* key, size_t klen, uint32_t network, uint32_t target, u
         *reinterpret_cast<uint64_t*>(c + 0x50) = 4;
         *reinterpret_cast<uint32_t*>(c + 0x58) = target;
         *reinterpret_cast<int32_t*>(c + 0x6c) = -1;
+        c[0x74] = auto_start ? 1 : 0;  // 界面"autolaunch"勾：资产 / 条件齐了自动开始
         int rc = validate_post(c, dry);
         if (!rc) snprintf(msg, cap, "game rejected the operation: %s", why_or("(no reason text)"));
         else snprintf(msg, cap, "%s operation %.*s via spy network %u%s%s", dry ? "game accepts" : "launched",
@@ -1148,6 +1151,23 @@ int monthly_trade_raw(int what, const char* key, size_t klen, int type, int amou
     }
 }
 
+int platform_upgrade_raw(uint32_t starbase_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.pua_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = starbase_id;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected upgrading the platforms: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s all defense platforms at starbase %u", dry ? "game accepts upgrading" : "upgrading", starbase_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the platform upgrade command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1316,6 +1336,7 @@ bool init(void* alloc, void* post) {
         else bridge::log::write("monthly trade: 'new' lea not where expected");
     }
     if (uint8_t* p = find_first("MonthlyTradeRemove", kMonthlyTradeRemove, &hits); p && hits == 1) G.mt_remove_vtbl = scan::rel32(p + kMtrVtbl);
+    if (uint8_t* p = find_first("PlatformUpgradeAll", kPlatformUpgradeAll, &hits); p && hits == 1) G.pua_vtbl = scan::rel32(p + kPuaVtbl);
     if (uint8_t* p = find_first("AutoResAllow", kAutoResAllow, &hits); p && hits == 1) G.ar_allow_vtbl = scan::rel32(p + kAraVtbl);
     if (uint8_t* p = find_first("AutoResDeny", kAutoResDeny, &hits); p && hits == 1) G.ar_deny_vtbl = scan::rel32(p + kArdVtbl);
     if (uint8_t* p = find_first("ReformCmd", kReformCmd, &hits); p && hits == 1) {
@@ -1632,14 +1653,14 @@ bool set_war_goal(uint32_t war_id, const std::string& key, uint32_t player, bool
     return rc == 1;
 }
 
-bool start_operation(const std::string& key, uint32_t network, uint32_t target, uint32_t player, bool dry, std::string& out) {
+bool start_operation(const std::string& key, uint32_t network, uint32_t target, uint32_t player, bool dry, std::string& out, bool auto_start) {
     if (!(G.post && G.espop_vtbl && G.espop_vec_vtbl && G.espop_target_vtbl && G.espop_db)) {
         out = "espionage operations not available (signature missing)";
         return false;
     }
     char msg[2000];
     uint64_t before = commands::enqueue_count();
-    int rc = espop_raw(key.c_str(), key.size(), network, target, player, dry, msg, sizeof msg);
+    int rc = espop_raw(key.c_str(), key.size(), network, target, player, dry, msg, sizeof msg, auto_start);
     if (rc == 1 && !dry && !posted(before, G.espop_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("start_operation %s net %u target %u -> rc=%d %s", key.c_str(), network, target, rc, msg);
     out = msg;
@@ -1970,6 +1991,18 @@ bool monthly_trade(int what, const std::string& key, int type, int amount, int p
     int rc = monthly_trade_raw(what, key.c_str(), key.size(), type, amount, price, item_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, vt)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("monthly trade %d %s type %d amount %d price %d item %d -> rc=%d %s", what, key.c_str(), type, amount, price, item_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool upgrade_platforms(uint32_t starbase_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.pua_vtbl)) { out = "platform upgrade not available (signature missing)"; return false; }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = platform_upgrade_raw(starbase_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.pua_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("upgrade platforms at starbase %u -> rc=%d %s", starbase_id, rc, msg);
     out = msg;
     return rc == 1;
 }

@@ -1002,4 +1002,13 @@ inline constexpr const char* kMonthlyTradeRemove =
     "?? ?? ?? ?? 48 89 44 24 78";
 inline constexpr int kMtrVtbl = 0x40;
 
+// ---------------- 升级全部防御平台（2026-12-02，静态分析） ----------------
+// 恒星基地 Defenses 页"Upgrade All"（sub_1631690）：命令虚表 0x25ab0c0（0x28）：+0x20 国家、+0x24 恒星基地 ID（界面 +0x160）。
+// 校验 sub_1ec1970 带原因（PLATFORMS_NONE_TO_UPGRADE / NO_SHIP_TO_UPGRADE / CANT_AFFORD_UPGRADE / STARBASE_BUILD_NOT_AN_OWNER）。
+inline constexpr const char* kPlatformUpgradeAll =
+    "48 8B D9 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? C7 44 24 28 FF FF FF FF 33 F6 89 74 24 2C C7 44 24 30 00 00 FF FF 66 89 74 24 34 40 88 "
+    "74 24 36 89 74 24 38 4C 8D 35 ?? ?? ?? ?? 4C 89 74 24 20 48 85 C0 BF FF FF FF FF 74 ?? 8B 78 20 89 7C 24 40 8B 9B 60 01 00 00 89 5C "
+    "24 44 33 D2 48 8D 4C 24 20 E8 ?? ?? ?? ??";
+inline constexpr int kPuaVtbl = 0x36;
+
 }  // namespace bridge::sig

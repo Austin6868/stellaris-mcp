@@ -449,8 +449,10 @@ std::string handle(const std::string& line) {
         auto d = req.find("dry_run");
         bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
         uint32_t N = static_cast<uint32_t>(net), T = static_cast<uint32_t>(tgt);
+        auto as = req.find("auto_start");
+        bool auto_start = as != req.end() && as->second.kind == json::Value::Bool && as->second.b;
         auto r = mainthread::run_task(
-            [=](std::string& out) { return empire::start_operation(key, N, T, actions::player_country_id(), dry, out); }, 15000);
+            [=](std::string& out) { return empire::start_operation(key, N, T, actions::player_country_id(), dry, out, auto_start); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "set_citizenship") {
@@ -595,6 +597,16 @@ std::string handle(const std::string& line) {
         uint32_t C = static_cast<uint32_t>(cid);
         auto r = mainthread::run_task(
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "upgrade_platforms") {
+        bool hs = false;
+        double sid = num(req, "starbase_id", -1, &hs);
+        if (!hs || sid < 0) return error_response(id, "upgrade_platforms needs starbase_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t S = static_cast<uint32_t>(sid);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::upgrade_platforms(S, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "monthly_trade") {

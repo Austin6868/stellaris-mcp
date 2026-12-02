@@ -79,6 +79,22 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 
 ## Opening (2200.01.01)
 
+- **Day 1 setup that campaign 5 missed for 125 years** (it ended at rank 10/12 in 2333):
+  - **Council:** fill every seat, then set an agenda (`list_council` / `assign_council`,
+    `list_agendas` / `set_agenda`). Each empty seat costs -25% research, naval capacity or diplomatic
+    weight; filling them took research 486 -> 540 and naval capacity 85 -> 174.
+  - **Governors:** an official on every colony with >= ~1000 pops (`assign_leader {planet_id}`).
+  - **Automation:** `set_planet_automation {all: true, on: true}` after setting designations, and
+    `set_auto_research {area: all, on: true}`.
+  - **Civics:** spend free civic picks (`list_civics` / `add_civic`).
+  - **Habitats early:** set the engineering research policy to voidcraft from the start and build habitats
+    as soon as tech_habitat_1 lands. Habitats + Voidborne took campaign 5 from 6 to 17 planets, but only
+    after 2284.
+  - **Fill zone building slots** on every colony (3 per zone).
+  - **Don't sell minerals as "surplus":** they become the bottleneck once buildings and metallurgists
+    scale up.
+  - **Read every Fallen Empire popup's body** before answering; they can be demands (see
+    periodic_review.md section 10).
 - Campaign 5 started with **3 idle envoys** and they sat idle for 4 years. On day 1 run
   `list_envoys` and use them: first contacts as they appear, otherwise `improve` relations.
 - Pause. Pick all three research slots (`set_research {tech_key}`; options from `get_research`).

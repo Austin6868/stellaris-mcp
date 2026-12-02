@@ -186,7 +186,10 @@ feed jobs into the zones in their slots. Campaign 5 raised New Roanoke's city to
 slots empty, which added nothing until the research zone went in (2248).
 Researchers consume consumer goods: filling New Roanoke's new zone took CG from -7 to -32/month
 within six months (2250). Line up CG production (factory zone / factory buildings) before adding
-research jobs, and re-check CG the tick after any research zone completes. That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
+research jobs, and re-check CG the tick after any research zone completes. **Never replace a
+factory zone to "use up" a CG surplus**: in 2270 swapping two factory zones (CG +16) for research /
+unity zones crashed CG to -162/month within a year. Stock hit 0, research fell 20%, and buying CG
+back cost 2.8 trade/unit (after selling the surplus at 1.1). A +16 surplus is the right size. That is cheaper than a 1000-mineral zone on a 4-pop colony. Even cheaper: **research
 stations** on `d_physics/society/engineering` deposits (100 minerals for +2-3 research each).
 Campaign 5 sat at research ~178 from 2229 to 2237 before building them.
 **Growth is capped per planet (wiki, 4.6):** each planet's natural growth is logistic and capped at

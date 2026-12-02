@@ -1093,6 +1093,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **闲置巡检 `idle_report`（2026-12-02，只读，约 3 秒）**：没指令的民用船、没科学家的科学船、某领域没研究也没开自动、付维护费却闲着的领袖、闲置使节、
   空议会席位、建造队列空的殖民地（construction.item_mgr.items[*].queue 对星球 build_queue）、能采的传统 / 能选的天赋、待处理弹窗。
   2212.05 首跑：建造船 UNS Jordan 闲着、两个使节闲着。
+  另报 automation_stalled：自动化开着、sub_order 空、movement state = move_idle、上次到达（movement_manager.path.date）≥ 6 个月前的民用船（大臣 2218 报：建造船 Ganges 2215.03 开采矿 / 研究站自动化后 3 年半没修一个站，25 个站点空着；推测自动化嫌资源不够就不修）。
 - **胜利分 `victory_status`（2026-12-02，存档 + defines 核对）**：国家 `victory_score` / `victory_rank` 存档里有；分数 = 经济实力 ×1 + 科技实力 ×0.25
   + 人口（num_sapient_pops）×0.02 + 殖民地（owned_planets 个数）×50 + 星系 ×10（defines SCORE_*，军力 0；附庸 0.5、联邦 0.1、危机击杀 10 没算）。
   【已验证 2212】12 个普通帝国自算与存档差 < 0.2。原始文明 / 海盗 / 太空生物等 rank = 50 占位、分数 5000 起（SCORE_NO_ECONOMY），不参与排名。

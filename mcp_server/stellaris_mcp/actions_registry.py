@@ -6109,6 +6109,22 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
                                       '殖民船': 'colonize'}[kind]})
             if f.get('warning') and kind == '科学船':
                 todo.append({'what': 'science_ship_no_scientist', 'fleet_id': f['fleet_id'], 'name': f.get('name'), 'hint': f['warning']})
+            # 自动化挂着但什么都不做（大臣 2218 报：建造船 Ganges 2215.03 开自动化后 3 年半没修一个站，sub_order 一直空、move_idle）
+            if f.get('order') == 'automate_fleet_order' and not f.get('sub_order'):
+                raw = (s._section('fleet') or {}).get(str(f['fleet_id'])) or {}
+                mm = raw.get('movement_manager') or {}
+                last = str(((mm.get('path') or {}).get('date')) or '')
+                idle_months = None
+                try:
+                    y1, m1 = (int(x) for x in last.split('.')[:2])
+                    y2, m2 = (int(x) for x in str(s.date).split('.')[:2])
+                    idle_months = (y2 - y1) * 12 + (m2 - m1)
+                except ValueError:
+                    pass
+                if mm.get('state') == 'move_idle' and (idle_months is None or idle_months >= 6):
+                    todo.append({'what': 'automation_stalled', 'fleet_id': f['fleet_id'], 'name': f.get('name'), 'kind': kind,
+                                 'last_move_arrival': last or None, 'idle_months': idle_months,
+                                 'hint': '自动化开着但没活干（可能资源不够它就不修 / 目标都不合它的规则）。手动下令（build_station / outpost / survey_system）'})
     except Exception as e:  # noqa: BLE001
         errors.append(f'fleets: {e}')
     # 2) 研究

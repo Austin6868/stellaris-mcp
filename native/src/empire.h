@@ -76,6 +76,9 @@ int auto_research_bits(uint32_t player);
 bool set_auto_research(int area, bool on, uint32_t player, bool dry_run, std::string& out);
 // 议会议程：launch = 启动当前议程；否则选议程 key（common/council_agendas 的键）
 bool council_agenda(bool launch, const std::string& key, uint32_t player, bool dry_run, std::string& out);
+// 政府改革（公民性）：civics = 改革后的全部公民性键（权力类型不变）；current_civics = 当前公民性（逗号分隔，不可用为空）
+std::string current_civics(uint32_t player);
+bool reform_civics(const std::vector<std::string>& civics, uint32_t player, bool dry_run, std::string& out);
 
 // 游戏生命周期：状态（in_game / front_end）、存本地档（不走云）、回主菜单、开新局（前端置位，用游戏设置里现有的设置）
 std::string lifecycle_status_json();

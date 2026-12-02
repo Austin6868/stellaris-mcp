@@ -4752,3 +4752,204 @@ def _set_agenda(ctx, agenda, dry_run: bool = False) -> dict:
         except Exception:  # noqa: BLE001
             pass
     return out
+
+
+# ---------------- 公民性 / 政府改革（2026-12-02，静态分析 + 读内存；见 CLAUDE.md） ----------------
+_CIVIC_DEFS: dict = {}
+
+
+def _civic_defs() -> dict:
+    """common/governments/civics（不含起源）：{键: {potential, possible, modifier, dlc_ok, requires_dlc}}"""
+    if _CIVIC_DEFS:
+        return _CIVIC_DEFS
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'governments' / 'civics').glob('*.txt')):
+        if 'origin' in f.name or 'README' in f.name:
+            continue
+        try:
+            data = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (data.items() if isinstance(data, dict) else []):
+            if not isinstance(v, dict) or not str(k).startswith('civic_'):
+                continue
+            import re
+            req = _dlc_requirements(v.get('potential')) + _dlc_requirements(v.get('possible'))
+            # playable 里的 DLC / 物种包（has_toxoids、has_infernals …）也算
+            req += [t for t in re.findall(r"'(has_\w+)': 'yes'", str(v.get('playable')))
+                    if t.endswith('_dlc') or t[4:] in ('toxoids', 'infernals', 'lithoids', 'plantoids', 'necroids', 'aquatics', 'humanoids', 'ancrel')]
+            _CIVIC_DEFS[k] = {'potential': v.get('potential'), 'possible': v.get('possible'), 'modifier': v.get('modifier'),
+                              'modification': v.get('modification'),
+                              'playable': v.get('playable'), 'requires_dlc': sorted(set(req)) or None,
+                              'dlc_ok': (not req) or all(_dlc_trigger_installed(t) for t in req)}
+    return _CIVIC_DEFS
+
+
+class _GovCond:
+    """政府条件块（civics 的 potential / possible）：ethics / authority / civics / origin = { value / NOT / OR / NOR … }。
+    True / False / None（看不懂）。"""
+
+    def __init__(self, s, civics_override=None):
+        _, c = s.country(None)
+        gov = c.get('government') or {}
+        self.sets = {'ethics': set(_as_list_any((c.get('ethos') or {}).get('ethics'))),
+                     'authority': {gov.get('authority')},
+                     'civics': set(civics_override if civics_override is not None else _as_list_any(gov.get('civics'))),
+                     'origin': {gov.get('origin')}}
+        self.tr = _CountryTriggers(s)
+
+    def _vals(self, cat, blk, mode='AND'):
+        """类别内：value = X 表示"有 X"。"""
+        have = self.sets[cat]
+        items = []
+        for k, v in (blk.items() if isinstance(blk, dict) else []):
+            for one in (v if isinstance(v, list) else [v]):
+                if k == 'value':
+                    items.append(str(one) in have)
+                elif k in ('AND', 'OR', 'NOR', 'NAND'):
+                    items.append(self._vals(cat, one, k))
+                elif k == 'NOT':
+                    r = self._vals(cat, one, 'AND')
+                    items.append(None if r is None else not r)
+                elif k in ('text',):
+                    continue
+                else:
+                    items.append(None)
+        return _combine(items, mode)
+
+    def block(self, blk, mode='AND'):
+        if blk is None:
+            return True
+        items = []
+        for k, v in (blk.items() if isinstance(blk, dict) else []):
+            for one in (v if isinstance(v, list) else [v]):
+                if k in self.sets:
+                    items.append(self._vals(k, one, 'AND'))
+                elif k in ('AND', 'OR', 'NOR', 'NAND'):
+                    items.append(self.block(one, k))
+                elif k == 'NOT':
+                    r = self.block(one, 'AND')
+                    items.append(None if r is None else not r)
+                elif k in ('text', 'custom_tooltip'):
+                    continue
+                elif k == 'always':
+                    items.append(str(one) == 'yes')
+                elif k == 'country_type':
+                    items.append(self._vals_simple(one, {'default'}))
+                elif k in ('species_class', 'species_archetype'):
+                    items.append(None)
+                else:
+                    items.append(self.tr.block({k: one}))
+        return _combine(items, mode)
+
+    @staticmethod
+    def _vals_simple(blk, have):
+        if isinstance(blk, dict) and 'value' in blk:
+            return str(blk['value']) in have
+        if isinstance(blk, dict) and 'NOT' in blk and isinstance(blk['NOT'], dict) and 'value' in blk['NOT']:
+            return str(blk['NOT']['value']) not in have
+        return None
+
+
+def _combine(items, mode):
+    def all3(xs):
+        if any(x is False for x in xs):
+            return False
+        return None if any(x is None for x in xs) else True
+    def any3(xs):
+        if any(x is True for x in xs):
+            return True
+        return None if any(x is None for x in xs) else False
+    if mode == 'AND':
+        return all3(items)
+    if mode == 'OR':
+        return any3(items)
+    if mode == 'NOR':
+        r = any3(items)
+        return None if r is None else not r
+    if mode == 'NAND':
+        r = all3(items)
+        return None if r is None else not r
+    return None
+
+
+def _civic_ok(s, key, civics_after) -> tuple:
+    """(potential, possible) 按改革后的公民性集合算。possible 里的"不能和某公民性同时选"要用改革后的集合（去掉自己）。"""
+    d = _civic_defs()[key]
+    g = _GovCond(s, [c for c in civics_after if c != key])
+    return g.block(d['potential']), g.block(d['possible'])
+
+
+@action('list_civics', '公民性（只读）：当前公民性、本国条件允许的可加公民性（带修正 modifier），以及游戏对"加这一个"的校验结果（含改革花费原因）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60', 'check_game': '逐个让游戏校验（约 2–5 秒），默认 true'})
+def _list_civics(ctx, max_age_s: float = 60, check_game: bool = True) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    gov = c.get('government') or {}
+    cur = [str(x) for x in _as_list_any(gov.get('civics'))]
+    live = ctx.pipe().request('reform_civics').get('civics')
+    if live:
+        cur = live.split(',')
+    rows = []
+    for k, d in _civic_defs().items():
+        if k in cur or not d['dlc_ok'] or str(d.get('playable') or '').strip() == "{'always': 'no'}":
+            continue
+        if d.get('modification') == 'no':
+            continue  # 开局后不能加 / 去（游戏文件 modification = no）
+        pot, pos = _civic_ok(s, k, cur + [k])
+        add = _CountryTriggers(s).block(d['modification'].get('add')) if isinstance(d.get('modification'), dict) else True
+        if pot is False or pos is False or add is False:
+            continue
+        row = {'civic': k, 'name': render({'key': k}) or k, 'modifier': d['modifier']}
+        if pot is None or pos is None or add is None:
+            row['uncertain'] = '条件里有工具看不懂的部分'
+        if check_game:
+            r = ctx.pipe().request('reform_civics', civics=','.join(cur + [k]), dry_run=True)
+            row['game_ok'] = bool(r.get('game_ok'))
+            if not r.get('game_ok'):
+                row['why'] = r.get('output')
+        rows.append(row)
+    return {'current': cur, 'addable': rows,
+            'note': '加：run_action add_civic {civic}（换掉一个：再给 replace）。改革花费凝聚力（录制时界面 4760，库存不够游戏会拒，原因 '
+                    'GOVERNMENT_CHANGE_CANNOT_AFFORD）。空余名额数在改革界面"Civic Picks Left"，存档里没有——超出名额的组合以游戏校验为准'}
+
+
+@action('add_civic', '【会改动游戏】政府改革：加一个公民性（或用 replace 换掉一个）——和改革界面选公民性后点 Reform 一样（游戏校验花费和条件，花凝聚力）',
+        params={'civic': '要加的公民性键（list_civics 里的）', 'replace': '同时去掉的现有公民性（可选）', 'dry_run': '只校验，默认 false'})
+def _add_civic(ctx, civic, replace=None, dry_run: bool = False) -> dict:
+    d = _civic_defs().get(str(civic))
+    if d is None:
+        raise ValueError(f'没有公民性 {civic}')
+    if not d['dlc_ok']:
+        raise ValueError(f'公民性 {civic} 需要未安装的 DLC：{d["requires_dlc"]}')
+    s = ctx.snapshot(120)
+    pipe = ctx.pipe()
+    live = pipe.request('reform_civics').get('civics') or ''
+    cur = [x for x in live.split(',') if x] or [str(x) for x in _as_list_any(((s.country(None)[1]).get('government') or {}).get('civics'))]
+    if str(civic) in cur:
+        raise ValueError(f'已经有 {civic}')
+    if d.get('modification') == 'no':
+        raise ValueError(f'公民性 {civic} 开局后不能加（游戏文件 modification = no）')
+    if replace is not None and _civic_defs().get(str(replace), {}).get('modification') == 'no':
+        raise ValueError(f'公民性 {replace} 开局后不能去掉（modification = no）')
+    if replace is not None and str(replace) not in cur:
+        raise ValueError(f'现有公民性里没有 {replace}：{cur}')
+    after = [x for x in cur if x != str(replace)] + [str(civic)]
+    pot, pos = _civic_ok(s, str(civic), after)
+    add_ok = _CountryTriggers(s).block(d['modification'].get('add')) if isinstance(d.get('modification'), dict) else True
+    if pot is None or add_ok is None:
+        raise ValueError(f'公民性 {civic} 的条件工具判断不了（物种类型等），先在改革界面看它在不在可选列表里')
+    if add_ok is False:
+        raise ValueError(f'公民性 {civic} 现在不能加（modification.add 条件不满足）')
+    if pot is False or pos is False:
+        # 游戏校验查 possible，但不查 potential（同议程 / 法令的坑）——这里拦
+        raise ValueError(f'公民性 {civic} 本国不满足条件（{"potential" if pot is False else "possible"}），界面不会给选')
+    r = pipe.request('reform_civics', civics=','.join(after), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'civics_after': after}
+    if out['ok'] and not dry_run:
+        import time
+        time.sleep(0.6)
+        out['civics_now'] = pipe.request('reform_civics').get('civics')
+    return out

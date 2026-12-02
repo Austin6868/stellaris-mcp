@@ -597,6 +597,30 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "reform_civics") {
+        // {civics: "a,b,c"（改革后的全部公民性；空 = 只读当前）, dry_run}
+        auto k = req.find("civics");
+        std::vector<std::string> keys;
+        if (k != req.end() && k->second.kind == json::Value::String) {
+            std::string cur;
+            for (char ch : k->second.str) {
+                if (ch == ',') { if (!cur.empty()) keys.push_back(cur); cur.clear(); }
+                else if (ch != ' ') cur += ch;
+            }
+            if (!cur.empty()) keys.push_back(cur);
+        }
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        if (keys.empty()) {
+            std::string cur;
+            auto r = mainthread::run_task([&](std::string& out) { cur = empire::current_civics(actions::player_country_id()); out = "ok"; return true; }, 15000);
+            if (!r.executed) return task_response(id, r);
+            return "{\"id\":" + id + ",\"ok\":true,\"civics\":\"" + cur + "\"}";
+        }
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::reform_civics(keys, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "council_agenda") {
         // {launch: true} 或 {agenda: key}, dry_run
         auto l = req.find("launch");

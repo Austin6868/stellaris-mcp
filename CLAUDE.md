@@ -998,3 +998,12 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   **【坑】当前议程进度已满时界面点别的议程什么都不做**（录制时点了没命令就是这个）。2328.07 观察到满进度的 Infinite Opportunities
   自己进了"已启动"（我们的日志里没有启动命令），之后"No Agenda Set"。启动命令的校验 sub_788bd0 只查国家和政府 vtbl[0x38]，
   不清楚查不查提前启动花费（界面写 9700 凝聚力付不起）——**没开放启动工具**，免得绕过花费。
+- **政府改革 / 公民性（2026-12-02，静态分析 + 读内存；`empire.cpp::reform_raw`）**：改革命令 0x2573180（0x48）：+0x20 国家、
+  +0x28 权力类型对象、+0x30 公民性向量（= 改革后的**全部**公民性）。校验查花费（凝聚力，GOVERNMENT_CHANGE_CANNOT_AFFORD）和每个
+  公民性的 possible；**不查 potential**——Python `_GovCond` 按存档算（理念 / 权力类型 / 公民性 / 起源），算不清的 add_civic 直接拒。
+  过滤：`modification = no` 的 97 个开局后不能加 / 去；`playable` 里的 DLC / 物种包也算 DLC 门槛。过滤后 = 改革界面可选列表。
+  管道 op `reform_civics {civics: "a,b,c", dry_run}`（不给 civics = 读当前）。MCP `list_civics` / `add_civic {civic, replace?}`。
+  2329.07 改革界面：剩 1 个公民性名额，改革花 4760 凝聚力（库存 1549）。**游戏内还没测**（写完时游戏崩了，见下）。
+- **【坑】热更换核心时游戏崩溃（2026-12-02 00:48）**：EXCEPTION_ACCESS_VIOLATION 调用地址 0，栈顶是旧核心 bridge_core.live*.dll。
+  当时游戏没暂停（大臣在推进），连续热更换了 4 次（其中 2 次编译失败、重载的是旧 DLL）。疑似换核心瞬间钩子 / 回调还指着旧核心。
+  以后热更换前先暂停游戏、别连着换；崩了用 launch_game.py 重开，由大臣读最新自动存档。TODO：查 reload 时钩子摘除顺序。

@@ -110,6 +110,10 @@ struct {
     const void* ar_vtbl = nullptr;
     int ar_flag_off = -1;
     const void* agenda_launch_vtbl = nullptr;
+    const void* reform_vtbl = nullptr;
+    const void* civic_vec_vtbl = nullptr;
+    void(__fastcall* vec_assign)(void* vec, int pos, void* const* data, int n) = nullptr;
+    void** civic_db = nullptr;
     const void* agenda_set_vtbl = nullptr;
 } G;
 
@@ -946,6 +950,77 @@ int agenda_raw(int what, const char* key, uint32_t player, bool dry, char* msg, 
     }
 }
 
+bool civic_db_ok() {
+    __try {
+        auto* db = G.civic_db ? static_cast<uint8_t*>(*G.civic_db) : nullptr;
+        if (!db) return false;
+        auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+        return arr && arr[0] && name_is(arr[0], "civic_corvee_system", 19);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// 当前公民性键（逗号分隔）
+int current_civics_raw(uint32_t player, char* out, size_t cap) {
+    out[0] = 0;
+    __try {
+        uint8_t* country = table_lookup(G.asc_country_tbl, player, 0x20);
+        if (!country) return 0;
+        auto* gov = *reinterpret_cast<uint8_t**>(country + sig::kCountryGovOff);
+        if (!gov) return 0;
+        auto* vec = gov + sig::kGovCivicsOff;
+        auto** data = *reinterpret_cast<uint8_t***>(vec + 8);
+        int n = *reinterpret_cast<int*>(vec + 0x14);
+        size_t used = 0;
+        for (int i = 0; i < n && i < 16; ++i) {
+            uint8_t* t = data[i];
+            uint64_t size = *reinterpret_cast<uint64_t*>(t + 0x30);
+            uint64_t scap = *reinterpret_cast<uint64_t*>(t + 0x38);
+            if (size == 0 || size > 100) continue;
+            const char* nm = scap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
+            int w = snprintf(out + used, cap - used, "%s%.*s", used ? "," : "", static_cast<int>(size), nm);
+            if (w < 0 || static_cast<size_t>(w) >= cap - used) break;
+            used += w;
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+// 改革：把公民性整套换成 keys（权力类型不变）
+int reform_raw(const char* const* keys, const size_t* klens, int n, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* country = table_lookup(G.asc_country_tbl, player, 0x20);
+        if (!country) { snprintf(msg, cap, "no player country"); return 0; }
+        auto* gov = *reinterpret_cast<uint8_t**>(country + sig::kCountryGovOff);
+        if (!gov) { snprintf(msg, cap, "no government object"); return 0; }
+        void* auth = *reinterpret_cast<void**>(gov + sig::kGovAuthorityOff);
+        void* ptrs[16] = {};
+        for (int i = 0; i < n; ++i) {
+            ptrs[i] = db_find(G.civic_db, keys[i], klens[i]);
+            if (!ptrs[i]) { snprintf(msg, cap, "unknown civic %.*s", static_cast<int>(klens[i]), keys[i]); return 0; }
+        }
+        alignas(16) uint8_t c[0x48];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.reform_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<void**>(c + 0x28) = auth;
+        *reinterpret_cast<const void**>(c + 0x30) = G.civic_vec_vtbl;
+        G.vec_assign(c + 0x30, 0, ptrs, n);
+        int rc = validate_post(c, dry);
+        // 析构（槽 0，标志 0 = 只释放向量数据，不释放对象本身）
+        reinterpret_cast<void(__fastcall*)(void*, uint32_t)>(vt(c)[0])(c, 0);
+        if (!rc) snprintf(msg, cap, "game rejected the government reform: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, dry ? "game accepts this government reform" : "government reformed");
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the reform command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1104,6 +1179,12 @@ bool init(void* alloc, void* post) {
         G.ar_vtbl = scan::rel32(p + kArVtbl);
     }
     if (uint8_t* p = find_first("AgendaLaunch", kAgendaLaunch, &hits); p && hits == 1) G.agenda_launch_vtbl = scan::rel32(p + kAlVtbl);
+    if (uint8_t* p = find_first("ReformCmd", kReformCmd, &hits); p && hits == 1) {
+        G.civic_vec_vtbl = scan::rel32(p + kRfVecVtbl);
+        G.vec_assign = reinterpret_cast<decltype(G.vec_assign)>(scan::rel32(p + kRfVecAssign));
+        G.reform_vtbl = scan::rel32(p + kRfVtbl);
+    }
+    if (uint8_t* p = find_first("CivicDb", kCivicDb, &hits); p && hits == 1) G.civic_db = reinterpret_cast<void**>(scan::rel32(p + kCivicDbGlobal));
     if (uint8_t* p = find_first("AgendaSet", kAgendaSet, &hits); p && hits == 1) G.agenda_set_vtbl = scan::rel32(p + kAsVtbl);
     bridge::log::write("planet automation: %d (flag 0x%x); auto research: %d (flag 0x%x)", G.pa_vtbl != nullptr, G.pa_flag_off,
                        G.ar_vtbl != nullptr, G.ar_flag_off);
@@ -1686,6 +1767,31 @@ bool council_agenda(bool launch, const std::string& key, uint32_t player, bool d
     int rc = agenda_raw(launch ? 1 : 0, key.c_str(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, vt)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("council agenda launch=%d '%s' -> rc=%d %s", launch, key.c_str(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool reform_ready() { return G.post && G.reform_vtbl && G.civic_vec_vtbl && G.vec_assign && G.asc_country_tbl && civic_db_ok(); }
+
+std::string current_civics(uint32_t player) {
+    if (!reform_ready()) return "";
+    char b[1024];
+    current_civics_raw(player, b, sizeof b);
+    return b;
+}
+
+bool reform_civics(const std::vector<std::string>& civics, uint32_t player, bool dry, std::string& out) {
+    if (!reform_ready()) { out = "government reform not available (signature missing / civic database not loaded)"; return false; }
+    if (civics.empty() || civics.size() > 16) { out = "need 1..16 civics"; return false; }
+    const char* keys[16];
+    size_t lens[16];
+    for (size_t i = 0; i < civics.size(); ++i) { keys[i] = civics[i].c_str(); lens[i] = civics[i].size(); }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = reform_raw(keys, lens, static_cast<int>(civics.size()), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.reform_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("reform civics (%zu) -> rc=%d %s", civics.size(), rc, msg);
     out = msg;
     return rc == 1;
 }

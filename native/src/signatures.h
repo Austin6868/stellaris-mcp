@@ -890,7 +890,6 @@ inline constexpr int kAcBonus = 0x132;      // PLANET_ASCENSION_COMPLETION_BONUS
 // M2 日志会记下控制台执行时的 TID，再拿它和候选（DX9 Present / EndScene）比对。
 inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)
 
-}  // namespace bridge::sig
 
 // ---------------- 星球自动化 / 自动研究（2026-12-02，录制 + 静态分析） ----------------
 // 星球自动化开关（界面"Automation Settings"右上角按钮，sub_134ba40）：命令虚表 0x256fbd8（0x30 字节）：
@@ -937,3 +936,29 @@ inline constexpr const char* kAgendaSet =
     "72 ?? 48 8B 12 89 4D C0 48 89 4D C8 48 89 4D D0 48 89 4D E0 48 C7 45 E8 0F 00 00 00 C6 45 D0 00 49 FF C0 42 80 3C 02 00 75 ?? "
     "48 8D 4D C0 E8 ?? ?? ?? ?? 89 5D F0 33 D2 48 8D 4D A0 E8 ?? ?? ?? ??";
 inline constexpr int kAsVtbl = 0x3d;
+
+// ---------------- 政府改革 / 公民性（2026-12-02，静态分析 + 读内存） ----------------
+// 改革窗口（government_mod_window）"确定"= sub_16e4500：sub_16e43c0 造命令 → 校验槽 0x40（sub_787a70）→ 投递。
+// 命令虚表 0x2573180（0x48 字节）：+0x20 国家、+0x28 权力类型（authority）对象、+0x30 公民性向量 {虚表 0x24d3228, +8 数据,
+//   +0x10 i32 容量, +0x14 i32 条数}（= 改革后的**全部**公民性），用 sub_2d3250(&向量, 0, 数组, 条数) 填。槽 0 = 析构（标志 0 只释放向量）。
+// 校验 sub_787a70：先 sub_7ecac0(国家, 原因) 查花费（帝国规模 × define，凝聚力不够 → GOVERNMENT_CHANGE_CANNOT_AFFORD；
+//   修正 0xd9 = 免费改革），再查权力类型、每个公民性的条件（TRIGGER_HAS_CIVIC / NOT_HAS_CIVIC）。
+// 【已验证，读内存 2329.07】国家 +0x1db0 = 政府对象：+0x10 政府类型、+0x18 权力类型、+0x20 公民性向量（同上布局）。
+inline constexpr const char* kReformCmd =
+    "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B E8 B9 48 00 00 00 E8 ?? ?? ?? ?? 48 8B F8 48 89 84 24 88 00 00 00 4C 8D 3D ?? ?? ?? ?? "
+    "4C 89 7C 24 30 45 33 F6 4C 89 74 24 38 4C 89 74 24 40 44 8B 8B 6C 02 00 00 4C 8B 83 60 02 00 00 33 D2 48 8D 4C 24 30 E8 ?? ?? ?? ?? "
+    "48 8B 8B 20 02 00 00 48 85 ED B8 FF FF FF FF 74 ?? 8B 45 20 C7 47 08 FF FF FF FF 44 89 77 0C C7 47 10 00 00 FF FF 66 44 89 77 14 "
+    "44 88 77 16 44 89 77 18 48 8D 15 ?? ?? ?? ?? 48 89 17 89 47 20 48 89 4F 28";
+inline constexpr int kRfVecVtbl = 0x27;   // lea r15, 向量虚表（0x24d3228）
+inline constexpr int kRfVecAssign = 0x53; // call sub_2d3250(&向量, 0, 数组, 条数)
+inline constexpr int kRfVtbl = 0x8d;      // lea rdx, 改革命令虚表（0x2573180）
+// 公民性数据库（0x333e808，首项 civic_corvee_system）：sub_582c?? 里 mov r14,[rip+]。运行时再用首项名字核对。
+inline constexpr const char* kCivicDb =
+    "45 DC 48 89 45 A0 48 85 C0 0F 8E 11 01 00 00 41 8B CC 48 89 4D 58 66 90 4C 8B 35 ?? ?? ?? ?? 4C 8B 7D D0 4C 03 F9 49 8B F4 "
+    "49 63 46 64 85 C0 7E ?? 4C 8B E8 49 8B 47 20";
+inline constexpr int kCivicDbGlobal = 0x1b;
+inline constexpr int kCountryGovOff = 0x1db0;  // 【已验证】多处 mov rcx,[国家+0x1db0]（如 0x16e4540、0x14bc564）
+inline constexpr int kGovAuthorityOff = 0x18;  // 【已验证，读内存】
+inline constexpr int kGovCivicsOff = 0x20;     // 【已验证，读内存】向量对象起点（数据 +8、条数 +0x14）
+
+}  // namespace bridge::sig

@@ -2056,6 +2056,19 @@ def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool
 
 # 行动虚表 → 行动名（2026-11-30：扫工厂 sub_acb620 里每个 'mov edx, 编号 … lea 虚表'，编号按注册表 sub_185940 对名字；60 项，手工核对过 7 项）
 _ACTION_VTBLS = {
+    # 附庸 / 宗主类（2026-12-02 补：这些不在工厂 sub_acb620 里，另有构造函数如 sub_c22020；按虚表槽 0x70 的名字函数
+    # "lea rax, ACTION_XXX; ret" 反查——全 exe 68 个行动虚表，与原表 57 个一致（4 个只是本地化键少了 _status 后缀））
+    '0x25a6160': 'action_cancel_subject_integration',
+    '0x25a6308': 'action_integrate_subject',
+    '0x25a64b0': 'action_negotiate_existing_agreement',
+    '0x25a6690': 'action_propose_secret_fealty',
+    '0x25a6838': 'action_pledge_secret_fealty',
+    '0x25a69e0': 'action_propose_to_break_secret_fealty',
+    '0x25a6b88': 'action_break_secret_fealty',
+    '0x25a6d30': 'action_ask_to_become_subjugated',
+    '0x25a6f10': 'action_ask_to_be_released_subject',
+    '0x25a70b8': 'action_release_subject',
+    '0x25a7260': 'action_demand_subjugation',  # 2253.01 Quvarian 发来：要求我方臣服（构造 sub_c23a40，行动编号 0x2eb1）
     '0x258f200': 'action_open_pre_ftl_homeworld',
     '0x258f3a8': 'action_stop_pre_ftl_trade',
     '0x258f550': 'action_pre_ftl_trade',

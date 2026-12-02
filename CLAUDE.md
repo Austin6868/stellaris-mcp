@@ -1155,3 +1155,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   减的是不在模板里的那个设计，补员照旧按原数造，海军容量超到 140 / 120（靠 disband_ship 解决）。现在按 ship_size 时先用模板里现有的同尺寸设计
   （`design_picked_from: template`），模板里没有该尺寸时减船直接报错；加船时按 empire_stats（存档已用 + 游戏实时上限）算补员后海军容量，超了给 warning。
   `_facts.fleet_templates` 带 upgrade（设计>升级 ID x 艘数）。
+- **外交行动虚表补全（2026-12-02，大臣 2253.01 报 Quvarian 发来未知提案 vtbl 0x25a7260）**：每个行动类虚表槽 0x70 是"lea rax, ACTION_XXX; ret"的名字函数——
+  扫 .rdata 里指向这些函数的指针（虚表 = 指针地址 − 0x70）得到全 exe 68 个行动虚表。原表（工厂 sub_acb620 扫出）57 个全部一致，
+  新增 11 个附庸 / 宗主类（工厂里没有，各有构造函数），其中 0x25a7260 = action_demand_subjugation（构造 sub_c23a40，编号 0x2eb1 = 注册表
+  "action_demand_subjugation"）：对方要求我方臣服。

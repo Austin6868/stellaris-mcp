@@ -204,6 +204,12 @@ cost 2030 unity. Until the 3rd perk, unity goes to finishing tradition trees (ea
 and then goes idle. That idle constructor is the signal to run `list_colony_targets` and colonize the
 new `pc_habitat` planet. Campaign 5's Sol habitat sat empty from 2284 to 2288. Habitat districts are
 `district_hab_energy/science/mining/housing`; they need Voidborne (+2 districts) to have free slots.
+**Leaders and building slots are free power; check them every 10 years.** Campaign 5 ran from about 2250 to 2327
+with no planet governors (officials via `assign_leader {planet_id}`), an idle commander and nobody on the
+council, until the emperor noticed. Every zone (Civilian Industry, generator, mining, farming) has 3 building
+slots. The `*_districts_1` buildings boost their district and factory / food-processing buildings add jobs.
+`growth_report`'s free-slot estimate said 0 for Earth while the UI showed 12 empty slots, so read
+`list_build_options` per zone instead. Use the game's planet automation when the tool exists.
 **Once growth works, jobs become the cap: run `growth_report` every few years and read `civilians`.**
 In 2308 Earth, Dis and New Roanoke had 3,200 unemployed civilians while food and energy were in deficit.
 Add farming / generator districts (270 minerals each) and fill empty zone slots before buying deficits

@@ -1058,6 +1058,17 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task([](std::string& out) { return actions::game_info(out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "research_switch") {
+        auto t = req.find("tech");
+        auto c = req.find("cancel");
+        if (t == req.end() || t->second.kind != json::Value::String || c == req.end() || c->second.kind != json::Value::String)
+            return error_response(id, "research_switch needs string 'tech' and string 'cancel'");
+        std::string key = t->second.str, old = c->second.str;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task([=](std::string& out) { return actions::research_switch(old, key, dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "research") {
         auto t = req.find("tech");
         if (t == req.end() || t->second.kind != json::Value::String || t->second.str.empty())

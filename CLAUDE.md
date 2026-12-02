@@ -1109,3 +1109,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   工具把三选一按"经济 / 军事 / 其他"排序（启发式：修正名 + 被 buildings / zones / districts / pop_jobs vs component_templates / ship_sizes / 恒星基地引用次数），
   列 leads_to_economy（它是哪些经济科技的前置），正在研究的是军事类而选项里有经济类时给 warning；`economy_techs_not_drawn_yet` = 前置已满足、
   potential 按 _CountryTriggers 不判 False、还没进三选一的一 / 二级经济科技（只能等重抽）。胜利分军力 0 分，和平期应偏经济。
+- **中途换研究（2026-12-02，静态；大臣报 set_research 在领域忙时必拒）**：选研究命令的校验 = sub_8f9b10(国家+0x1aa0, 科技, 原因)，
+  最后遍历该领域研究队列，有在研项目就 false——领域忙时选研究必被拒。界面"cancel_research"按钮投取消命令 0x2572de8（0x30：+0x20 国家、
+  +0x28 科技对象；校验 sub_786be0 只查科技 / 国家有效；执行 sub_786a30 从该领域队列移除）。`research_switch {tech, cancel, dry_run}`：
+  校验取消 → 投取消 → 投选研究（跳过预检，按投递顺序执行）。【已验证 dry-run 2215.08】工程 Carrier Operations → Artificial Workforce 通过；
+  未知科技被拒。实投未测；原项目进度是否保留（stored_techpoints_for_tech）未实证。MCP `switch_research {tech}`（自动找领域和当前项目，写后读回）。

@@ -6494,3 +6494,32 @@ def _loc_key(k):
         return render({'key': k})
     except Exception:  # noqa: BLE001
         return k
+
+
+@action('switch_research', '【会改动游戏】中途换研究——和科技界面先取消当前研究再点新选项一样。tech 必须在该领域当前三选一里；'
+        '领域正忙时 set_research 必被拒（游戏的"能否研究"检查要求领域空着），用这个。原项目进度留在存档 stored_techpoints_for_tech（未实证）',
+        params={'tech': '要换成的科技键（research_advice / get_research 的选项）', 'dry_run': '只校验，默认 false'})
+def _switch_research(ctx, tech, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(0)
+    r = s.research()
+    area = next((a for a, opts in (r.get('options') or {}).items() if tech in [o['key'] for o in opts]), None)
+    if area is None:
+        raise ValueError(f'{tech} 不在当前任何领域的三选一里：{ {a: [o["key"] for o in v] for a, v in (r.get("options") or {}).items()} }')
+    cur = [x['key'] for x in ((r.get('current') or {}).get(area) or [])]
+    if not cur:
+        res = ctx.pipe().research(tech) if not dry_run else {'game_ok': True, 'output': '领域空着，直接 set_research 即可'}
+        return {'ok': bool(res.get('game_ok')), 'output': res.get('output'), 'area': area, 'cancelled': None, 'dry_run': bool(dry_run)}
+    if cur[0] == tech:
+        return {'ok': True, 'output': f'{tech} 已经在研究', 'area': area}
+    res = ctx.pipe().request('research_switch', tech=tech, cancel=cur[0], dry_run=bool(dry_run))
+    out = {'ok': bool(res.get('game_ok')), 'output': res.get('output'), 'area': area, 'cancelled': cur[0], 'dry_run': bool(dry_run)}
+    if not dry_run and out['ok']:
+        try:
+            s2 = ctx.snapshot(0)
+            now = [x['key'] for x in ((s2.research().get('current') or {}).get(area) or [])]
+            out['researching_now'] = now
+            if tech not in now:
+                out['warning'] = f'读回 {area} 现在研究 {now}——新选项没上；可能要再 set_research {tech}（领域若空着）'
+        except Exception as e:  # noqa: BLE001
+            out['readback_error'] = str(e)
+    return out

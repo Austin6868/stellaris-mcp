@@ -1051,4 +1051,14 @@ inline constexpr const char* kReinforceB =
     "?? ?? ?? ?? 48 89 4D 50";
 inline constexpr int kRfbVtbl = 0x2c;
 
+// ---------------- 取消研究 / 中途换研究（2026-12-02，静态分析） ----------------
+// 选研究命令（0x2573238）的校验 sub_7869c0 = sub_8f9b10(国家+0x1aa0, 科技, 原因)：最后一段遍历该领域的研究队列，有在研项目就返回 false
+// ——所以领域忙时"选研究"必被拒（大臣 2215 报：Carrier Operations 406/1500 时换 Artificial Workforce 两次被拒）。
+// 界面按钮"cancel_research"（sub_10f3cc0 里）投取消命令 0x2572de8（0x30）：+0x20 国家 ID、+0x28 科技对象；
+// 校验 sub_786be0 只查科技 vtbl[8] 和国家 +0x18 vtbl[8]，执行 sub_786a30 按 sub_8565d0 取领域、从该领域队列里移除这项。
+inline constexpr const char* kCancelResearch =
+    "B9 30 00 00 00 E8 ?? ?? ?? ?? 48 89 44 24 70 48 8B 8E 20 03 00 00 48 85 FF 74 ?? 8B 5F 20 C7 40 08 FF FF FF FF 89 68 0C "
+    "C7 40 10 00 00 FF FF 66 C7 40 14 00 00 C6 40 16 00 89 68 18 48 8D 15 ?? ?? ?? ?? 48 89 10 89 58 20 48 89 48 28 33 D2 48 8B C8";
+inline constexpr int kCrVtbl = 0x3f;
+
 }  // namespace bridge::sig

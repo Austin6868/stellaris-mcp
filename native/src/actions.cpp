@@ -35,6 +35,7 @@ struct {
     void** player_mgr = nullptr;      // 全局变量地址（存的是指针）
     GetPlayerFn get_player = nullptr;
     const void* research_vtbl = nullptr;
+    const void* cancel_research_vtbl = nullptr;
     void** country_tbl = nullptr;
     void** default_country = nullptr;
     CanResearchFn can_research = nullptr;
@@ -146,6 +147,43 @@ int research_raw(const char* key, size_t klen, char* msg, size_t cap) {
         *reinterpret_cast<void**>(c + 0x28) = tech;
         G.post(c, 0);
         snprintf(msg, cap, "research command posted (country %u)", cid);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+// 中途换研究：先投"取消研究"（界面 cancel_research 按钮的命令），再投"选研究"（跳过 sub_8f9b10 预检——领域此刻还忙，
+// 预检必拒；命令按投递顺序执行，取消先执行）。dry：只校验取消命令 + 两项科技都存在。
+int research_switch_raw(const char* cancel_key, size_t clen, const char* key, size_t klen, bool dry, char* msg, size_t cap) {
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p) { snprintf(msg, cap, "no player"); return 0; }
+        uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
+        void* old_tech = find_tech_raw(cancel_key, clen);
+        void* tech = find_tech_raw(key, klen);
+        if (!old_tech || !tech) { snprintf(msg, cap, "unknown technology (%s)", old_tech ? "new" : "current"); return 0; }
+        alignas(16) uint8_t probe[0x30];
+        memset(probe, 0, sizeof probe);
+        fill_header(probe, G.cancel_research_vtbl);
+        *reinterpret_cast<uint32_t*>(probe + 0x20) = cid;
+        *reinterpret_cast<void**>(probe + 0x28) = old_tech;
+        void** vt = *reinterpret_cast<void***>(probe);
+        if (!reinterpret_cast<bool(__fastcall*)(void*)>(vt[0x40 / 8])(probe)) {
+            snprintf(msg, cap, "game rejected cancelling the current research");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts cancelling the current research; the new pick is posted right after it"); return 1; }
+        auto* c = static_cast<uint8_t*>(G.alloc(0x30));
+        memcpy(c, probe, 0x30);
+        G.post(c, 0);
+        auto* r = static_cast<uint8_t*>(G.alloc(0x30));
+        fill_header(r, G.research_vtbl);
+        *reinterpret_cast<uint32_t*>(r + 0x20) = cid;
+        *reinterpret_cast<void**>(r + 0x28) = tech;
+        G.post(r, 0);
+        snprintf(msg, cap, "cancel + research commands posted (country %u)", cid);
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
@@ -364,6 +402,7 @@ bool init() {
         G.post = reinterpret_cast<PostCommandFn>(scan::rel32(a + kRbPost));
     }
     if (uint8_t* t = find_one("TechDb", kTechDb)) G.tech_db = reinterpret_cast<void**>(scan::rel32(t + kTdGlobal));
+    if (uint8_t* t = find_one("CancelResearch", kCancelResearch)) G.cancel_research_vtbl = scan::rel32(t + kCrVtbl);
     g_ready_research = G.get_player && G.tech_db && G.alloc && G.post;
 
     if (uint8_t* o = find_one("OutpostBuilder", kOutpostBuilder)) {
@@ -526,6 +565,15 @@ bool research(const std::string& key, std::string& out) {
     if (!g_ready_research) { out = "research action not available (signature missing)"; return false; }
     char msg[256];
     return finish(research_raw(key.c_str(), key.size(), msg, sizeof msg), msg, out, "research");
+}
+
+bool research_switch(const std::string& cancel_key, const std::string& key, bool dry, std::string& out) {
+    if (!g_ready_research || !G.cancel_research_vtbl) { out = "research switch not available (signature missing)"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = research_switch_raw(cancel_key.c_str(), cancel_key.size(), key.c_str(), key.size(), dry, msg, sizeof msg);
+    if (rc == 1 && !dry && commands::enqueue_count() < before + 2) { snprintf(msg, sizeof msg, "posted but the game did not enqueue both commands"); rc = 0; }
+    return finish(rc, msg, out, dry ? nullptr : "research_switch");
 }
 
 bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, int32_t mode, uint16_t flags,

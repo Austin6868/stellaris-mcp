@@ -1053,3 +1053,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   Python 只放行市场界面的 5 种基础资源，战略资源先用市场 dry-run 问（内部市场要自己有产出才解锁），编号 >= next 的拒。
   【已核对 2208，大臣实投 4 条】存档 market.monthly_trades = [{trade_data: {trade_type: market_sell|market_buy, resource, country}, amount, price, id}]
   （全部国家一张表）。list_monthly_trades 扁平成 {id, side, resource, amount, price}；_facts 加了 monthly_trades（写操作核对）。MCP `list_monthly_trades` / `set_monthly_trade`。
+- **前超光速文明（2026-12-02，大臣缺口 F 基础）**：观察站 = fleet_target_order build、目标 {0, 星球, -1}、**种类 9**（【已验证 dry-run】Jibru 母星
+  Ijax II 919：9 接受；5 / 6 报"不能建在有人居住的星球上"）。MCP `list_primitives`（接触过的、母星、是否在我方边境、有无观察站——观察站检测按
+  舰队 class 含 observation，未核对）/ `build_observation_post`。观察站任务（no / passive_observation / specimen_collection）设置命令待录（先要有一座站）。
+  本局政策旗标 interference_not_allowed / enlightenment_not_allowed。

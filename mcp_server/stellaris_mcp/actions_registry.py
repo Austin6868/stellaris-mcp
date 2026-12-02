@@ -5638,3 +5638,54 @@ def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=
         time.sleep(0.6)
         out['now'] = _list_monthly_trades(ctx, 0)
     return out
+
+
+# ---------------- 前超光速文明（2026-12-02，大臣缺口 F 的基础部分） ----------------
+# 观察站 = 建造命令（同前哨 / 采矿站，fleet_target_order build）目标 {0, 星球, -1}、种类 **9**。
+# 【已验证 dry-run 2209.06】建造船 2 对 Jibru 母星 Ijax II（919）：种类 9 接受；5 / 6 报"不能建在有人居住的星球上"，其他种类无原因拒。
+# 观察站任务（common/observation_station_missions：no_observation / passive_observation / specimen_collection，后者要
+# interference_active / aggressive 政策）的设置命令还没录（要先有一座观察站）。
+
+@action('list_primitives', '前超光速文明（只读，只列接触过的）：文明名、母星、所在星系、是不是在我方边境内、我方有没有观察站',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _list_primitives(ctx, max_age_s: float = 120) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    known = s.known_country_ids()
+    P = s._section('planets')['planet']
+    owners = _system_owners(s)
+    obs_at = set()
+    for f in s.fleets_of(me, include_stations=True, _skip_fog=True):
+        if 'observation' in str(f.get('class')):
+            obs_at.add(str(f.get('orbit_planet') or f.get('planet') or ''))
+            obs_at.add(str(f.get('system_id') or ''))
+    rows = []
+    for cid, c in s.countries().items():
+        if not isinstance(c, dict) or c.get('type') != 'primitive' or str(cid) not in known:
+            continue
+        for pid, p in P.items():
+            if isinstance(p, dict) and str(p.get('owner')) == str(cid):
+                sid = str((p.get('coordinate') or {}).get('origin'))
+                rows.append({'country_id': int(cid), 'name': render(c.get('name')), 'planet_id': int(pid), 'planet': render(p.get('name')),
+                             'planet_class': p.get('planet_class'), 'system_id': int(sid) if sid.isdigit() else sid,
+                             'system_owner': owners.get(sid), 'inside_our_borders': str(owners.get(sid)) == me,
+                             'our_observation_post_here': pid in obs_at or sid in obs_at})
+    return {'primitives': rows, 'note': '建观察站：run_action build_observation_post {fleet_id(建造船), planet_id}（或给建造船开 automate_fleet observation_posts）。'
+                                        '观察站任务（被动观察 = 社会研究）的设置工具等有了第一座观察站再录'}
+
+
+@action('build_observation_post', '【会改动游戏】派建造船在前超光速文明的母星上空建观察站——和右键"建观察站"一样（游戏校验、扣资源）',
+        params={'fleet_id': '建造船舰队 ID', 'planet_id': '前超光速文明母星（list_primitives）', 'append': '追加到指令队列，默认 false',
+                'dry_run': '只校验，默认 false'})
+def _build_observation_post(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    p = (s._section('planets')['planet']).get(str(planet_id))
+    if not isinstance(p, dict):
+        raise ValueError(f'没有星球 {planet_id}')
+    _, c = s.country(str(p.get('owner'))) if p.get('owner') is not None else (None, {})
+    if (c or {}).get('type') != 'primitive':
+        raise ValueError(f'星球 {planet_id} 不是前超光速文明的星球')
+    r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0, target_id=int(planet_id),
+                           system_id=-1, kind=9, append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

@@ -1164,3 +1164,4 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   【已录制 2282.09，大臣同意】Salaam（5179）高山 → 大陆：+0x24 = 68 = 第 68 条（01_advanced pc_alpine → pc_continental），5000 能量 / 3600 天。
   【已验证 dry-run】Spring → 大陆（链接 38）、Port Karakosov → 大陆（4）、地球 → 热带（0）通过；Salaam 再下报 "This Planet is already being terraformed!"。
   生物质只有荒野帝国付（inline_scripts/terraform/triggered_costs）。MCP `terraform {planet_id, to}`（同 from/to 多条时逐条 dry-run 取第一条通过的）。
+  【已验证，实投（大臣，2282.09）】录制那单扣能量 35000→30000；工具又下 4 单全 confirmed：Port Karakosov（2000）、Spring、Salaam-Tragula、La Isabela（各 5000）→ 大陆；核爆星球 New Jerusalem 被游戏拒（要 Climate Restoration）。

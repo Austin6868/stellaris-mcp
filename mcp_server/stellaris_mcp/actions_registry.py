@@ -256,11 +256,19 @@ def _check_outpost(ctx, fleet_id: str, system_id: str) -> dict:
     return out
 
 
-@action('outpost', '【dry_run=false 时会改动游戏】修前哨（同 MCP 工具 build_outpost，但带 dry_run，且未知参数直接报错）',
-        params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID', 'dry_run': '只让游戏校验，默认 false'})
-def _outpost(ctx, fleet_id, system_id, dry_run: bool = False) -> dict:
-    r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+@action('outpost', '【dry_run=false 时会改动游戏】修前哨（同 MCP 工具 build_outpost，但带 dry_run，且未知参数直接报错）。'
+        'append=true = 按住 Shift 追加到这艘船的指令队列（一艘建造船连排几个前哨；影响力在轮到那一单时才扣）',
+        params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID', 'append': '追加到指令队列（Shift），默认 false = 替换当前指令',
+                'dry_run': '只让游戏校验，默认 false'})
+def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False) -> dict:
+    if append:
+        # 同一条前哨命令（0x259add0），走通用的 fleet_target_order：目标 {3, -1, 星系}、种类 0x0a、+0x3d 追加
+        # 【已验证 dry-run 2212】和 build_outpost 对同样的目标给出逐字相同的游戏原因（"already performing"、"not fully surveyed. Lacking …"）
+        r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=3, target_id=-1,
+                               system_id=int(system_id), kind=0x0a, append=True, dry_run=bool(dry_run))
+    else:
+        r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
 
 
 @action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令；带领袖。科学船没有科学家时标 warning（不会勘测 / 自动化不动）',

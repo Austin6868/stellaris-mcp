@@ -5667,16 +5667,20 @@ def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
                 'side': 'buy / sell', 'amount': '每月数量（1–20000）', 'price': '价格限制（卖 = 最低价、买 = 最高价；0 = 不限，默认 0）',
                 'item_id': '现有交易编号（update / remove）', 'dry_run': '只校验，默认 false'})
 def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=0, item_id=None, dry_run: bool = False) -> dict:  # noqa: A002
+    # 注：update 不给 side 时用现有交易的方向（见下）
     act = str(action).lower()
     if act not in ('add', 'update', 'remove'):
         raise ValueError('action 只能是 add / update / remove')
     s = ctx.snapshot(30)
-    if act == 'remove' and item_id is not None:
+    if act in ('remove', 'update') and item_id is not None:
         rows, _ = _monthly_trades(s)
         hit = next((r for r in rows if str(r['id']) == str(int(item_id))), None)
         if hit is None:
             raise ValueError(f'我方没有编号 {item_id} 的每月交易；现有：{[r["id"] for r in rows]}')
-        resource = hit['resource']  # 删除只要编号，资源等照抄现有交易
+        if resource is None:
+            resource = hit['resource']  # 删 / 改只要编号，没给的字段照抄现有交易（大臣 2210 报：update 只给数量会报缺 resource）
+        if act == 'update' and side == 'sell' and hit['side'] == 'buy':
+            side = 'buy'  # side 默认值是 sell；没显式给时沿用现有方向
     if resource is None:
         raise ValueError('要给 resource（remove 给 item_id 即可）')
     res = str(resource)
@@ -5887,3 +5891,138 @@ def _add_to_fleet_template(ctx, fleet_id=None, template_id=None, ship_size=None,
                            remove=bool(remove), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'template_id': int(template_id),
             'design_id': int(design_id)}
+
+
+# ---------------- 修正来源查找 / 影响力规划（2026-12-02，大臣：影响力每月 +4.5，修前哨太慢） ----------------
+_MOD_INDEX: dict = {}
+
+
+def _modifier_index() -> dict:
+    """扫 common/ 下全部 .txt：{修正名: [(类别目录, 顶层定义键, 值)]}。值保留原文（@变量不展开）。"""
+    if _MOD_INDEX:
+        return _MOD_INDEX
+    import re
+    from . import config
+    root = config.GAME_DIR / 'common'
+    head = re.compile(r'^([A-Za-z0-9_@.\-]+)\s*=\s*\{', re.M)
+    line = re.compile(r'^\s*([a-z][a-z0-9_]*)\s*=\s*(-?[\d.]+|@[\w]+)\s*(?:#.*)?$', re.M)
+    for f in root.rglob('*.txt'):
+        try:
+            txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        except OSError:
+            continue
+        cat = f.relative_to(root).parts[0]
+        heads = list(head.finditer(txt))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            for lm in line.finditer(body):
+                _MOD_INDEX.setdefault(lm.group(1), []).append((cat, m.group(1), lm.group(2)))
+    return _MOD_INDEX
+
+
+@action('find_modifier_sources', '修正来源查找（只读，扫游戏文件）：哪些政策 / 公民性 / 传统 / 法令 / 科技 / 建筑 / 岗位 / 天赋 / 议程…带某个修正。'
+        'pattern 是修正名的正则（如 influence_produces、starbase_influence_cost、research_speed）',
+        params={'pattern': '修正名正则', 'category': '只看某个 common 子目录（policies / governments / traditions / edicts / technology / buildings / '
+                'pop_jobs / ascension_perks / council_agendas …），可选', 'limit': '最多返回几条，默认 80'})
+def _find_modifier_sources(ctx, pattern, category=None, limit: int = 80) -> dict:
+    import re
+    rx = re.compile(str(pattern))
+    rows = []
+    for mod, hits in _modifier_index().items():
+        if not rx.search(mod):
+            continue
+        for cat, key, val in hits:
+            if category and cat != category:
+                continue
+            rows.append({'modifier': mod, 'value': val, 'category': cat, 'source': key})
+    rows.sort(key=lambda r: (r['category'], r['modifier'], r['source']))
+    by_cat = {}
+    for r in rows:
+        by_cat[r['category']] = by_cat.get(r['category'], 0) + 1
+    return {'matches': rows[:int(limit)], 'total': len(rows), 'by_category': by_cat,
+            'note': '只列定义里出现的位置；条件（potential / 触发器）和 DLC 门槛另查（list_policies / list_civics / get_traditions / list_edicts …）'}
+
+
+@action('influence_plan', '影响力规划（只读）：当前影响力收入 / 支出构成（存档 budget）、修前哨 / 宣称要花多少，'
+        '以及能加影响力或降前哨花费的来源：现在就能改的政策选项、可加的公民性、可采纳的传统、可启用的法令，其余按游戏文件列出',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _influence_plan(ctx, max_age_s: float = 120) -> dict:
+    import re
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    cm = (c.get('budget') or {}).get('current_month') or {}
+    inc = {k: round(float(v['influence']), 2) for k, v in (cm.get('income') or {}).items() if isinstance(v, dict) and 'influence' in v}
+    exp = {k: round(float(v['influence']), 2) for k, v in (cm.get('expenses') or {}).items() if isinstance(v, dict) and 'influence' in v}
+    stock = (s.empire_summary(s.player_country_id()).get('stockpile') or {}).get('influence')
+    want = re.compile(r'(country_\w*influence_produces_(add|mult)|country_starbase_influence_cost(_distance)?_mult|country_claim_influence_cost_mult)')
+    idx = _modifier_index()
+    sources = {}
+    for mod, hits in idx.items():
+        if want.fullmatch(mod) or want.match(mod):
+            for cat, key, val in hits:
+                sources.setdefault(key, []).append({'modifier': mod, 'value': val, 'category': cat})
+    out = {'stockpile': stock, 'income': inc, 'income_total': round(sum(inc.values()), 2), 'expenses': exp}
+    # 现在能用的：政策选项 / 公民性 / 传统 / 法令 —— 用各自已有的只读工具判断可用，再和来源表求交
+    avail = []
+    try:
+        pol = _list_policies(ctx)
+        for p in pol.get('policies') or []:
+            for o in p.get('can_change_to') or p.get('options') or []:
+                key = o.get('option') if isinstance(o, dict) else o
+                if key in sources:
+                    avail.append({'kind': 'policy', 'policy': p.get('policy'), 'option': key, 'modifiers': sources[key]})
+    except Exception as e:  # noqa: BLE001
+        avail.append({'kind': 'policy', 'error': str(e)})
+    try:
+        cv = _list_civics(ctx, max_age_s, check_game=False)
+        for r in cv.get('addable') or []:
+            if r['civic'] in sources:
+                avail.append({'kind': 'civic', 'civic': r['civic'], 'modifiers': sources[r['civic']], 'civic_points': cv.get('civic_points')})
+    except Exception as e:  # noqa: BLE001
+        avail.append({'kind': 'civic', 'error': str(e)})
+    try:
+        tr = _get_traditions(ctx)
+        for t in tr.get('available_now') or []:
+            key = t.get('key') or t.get('tradition') if isinstance(t, dict) else t
+            if key in sources:
+                avail.append({'kind': 'tradition', 'tradition': key, 'modifiers': sources[key]})
+        have = []
+        for tree in tr.get('adopted_trees') or []:
+            for t in tree.get('adopted') or []:
+                if t.get('key') in sources:
+                    have.append({'kind': 'tradition', 'key': t['key'], 'modifiers': sources[t['key']]})
+            for t in tree.get('remaining') or []:
+                if t.get('key') in sources:
+                    avail.append({'kind': 'tradition_later', 'tradition': t['key'], 'can_adopt_now': t.get('can_adopt'), 'modifiers': sources[t['key']]})
+        _, c2 = s.country(None)
+        for perk in _as_list_any(c2.get('ascension_perks')):
+            if perk in sources:
+                have.append({'kind': 'ascension_perk', 'key': perk, 'modifiers': sources[perk]})
+        out['already_have'] = have
+    except Exception as e:  # noqa: BLE001
+        avail.append({'kind': 'tradition', 'error': str(e)})
+    try:
+        ed = _list_edicts(ctx)
+        for e in ed.get('can_activate_now') or []:
+            key = e.get('edict') if isinstance(e, dict) else e
+            if key in sources:
+                avail.append({'kind': 'edict', 'edict': key, 'modifiers': sources[key]})
+    except Exception as e:  # noqa: BLE001
+        avail.append({'kind': 'edict', 'error': str(e)})
+    out['usable_now'] = avail
+    cats = {}
+    for key, ms in sources.items():
+        for m in ms:
+            cats.setdefault(m['category'], set()).add(key)
+    out['other_sources_by_category'] = {k: sorted(v)[:25] for k, v in sorted(cats.items())}
+    out['levers'] = [
+        '飞升天赋 ap_interstellar_dominion：前哨影响力花费 −20%（要一个空天赋槽 = 采完一棵传统树）',
+        '传统 tr_expansion_reach_for_the_stars：前哨花费 −10%（扩张树第一项）',
+        '科技 tech_autonomous_agents：影响力 +1/月',
+        '实力投射：基础 +2/月 × (1 − 海军覆盖缺口)，缺口 = 1 − 海军规模 / 帝国规模；舰队跟上扩张就拿满',
+        '议员 / 元首特质：trait_ruler_deep_connections（议员 +0.5～1）等；领袖池里有这类特质的优先招进议会',
+        '前哨花费随距离涨（country_starbase_influence_cost_distance_mult）：先修离首都近的']
+    out['note'] = ('4.x 影响力主要来自国家级修正（基础 3、实力投射、元首 / 议员、理念、公民性、信条），没有政客岗位。'
+                   '降前哨花费（country_starbase_influence_cost_mult）和加收入一样有用。usable_now 只列现在就能改 / 采 / 开的；'
+                   '其他来源（科技、天赋、议程…）看 other_sources_by_category，用 find_modifier_sources 查数值')
+    return out

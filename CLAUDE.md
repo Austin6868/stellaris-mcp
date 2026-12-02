@@ -1074,3 +1074,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   **【坑】第一版把"减"当成"加"**（dry-run 加 50 报"Cannot remove 50 ships"才发现）。**加船校验不查舰队容量**（加 50 也接受），Python 一次限 10。
   设计引用就地构造在命令 +0x28（同 ship_raw），克隆用槽 0x60，投完析构栈上那份。存档 fleet_template.<ID> = {fleet, home_base, fleet_template_design, all_queued, fleet_size}。
   MCP `list_fleet_templates` / `add_to_fleet_template {fleet_id | template_id, ship_size | design_id, count, remove?}`。实投未测（加了以后游戏是否自动在母港排补员待核对）。
+- **影响力规划 / 修正来源查找（2026-12-02，大臣：影响力 +4.5/月，前哨 67）**：`find_modifier_sources {pattern, category?}` 扫 common/ 全部定义
+  （顶层键 → 修正行，@变量不展开；政策选项是嵌套的，不在顶层索引里）。`influence_plan`：存档 country.budget.current_month.income/expenses
+  的 influence 构成 + 能加影响力 / 降前哨花费的来源。**4.x 没有政客岗位**，影响力来自国家级修正：基础 3、实力投射（empire_base +2 ×
+  (1 − 海军覆盖缺口)，缺口 = 1 − 海军规模 / 帝国规模）、元首 / 议员特质（trait_ruler_deep_connections 议员 +0.5～1）、理念（威权 / 蜂巢）、
+  科技 tech_autonomous_agents +1；降前哨花费：tr_expansion_reach_for_the_stars −10%、ap_interstellar_dominion −20%、离首都近更便宜。
+  第 6 局 2211：收入 = 基础 3 + 实力投射 1.46，已有 Reach for the Stars。`set_monthly_trade` update 只给 item_id + amount 时照抄现有资源 / 方向。

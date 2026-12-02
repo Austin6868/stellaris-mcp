@@ -990,3 +990,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `_classify_build` 新状态 `district_cap`，"Uses district set habitat"（栖息地区划在地球上）归 not_allowed。
   原因里夹的科技名（High-Energy Capacitors 等）本国已有，不是缺科技。
 - growth_report 建筑空位：区域文件没写 max_buildings 的用 defines DEFAULT_MAX_PLANET_BUILDINGS_PER_ZONE = 3（以前当 0）。
+- **议会议程（2026-12-02，静态分析；`empire.cpp::agenda_raw`）**：选议程 = 命令 0x2571ef8（0x58：+0x20 议程键 PdxString、+0x50 国家），
+  界面 sub_14bc540；启动 = 命令 0x2573010（0x28：+0x20 国家），界面 sub_14bfdf0。管道 op `council_agenda {agenda | launch:true, dry_run}`。
+  **【坑】选议程的游戏校验只查存在 / 冷却，不查 potential / allow**（psionic、和平主义议程都说能选）——Python `_CountryTriggers`
+  小求值器按存档算（理念、权力类型、公民性、起源、飞升天赋、传统、科技、旗标、修正、DLC），看不懂的标 uncertain。
+  【已验证】过滤后 = 界面"可选议程"三项（Evolving Society / Give and Take / Open Arms）。MCP `list_agendas` / `set_agenda`（实投后读回 council_agenda）。
+  **【坑】当前议程进度已满时界面点别的议程什么都不做**（录制时点了没命令就是这个）。2328.07 观察到满进度的 Infinite Opportunities
+  自己进了"已启动"（我们的日志里没有启动命令），之后"No Agenda Set"。启动命令的校验 sub_788bd0 只查国家和政府 vtbl[0x38]，
+  不清楚查不查提前启动花费（界面写 9700 凝聚力付不起）——**没开放启动工具**，免得绕过花费。

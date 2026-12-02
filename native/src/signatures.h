@@ -920,3 +920,20 @@ inline constexpr int kArVtbl = 0x6b;     // lea rdx, 命令虚表（0x2572ea0）
 // 议会席位指派 = 领袖指派命令（0x25abb28）的岗位类型 9：{9, 任务 10, 议会席位 ID（存档 council_positions 的键）}。
 // 【已验证，录制 2327.07】界面"招募并指派"（0x2572808）带的岗位 = {9, 10, 587202562 = councilor_research}；dry-run：指挥官 -> 国防席位通过、
 // 指挥官 -> 研究席位被拒（职业不符）、官员 -> 国务席位通过。存档：领袖 council_location = {type=council_position id=席位}，席位 leader = 领袖。
+
+// ---------------- 议会议程（council agenda，2026-12-02，静态分析；界面点了没反应才去静态找） ----------------
+// 启动议程（议会界面中间的火箭按钮，sub_14bfdf0，音效 par_ui_agenda）：命令虚表 0x2573010（0x28 字节）：+0x20 国家。界面直接投递。
+inline constexpr const char* kAgendaLaunch =
+    "B9 28 00 00 00 E8 ?? ?? ?? ?? 48 8B D8 48 89 45 40 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 B9 FF FF FF FF 74 ?? 8B 48 20 "
+    "C7 43 08 FF FF FF FF 45 33 F6 44 89 73 0C C7 43 10 00 00 FF FF 66 44 89 73 14 44 88 73 16 44 89 73 18 48 8D 05 ?? ?? ?? ?? "
+    "48 89 03 89 4B 20";
+inline constexpr int kAlVtbl = 0x4f;
+// 选议程（议程列表点一项，sub_14bc540）：命令虚表 0x2571ef8（0x58 字节）：+0x20 议程键 PdxString（0x30）、+0x50 国家。
+// 校验 sub_78c070(&cmd, 0)，克隆 sub_79b090。【坑】界面先查：当前议程进度 >= 花费（已可启动）时点别的议程什么都不做——
+// 2327.07 录制时点 Evolving Society 没有命令就是这个原因（存档 council_agenda_progress 9623）。换议程保留进度（effect 说明原文）。
+inline constexpr const char* kAgendaSet =
+    "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 BB FF FF FF FF 74 ?? 8B 58 20 49 C7 C0 FF FF FF FF 44 89 45 A8 33 C9 89 4D AC "
+    "C7 45 B0 00 00 FF FF 66 89 4D B4 88 4D B6 89 4D B8 48 8D 05 ?? ?? ?? ?? 48 89 45 A0 48 8B 57 60 48 83 C2 20 48 83 7A 18 10 "
+    "72 ?? 48 8B 12 89 4D C0 48 89 4D C8 48 89 4D D0 48 89 4D E0 48 C7 45 E8 0F 00 00 00 C6 45 D0 00 49 FF C0 42 80 3C 02 00 75 ?? "
+    "48 8D 4D C0 E8 ?? ?? ?? ?? 89 5D F0 33 D2 48 8D 4D A0 E8 ?? ?? ?? ??";
+inline constexpr int kAsVtbl = 0x3d;

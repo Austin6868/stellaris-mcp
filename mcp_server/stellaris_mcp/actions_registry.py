@@ -4498,7 +4498,7 @@ def _list_council(ctx, max_age_s: float = 60) -> dict:
             'agenda': {'current': gov.get('council_agenda'), 'progress': _f_or_none(gov.get('council_agenda_progress'))},
             'note': '指派：run_action assign_council {leader_id, position}（position = position_id 或席位类型名）。'
                     '空缺席位没有合适人选：recruit_leader 先招（领袖池里有人），再 assign_council。'
-                    '议程（agenda）进度满了会出"Council Agenda Ready"提醒，启动议程暂无工具'}
+                    '议程：list_agendas / set_agenda（没设议程 = 议程进度白白不涨）'}
 
 
 def _f_or_none(x):
@@ -4537,3 +4537,218 @@ def _assign_council(ctx, leader_id, position, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=9, target=int(pos), task=10, dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'position_id': int(pos),
             'position_type': (CP.get(pos) or {}).get('type')}
+
+
+# ---------------- 议会议程（council agenda，2026-12-02，静态分析） ----------------
+_AGENDA_DEFS: dict = {}
+
+
+def _agenda_defs() -> dict:
+    """common/council_agendas：{键: {potential, allow, modifier, finish_modifier, dlc}}"""
+    if _AGENDA_DEFS:
+        return _AGENDA_DEFS
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'council_agendas').glob('*.txt')):
+        try:
+            data = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (data.items() if isinstance(data, dict) else []):
+            if not isinstance(v, dict):
+                continue
+            req = _dlc_requirements(v.get('potential')) + _dlc_requirements(v.get('allow'))
+            _AGENDA_DEFS[k] = {'modifier': v.get('modifier'), 'finish_modifier': v.get('finish_modifier'),
+                               'potential': v.get('potential'), 'allow': v.get('allow'),
+                               'requires_dlc': sorted(set(req)) or None,
+                               'dlc_ok': (not req) or all(_dlc_trigger_installed(t) for t in req)}
+    return _AGENDA_DEFS
+
+
+_ASCENSION_PERK = {'has_genetic_ascension': 'ap_engineered_evolution', 'has_cybernetic_ascension': 'ap_the_flesh_is_weak',
+                   'has_synthetic_ascension': 'ap_synthetic_evolution', 'has_psionic_ascension': 'ap_mind_over_matter'}
+
+
+class _CountryTriggers:
+    """国家作用域常见触发器的小求值器（议程 potential / allow 用）：True / False / None（看不懂）。
+    【坑】议程命令的游戏校验不查 potential / allow（2328.07 实测：psionic / 和平主义议程都说能选），界面列表才查，所以这里自己算。"""
+
+    def __init__(self, s):
+        self.s = s
+        _, c = s.country(None)
+        self.c = c
+        gov = c.get('government') or {}
+        self.authority = gov.get('authority')
+        self.civics = set(_as_list_any(gov.get('civics')))
+        self.origin = gov.get('origin')
+        self.ethics = set(_as_list_any((c.get('ethos') or {}).get('ethics')))
+        self.perks = set(_as_list_any(c.get('ascension_perks')))
+        self.traditions = set(_as_list_any(c.get('traditions')))
+        ts = c.get('tech_status') or {}
+        self.techs = {str(t) for t in _as_list_any(ts.get('technology'))}
+        self.flags = set((c.get('flags') or {}).keys()) if isinstance(c.get('flags'), dict) else set()
+        tm = c.get('timed_modifier') or {}
+        self.modifiers = {str(x.get('modifier')) for x in _as_list_any(tm.get('items')) if isinstance(x, dict)}
+
+    def _ethic(self, name):
+        return f'ethic_{name}' in self.ethics or f'ethic_fanatic_{name}' in self.ethics
+
+    def atom(self, k, v):
+        yes = str(v) == 'yes'
+        def b(x):
+            return x if yes else (not x)
+        k0 = k.rstrip('?')
+        if k0.startswith('has_') and k0.endswith('_dlc') or k0 == 'has_nemesis':
+            return b(_dlc_trigger_installed(k0))
+        if k0 == 'host_has_dlc':
+            return None
+        if k0 == 'is_gestalt':
+            return b(self.authority in ('auth_hive_mind', 'auth_machine_intelligence'))
+        if k0 == 'is_hive_empire':
+            return b(self.authority == 'auth_hive_mind')
+        if k0 == 'is_machine_empire':
+            return b(self.authority == 'auth_machine_intelligence')
+        if k0 == 'is_megacorp':
+            return b(self.authority == 'auth_corporate')
+        if k0 == 'is_regular_empire':
+            return b(self.authority not in ('auth_hive_mind', 'auth_machine_intelligence'))
+        if k0 in ('is_individual_machine', 'is_nomadic', 'is_dark_consortium_empire', 'is_wilderness_empire', 'is_natural_design_empire'):
+            # 本局人类民主国家都不是；这些都有专门的起源 / 公民性，见到就看不懂
+            special = any(x for x in self.civics | {self.origin or ''} if any(t in x for t in ('machine', 'nomad', 'consortium', 'wilderness', 'natural_design')))
+            return None if special else b(False)
+        if k0 == 'is_homicidal':
+            return b(bool(self.civics & {'civic_fanatic_purifiers', 'civic_machine_terminator', 'civic_hive_devouring_swarm'}))
+        if k0.startswith('is_') and k0[3:] in ('pacifist', 'militarist', 'xenophile', 'xenophobe', 'egalitarian', 'authoritarian',
+                                                  'materialist', 'spiritualist'):
+            return b(self._ethic(k0[3:]))
+        if k0 in _ASCENSION_PERK:
+            return b(_ASCENSION_PERK[k0] in self.perks)
+        if k0 in ('has_purity_ascension', 'has_cloning_ascension', 'has_mutation_ascension'):
+            return b(False) if not _dlc_trigger_installed('has_biogenesis_dlc') else None
+        if k0 in ('has_civic', 'has_valid_civic'):
+            return str(v) in self.civics
+        if k0 == 'has_origin':
+            return str(v) == self.origin
+        if k0 == 'has_ethic':
+            return str(v) in self.ethics
+        if k0 == 'has_tradition':
+            return str(v) in self.traditions
+        if k0 == 'has_ascension_perk':
+            return str(v) in self.perks
+        if k0 == 'has_technology':
+            return str(v) in self.techs
+        if k0 == 'has_country_flag':
+            return str(v) in self.flags
+        if k0 == 'has_modifier':
+            return str(v) in self.modifiers
+        if k0 == 'always':
+            return yes
+        return None
+
+    def block(self, blk, mode='AND'):
+        """块求值：mode AND / OR / NOR / NAND。"""
+        if blk is None:
+            return True
+        items = []
+        if isinstance(blk, list):
+            for x in blk:
+                items.append(self.block(x, 'AND'))
+        elif isinstance(blk, dict):
+            for k, v in blk.items():
+                vals = v if isinstance(v, list) and k not in ('if',) else [v]
+                for one in vals:
+                    if k in ('AND', 'OR', 'NOR', 'NAND'):
+                        items.append(self.block(one, k))
+                    elif k == 'NOT':
+                        r = self.block(one, 'AND')
+                        items.append(None if r is None else not r)
+                    elif k in ('if', 'limit', 'which', 'value', '_op', '_value', '_values'):
+                        items.append(None)
+                    elif k in ('custom_tooltip', 'custom_tooltip_fail') and isinstance(one, dict):
+                        items.append(self.block({x: y for x, y in one.items() if x not in ('fail_text', 'success_text', 'text')}, 'AND'))
+                    elif k in ('fail_text', 'success_text', 'text'):
+                        continue
+                    elif isinstance(one, dict):
+                        # ideology? = {is_pacifist = yes} 这类子作用域：只认 ideology（= 本国理念）
+                        items.append(self.block(one, 'AND') if k.rstrip('?') == 'ideology' else None)
+                    else:
+                        items.append(self.atom(k, one))
+        else:
+            return None
+        def all3(xs):
+            if any(x is False for x in xs):
+                return False
+            return None if any(x is None for x in xs) else True
+        def any3(xs):
+            if any(x is True for x in xs):
+                return True
+            return None if any(x is None for x in xs) else False
+        if mode == 'AND':
+            return all3(items)
+        if mode == 'OR':
+            return any3(items)
+        if mode == 'NOR':
+            r = any3(items)
+            return None if r is None else not r
+        if mode == 'NAND':
+            r = all3(items)
+            return None if r is None else not r
+        return None
+
+
+@action('list_agendas', '议会议程（只读）：当前议程和进度、游戏校验现在能选的议程（带效果：进行中修正 modifier、启动后修正 finish_modifier）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_agendas(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    gov = c.get('government') or {}
+    pipe = ctx.pipe()
+    rows, unavailable = [], []
+    tr = _CountryTriggers(s)
+    for k, d in _agenda_defs().items():
+        if not d['dlc_ok']:
+            continue
+        pot = tr.block(d['potential'])
+        if pot is False:
+            continue
+        r = pipe.request('council_agenda', agenda=k, dry_run=True)
+        if not r.get('game_ok'):
+            continue  # 冷却中 / 不存在
+        allow = tr.block(d['allow'])
+        row = {'agenda': k, 'name': render({'key': f'council_agenda_{k}_name'}) or k,
+               'modifier': d['modifier'], 'finish_modifier': d['finish_modifier']}
+        if pot is None or allow is None:
+            row['uncertain'] = '条件里有工具看不懂的触发器，界面列表里核对一下'
+        (unavailable if allow is False else rows).append(row)
+    return {'current': gov.get('council_agenda'), 'progress': _f_or_none(gov.get('council_agenda_progress')),
+            'available': rows, 'unavailable_allow_failed': [r['agenda'] for r in unavailable],
+            'note': '选：run_action set_agenda {agenda}。换议程保留已有进度（游戏 effect 说明原文）；但当前议程进度已满（可启动）时界面不让换。'
+                    '进度 = 每位议员每月 10 + 技能 0.5/级（defines），议员越多越快。'
+                    '启动：2328.07 观察到进度满后议程自己进了"已启动"，没有我们的命令；提前花凝聚力启动暂不提供（游戏校验不查花费，没核实）'}
+
+
+@action('set_agenda', '【会改动游戏】选议会议程——和议会界面议程列表点一项一样（游戏校验）',
+        params={'agenda': '议程键（list_agendas 里的，如 agenda_evolving_society）', 'dry_run': '只校验，默认 false'})
+def _set_agenda(ctx, agenda, dry_run: bool = False) -> dict:
+    d = _agenda_defs().get(str(agenda))
+    if d is None:
+        raise ValueError(f'没有议程 {agenda}（list_agendas）')
+    if not d['dlc_ok']:
+        raise ValueError(f'议程 {agenda} 需要未安装的 DLC：{d["requires_dlc"]}')
+    tr = _CountryTriggers(ctx.snapshot(300))
+    pot, allow = tr.block(d['potential']), tr.block(d['allow'])
+    if pot is False or allow is False:
+        # 游戏校验不查 potential / allow——不拦就等于选了界面不给选的议程
+        raise ValueError(f'议程 {agenda} 本国不满足条件（{"potential" if pot is False else "allow"}），界面不会给选')
+    r = ctx.pipe().request('council_agenda', agenda=str(agenda), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if out['ok'] and not dry_run:
+        import time
+        time.sleep(0.6)
+        try:
+            _, c = ctx.snapshot(0).country(None)
+            out['council_agenda_now'] = (c.get('government') or {}).get('council_agenda')
+        except Exception:  # noqa: BLE001
+            pass
+    return out

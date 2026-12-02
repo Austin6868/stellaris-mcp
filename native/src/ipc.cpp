@@ -597,6 +597,19 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "council_agenda") {
+        // {launch: true} 或 {agenda: key}, dry_run
+        auto l = req.find("launch");
+        bool launch = l != req.end() && l->second.kind == json::Value::Bool && l->second.b;
+        auto k = req.find("agenda");
+        std::string key = (k != req.end() && k->second.kind == json::Value::String) ? k->second.str : "";
+        if (!launch && key.empty()) return error_response(id, "council_agenda needs launch:true or agenda:<key>");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::council_agenda(launch, key, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "auto_research") {
         // {area: 0 物理 / 1 社会 / 2 工程, on, dry_run}
         bool ha = false;

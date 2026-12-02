@@ -109,6 +109,8 @@ struct {
     int pa_flag_off = -1;
     const void* ar_vtbl = nullptr;
     int ar_flag_off = -1;
+    const void* agenda_launch_vtbl = nullptr;
+    const void* agenda_set_vtbl = nullptr;
 } G;
 
 std::map<std::string, int> g_action_ids;
@@ -915,6 +917,35 @@ int auto_research_raw(int area, bool on, uint32_t player, bool dry, char* msg, s
     }
 }
 
+// 议程：what 0 = 选议程（key），1 = 启动当前议程
+int agenda_raw(int what, const char* key, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (what == 1) {
+            alignas(16) uint8_t c[0x28];
+            memset(c, 0, sizeof c);
+            fill_header(c, G.agenda_launch_vtbl);
+            *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+            int rc = validate_post(c, dry);
+            if (!rc) snprintf(msg, cap, "game rejected launching the agenda: %s", why_or("(no reason text) not ready / cannot afford early launch"));
+            else snprintf(msg, cap, dry ? "game accepts launching the current agenda" : "council agenda launched");
+            return rc;
+        }
+        alignas(16) uint8_t c[0x58];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.agenda_set_vtbl);
+        game::pdx_string_make(c + 0x20, key);
+        *reinterpret_cast<uint32_t*>(c + 0x50) = player;
+        int rc = validate_post(c, dry);
+        game::pdx_string_free(c + 0x20);
+        if (!rc) snprintf(msg, cap, "game rejected agenda %s: %s", key, why_or("(no reason text) unknown / not allowed / on cooldown"));
+        else snprintf(msg, cap, "%s agenda %s", dry ? "game accepts selecting" : "selected", key);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the agenda command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1072,6 +1103,8 @@ bool init(void* alloc, void* post) {
         G.ar_flag_off = *reinterpret_cast<int32_t*>(p + kArFlagOff);
         G.ar_vtbl = scan::rel32(p + kArVtbl);
     }
+    if (uint8_t* p = find_first("AgendaLaunch", kAgendaLaunch, &hits); p && hits == 1) G.agenda_launch_vtbl = scan::rel32(p + kAlVtbl);
+    if (uint8_t* p = find_first("AgendaSet", kAgendaSet, &hits); p && hits == 1) G.agenda_set_vtbl = scan::rel32(p + kAsVtbl);
     bridge::log::write("planet automation: %d (flag 0x%x); auto research: %d (flag 0x%x)", G.pa_vtbl != nullptr, G.pa_flag_off,
                        G.ar_vtbl != nullptr, G.ar_flag_off);
     bridge::log::write("colony ascension: cmd %d, tier offset 0x%x, cost %d", G.asc_vtbl != nullptr, G.asc_tier_off,
@@ -1639,6 +1672,20 @@ bool set_auto_research(int area, bool on, uint32_t player, bool dry, std::string
     int rc = auto_research_raw(area, on, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.ar_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("auto research area %d on=%d -> rc=%d %s", area, on, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool council_agenda(bool launch, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    const void* vt = launch ? G.agenda_launch_vtbl : G.agenda_set_vtbl;
+    if (!(G.post && vt)) { out = "council agenda command not available (signature missing)"; return false; }
+    if (!launch && key.empty()) { out = "need an agenda key"; return false; }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = agenda_raw(launch ? 1 : 0, key.c_str(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, vt)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("council agenda launch=%d '%s' -> rc=%d %s", launch, key.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

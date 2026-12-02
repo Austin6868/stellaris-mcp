@@ -109,19 +109,19 @@
    "until": null
   },
   {
-   "id": 24,
-   "note": "Leaders / buildings (2327.07, emperor flagged): governors now on Earth (33554450), Dis (83886505), New Roanoke (100663795); commander 16777735 on fleet 3. Still to do: governors for Anchor / New Coventry / others (pool had only 3 officials), council seats (tool requested), fill zone building slots on every planet (Earth done 4: factory, farming/generator/mining _districts_1). Tool session asked for planet automation + council + list_build_options district bug.",
-   "check": null,
-   "added_date": null,
-   "added_at": "2026-12-02 00:19",
-   "until": null
-  },
-  {
    "id": 25,
    "note": "Minerals are now the bottleneck (2327: income +15/mo, market 3.4-3.5 trade/unit). Stop selling minerals. Districts are capped per colony (Earth 16, Dis 12: game says 'This Colony can only support N Districts'), so grow output via zone buildings (*_districts_1, factory, food processing). Dis farming_districts_1 (zone 483) still to build (360 minerals).",
    "check": null,
    "added_date": null,
    "added_at": "2026-12-02 00:26",
+   "until": null
+  },
+  {
+   "id": 26,
+   "note": "Leaders/council 2327.07: council full (research Darya Petrenko 83886466, defense Ronald Murdoch 134218101, state Renata Alonso 318767528); governors on Earth / Dis / New Roanoke; planet automation ON for all 17 colonies; auto-research ON. Still: governors for Anchor 3901, New Coventry 4271 etc. when officials appear in the pool; agenda Infinite Opportunities ready (launch tool requested); unspent civic points (tool requested). Run periodic_review.md every 5 years (next 2332).",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 00:37",
    "until": null
   }
  ]

@@ -613,6 +613,17 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "job_limit") {
+        bool hj = false, hl = false;
+        double jid = num(req, "job_id", -1, &hj), lim = num(req, "limit", -1, &hl);
+        if (!hj || !hl || jid < 0 || lim < 0) return error_response(id, "job_limit needs job_id, limit (save units: 100 = one job)");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t J = static_cast<uint32_t>(jid);
+        int64_t L = static_cast<int64_t>(lim * 100000.0 + 0.5);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::set_job_limit(J, L, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "reinforce_template") {
         bool ht = false;
         double tid = num(req, "template_id", -1, &ht);

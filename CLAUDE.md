@@ -1114,3 +1114,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   +0x28 科技对象；校验 sub_786be0 只查科技 / 国家有效；执行 sub_786a30 从该领域队列移除）。`research_switch {tech, cancel, dry_run}`：
   校验取消 → 投取消 → 投选研究（跳过预检，按投递顺序执行）。【已验证 dry-run 2215.08】工程 Carrier Operations → Artificial Workforce 通过；
   未知科技被拒。实投未测；原项目进度是否保留（stored_techpoints_for_tech）未实证。MCP `switch_research {tech}`（自动找领域和当前项目，写后读回）。
+- **岗位上限（2026-12-02，静态 + 读内存；大臣：暂时少开铸造厂岗位）**：命令 0x256f618（0x30：+0x20 国家、+0x24 岗位 ID = 存档 pop_jobs 键、
+  +0x28 int64 上限 = 存档单位 ×100000，100 = 1 个岗位）。校验 sub_7822b0：我方殖民地、夹到 [0, max] 后要和当前不同；执行写岗位 +0x110。
+  【已验证，读内存】岗位 +0x100 = max_workforce ×100000、+0x110 = workforce_limit、+0x218 = 殖民地。【已验证 dry-run 2216.01】Thinis 铸造厂 5→4 / 0 通过，
+  不变（5）被拒，不存在的岗位被拒。实投未测。管道 op `job_limit {job_id, limit(存档单位), dry_run}`；MCP `list_job_limits {planet_id}` / `set_job_limit {planet_id, job, jobs}`；
+  `_facts.job_limits` 记我方各岗位 "上限/总数"。

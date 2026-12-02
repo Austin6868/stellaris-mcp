@@ -1061,4 +1061,15 @@ inline constexpr const char* kCancelResearch =
     "C7 40 10 00 00 FF FF 66 C7 40 14 00 00 C6 40 16 00 89 68 18 48 8D 15 ?? ?? ?? ?? 48 89 10 89 58 20 48 89 48 28 33 D2 48 8B C8";
 inline constexpr int kCrVtbl = 0x3f;
 
+// ---------------- 岗位上限（星球岗位 +/− / 滑块，2026-12-02，静态 + 读内存） ----------------
+// 界面岗位滑块（sub_133d130，另有 0x133da00 / 0x133db40 两处 +/−）投命令 0x256f618（0x30）：+0x20 国家、+0x24 岗位 ID（岗位表 0x3340fd0，
+// 项 +0x10 = ID = 存档 pop_jobs 的键）、+0x28 int64 上限（定点 ×100000，单位同存档 max_workforce：100 = 1 个岗位）。
+// 校验 sub_7822b0：国家有效、岗位所在殖民地（岗位 +0x218）归该国、值夹到 [0, 岗位 +0x100 = max_workforce] 后要和当前 +0x110 不同。
+// 执行 sub_7821e0：岗位 +0x110 = clamp(值, 0, max)（负数 = 0），再刷新殖民地。【已验证，读内存 2215.08】Thinis 铸造厂 1662：
+// +0x100 = 50000000（存档 max_workforce 500）、+0x110 = 50000000（workforce_limit 500）、+0x218 = 63（殖民地）。
+inline constexpr const char* kJobLimit =
+    "C7 44 24 28 FF FF FF FF 33 ED 89 6C 24 2C C7 44 24 30 00 00 FF FF 66 89 6C 24 34 40 88 6C 24 36 89 6C 24 38 4C 8D 3D ?? ?? ?? ?? "
+    "4C 89 7C 24 20 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 70 20 89 74 24 40 8B 5B 10 89 5C 24 44 48 89 7C 24 48";
+inline constexpr int kJlVtbl = 0x27;
+
 }  // namespace bridge::sig

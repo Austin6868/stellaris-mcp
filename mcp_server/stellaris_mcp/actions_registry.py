@@ -126,6 +126,12 @@ def _facts(s) -> dict:
         out['fleet_templates'][_tid] = ','.join(
             f"{((e.get('ship_design_implementation') or {}).get('design'))}x{e.get('count')}"
             for e in _as_list_any(_t.get('fleet_template_design')) if isinstance(e, dict))
+    # 岗位上限（set_job_limit 核对用）：我方殖民地每个有上限的岗位 → workforce_limit / max_workforce
+    _mycols = {str(p.get('colony')) for p in ((s._section('planets') or {}).get('planet') or {}).values()
+               if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None}
+    out['job_limits'] = {str(jid): f"{j.get('workforce_limit')}/{j.get('max_workforce')}"
+                         for jid, j in (s._section('pop_jobs') or {}).items()
+                         if isinstance(j, dict) and str(j.get('planet')) in _mycols and str(j.get('max_workforce')) not in ('-1', 'None')}
     out['monthly_trades'] = sorted(
         f"{(t.get('trade_data') or {}).get('trade_type')}:{(t.get('trade_data') or {}).get('resource')}:{t.get('amount')}@{t.get('price')}#{t.get('id')}"
         for t in _as_list_any((s._section('market') or {}).get('monthly_trades'))
@@ -6523,3 +6529,51 @@ def _switch_research(ctx, tech, dry_run: bool = False) -> dict:
         except Exception as e:  # noqa: BLE001
             out['readback_error'] = str(e)
     return out
+
+
+# ---------------- 岗位上限（2026-12-02，大臣：暂时少开铸造厂岗位） ----------------
+def _colony_jobs(s, planet_id):
+    from .localisation import render
+    P = (s._section('planets') or {}).get('planet') or {}
+    p = P.get(str(int(planet_id)))
+    me = str(s.player_country_id())
+    if not isinstance(p, dict) or str(p.get('owner')) != me or p.get('colony') is None:
+        raise ValueError(f'星球 {planet_id} 不是我方殖民地')
+    col = str(p.get('colony'))
+    rows = []
+    for jid, j in (s._section('pop_jobs') or {}).items():
+        if not isinstance(j, dict) or str(j.get('planet')) != col:
+            continue
+        mx = _f_float(j.get('max_workforce'))
+        if mx <= 0:
+            continue  # 平民 / 仆役等没有上限的
+        rows.append({'job_id': int(jid), 'type': j.get('type'), 'jobs_max': round(mx / 100, 2),
+                     'jobs_limit': round(_f_float(j.get('workforce_limit')) / 100, 2), 'jobs_filled': round(_f_float(j.get('workforce')) / 100, 2)})
+    rows.sort(key=lambda r: r['type'] or '')
+    return render(p.get('name')), rows
+
+
+@action('list_job_limits', '星球岗位上限（只读）：每类岗位的总数 / 当前上限 / 已填（单位 = 岗位；存档 100 workforce = 1 个岗位）',
+        params={'planet_id': '星球 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_job_limits(ctx, planet_id, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    name, rows = _colony_jobs(s, planet_id)
+    return {'snapshot_date': s.date, 'planet': name, 'jobs': rows,
+            'note': '改：run_action set_job_limit {planet_id, job, jobs}（jobs 可带小数；= jobs_max 即不限）'}
+
+
+@action('set_job_limit', '【会改动游戏】调星球某类岗位的上限——和星球界面岗位旁的 +/− 一样（游戏校验）。用来暂时少开某类岗位（如铸造厂吃矿物）',
+        params={'planet_id': '星球 ID', 'job': '岗位类型（如 foundry）或 job_id', 'jobs': '上限几个岗位（0..总数，可带小数；给总数 = 不限）',
+                'dry_run': '只校验，默认 false'})
+def _set_job_limit(ctx, planet_id, job, jobs, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(0)
+    name, rows = _colony_jobs(s, planet_id)
+    hit = [r for r in rows if str(r['job_id']) == str(job) or r['type'] == str(job)]
+    if len(hit) != 1:
+        raise ValueError(f'{name} 上找不到唯一的岗位 {job}；有：{[(r["type"], r["job_id"]) for r in rows]}')
+    h = hit[0]
+    n = float(jobs)
+    if not 0 <= n <= h['jobs_max']:
+        raise ValueError(f'jobs 要在 0..{h["jobs_max"]} 之间（{h["type"]} 总数 {h["jobs_max"]}）')
+    r = ctx.pipe().request('job_limit', job_id=h['job_id'], limit=n * 100, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'planet': name, 'job': h, 'new_limit_jobs': n, 'dry_run': bool(dry_run)}

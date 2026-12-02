@@ -115,6 +115,39 @@ void* find_tech_raw(const char* key, size_t klen) {
 
 // 只读探测：是否在一局游戏里（玩家国家 ID 能在国家表里查到真实对象，而不是默认国家）。主菜单里玩家管理器也存在，
 // 但国家表里查不到它的国家。不调用任何游戏函数之外的写操作。
+// 只读：三个研究领域的在研队列（2026-12-02，大臣：研究空转没人知道）。
+// 布局来自"能否研究" sub_8f9b10：科技状态 = 国家 +0x1aa0；领域 a 的队列在 +(a+3)*0x18：+8 数据、+0x14 条数，每项 0x28、+0x18 科技对象。
+// 【已验证，读内存 2284.05】a = 0 物理 / 1 社会 / 2 工程，条数与存档 tech_status.<领域>_queue 一致；科技对象 +0x20 = 键 std::string。
+int research_queues_raw(int counts[3], char keys[3][96]) {
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p) return 0;
+        uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
+        auto* country = static_cast<uint8_t*>(lookup_country(cid));
+        if (!country || country == *G.default_country) return 0;
+        uint8_t* ts = country + 0x1aa0;
+        for (int a = 0; a < 3; ++a) {
+            uint8_t* q = ts + (a + 3) * 0x18;
+            int n = *reinterpret_cast<int32_t*>(q + 0x14);
+            counts[a] = n;
+            keys[a][0] = 0;
+            if (n > 0 && n < 64) {
+                uint8_t* data = *reinterpret_cast<uint8_t**>(q + 8);
+                uint8_t* tech = data ? *reinterpret_cast<uint8_t**>(data + 0x18) : nullptr;
+                if (tech) {
+                    uint64_t size = *reinterpret_cast<uint64_t*>(tech + 0x30);
+                    uint64_t capy = *reinterpret_cast<uint64_t*>(tech + 0x38);
+                    const char* s = capy >= 16 ? *reinterpret_cast<const char**>(tech + 0x20) : reinterpret_cast<const char*>(tech + 0x20);
+                    if (size > 0 && size < 95) { memcpy(keys[a], s, size); keys[a][size] = 0; }
+                }
+            }
+        }
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 int game_info_raw(uint32_t* cid_out) {
     __try {
         void* p = G.get_player(*G.player_mgr);
@@ -556,6 +589,23 @@ bool tradition_cost(std::string& out) {
                  static_cast<int64_t>(vals[i]) / 100000.0, stock[i] / 100000.0);
         out += buf;
         first = false;
+    }
+    out += "}";
+    return true;
+}
+
+bool research_queues(std::string& out) {
+    if (!g_ready_research) { out = "{}"; return false; }
+    int counts[3] = {0, 0, 0};
+    char keys[3][96] = {{0}, {0}, {0}};
+    int rc = research_queues_raw(counts, keys);
+    if (rc != 1) { out = "{}"; return false; }
+    static const char* names[3] = {"physics", "society", "engineering"};
+    out = "{";
+    for (int a = 0; a < 3; ++a) {
+        char buf[200];
+        snprintf(buf, sizeof buf, "%s\"%s\":{\"count\":%d,\"tech\":\"%s\"}", a ? "," : "", names[a], counts[a], keys[a]);
+        out += buf;
     }
     out += "}";
     return true;

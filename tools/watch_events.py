@@ -18,6 +18,8 @@
 所以每轮还会查一次 list_popups（玩家事件记录表），把没报过的补报出来，这类行带 "source":"poll"、"shown_known":false。
 战争：每轮还读一次我方正在进行的战争数（empire_stats，is_at_war 同款字段），数量变化时打一行
 {"type":"war_status","wars":1,"previous":0}——被宣战 / 和平都会报；详情用 run_action list_wars。
+研究：每轮读内存里三个领域的在研队列（管道 op research_queues），某领域由忙变空、且没开自动研究时打一行
+{"type":"research_idle","area":"physics","last_tech":"..."}。
 """
 from __future__ import annotations
 
@@ -84,6 +86,8 @@ def main() -> int:
     up = None
     reported: set | None = None  # 已报过 / 启动时就开着的玩家事件编号（补漏用）
     wars_seen: int | None = None
+    research_busy: dict = {}   # 领域 → 上一轮是否有在研项目（第一轮只记录，不报）
+    research_last: dict = {}   # 领域 → 最近一次看到的在研科技
     while True:
         try:
             r = client.wait_events(after or 0, timeout_ms=5000)
@@ -148,6 +152,23 @@ def main() -> int:
                       'note': '我方战争数变了（被宣战 / 新战争 / 和平）：run_action list_wars 看详情'})
                 shown += 1
             wars_seen = w
+        # 研究空转（大臣 2284 报：三个领域全空、自动研究全关，一年一 tick 时可能空好几个月）：读内存里的在研队列，
+        # 某领域由"有项目"变成"空"且该领域没开自动研究时报一次
+        try:
+            rq = client.request('research_queues')
+            areas, bits = rq.get('areas') or {}, int(rq.get('auto_research_bits') or 0)
+        except (BridgeError, OSError, ValueError):
+            areas, bits = {}, 0
+        for k, (a, info) in enumerate(sorted(areas.items(), key=lambda x: ['physics', 'society', 'engineering'].index(x[0]))):
+            busy = int(info.get('count') or 0) > 0
+            auto = bool(bits & (1 << ['physics', 'society', 'engineering'].index(a)))
+            if research_busy.get(a) is True and not busy and not auto:
+                emit({'type': 'research_idle', 'area': a, 'last_tech': research_last.get(a),
+                      'note': '这个领域没有在研项目、自动研究也关着：run_action research_advice 选一个（set_research）'})
+                shown += 1
+            if busy:
+                research_last[a] = info.get('tech')
+            research_busy[a] = busy
         if once and shown:
             return 0
 

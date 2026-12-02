@@ -1165,3 +1165,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   【已验证 dry-run】Spring → 大陆（链接 38）、Port Karakosov → 大陆（4）、地球 → 热带（0）通过；Salaam 再下报 "This Planet is already being terraformed!"。
   生物质只有荒野帝国付（inline_scripts/terraform/triggered_costs）。MCP `terraform {planet_id, to}`（同 from/to 多条时逐条 dry-run 取第一条通过的）。
   【已验证，实投（大臣，2282.09）】录制那单扣能量 35000→30000；工具又下 4 单全 confirmed：Port Karakosov（2000）、Spring、Salaam-Tragula、La Isabela（各 5000）→ 大陆；核爆星球 New Jerusalem 被游戏拒（要 Climate Restoration）。
+- **研究空转提醒（2026-12-02，读内存；大臣 2284 报：三个领域全空、自动研究全关，一年一 tick 可能空好几个月）**：科技状态 = 国家 +0x1aa0
+  （"能否研究" sub_8f9b10 的第 1 参），领域 a 的在研队列在 +(a+3)*0x18：+8 数据、+0x14 条数，每项 0x28、+0x18 科技对象，科技 +0x20 = 键 std::string。
+  【已验证，读内存 2284.05】a = 0 物理 / 1 社会 / 2 工程，与存档一致。管道 op `research_queues`（只读，~6 ms）→ {areas: {physics: {count, tech}…}, auto_research_bits}。
+  `watch_events.py` 每轮读一次，某领域由忙变空且该领域没开自动研究时打 {"type":"research_idle","area","last_tech"}（第一轮只记录不报；由忙变空的实际触发未实测）。

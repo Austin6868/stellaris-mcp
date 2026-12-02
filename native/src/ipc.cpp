@@ -1089,6 +1089,20 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task([](std::string& out) { return actions::game_info(out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "research_queues") {
+        std::string js;
+        bool ok = false;
+        uint32_t bits = 0;
+        auto r = mainthread::run_task([&](std::string& out) {
+            ok = actions::research_queues(js);
+            bits = empire::auto_research_bits(actions::player_country_id());
+            out = js;
+            return ok;
+        }, 15000);
+        if (!r.executed) return task_response(id, r);
+        if (!ok) return error_response(id, "research queues not readable (not in game?)");
+        return "{\"id\":" + id + ",\"ok\":true,\"areas\":" + js + ",\"auto_research_bits\":" + std::to_string(bits) + "}";
+    }
     if (op->second.str == "research_switch") {
         auto t = req.find("tech");
         auto c = req.find("cancel");

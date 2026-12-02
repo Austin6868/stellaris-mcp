@@ -6229,6 +6229,7 @@ def _victory_status(ctx, max_age_s: float = 120) -> dict:
     rows.sort(key=lambda x: -_f_float(x[1].get('victory_score')))
     _, mc = s.country(me)
     mine = _score_parts(s, me, mc, sys_count)
+    mine['economy_breakdown'] = _econ_power_parts(mc)
     regular = [cid for cid, c in rows if c.get('type') == 'default']
     mine.update({'rank': _f_int(mc.get('victory_rank')), 'score': round(_f_float(mc.get('victory_score')), 1), 'ranked_countries': len(rows),
                  'rank_among_regular_empires': regular.index(me) + 1 if me in regular else None, 'regular_empires': len(regular),
@@ -6618,3 +6619,26 @@ def _set_favorite_job(ctx, planet_id, job, on: bool = True, dry_run: bool = Fals
         except Exception as e:  # noqa: BLE001
             out['readback_error'] = str(e)
     return out
+
+
+# 经济实力（2026-12-02，静态 + 读内存核对）：sub_7f62e0 = Σ 资源 国家+0x2750[资源] × market_price / market_amount（各自下限 1），
+# 只算 sub_9b26f0 放行的资源；结果存国家 +0x33d8（1/32768 定点）。【已验证 2217.03】读内存：能量 176.08 + 矿物 123.12 + 食物 121.35
+# + 消费品 78.99×2 + 合金 41.25×4 = 743.51 = 国家 +0x33d8 的 743.51；科研 / 凝聚力 / 影响力 / 贸易值不算。+0x2750 = 毛收入（不扣维护），
+# 与存档 budget.current_month.income 各项之和一致（市场每月单不在里面；贸易政策把贸易值转成的能量算在能量里）。战略资源（×10）没实测。
+_ECON_W = {'energy': 1, 'minerals': 1, 'food': 1, 'consumer_goods': 2, 'alloys': 4,
+           'volatile_motes': 10, 'exotic_gases': 10, 'rare_crystals': 10}
+
+
+def _econ_power_parts(c: dict) -> dict:
+    cm = (c.get('budget') or {}).get('current_month') or {}
+    gross = {}
+    for _cat, v in (cm.get('income') or {}).items():
+        if isinstance(v, dict):
+            for r, x in v.items():
+                if r in _ECON_W:
+                    gross[r] = gross.get(r, 0.0) + _f_float(x)
+    pts = {r: round(g * _ECON_W[r], 1) for r, g in gross.items()}
+    return {'gross_income': {r: round(g, 2) for r, g in gross.items()}, 'weight': _ECON_W, 'points': pts,
+            'computed': round(sum(pts.values()), 1), 'saved_economy_power': round(_f_float(c.get('economy_power')), 1),
+            'note': '经济实力 = 月毛产出加权（能量 / 矿物 / 食物 ×1、消费品 ×2、合金 ×4）；科研 / 凝聚力 / 影响力 / 贸易值不计。'
+                    '毛产出不扣消耗：矿物炼成合金是加分（1 合金 = 4 分），少开铸造厂会掉分'}

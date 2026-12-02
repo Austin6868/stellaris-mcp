@@ -1123,3 +1123,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   殖民地 +0x1060 哈希表按岗位类型 +0xb80（阶层键）存该阶层的收藏，同一岗位再投 = 取消，别的岗位 = 替换。FAVORITE_JOB_WEIGHT_MULT = 10。
   岗位表全局 0x3340fd0（同 kFavoriteJob 特征码里取）。【已验证 dry-run 2216.09】Thinis miner / colonist / foundry 通过；岗位不在该殖民地、不存在被拒。
   【已验证，实投（大臣，2216.09）】Thinis 收藏 miner：存档 colony.favorite_jobs = {worker: "miner"}（下一次导出才出现，立刻导出读到 null）。`set_favorite_job {planet_id, job, on}` 先按它判断当前状态再切换，读回最多重试 3 次。
+- **经济实力公式（2026-12-02，静态 + 读内存核对）**：存档写出处 sub_7ada50 显示 economy_power = 国家 +0x33d8（1/32768 定点），由 sub_80ba90 调 sub_7f62e0 算：
+  Σ 资源 国家+0x2750[资源索引] × market_price / market_amount（下限 1），资源经 sub_9b26f0 过滤。【已验证 2217.03 读内存】能量 176.08 + 矿物 123.12
+  + 食物 121.35 + 消费品 78.99×2 + 合金 41.25×4 = 743.51 = +0x33d8；科研 / 凝聚力 / 影响力 / 贸易值不算（过滤掉）。+0x2750 = 月**毛**收入
+  = 存档 budget.current_month.income 各项之和（贸易政策转成的能量算在内，市场每月单不在内）。战略资源权重 ×10 推测（market 10 / 100），未实测。
+  含义：合金 1 = 4 分、消费品 1 = 2 分，消耗不扣——把矿物炼成合金是净加分，砍铸造厂会掉分（2216 铸造厂 5→3 后经济实力 776→738）。
+  `victory_status.us.economy_breakdown` 按存档算（2217.09：自算 743.4 / 存档 743.5）。

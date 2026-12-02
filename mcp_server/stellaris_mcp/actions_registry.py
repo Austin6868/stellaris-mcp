@@ -6161,3 +6161,73 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
         errors.append(f'popups: {e}')
     return {'snapshot_date': s.date, 'count': len(todo), 'todo': todo, 'errors': errors,
             'note': '只读汇总；军舰闲着不算（防守待命正常）。建筑空位 / 囤积看 growth_report'}
+
+
+# ---------------- 胜利分（2026-12-02：目标是普通难度按规则赢，得知道自己排第几） ----------------
+_SCORE_W = {'economy_power': 1.0, 'tech_power': 0.25, 'pops': 0.02, 'colonies': 50.0, 'systems': 10.0}  # defines SCORE_*（军力 0）
+
+
+def _score_parts(s, cid: str, c: dict, sys_count: dict) -> dict:
+    parts = {'economy_power': _f_float(c.get('economy_power')), 'tech_power': _f_float(c.get('tech_power')),
+             'pops': _f_float(c.get('num_sapient_pops')), 'colonies': len(_as_list_any(c.get('owned_planets'))),
+             'systems': sys_count.get(cid, 0)}
+    pts = {k: round(v * _SCORE_W[k], 1) for k, v in parts.items()}
+    return {'raw': parts, 'points': pts, 'computed': round(sum(pts.values()), 1)}
+
+
+def _f_float(x) -> float:
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+@action('victory_status', '胜利分 / 排名（只读，等同"胜利"界面）：我方名次和分数构成（经济实力 ×1、科技实力 ×0.25、人口 ×0.02、殖民地 ×50、星系 ×10，'
+        '军力不计分），已接触国家的名次和分数，胜利年份还剩几年；看分数差在哪一项',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _victory_status(ctx, max_age_s: float = 120) -> dict:
+    import re as _re2
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    known = {str(x) for x in s.known_country_ids()}
+    sys_count = {}
+    for _sid, own in _system_owners(s).items():
+        if own is not None:
+            sys_count[str(own)] = sys_count.get(str(own), 0) + 1
+    rows = []
+    for cid, c in s.countries().items():
+        # 只算参与排名的：普通帝国 + 堕落帝国。原始文明 / 海盗 / 太空生物等 rank 都是占位值 50、分数是 SCORE_NO_ECONOMY 5000 起
+        if not isinstance(c, dict) or c.get('victory_score') is None or c.get('type') not in ('default', 'fallen_empire'):
+            continue
+        rows.append((str(cid), c))
+    rows.sort(key=lambda x: -_f_float(x[1].get('victory_score')))
+    _, mc = s.country(me)
+    mine = _score_parts(s, me, mc, sys_count)
+    regular = [cid for cid, c in rows if c.get('type') == 'default']
+    mine.update({'rank': _f_int(mc.get('victory_rank')), 'score': round(_f_float(mc.get('victory_score')), 1), 'ranked_countries': len(rows),
+                 'rank_among_regular_empires': regular.index(me) + 1 if me in regular else None, 'regular_empires': len(regular),
+                 'fallen_empires_ranked_above': sum(1 for _, c in rows if c.get('type') == 'fallen_empire'
+                                                    and _f_float(c.get('victory_score')) > _f_float(mc.get('victory_score')))})
+    others = []
+    for cid, c in rows:
+        if cid == me or cid not in known:
+            continue
+        others.append({'country_id': int(cid), 'name': render(c.get('name')), 'type': c.get('type'), 'rank': _f_int(c.get('victory_rank')),
+                       'score': round(_f_float(c.get('victory_score')), 1), 'gap_vs_us': round(_f_float(c.get('victory_score')) - mine['score'], 1)})
+    out = {'snapshot_date': s.date, 'us': mine, 'known_rivals': others,
+           'unknown_countries_ranked': sum(1 for cid, _ in rows if cid != me and cid not in known)}
+    try:
+        text = s.path.read_text('utf-8', errors='replace')
+        m = _re2.search(r'\bvictory_year=(\d+)', text)
+        if m:
+            vy = int(m.group(1))
+            end = 2200 + vy
+            out['victory_year'] = end
+            out['years_left'] = round(end - float(str(s.date).split('.')[0]) - (float(str(s.date).split('.')[1]) - 1) / 12, 1)
+    except Exception as e:  # noqa: BLE001
+        out['victory_year_error'] = str(e)
+    out['note'] = ('computed 是按 defines 权重自己算的（2212 核对：普通帝国全部和存档 victory_score 差 < 0.2），有出入说明还有附庸 / 联邦成员 / 危机击杀。'
+                   '堕落帝国分数极高（科技实力巨大）排在最前，它们算不算到期胜利没核实——先盯 rank_among_regular_empires。'
+                   '殖民地一个 50 分、星系一个 10 分——扩张是最直接的加分；经济实力看经济产出')
+    return out

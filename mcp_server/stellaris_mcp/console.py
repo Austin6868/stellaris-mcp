@@ -27,7 +27,7 @@ _DATE = re.compile(r'\]: \[(\d+\.\d+\.\d+)\] Log effect')
 import os as _os  # noqa: E402
 
 FAIR_PLAY = _os.environ.get('STELLARIS_FAIR_PLAY', '1') != '0'
-_FAIR_OK = [re.compile(x) for x in (r'^game_paused( (true|false))?$', r'^speed [0-9]$', r'^help( [a-z_]+)?$',
+_FAIR_OK = [re.compile(x) for x in (r'^game_paused( (true|false))?$', r'^(game_)?speed [1-5]$', r'^help( [a-z_]+)?$',
                                      r'^debug_dumpgamestate [A-Za-z0-9_]*$', r'^effect log = "[^"]*"$')]
 
 

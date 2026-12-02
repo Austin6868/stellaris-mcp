@@ -1039,4 +1039,16 @@ inline constexpr const char* kFleetTemplateAddReal =
     "48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 41 8B 85 70 04 00 00 89 44 24 40 49 8D 95 78 04 00 00 48 8D 4C 24 48";
 inline constexpr int kFtarVtbl = 0x2d;  // 加
 
+// ---------------- 舰队补员（Reinforce All，2026-12-02，录制 + 静态） ----------------
+// 舰队管理器"Reinforce All"（sub_125dd00）：对每个缺船的模板（sub_f6ea30(国家+0x2a00) 列出）依次投两条命令，都是 0x28：
+//   +0x20 国家、+0x24 模板 ID。先 0x2599b98（校验 sub_b5df80 查指挥上限 COMMAND_LIMIT…），再 0x2599c70（校验 sub_b5e9b0）。
+// 【已录制 2211.06，大臣同意】1st Fleet 模板 7 / 实有 6 → Sol 建造队列出现 Beagle-class 护卫舰（108 合金）。
+inline constexpr const char* kReinforceA =
+    "4C 8B F6 4C 63 65 14 4D 85 E4 0F 8E ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? 0F 1F 40 00 66 66 66 0F 1F 84 00 00 00 00 00 48 8B 45 08 4A 8B 3C F0";
+inline constexpr int kRfaVtbl = 0x13;
+inline constexpr const char* kReinforceB =
+    "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? C7 45 58 FF FF FF FF 33 C9 89 4D 5C C7 45 60 00 00 FF FF 66 89 4D 64 88 4D 66 89 4D 68 48 8D 0D "
+    "?? ?? ?? ?? 48 89 4D 50";
+inline constexpr int kRfbVtbl = 0x2c;
+
 }  // namespace bridge::sig

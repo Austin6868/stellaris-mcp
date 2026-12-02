@@ -115,6 +115,8 @@ struct {
     const void* mt_new_vtbl = nullptr;
     const void* pua_vtbl = nullptr;
     const void* resettle_vtbl = nullptr;
+    const void* reinforce_a_vtbl = nullptr;
+    const void* reinforce_b_vtbl = nullptr;
     const void* mt_edit_vtbl = nullptr;
     const void* mt_remove_vtbl = nullptr;
     const void* mt_rec_vtbl = nullptr;
@@ -1188,6 +1190,32 @@ int resettle_raw(uint32_t pop_group, uint32_t target_colony, uint32_t player, bo
     }
 }
 
+// 补员：照界面依次投 A（0x2599b98）、B（0x2599c70）；A 不过就整个拒
+int reinforce_raw(uint32_t template_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t a[0x28], b[0x28];
+        memset(a, 0, sizeof a);
+        memset(b, 0, sizeof b);
+        fill_header(a, G.reinforce_a_vtbl);
+        fill_header(b, G.reinforce_b_vtbl);
+        *reinterpret_cast<uint32_t*>(a + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(a + 0x24) = template_id;
+        *reinterpret_cast<uint32_t*>(b + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(b + 0x24) = template_id;
+        int ra = validate_post(a, dry);
+        if (!ra) { snprintf(msg, cap, "game rejected reinforcing template %u: %s", template_id, why_or("(no reason text) nothing to reinforce?")); return 0; }
+        char why_a[600];
+        snprintf(why_a, sizeof why_a, "%s", g_why);
+        int rb = validate_post(b, dry);
+        snprintf(msg, cap, "%s template %u (step A ok%s%s; step B %s%s%s)", dry ? "game accepts reinforcing" : "reinforcing", template_id,
+                 why_a[0] ? ": " : "", why_a, rb ? "ok" : "rejected", (!rb && g_why[0]) ? ": " : "", rb ? "" : g_why);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the reinforce commands");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1358,6 +1386,8 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("MonthlyTradeRemove", kMonthlyTradeRemove, &hits); p && hits == 1) G.mt_remove_vtbl = scan::rel32(p + kMtrVtbl);
     if (uint8_t* p = find_first("PlatformUpgradeAll", kPlatformUpgradeAll, &hits); p && hits == 1) G.pua_vtbl = scan::rel32(p + kPuaVtbl);
     if (uint8_t* p = find_first("Resettle", kResettle, &hits); p && hits == 1) G.resettle_vtbl = scan::rel32(p + kRsVtbl);
+    if (uint8_t* p = find_first("ReinforceA", kReinforceA, &hits); p && hits == 1) G.reinforce_a_vtbl = scan::rel32(p + kRfaVtbl);
+    if (uint8_t* p = find_first("ReinforceB", kReinforceB, &hits); p && hits == 1) G.reinforce_b_vtbl = scan::rel32(p + kRfbVtbl);
     if (uint8_t* p = find_first("AutoResAllow", kAutoResAllow, &hits); p && hits == 1) G.ar_allow_vtbl = scan::rel32(p + kAraVtbl);
     if (uint8_t* p = find_first("AutoResDeny", kAutoResDeny, &hits); p && hits == 1) G.ar_deny_vtbl = scan::rel32(p + kArdVtbl);
     if (uint8_t* p = find_first("ReformCmd", kReformCmd, &hits); p && hits == 1) {
@@ -2036,6 +2066,18 @@ bool resettle(uint32_t pop_group, uint32_t target_colony, uint32_t player, bool 
     int rc = resettle_raw(pop_group, target_colony, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.resettle_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("resettle pop group %u -> colony %u -> rc=%d %s", pop_group, target_colony, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool reinforce_template(uint32_t template_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.reinforce_a_vtbl && G.reinforce_b_vtbl)) { out = "fleet reinforcement not available (signature missing)"; return false; }
+    char msg[1700];
+    uint64_t before = commands::enqueue_count();
+    int rc = reinforce_raw(template_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && commands::enqueue_count() == before) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("reinforce template %u -> rc=%d %s", template_id, rc, msg);
     out = msg;
     return rc == 1;
 }

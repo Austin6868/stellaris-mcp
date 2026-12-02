@@ -1080,3 +1080,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   (1 − 海军覆盖缺口)，缺口 = 1 − 海军规模 / 帝国规模）、元首 / 议员特质（trait_ruler_deep_connections 议员 +0.5～1）、理念（威权 / 蜂巢）、
   科技 tech_autonomous_agents +1；降前哨花费：tr_expansion_reach_for_the_stars −10%、ap_interstellar_dominion −20%、离首都近更便宜。
   第 6 局 2211：收入 = 基础 3 + 实力投射 1.46，已有 Reach for the Stars。`set_monthly_trade` update 只给 item_id + amount 时照抄现有资源 / 方向。
+- **舰队补员（2026-12-02，录制 + 静态；大臣报：模板加船后游戏不会自己补）**：舰队管理器"Reinforce All"（sub_125dd00）对每个缺船的模板依次投
+  0x2599b98（0x28：+0x20 国家、+0x24 模板 ID；校验查指挥上限等）和 0x2599c70（同布局）。【已录制 2211.06】1st Fleet 模板 7 / 实有 6 →
+  Sol 队列出现 Beagle-class 护卫舰。【已验证 dry-run】排了补员之后再补 → "Fleet is already at full strength"。工具实投未测。
+  管道 op `reinforce_template {template_id, dry_run}`；MCP `reinforce_fleets {fleet_id | template_id | 都不给 = 全部}`。`_facts` 加了 fleet_templates（设计x艘数）。

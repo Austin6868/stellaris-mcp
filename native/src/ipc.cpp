@@ -613,6 +613,16 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "reinforce_template") {
+        bool ht = false;
+        double tid = num(req, "template_id", -1, &ht);
+        if (!ht || tid < 0) return error_response(id, "reinforce_template needs template_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t T = static_cast<uint32_t>(tid);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::reinforce_template(T, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "resettle") {
         bool hp = false, hc = false;
         double pg = num(req, "pop_group_id", -1, &hp), col = num(req, "colony_id", -1, &hc);

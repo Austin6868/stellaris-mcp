@@ -119,6 +119,13 @@ def _facts(s) -> dict:
             _g = _pg.get(str(_gid)) or {}
             if _g.get('size') is not None:
                 out['pops'][str(_gid)] = str(round(float(_g.get('size') or 0)))
+    # 舰队模板（大臣 2211 报：加船后 confirmed=false，模板不在对比范围里）
+    out['fleet_templates'] = {}
+    for _tid in [str(x) for x in _as_list_any((c.get('fleet_template_manager') or {}).get('fleet_template'))]:
+        _t = (s._section('fleet_template') or {}).get(_tid) or {}
+        out['fleet_templates'][_tid] = ','.join(
+            f"{((e.get('ship_design_implementation') or {}).get('design'))}x{e.get('count')}"
+            for e in _as_list_any(_t.get('fleet_template_design')) if isinstance(e, dict))
     out['monthly_trades'] = sorted(
         f"{(t.get('trade_data') or {}).get('trade_type')}:{(t.get('trade_data') or {}).get('resource')}:{t.get('amount')}@{t.get('price')}#{t.get('id')}"
         for t in _as_list_any((s._section('market') or {}).get('monthly_trades'))
@@ -6026,3 +6033,26 @@ def _influence_plan(ctx, max_age_s: float = 120) -> dict:
                    '降前哨花费（country_starbase_influence_cost_mult）和加收入一样有用。usable_now 只列现在就能改 / 采 / 开的；'
                    '其他来源（科技、天赋、议程…）看 other_sources_by_category，用 find_modifier_sources 查数值')
     return out
+
+
+@action('reinforce_fleets', '【会改动游戏】舰队补员——和舰队管理器"Reinforce All"一样：模板里缺的船在母港恒星基地排单（扣合金）。'
+        '加船到模板（add_to_fleet_template）后游戏**不会**自动补，要调这个（2211 大臣实测）',
+        params={'fleet_id': '只补这一支舰队（或给 template_id）；都不给 = 全部缺船的模板', 'template_id': '模板 ID', 'dry_run': '只校验，默认 false'})
+def _reinforce_fleets(ctx, fleet_id=None, template_id=None, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    temps = _our_templates(s)
+    if template_id is not None:
+        if str(int(template_id)) not in temps:
+            raise ValueError(f'模板 {template_id} 不是我方的')
+        ids = [str(int(template_id))]
+    elif fleet_id is not None:
+        ids = [tid for tid, t in temps.items() if str(t.get('fleet')) == str(int(fleet_id))]
+        if not ids:
+            raise ValueError(f'舰队 {fleet_id} 没有我方模板')
+    else:
+        ids = list(temps)
+    pipe = ctx.pipe()
+    res = {tid: pipe.request('reinforce_template', template_id=int(tid), dry_run=bool(dry_run)) for tid in ids}
+    return {'ok': any(r.get('game_ok') for r in res.values()), 'dry_run': bool(dry_run),
+            'results': {tid: r.get('output') for tid, r in res.items()},
+            'note': '被拒的多半是不缺船（模板和实有一致）或超了指挥上限 / 付不起'}

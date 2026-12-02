@@ -6360,3 +6360,137 @@ def _fleet_command_limits(ctx, max_age_s: float = 60) -> dict:
                      'room': room, 'can_add': can, 'limit_sources': chk['limit_sources'], 'unresolved': chk['unresolved']})
     return {'snapshot_date': s.date, 'templates': rows,
             'note': '估算：基础 50 + 科技 / 传统 / 天赋 / 公民性 / 指挥官特质的 command_limit_add；游戏实时值以 reinforce 拒绝原因为准'}
+
+
+# ---------------- 研究建议（2026-12-02：自动研究在三个领域偏军事，2214 年还没 tech_mining_1） ----------------
+_TECH_DEFS: dict = {}
+_TECH_REFS: dict = {}
+_ECON_FOLDERS = ('buildings', 'zones', 'zone_slots', 'districts', 'pop_jobs', 'planet_classes', 'deposits', 'colony_types', 'trade_conversions')
+_MIL_FOLDERS = ('component_templates', 'ship_sizes', 'starbase_modules', 'starbase_buildings', 'armies', 'section_templates')
+
+
+def _tech_defs() -> dict:
+    """common/technology：{键: {area, tier, category, cost, prereqs, modifier, dangerous, repeatable}}"""
+    if _TECH_DEFS:
+        return _TECH_DEFS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    for f in sorted((config.GAME_DIR / 'common' / 'technology').glob('*.txt')):
+        raw = f.read_bytes()
+        local = dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))
+        try:
+            d = parse_bytes(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if not isinstance(v, dict) or not str(k).startswith('tech_'):
+                continue
+            cost = v.get('cost')
+            cv = _svar_num(local.get(str(cost), cost)) if not isinstance(cost, dict) else None
+            cat = v.get('category')
+            mod = v.get('modifier') if isinstance(v.get('modifier'), dict) else {}
+            _TECH_DEFS[str(k)] = {'area': v.get('area'), 'tier': _f_int(v.get('tier')), 'category': [str(x) for x in _as_list_any(cat)],
+                                  'cost': cv, 'prereqs': [str(x) for x in _as_list_any(v.get('prerequisites'))],
+                                  'modifier': {str(a): b for a, b in mod.items() if not isinstance(b, dict)},
+                                  'dangerous': v.get('is_dangerous') == 'yes', 'repeatable': 'repeatable' in f.name,
+                                  'potential': v.get('potential') if isinstance(v.get('potential'), dict) else None}
+    return _TECH_DEFS
+
+
+def _tech_refs() -> dict:
+    """{科技键: {common 子目录: 次数}}——哪些建筑 / 区域 / 组件 / 舰船尺寸…引用了它（解锁线索）。"""
+    if _TECH_REFS:
+        return _TECH_REFS
+    import re
+    from . import config
+    rx = re.compile(r'\b(tech_[a-z0-9_]+)\b')
+    root = config.GAME_DIR / 'common'
+    for folder in _ECON_FOLDERS + _MIL_FOLDERS:
+        for f in (root / folder).rglob('*.txt') if (root / folder).exists() else []:
+            for m in rx.finditer(f.read_bytes().decode('utf-8-sig', errors='ignore')):
+                d = _TECH_REFS.setdefault(m.group(1), {})
+                d[folder] = d.get(folder, 0) + 1
+    return _TECH_REFS
+
+
+def _tech_kind(key: str) -> dict:
+    d = _tech_defs().get(key) or {}
+    refs = _tech_refs().get(key) or {}
+    mods = d.get('modifier') or {}
+    econ_mod = [m for m in mods if any(w in m for w in ('produces', 'upkeep', 'housing', 'pop_growth', 'jobs', 'amenities', 'stability',
+                                                         'districts', 'building', 'research_speed', 'resource', 'admin', 'empire_size',
+                                                         'leader', 'trade', 'pop_assembly', 'habitability'))]
+    mil_mod = [m for m in mods if any(w in m for w in ('ship_', 'weapon', 'army', 'damage', 'fire_rate', 'naval', 'command_limit',
+                                                        'starbase_', 'armor', 'shield', 'hull', 'evasion', 'speed'))]
+    econ = len(econ_mod) + sum(refs.get(x, 0) for x in _ECON_FOLDERS)
+    mil = len(mil_mod) + sum(refs.get(x, 0) for x in _MIL_FOLDERS)
+    kind = 'economy' if econ and econ >= mil else ('military' if mil else 'other')
+    return {'kind': kind, 'econ_signals': econ, 'military_signals': mil, 'unlock_refs': refs}
+
+
+@action('research_advice', '研究建议（只读）：三个领域当前可选项按经济价值排序——类别、花费、修正、它解锁 / 被引用的东西（建筑 / 区域 / 组件…）、'
+        '它是哪些经济科技的前置；另列"已满足前置但还没抽到"的低级经济科技（如 tech_mining_1 → tech_mineral_purification_1）。'
+        '胜利分里军力 0 分、科技实力 ×0.25、经济实力 ×1：和平期优先经济科技',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _research_advice(ctx, max_age_s: float = 120) -> dict:
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    ts = c.get('tech_status') or {}
+    have = {str(x) for x in _as_list_any(ts.get('technology'))}
+    defs = _tech_defs()
+    leads = {}
+    for k, d in defs.items():
+        for pr in d['prereqs']:
+            leads.setdefault(pr, []).append(k)
+    alts = ts.get('alternatives') or {}
+    out = {'snapshot_date': s.date, 'researched': len(have), 'areas': {}}
+    rank = {'economy': 0, 'other': 1, 'military': 2}
+    for a in ('physics', 'society', 'engineering'):
+        cur = [x.get('technology') for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
+        rows = []
+        for k in [str(x) for x in _as_list_any(alts.get(a))]:
+            d = defs.get(k) or {}
+            kd = _tech_kind(k)
+            nxt = [t for t in leads.get(k, []) if t not in have and _tech_kind(t)['kind'] == 'economy' and not defs[t]['repeatable']]
+            rows.append({'tech': k, 'name': _loc_key(k), 'kind': kd['kind'], 'tier': d.get('tier'), 'category': d.get('category'),
+                         'cost': d.get('cost'), 'modifier': d.get('modifier'), 'unlock_refs': kd['unlock_refs'],
+                         'leads_to_economy': nxt[:8], 'dangerous': d.get('dangerous'), 'researching_now': k in cur})
+        rows.sort(key=lambda r: (rank[r['kind']], -len(r['leads_to_economy']), r['cost'] or 0))
+        auto = ts.get(f'auto_researching_{a}') == 'yes'
+        cur_kind = [_tech_kind(x)['kind'] for x in cur if x]
+        warn = None
+        if rows and rows[0]['kind'] == 'economy' and cur_kind and cur_kind[0] != 'economy':
+            warn = (f'正在研究的 {cur[0]} 是{cur_kind[0]}类，而选项里有经济科技 {rows[0]["tech"]}'
+                    + ('；自动研究开着——它按 AI 权重选，偏军事。想换就 set_auto_research {area, on:false} 再 set_research' if auto else ''))
+        out['areas'][a] = {'auto_research': auto, 'researching': cur, 'options_ranked': rows, 'warning': warn}
+    # 已满足前置、还没研究的低级经济科技（抽卡池里，只是还没抽到）
+    pend = []
+    offered = {str(x) for a in ('physics', 'society', 'engineering') for x in _as_list_any(alts.get(a))}
+    ct = _CountryTriggers(s)
+    for k, d in defs.items():
+        if k in have or k in offered or d['repeatable'] or d.get('dangerous') or (d.get('tier') or 9) > 2 or not d['prereqs']:
+            continue
+        if d.get('potential') is not None:
+            try:
+                if ct.block(d['potential'], 'AND') is False:
+                    continue  # potential 不满足（机械 / 荒野 / 缺 DLC …），永远抽不到
+            except Exception:  # noqa: BLE001
+                pass
+        if all(p in have for p in d['prereqs']) and _tech_kind(k)['kind'] == 'economy':
+            pend.append({'tech': k, 'name': _loc_key(k), 'area': d['area'], 'tier': d['tier'], 'unlock_refs': _tech_kind(k)['unlock_refs'],
+                         'leads_to_economy': [t for t in leads.get(k, []) if t not in have][:6]})
+    pend.sort(key=lambda r: (r['tier'] or 0, -len(r['leads_to_economy'])))
+    out['economy_techs_not_drawn_yet'] = pend[:20]
+    out['note'] = ('kind 是启发式（修正名 + 被建筑 / 区域 / 区划 / 岗位 vs 组件 / 舰船尺寸 / 恒星基地引用的次数），不是游戏分类。'
+                   '没抽到的科技只能等它出现在三选一里（研究完一项会重抽）；DLC / potential 不满足的可能永远不出现。')
+    return out
+
+
+def _loc_key(k):
+    try:
+        from .localisation import render
+        return render({'key': k})
+    except Exception:  # noqa: BLE001
+        return k

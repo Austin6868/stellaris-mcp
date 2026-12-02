@@ -1104,3 +1104,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - idle_report：殖民中的星球（colony 带 `colonizing_species`，界面 "Planet is under colonization"）不算建造队列空。
 - 法令速查：recycling_campaign = 人口消费品维护 −10%（planet_pops_consumer_goods_upkeep_mult），education_campaign = 领袖经验 +10%；
   两者都是 campaigns 类、@campaignDuration = -1（不限时）、15 能量 / 月 × edict_size_effect。
+- **研究建议 `research_advice`（2026-12-02，只读 ~1.3 秒）**：2214 核对——三个领域自动研究全开，40 项科技里大量武器 / 装甲 / 护盾 / 舰队学说，
+  tech_mining_1、tech_alloys_1、tech_basic_science_lab_2 等一级经济科技都还没抽到（tech_mineral_purification_1 要 tech_mining_1）。
+  工具把三选一按"经济 / 军事 / 其他"排序（启发式：修正名 + 被 buildings / zones / districts / pop_jobs vs component_templates / ship_sizes / 恒星基地引用次数），
+  列 leads_to_economy（它是哪些经济科技的前置），正在研究的是军事类而选项里有经济类时给 warning；`economy_techs_not_drawn_yet` = 前置已满足、
+  potential 按 _CountryTriggers 不判 False、还没进三选一的一 / 二级经济科技（只能等重抽）。胜利分军力 0 分，和平期应偏经济。

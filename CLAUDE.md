@@ -1130,3 +1130,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   = 存档 budget.current_month.income 各项之和（贸易政策转成的能量算在内，市场每月单不在内）。战略资源权重 ×10 推测（market 10 / 100），未实测。
   含义：合金 1 = 4 分、消费品 1 = 2 分，消耗不扣——把矿物炼成合金是净加分，砍铸造厂会掉分（2216 铸造厂 5→3 后经济实力 776→738）。
   `victory_status.us.economy_breakdown` 按存档算（2217.09：自算 743.4 / 存档 743.5）。
+- **人口增长（2026-12-02，存档拟合 + defines；没逆向代码）**：月增长 ≈ 0.0025 × P × (1 − P / K)，K = 殖民地 total_housing（defines LOGISTIC_POP_GROWTH_R
+  = 0.0025、MIN_POPS 10、FLOOR 0.1）。2225.05 核对：地球 5900 / 7800 预测 3.59（实际 4）、Thinis 1112 / 3100 1.78（2）、~110 人的新殖民地 0.24–0.34（零头累积，隔几个月 +1）。
+  殖民中每月固定 +3（COLONY_MONTHLY_GROWTH），到 100（COLONY_POPS_REQUIRED）殖民完成后掉到 ~0.3。修正：logistic_growth_mult（医疗岗每个 +5%、
+  healthcare_campaign 法令 +10%）、bonus_pop_growth（每月固定加，多是 DLC / 克隆）。习性是否进公式没核实（Salaam 0.3、Spring 0.35）。
+  `growth_levers`（只读）：各星预测 vs 实际、+500 住房的增益、"迁 100 人"各组合的全国增长变化、增长修正来源。

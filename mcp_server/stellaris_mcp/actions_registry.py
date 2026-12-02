@@ -6658,3 +6658,99 @@ def _econ_power_parts(c: dict) -> dict:
             'computed': round(sum(pts.values()), 1), 'saved_economy_power': round(_f_float(c.get('economy_power')), 1),
             'note': '经济实力 = 月毛产出加权（能量 / 矿物 / 食物 ×1、消费品 ×2、合金 ×4）；科研 / 凝聚力 / 影响力 / 贸易值不计。'
                     '毛产出不扣消耗：矿物炼成合金是加分（1 合金 = 4 分），少开铸造厂会掉分'}
+
+
+# ---------------- 人口增长杠杆（2026-12-02，大臣：人口增长是最大瓶颈） ----------------
+# defines：LOGISTIC_POP_GROWTH_R = 0.0025、LOGISTIC_POP_GROWTH_FLOOR = 0.1、LOGISTIC_POP_GROWTH_MIN_POPS = 10、COLONY_POPS_REQUIRED = 100（殖民完成）、
+# COLONY_MONTHLY_GROWTH = 3（殖民中每月）。存档拟合（2224.12，没逆向代码）：月增长 ≈ r × P × (1 − P / K)，K = 殖民地 total_housing——
+# 地球 P 5882 / K 7800 → 3.6（实际 3）、Thinis 1101 / 3100 → 1.78（实际 2）、新殖民地 ~110 / 2500 → 0.27（零头累积，隔几个月 +1）。
+# 增长与现有人口成正比：小殖民地爬得极慢；P > K/2 的星球（地球）迁走人口反而自己增长更快。
+# 修正：logistic_growth_mult 乘 logistic 项（医疗岗位每个 +5%，@building_medical_2_logistic_growth_mult），bonus_pop_growth 是每月固定加
+# （分给能用的人口组）；习性（habitability）是否进公式没核实。
+_LOG_R = 0.0025
+
+
+def _logistic(P, K):
+    if K <= 0:
+        return 0.0
+    P2 = max(P, 10.0)
+    return max(_LOG_R * P2 * (1 - P2 / K), 0.0)
+
+
+@action('growth_levers', '人口增长杠杆（只读）：各殖民地按 logistic 公式（月增长 ≈ 0.0025 × 人口 × (1 − 人口 / 住房)，存档拟合）的预测 vs 实际、'
+        '离最快增长点（人口 = 住房的一半）多远；"从 A 迁 100 人到 B"每个组合让全国月增长变多少（resettle_pops 一次 100 人）；'
+        '游戏文件里能加增长的来源（logistic_growth_mult / bonus_pop_growth），标出已有 / 没有',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _growth_levers(ctx, max_age_s: float = 120) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    P_ = (s._section('planets') or {}).get('planet') or {}
+    C_ = s._section('colony') or {}
+    G_ = s._section('pop_groups') or {}
+    cols = []
+    for pid, p in P_.items():
+        if not (isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None):
+            continue
+        col = C_.get(str(p['colony'])) or {}
+        pops, hab, obs, cats = 0.0, [], 0, {}
+        for gid in _as_list_any(col.get('pop_groups')):
+            g = G_.get(str(gid)) or {}
+            pops += _f_float(g.get('size'))
+            if g.get('habitability') is not None:
+                hab.append(_f_float(g.get('habitability')))
+            obs += _f_int(g.get('last_month_growth')) or 0
+            d = g.get('last_month_growth_details') or {}
+            ks, vs = _as_list_any(d.get('key')), _as_list_any(d.get('value'))
+            for k, v in zip(ks, vs):
+                cats[str(k)] = cats.get(str(k), 0) + (_f_int(v) or 0)
+        K = _f_float(col.get('total_housing'))
+        colonizing = 'colonizing_species' in col
+        pred = 3.0 if colonizing else _logistic(pops, K)
+        cols.append({'planet_id': int(pid), 'name': render(p.get('name')), 'pops': pops, 'housing': K,
+                     'fill': round(pops / K, 2) if K else None, 'habitability': min(hab) if hab else None,
+                     'stability': round(_f_float(col.get('stability')), 1), 'colonizing': colonizing,
+                     'predicted_monthly_growth': round(pred, 2), 'last_month': cats or obs,
+                     'months_per_100': round(100 / pred, 1) if pred > 0 else None,
+                     'fastest_at_pops': round(K / 2) if K else None,
+                     # 多 500 住房（约 1 个城市区划 / 住房建筑）这颗星每月多长多少
+                     'growth_gain_per_500_housing': 0 if colonizing else round(_logistic(pops, K + 500) - _logistic(pops, K), 2)})
+    # 迁 100 人的效果
+    moves = []
+    for a in cols:
+        if a['colonizing'] or a['pops'] < 300:
+            continue
+        for b in cols:
+            if b is a or b['colonizing'] or b['housing'] - b['pops'] < 100:
+                continue
+            before = _logistic(a['pops'], a['housing']) + _logistic(b['pops'], b['housing'])
+            after = _logistic(a['pops'] - 100, a['housing']) + _logistic(b['pops'] + 100, b['housing'])
+            moves.append({'from': a['name'], 'from_planet_id': a['planet_id'], 'to': b['name'], 'to_planet_id': b['planet_id'],
+                          'empire_growth_change_per_month': round(after - before, 2)})
+    moves.sort(key=lambda m: -m['empire_growth_change_per_month'])
+    # 增长修正来源
+    _, c = s.country(None)
+    ts = c.get('tech_status') or {}
+    have = {str(x) for x in _as_list_any(ts.get('technology'))} | {str(x) for x in _as_list_any(c.get('traditions'))} \
+        | {str(x) for x in _as_list_any(c.get('ascension_perks'))} | {str(x) for x in _as_list_any((c.get('government') or {}).get('civics'))}
+    idx = _modifier_index()
+    src = []
+    for mod in ('logistic_growth_mult', 'bonus_pop_growth', 'bonus_pop_growth_mult'):
+        for cat, key, val in idx.get(mod, []):
+            if cat not in ('technology', 'traditions', 'edicts', 'policies', 'ascension_perks', 'buildings', 'species_rights', 'council_agendas'):
+                continue
+            if cat == 'technology':
+                td = _tech_defs().get(key) or {}
+                if td.get('potential') is not None and _CountryTriggers(s).block(td['potential'], 'AND') is False:
+                    continue
+            v = _svar_num(val)
+            src.append({'source': key, 'category': cat, 'modifier': mod, 'value': v if v is not None else val,
+                        'have': key in have if cat in ('technology', 'traditions', 'ascension_perks') else None})
+    src.sort(key=lambda r: (r['have'] is True, r['category'], -(r['value'] if isinstance(r['value'], (int, float)) else 0)))
+    return {'snapshot_date': s.date, 'colonies': sorted(cols, key=lambda r: r['pops'], reverse=True),
+            'resettle_100_best': moves[:8], 'growth_modifier_sources': src[:60],
+            'note': ('公式是存档拟合（r=0.0025、K=住房），不是逆向出来的；修正（logistic_growth_mult / bonus_pop_growth）的精确叠加方式没核实。'
+                     '要点：增长 ∝ 人口 × (1 − 人口/住房)——人口少的新殖民地每月零点几；地球超过住房一半以后，迁走人口地球自己也长得更快。'
+                     'resettle_pops 一次迁 100 人（约 65 能量 + 6.5 凝聚力），对小殖民地相当于几十个月的自然增长；目标星球要有空岗位，否则迁过去是平民。'
+                     '殖民中的星球每月固定 +3（COLONY_MONTHLY_GROWTH），比殖民完成后的小殖民地（~0.3）快 10 倍——多开殖民地本身就是最大的人口来源（还 +50 分）。'
+                     'growth_modifier_sources 只列定义位置，条件（potential / DLC）另查')}

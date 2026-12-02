@@ -2069,6 +2069,9 @@ _ACTION_VTBLS = {
     '0x25a6f10': 'action_ask_to_be_released_subject',
     '0x25a70b8': 'action_release_subject',
     '0x25a7260': 'action_demand_subjugation',  # 2253.01 Quvarian 发来：要求我方臣服（构造 sub_c23a40，行动编号 0x2eb1）
+    # 名字函数是动态的（槽 0x70 不是 lea+ret），按基类构造 sub_a48c70 前的 "mov edx, 行动编号" 反查注册表（2026-12-02，大臣 2285 报）
+    '0x2594db0': 'action_invite_to_federation',  # 构造 sub_ad1c20，编号 0x2ebd
+    '0x2593ce8': 'action_offer_trade_deal',
     '0x258f200': 'action_open_pre_ftl_homeworld',
     '0x258f3a8': 'action_stop_pre_ftl_trade',
     '0x258f550': 'action_pre_ftl_trade',

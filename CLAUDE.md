@@ -1169,3 +1169,6 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   （"能否研究" sub_8f9b10 的第 1 参），领域 a 的在研队列在 +(a+3)*0x18：+8 数据、+0x14 条数，每项 0x28、+0x18 科技对象，科技 +0x20 = 键 std::string。
   【已验证，读内存 2284.05】a = 0 物理 / 1 社会 / 2 工程，与存档一致。管道 op `research_queues`（只读，~6 ms）→ {areas: {physics: {count, tech}…}, auto_research_bits}。
   `watch_events.py` 每轮读一次，某领域由忙变空且该领域没开自动研究时打 {"type":"research_idle","area","last_tech"}（第一轮只记录不报）。【已验证，实报（大臣，2285.01）】工程 tech_missiles_2 完成后报 research_idle engineering，当时确实没有在研项目。
+- **外交行动名再补 2 个（2026-12-02，大臣 2285 报 vtbl 0x2594db0 未知）**：有的行动类名字函数是动态的（槽 0x70 不是 lea+ret），名字扫描漏掉。
+  改按基类构造 sub_a48c70 前的 "mov edx, 行动编号" 反查注册表 sub_185940（10308 个名字）：145 处调用里 40 个能配对，与表一致，新增
+  0x2594db0 = action_invite_to_federation（构造 sub_ad1c20，编号 0x2ebd）、0x2593ce8 = action_offer_trade_deal。表共 70 个。

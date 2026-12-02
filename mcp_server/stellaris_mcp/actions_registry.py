@@ -969,10 +969,39 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
                                                'habitability_guess': _habitability_guess(spd, p.get('planet_class'))})
     out = sorted(by_planet.values(), key=lambda x: (x['jumps_from_our_systems'] if isinstance(x['jumps_from_our_systems'], int) else 99,
                                                     -int(x['size'] or 0)))
+    # 先修前哨才能殖民的好星球（2026-12-02，第 6 局 2210：游戏全拒、targets 为 0，但扩张规划界面里 Sirius III 大陆 90% 就在无主星系——
+    # 殖民要先拥有星系）。条件：我方勘测过、可居住气候、无主星系、在视野距离内；宜居度按创始物种粗估，"不同气候"不列。
+    me = str(s.player_country_id())
+    owners = _system_owners(s)
+    cl = _planet_climates()
+    fsp = sdb.get(founder) or {}
+    need_outpost = []
+    for pid in cands:
+        if pid in by_planet:
+            continue
+        p = planets[pid]
+        pcl = p.get('planet_class')
+        if not cl.get(pcl) or cl.get(pcl) == 'artificial':
+            continue
+        if me not in [str(x) for x in _as_list_any(p.get('surveyed_by'))]:
+            continue
+        sysid = str((p.get('coordinate') or {}).get('origin'))
+        if owners.get(sysid) is not None or not isinstance(dist.get(sysid), int):
+            continue
+        g = _habitability_guess(fsp, pcl)
+        if g.startswith('不同气候') or g.startswith('未知'):
+            continue
+        need_outpost.append({'planet_id': int(pid), 'name': _planet_label(p), 'planet_class': pcl, 'size': p.get('planet_size'),
+                             'system_id': int(sysid) if sysid.isdigit() else sysid, 'system': s._system_name(sysid),
+                             'jumps_from_our_systems': dist.get(sysid), 'habitability_guess': g})
+    need_outpost.sort(key=lambda x: (0 if x['habitability_guess'].startswith(('理想', '盖亚')) else 1, x['jumps_from_our_systems'],
+                                     -int(x['size'] or 0)))
     return {'species_checked': [{'species_id': int(sp), 'species': render((sdb.get(sp) or {}).get('name')),
                                  'pops_internal': ours.get(sp)} for sp in sp_ids],
             'colony_ship_design': designs[0], 'targets': out,
-            'note': '下令：run_action colonize {planet_id, species_id}（宜居度最好的物种去；规划方向默认自动）'}
+            'need_outpost_first': need_outpost[:15],
+            'note': '下令：run_action colonize {planet_id, species_id}（宜居度最好的物种去；规划方向默认自动）。'
+                    'need_outpost_first = 好星球在无主星系里，先 build_outpost 拿下星系再殖民'}
 
 
 @action('colonize', '【会改动游戏，须皇帝在本会话批准】殖民——和扩张规划界面点 Colonize 一样：在恒星基地船坞排一艘殖民船'

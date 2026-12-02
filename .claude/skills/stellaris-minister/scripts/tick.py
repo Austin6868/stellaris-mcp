@@ -23,6 +23,10 @@ async def extra():
             print(f'STATIONS unbuilt ({len(sts)}, best first):', [(x['planet_id'], x['name'], (x.get('deposits') or ['?'])[0]) for x in sts][:10])
             ct = await call(s, 'list_countries', {'max_age_s': 60})
             print('COUNTRIES:', [(c['country_id'], c['name'][:20], c.get('military_power_vs_us')) for c in ct.get('countries', []) if not c.get('is_player')])
+            vs = await call(s, 'run_action', {'name': 'victory_status', 'params': {}})
+            print('VICTORY:', json.dumps({k: v for k, v in vs.items() if k not in ('note', 'formula')}, ensure_ascii=False)[:400])
+            ir = await call(s, 'run_action', {'name': 'idle_report', 'params': {}})
+            print('IDLE REPORT:', json.dumps(ir, ensure_ascii=False)[:600])
 
 if __name__ == '__main__':
     import econsum

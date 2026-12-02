@@ -138,6 +138,13 @@ for 75 years.
 
 ## Economy checklist (every tick)
 
+- **Victory economy power = gross monthly output, weighted**: energy / minerals / food ×1, consumer goods
+  ×2, alloys ×4; research, unity, influence, trade and market purchases count 0; consumption does not
+  subtract (reverse-engineered and verified 2217, `victory_status` → `us.economy_breakdown`). So keep
+  foundries / civilian industry fully staffed (refining minerals into alloys is a net score gain), feed
+  them with minerals bought with trade (trade itself scores nothing), and never cap foundry jobs except
+  to stop an actual mineral stockpile running out. Selling alloys for trade loses score.
+
 - **Deficit situations end in bankruptcy.** When any resource (including strategic ones such as exotic
   gases consumed by level-2 labs) runs out, the game opens a deficit situation with popups
   (deficit.2xx). Never pick the "we can live with it" option and walk away. Fix the monthly balance at

@@ -206,6 +206,10 @@ for 75 years.
 - Do NOT switch economic_policy to Civilian to fix a consumer-goods deficit: alloys count x4 in victory score and
   CG only x2 (2302: economy_power fell 2115 -> 1869 for +52 CG/mo) and the policy is then locked for 10 years.
   Fix CG with factory zones / factory_2 upgrades and market buys instead.
+- The market is THIN: your own volume moves prices hard. Campaign 6 (2333-2338): dumping alloys/CG and buying
+  minerals every month took alloys 9.6 -> 2.6, CG 2.3 -> 0.9 and minerals 0.8 -> 2.0 trade in ~4 years, and the
+  trade reserve went 17k -> 0.9k. Keep monthly market trades small, re-check prices (dry_run) every tick, and only
+  expand mineral-hungry foundries as far as your own mining (not the market) can feed them.
 - Adopt traditions as soon as unity allows (`get_traditions` / `adopt_tradition`); pick ascension perks
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).
 - Budget detail: `query_gamestate country.0.budget.current_month.expenses`.

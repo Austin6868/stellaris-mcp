@@ -4780,6 +4780,7 @@ def _civic_defs() -> dict:
             req += [t for t in re.findall(r"'(has_\w+)': 'yes'", str(v.get('playable')))
                     if t.endswith('_dlc') or t[4:] in ('toxoids', 'infernals', 'lithoids', 'plantoids', 'necroids', 'aquatics', 'humanoids', 'ancrel')]
             _CIVIC_DEFS[k] = {'potential': v.get('potential'), 'possible': v.get('possible'), 'modifier': v.get('modifier'),
+                              'cost': int(float(v.get('cost') or 1)) if str(v.get('cost') or '1').replace('.', '').isdigit() else 1,
                               'modification': v.get('modification'),
                               'playable': v.get('playable'), 'requires_dlc': sorted(set(req)) or None,
                               'dlc_ok': (not req) or all(_dlc_trigger_installed(t) for t in req)}
@@ -4874,6 +4875,39 @@ def _combine(items, mode):
     return None
 
 
+def _civic_points(s) -> dict:
+    """公民性点数 = defines GOVERNMENT_CIVIC_POINTS_BASE (2) + max(0, country_government_civic_points_add)（civics/00_README.txt）。
+    加点来源（2026-12-02 全目录 grep）：科技 tech_galactic_administration、少数公民性 / 起源的 modifier、first contact 的静态修正。"""
+    import re
+    from . import config
+    _, c = s.country(None)
+    gov = c.get('government') or {}
+    tr = _CountryTriggers(s)
+    add, src = 0, []
+    if 'tech_galactic_administration' in tr.techs:
+        add += 1
+        src.append('tech_galactic_administration')
+    gd = config.GAME_DIR / 'common'
+    texts = {}
+    for f in list((gd / 'governments' / 'civics').glob('*.txt')) + list((gd / 'static_modifiers').glob('*.txt')):
+        texts[f.name] = f.read_text(encoding='utf-8-sig', errors='replace')
+    owned = set(_as_list_any(gov.get('civics'))) | {gov.get('origin')} | tr.modifiers
+    for txt in texts.values():
+        heads = list(re.finditer(r'^(\w+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            if m.group(1) not in owned:
+                continue
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            n = sum(int(x) for x in re.findall(r'country_government_civic_points_add\s*=\s*(-?\d+)', body))
+            if n:
+                add += n
+                src.append(m.group(1))
+    total = 2 + max(0, add)
+    used = sum(_civic_defs().get(str(x), {}).get('cost', 1) for x in _as_list_any(gov.get('civics')))
+    return {'total': total, 'used': used, 'free': total - used, 'sources': src,
+            'note': '有条件的加点（科技 swap 等）按无条件算，界面"Civic Picks Left"为准'}
+
+
 def _civic_ok(s, key, civics_after) -> tuple:
     """(potential, possible) 按改革后的公民性集合算。possible 里的"不能和某公民性同时选"要用改革后的集合（去掉自己）。"""
     d = _civic_defs()[key]
@@ -4911,7 +4945,7 @@ def _list_civics(ctx, max_age_s: float = 60, check_game: bool = True) -> dict:
             if not r.get('game_ok'):
                 row['why'] = r.get('output')
         rows.append(row)
-    return {'current': cur, 'addable': rows,
+    return {'current': cur, 'civic_points': _civic_points(s), 'addable': rows,
             'note': '加：run_action add_civic {civic}（换掉一个：再给 replace）。改革花费凝聚力（录制时界面 4760，库存不够游戏会拒，原因 '
                     'GOVERNMENT_CHANGE_CANNOT_AFFORD）。空余名额数在改革界面"Civic Picks Left"，存档里没有——超出名额的组合以游戏校验为准'}
 
@@ -4946,6 +4980,11 @@ def _add_civic(ctx, civic, replace=None, dry_run: bool = False) -> dict:
     if pot is False or pos is False:
         # 游戏校验查 possible，但不查 potential（同议程 / 法令的坑）——这里拦
         raise ValueError(f'公民性 {civic} 本国不满足条件（{"potential" if pot is False else "possible"}），界面不会给选')
+    pts = _civic_points(s)
+    need = sum(_civic_defs().get(x, {}).get('cost', 1) for x in after)
+    if need > pts['total']:
+        # 【坑】游戏的改革校验不查公民性点数（2331.01 实测：一次加两个也说可以）——这里拦
+        raise ValueError(f'公民性点数不够：改革后要 {need}，本国共 {pts["total"]}（{pts["sources"]}）。用 replace 换掉一个')
     r = pipe.request('reform_civics', civics=','.join(after), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'civics_after': after}
     if out['ok'] and not dry_run:

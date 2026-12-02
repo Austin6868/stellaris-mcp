@@ -1003,7 +1003,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   公民性的 possible；**不查 potential**——Python `_GovCond` 按存档算（理念 / 权力类型 / 公民性 / 起源），算不清的 add_civic 直接拒。
   过滤：`modification = no` 的 97 个开局后不能加 / 去；`playable` 里的 DLC / 物种包也算 DLC 门槛。过滤后 = 改革界面可选列表。
   管道 op `reform_civics {civics: "a,b,c", dry_run}`（不给 civics = 读当前）。MCP `list_civics` / `add_civic {civic, replace?}`。
-  2329.07 改革界面：剩 1 个公民性名额，改革花 4760 凝聚力（库存 1549）。**游戏内还没测**（写完时游戏崩了，见下）。
+  2329.07 改革界面：剩 1 个公民性名额，改革花 4760 凝聚力（库存 1549）。
+  【已验证，dry-run 2331.01】读当前 = 两个公民性；+Efficient Bureaucracy 通过；+Fanatic Purifiers 被拒（原因 Has … Civic）；未知键被拒。
+  **【坑】改革校验不查公民性点数**（一次加两个也通过）——`_civic_points` 按 README：2 + max(0, country_government_civic_points_add)
+  （科技 tech_galactic_administration、少数公民性 / 起源、first contact 静态修正），add_civic 超点数就拒。本局 3 点 = 界面一致。实投未测。
 - **【坑】热更换核心时游戏崩溃（2026-12-02 00:48）**：EXCEPTION_ACCESS_VIOLATION 调用地址 0，栈顶是旧核心 bridge_core.live*.dll。
   当时游戏没暂停（大臣在推进），连续热更换了 4 次（其中 2 次编译失败、重载的是旧 DLL）。疑似换核心瞬间钩子 / 回调还指着旧核心。
   以后热更换前先暂停游戏、别连着换；崩了用 launch_game.py 重开，由大臣读最新自动存档。TODO：查 reload 时钩子摘除顺序。

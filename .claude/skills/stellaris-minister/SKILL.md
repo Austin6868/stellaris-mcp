@@ -91,6 +91,13 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
     as soon as tech_habitat_1 lands. Habitats + Voidborne took campaign 5 from 6 to 17 planets, but only
     after 2284.
   - **Fill zone building slots** on every colony (3 per zone).
+  - **Planet automation on the capital does NOT build research labs.** Campaign 6 had 2,186 civilians
+    (40% of Earth) and 2.8 physics from jobs for 3.5 years with no tech finished. In the first months,
+    queue research_lab_1 in the Archives (zone_research_unity) and default zones yourself
+    (`list_build_options {planet_id: 3}`); buy minerals with surplus energy.
+  - **Science ships cross big trinary systems slowly:** a neighbour can take 1-2 years to fully survey, and
+    automation stalls with `survey_planet_order -> None`. Give explicit `survey_system` orders (append a
+    second system) to the nearest neighbours first, since outposts need fully surveyed systems.
   - **Don't sell minerals as "surplus":** they become the bottleneck once buildings and metallurgists
     scale up.
   - **Read every Fallen Empire popup's body** before answering; they can be demands (see

@@ -1060,3 +1060,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **升级全部防御平台 / 谍报自动开始（2026-12-02，静态）**：命令 0x25ab0c0（0x28：+0x20 国家、+0x24 恒星基地 ID），校验带原因
   （【已验证 dry-run 2209】Sol："This Starbase has no Defense Platforms"）。MCP `upgrade_defense_platforms {starbase_id}`。
   谍报行动命令 +0x74（界面 autolaunch 勾）现在由 `start_operation {auto_start}` 传；第 6 局还没有间谍网，没测。
+- **人口迁移（2026-12-02，静态；大臣缺口 K）**：命令 0x25aade0（0x30：+0x20 人口组 ID、+0x24 目标殖民地 ID、+0x28 国家），界面 sub_1430670；
+  校验 sub_1ebf830 带原因（CANNOT_AFFORD、"Pop is invalid We can only move Pops belonging to our empire."）。【已验证 dry-run 2209】
+  地球平民组 1（978）→ Thinis（殖民地 63）接受。一次迁多少由游戏定（local_pop_amount），实投未测。
+  MCP `list_resettle_options`（各星球人口组 / 空住房 / 平民）/ `resettle_pops {pop_group_id, target_planet_id}`（要政策旗标 resettlement_allowed）。
+  `_facts` 加了 pops（我方各人口组规模），写操作核对能看到迁移。

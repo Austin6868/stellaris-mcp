@@ -1011,4 +1011,14 @@ inline constexpr const char* kPlatformUpgradeAll =
     "24 44 33 D2 48 8D 4C 24 20 E8 ?? ?? ?? ??";
 inline constexpr int kPuaVtbl = 0x36;
 
+// ---------------- 人口迁移（resettle，2026-12-02，静态分析） ----------------
+// 星球人口页"迁移"（sub_1430670）：命令虚表 0x25aade0（0x30）：+0x20 人口组 ID（存档 pop_groups 的键）、+0x24 目标殖民地 ID、+0x28 国家。
+// 校验 sub_1ebf830 带原因：CANNOT_AFFORD（花费包按资源库）、INVALID_POP（+0x20 查人口组表）、目标殖民地无效、NOT_FOR_OBSERVER。
+// 界面在殖民地人口超过 define 时先弹确认框，再投同一命令。
+inline constexpr const char* kResettle =
+    "49 8B 96 D8 00 00 00 4C 8B 42 08 41 8B 80 78 01 00 00 39 42 10 75 ?? 41 8B 80 C0 01 00 00 C7 44 24 48 FF FF FF FF 44 89 64 24 4C "
+    "C7 44 24 50 00 00 FF FF 66 44 89 64 24 54 44 88 64 24 56 44 89 64 24 58 48 8D 15 ?? ?? ?? ?? 48 89 54 24 40 41 8B 96 90 00 00 00 "
+    "89 54 24 60 89 44 24 64 89 4C 24 68";
+inline constexpr int kRsVtbl = 0x46;
+
 }  // namespace bridge::sig

@@ -107,6 +107,18 @@ def _facts(s) -> dict:
     out['claims'] = sorted(str(sid) for sid, g in (s._section('galactic_object') or {}).items() if isinstance(g, dict)
                            and any(isinstance(x, dict) and str(x.get('owner')) == me for x in _as_list_any(g.get('claims'))))
     out['megastructures'] = sorted(str(x) for x in _as_list_any(c.get('owned_megastructures')))
+    # 人口组规模（迁移 / 人口控制核对用；只在月结算时自然变化）
+    _pg = s._section('pop_groups') or {}
+    out['pops'] = {}
+    _cols = s._section('colony') or {}
+    _P = (s._section('planets') or {}).get('planet') or {}
+    for _p in _P.values():
+        if not isinstance(_p, dict) or str(_p.get('owner')) != me or _p.get('colony') is None:
+            continue
+        for _gid in _as_list_any((_cols.get(str(_p['colony'])) or {}).get('pop_groups')):
+            _g = _pg.get(str(_gid)) or {}
+            if _g.get('size') is not None:
+                out['pops'][str(_gid)] = str(round(float(_g.get('size') or 0)))
     out['monthly_trades'] = sorted(
         f"{(t.get('trade_data') or {}).get('trade_type')}:{(t.get('trade_data') or {}).get('resource')}:{t.get('amount')}@{t.get('price')}#{t.get('id')}"
         for t in _as_list_any((s._section('market') or {}).get('monthly_trades'))
@@ -5697,4 +5709,52 @@ def _build_observation_post(ctx, fleet_id, planet_id, append: bool = False, dry_
 def _upgrade_defense_platforms(ctx, starbase_id, dry_run: bool = False) -> dict:
     # 命令 0x25ab0c0（signatures.h kPlatformUpgradeAll）；校验带原因（"This Starbase has no Defense Platforms" 等，2209 dry-run 核对）
     r = ctx.pipe().request('upgrade_platforms', starbase_id=int(starbase_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 人口迁移（resettle，2026-12-02，静态分析；大臣缺口 K） ----------------
+# 命令 0x25aade0（signatures.h kResettle）：+0x20 人口组 ID、+0x24 目标殖民地 ID、+0x28 国家；校验带原因（CANNOT_AFFORD / INVALID_POP …）。
+# 人口组 = 存档 pop_groups.<ID> {key: {species, category（civilian 平民 / worker / specialist / ruler）}, planet（殖民地 ID）, size}。
+
+@action('list_resettle_options', '人口迁移（只读）：我方每颗星球的人口组（物种、阶层、数量），以及各星球的空住房、无业平民，便于把无业人口迁到有岗位的星球',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_resettle_options(ctx, max_age_s: float = 60) -> dict:
+    from .gamestate import _f
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    G = s._section('pop_groups') or {}
+    C = s._section('colony') or {}
+    sp_db = s._section('species_db') or {}
+    rows = []
+    for pid, p, cid in _our_colonies(s):
+        col = C.get(cid) or {}
+        groups = []
+        for gid in _as_list_any(col.get('pop_groups')):
+            g = G.get(str(gid)) or {}
+            k = g.get('key') or {}
+            if _f(g.get('size'), 0) <= 0:
+                continue
+            groups.append({'pop_group_id': int(gid), 'species': render((sp_db.get(str(k.get('species'))) or {}).get('name')),
+                           'species_id': k.get('species'), 'category': k.get('category'), 'size': _f(g.get('size'), 0)})
+        rows.append({'planet_id': pid, 'name': render(p.get('name')), 'colony_id': int(cid), 'free_housing': _f(col.get('free_housing')),
+                     'civilians': sum(x['size'] for x in groups if x['category'] == 'civilian'), 'pop_groups': groups})
+    return {'planets': rows, 'note': '迁：run_action resettle_pops {pop_group_id, target_planet_id, dry_run}（一次迁一份，花费由游戏算，付不起会拒）。'
+                                     '平民（civilian）= 没岗位的人口；目标星球要有空住房和岗位'}
+
+
+@action('resettle_pops', '【会改动游戏】人口迁移——和星球人口页"迁移"一样，把某人口组迁一份到我方另一颗星球（游戏校验、扣花费）',
+        params={'pop_group_id': '人口组 ID（list_resettle_options）', 'target_planet_id': '目标星球 ID（我方殖民地）', 'dry_run': '只校验，默认 false'})
+def _resettle_pops(ctx, pop_group_id, target_planet_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    cols = {pid: cid for pid, _, cid in _our_colonies(s)}
+    if int(target_planet_id) not in cols:
+        raise ValueError(f'星球 {target_planet_id} 不是我方殖民地')
+    g = (s._section('pop_groups') or {}).get(str(int(pop_group_id)))
+    if not isinstance(g, dict) or str(g.get('planet')) not in set(cols.values()):
+        raise ValueError(f'人口组 {pop_group_id} 不在我方星球上')
+    if str(g.get('planet')) == cols[int(target_planet_id)]:
+        raise ValueError('人口组已经在目标星球上')
+    if 'resettlement_allowed' not in set(_as_list_any((s.country(None)[1]).get('policy_flags'))):
+        raise ValueError('现行政策不允许迁移（policy_flags 里没有 resettlement_allowed）')
+    r = ctx.pipe().request('resettle', pop_group_id=int(pop_group_id), colony_id=int(cols[int(target_planet_id)]), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

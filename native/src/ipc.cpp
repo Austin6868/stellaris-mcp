@@ -599,6 +599,16 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "resettle") {
+        bool hp = false, hc = false;
+        double pg = num(req, "pop_group_id", -1, &hp), col = num(req, "colony_id", -1, &hc);
+        if (!hp || !hc || pg < 0 || col < 0) return error_response(id, "resettle needs pop_group_id, colony_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t P = static_cast<uint32_t>(pg), C = static_cast<uint32_t>(col);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::resettle(P, C, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "upgrade_platforms") {
         bool hs = false;
         double sid = num(req, "starbase_id", -1, &hs);

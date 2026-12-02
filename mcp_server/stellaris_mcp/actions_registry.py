@@ -4992,3 +4992,195 @@ def _add_civic(ctx, civic, replace=None, dry_run: bool = False) -> dict:
         time.sleep(0.6)
         out['civics_now'] = pipe.request('reform_civics').get('civics')
     return out
+
+
+# ---------------- 外交态势（2026-12-02，存档核对；大臣缺口 A） ----------------
+# 存档：国家 X 的 relations_manager.relation 里 {owner=X, country=Y} 那条 = X 对 Y 的看法：relation_current（总看法）、
+# modifier 列表（{modifier, value, start_date?, decay?}）、trust、threat、hostile / borders / 各协定。
+# 宣战理由：国家 X 的 modules.standard_diplomacy_module.casus_belli = [{type, owner（省略 = 0）, country}]——X 持有的、对 country 的 CB。
+# 【已验证 2331.01】两个堕落帝国都没有 CB 模块条目；1 / 16777221 / 16777223 / 1174405132 对我方有 cb_subjugation。
+
+def _opinion_entry(s, owner_id: str, target_id: str) -> dict:
+    _, c = s.country(owner_id)
+    for r in _as_list_any((c.get('relations_manager') or {}).get('relation')):
+        if isinstance(r, dict) and str(r.get('country')) == str(target_id):
+            return r
+    return {}
+
+
+def _cbs_of(s, owner_id: str) -> list:
+    _, c = s.country(owner_id)
+    mod = ((c.get('modules') or {}).get('standard_diplomacy_module') or {})
+    return [x for x in _as_list_any(mod.get('casus_belli')) if isinstance(x, dict)]
+
+
+@action('list_diplomatic_standing', '外交态势（只读，只看接触过的国家）：每个国家对我方的看法（总值 + 各项修正：谁因为什么喜欢 / 讨厌我们）、'
+        '信任、威胁、协定，以及谁对我们握有宣战理由（casus belli）、我们对谁有',
+        params={'country_id': '只看这一个国家（可选）', 'max_age_s': '快照最大陈旧秒数，默认 300'})
+def _list_diplomatic_standing(ctx, country_id=None, max_age_s: float = 300) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    known = s.known_country_ids() - {me}
+    if country_id is not None:
+        if str(country_id) not in known:
+            raise ValueError(f'没有接触过国家 {country_id}')
+        known = {str(country_id)}
+    ours = {}
+    for x in _cbs_of(s, me):
+        ours.setdefault(str(x.get('country')), []).append(x.get('type'))
+    rows = []
+    for cid in sorted(known, key=lambda x: int(x)):
+        try:
+            _, c = s.country(cid)
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(c, dict):
+            continue
+        theirs = _opinion_entry(s, cid, me)
+        mine = _opinion_entry(s, me, cid)
+        mods = []
+        for m in _as_list_any(theirs.get('modifier')):
+            if isinstance(m, dict):
+                key = m.get('modifier')
+                mods.append({'modifier': key, 'name': render({'key': str(key)}) or key, 'value': _f_or_none(m.get('value')),
+                             'since': m.get('start_date'), 'decays': m.get('decay') == 'yes'})
+        their_cb = sorted({x.get('type') for x in _cbs_of(s, cid) if str(x.get('country')) == me and str(x.get('owner', '0')) == str(cid)})
+        pacts = [k for k in ('defensive_pact', 'research_agreement', 'commercial_pact', 'non_aggression_pledge', 'embassy',
+                             'migration_access', 'guarantee', 'alliance', 'closed_borders', 'rivalry', 'hostile') if mine.get(k) not in (None, 'no')]
+        rows.append({'country_id': int(cid), 'name': render(c.get('name')), 'type': c.get('type'),
+                     'relation_value': _f_or_none(theirs.get('relation_current')), 'opinion_modifiers': mods,
+                     'their_trust': _f_or_none(theirs.get('trust')), 'their_threat_from_us': _f_or_none(theirs.get('threat')),
+                     'pacts_and_flags': pacts,
+                     'casus_belli_they_hold_on_us': their_cb, 'casus_belli_we_hold_on_them': sorted(set(ours.get(cid, [])))})
+    danger = [r for r in rows if set(r['casus_belli_they_hold_on_us']) - {'cb_proxy_war'}]
+    return {'snapshot_date': s.date, 'countries': rows,
+            'watch': [{'country_id': r['country_id'], 'name': r['name'], 'cb': r['casus_belli_they_hold_on_us'],
+                       'relation_value': r['relation_value']} for r in danger],
+            'note': 'relation_value = 存档 relation_current（两个方向存的是同一个数，不是单方看法；含理念等存档里没有的基础项，'
+                    '所以和修正之和对不上）。对方态度的来源看 opinion_modifiers（对方那条关系里的修正）。'
+                    'watch = 对我方握有实质宣战理由的国家（cb_proxy_war 是代理战争，单列不算）。堕落帝国的惩戒多半走事件而不是 CB，'
+                    '看 opinion_modifiers 里的 opinion_refused_fallen_empire_request 之类'}
+
+
+# ---------------- 巨构（只读；2026-12-02，大臣缺口 B） ----------------
+_MEGA_DEFS: dict = {}
+
+
+def _mega_defs() -> dict:
+    """common/megastructures：{键: {upgrade_from, prerequisites, cost, build_time, tech_in_possible, dlc, placement}}"""
+    if _MEGA_DEFS:
+        return _MEGA_DEFS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    gd = config.GAME_DIR / 'common'
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    gvars = {}
+    for f in sorted((gd / 'scripted_variables').glob('*.txt')):
+        gvars.update(dict(num.findall(f.read_bytes().decode('utf-8-sig', errors='ignore'))))
+    for f in sorted((gd / 'megastructures').glob('*.txt')):
+        raw = f.read_bytes()
+        local = {**gvars, **dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))}
+        try:
+            d = parse_bytes(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if not isinstance(v, dict) or k.startswith('@'):
+                continue
+            cost = {}
+            for blk in _as_list_any((v.get('resources') or {}).get('cost') if isinstance(v.get('resources'), dict) else None):
+                if not isinstance(blk, dict):
+                    continue
+                trig = str(blk.get('trigger') or '')
+                if 'yes' in trig and ('bio_ships' in trig or 'nomad' in trig):
+                    continue  # 生物舰船 / 游牧专用的那份
+                for rk, rv in blk.items():
+                    if rk in ('trigger', 'mult'):
+                        continue
+                    try:
+                        cost[rk] = float(local.get(rv, rv) if isinstance(rv, str) else rv)
+                    except (TypeError, ValueError):
+                        cost[rk] = rv
+                break
+            possible = str(v.get('possible'))
+            techs = sorted(set(re.findall(r"'has_technology': '(\w+)'", possible)))
+            req = _dlc_requirements(v.get('potential')) + _dlc_requirements(v.get('possible'))
+            req += re.findall(r"'host_has_dlc': '([^']+)'", str(v.get('potential')) + possible)
+            ok = True
+            for t in req:
+                ok = ok and (_dlc_trigger_installed(t) if t.startswith('has_') else
+                             any(w in ' '.join(_installed_dlc_folders()) for w in t.lower().replace("'", '').split()[:1]))
+            bt = v.get('build_time')
+            _MEGA_DEFS[k] = {'upgrade_from': [str(x) for x in _as_list_any(v.get('upgrade_from'))] or None,
+                             'prerequisites': [str(x) for x in _as_list_any(v.get('prerequisites'))] or None,
+                             'possible_techs': techs or None, 'cost': cost or None,
+                             'build_days': float(local.get(bt, bt)) if bt is not None and str(local.get(bt, bt)).replace('.', '').isdigit() else bt,
+                             'potential_never': str(v.get('potential')) == "{'always': 'no'}",
+                             'placement': v.get('placement_rules') is not None, 'requires_dlc': req or None, 'dlc_ok': ok,
+                             'file': f.name}
+    return _MEGA_DEFS
+
+
+_TECH_DLC: dict = {}
+
+
+def _tech_dlc() -> dict:
+    """common/technology：{科技: [potential 里要求的 DLC 触发器]}（巨构的 DLC 门槛挂在前置科技上，如 tech_matter_decompressor 要 has_megacorp_dlc）"""
+    if _TECH_DLC:
+        return _TECH_DLC
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'technology').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(tech_\w+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            pm = re.search(r'potential\s*=\s*\{(.*?)\n[ \t]*\}', body, re.S)  # 有的文件用 tab、有的用 4 空格缩进
+            req = sorted(set(re.findall(r'(has_\w+_dlc)\s*=\s*yes', pm.group(1)))) if pm else []
+            if pm and re.search(r'is_nomadic\s*=\s*yes', pm.group(1)):
+                req.append('is_nomadic')  # 游牧专用（本局不是游牧）
+            _TECH_DLC[m.group(1)] = req
+    return _TECH_DLC
+
+
+@action('list_megastructures', '巨构（只读）：我方现有巨构（含破损的环世界等）及其下一阶段 / 修复（花费、工期、需要的科技、有没有）；'
+        '以及新建各类巨构需要的科技和 DLC。建 / 修目前只有 build_habitat（栖息地）能下单',
+        params={'max_age_s': '快照最大陈旧秒数，默认 300'})
+def _list_megastructures(ctx, max_age_s: float = 300) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    defs = _mega_defs()
+    techs = _CountryTriggers(s).techs
+    G = s._section('galactic_object') or {}
+    ours = []
+    for mid, m in (s._section('megastructures') or {}).items():
+        if not isinstance(m, dict) or str(m.get('owner')) != me:
+            continue
+        t = str(m.get('type'))
+        sid = str((m.get('coordinate') or {}).get('origin'))
+        nxt = []
+        for k, d in defs.items():
+            if d['upgrade_from'] and t in d['upgrade_from']:
+                need = sorted(set((d['prerequisites'] or []) + (d['possible_techs'] or [])))
+                nxt.append({'next': k, 'cost': d['cost'], 'build_days': d['build_days'], 'needs_tech': need,
+                            'missing_tech': [x for x in need if x not in techs], 'dlc_ok': d['dlc_ok']})
+        ours.append({'megastructure_id': int(mid), 'type': t, 'system_id': int(sid) if sid.isdigit() else sid,
+                     'system': render((G.get(sid) or {}).get('name')), 'planet_id': None if str(m.get('planet')) == '4294967295' else m.get('planet'),
+                     'next_stages': nxt})
+    starts = []
+    for k, d in defs.items():
+        if d['upgrade_from'] or d['potential_never'] or not d['prerequisites']:
+            continue
+        need = sorted(set(d['prerequisites'] + (d['possible_techs'] or [])))
+        tdlc = sorted({x for t in need for x in _tech_dlc().get(t, [])})
+        ok = d['dlc_ok'] and all(x != 'is_nomadic' and _dlc_trigger_installed(x) for x in tdlc)
+        starts.append({'type': k, 'name': render({'key': k}) or k, 'cost': d['cost'], 'build_days': d['build_days'],
+                       'needs_tech': need, 'missing_tech': [x for x in need if x not in techs],
+                       'dlc_ok': ok, 'requires_dlc': sorted(set((d['requires_dlc'] or []) + tdlc)) or None})
+    starts.sort(key=lambda r: (not r['dlc_ok'], len(r['missing_tech']), r['type']))
+    return {'ours': ours, 'new_builds': starts, 'has_mega_engineering': 'tech_mega_engineering' in techs,
+            'note': '修复破损环世界 = 巨构"升级"（ring_world_ruined → ring_world_restored，10000 合金、3600 天，要 tech_mega_engineering、'
+                    '星系内全部星球已勘测）。升级 / 新建非栖息地巨构的下单命令还没做（等有 Mega-Engineering 再录）'}

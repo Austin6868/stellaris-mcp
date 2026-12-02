@@ -101,14 +101,6 @@
    "until": null
   },
   {
-   "id": 23,
-   "note": "Habitats: 7 colonized (6084, 6088, 6089, 6090, 6092, 6099, 6106). Building: #8 Hakalax III 2613 (constructor 1707, ~2329), #9 Ranction V 4428 (constructor 707, ordered 2327.07, ~2332) -> colonize each when its constructor goes idle. Next: Gilprim I 4433. Alloys swing 3.7-11 trade/unit on the galactic market: buy big when < 5.",
-   "check": null,
-   "added_date": null,
-   "added_at": "2026-12-02 00:08",
-   "until": null
-  },
-  {
    "id": 25,
    "note": "Minerals are now the bottleneck (2327: income +15/mo, market 3.4-3.5 trade/unit). Stop selling minerals. Districts are capped per colony (Earth 16, Dis 12: game says 'This Colony can only support N Districts'), so grow output via zone buildings (*_districts_1, factory, food processing). Dis farming_districts_1 (zone 483) still to build (360 minerals).",
    "check": null,
@@ -118,10 +110,18 @@
   },
   {
    "id": 26,
-   "note": "Leaders/council 2327.07: council full (research Darya Petrenko 83886466, defense Ronald Murdoch 134218101, state Renata Alonso 318767528); governors on Earth / Dis / New Roanoke; planet automation ON for all 17 colonies; auto-research ON. Still: governors for Anchor 3901, New Coventry 4271 etc. when officials appear in the pool; agenda Infinite Opportunities ready (launch tool requested); unspent civic points (tool requested). Run periodic_review.md every 5 years (next 2332).",
+   "note": "2333.01: agenda Evolving Society set (unity +10%); civic Meritocracy added (+10% specialist output, 4820 unity). Habitats: 9 built; Ranction 6110 colony ship queued 2333.01 (Hakalax 6109 queued 2330). Next habitat: Gilprim I 4433 when alloys allow. Council full; governors on 6 planets; automation + auto-research ON. Next periodic_review 2337.",
    "check": null,
    "added_date": null,
-   "added_at": "2026-12-02 00:37",
+   "added_at": "2026-12-02 01:05",
+   "until": null
+  },
+  {
+   "id": 27,
+   "note": "Machine Fallen Empire (2320): popups fallen_machine_empire.71/.73 were a demand 'no new colonies for 10 years' that we failed (we colonized). It now likely holds a punishment casus belli against us (humiliation war: lose influence, ruler killed). Don't provoke it, accept its future requests, keep fleet modest near it. Read every Fallen Empire popup's full text before answering (list_popups) - never just click OK.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 01:11",
    "until": null
   }
  ]

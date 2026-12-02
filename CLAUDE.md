@@ -1010,3 +1010,13 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **【坑】热更换核心时游戏崩溃（2026-12-02 00:48）**：EXCEPTION_ACCESS_VIOLATION 调用地址 0，栈顶是旧核心 bridge_core.live*.dll。
   当时游戏没暂停（大臣在推进），连续热更换了 4 次（其中 2 次编译失败、重载的是旧 DLL）。疑似换核心瞬间钩子 / 回调还指着旧核心。
   以后热更换前先暂停游戏、别连着换；崩了用 launch_game.py 重开，由大臣读最新自动存档。TODO：查 reload 时钩子摘除顺序。
+- **外交态势（2026-12-02，存档核对；大臣缺口 A）**：国家 X 的 `relations_manager.relation {owner=X, country=Y}` = X 对 Y：modifier 列表（看法修正）、
+  trust、threat、各协定。`relation_current` 两个方向存的是同一个数，不是单方看法。宣战理由 = 国家 X 的
+  `modules.standard_diplomacy_module.casus_belli = [{type, owner（省略 = 0）, country}]`，X 持有、对 country 的。
+  【已核对 2331.01】两个堕落帝国对我方都没有 CB（Iribot Continuity 只有 opinion_refused_fallen_empire_request −23，2305 起衰减）；
+  1 / 9 / 16777218 / 16777219 / 16777221 / 16777223 / 1174405132 对我方有 cb_subjugation。MCP `list_diplomatic_standing {country_id?}`（只看接触过的）。
+- **巨构只读（2026-12-02，大臣缺口 B）**：`list_megastructures`：我方巨构 + 下一阶段（upgrade_from 反查，带花费 / 工期 / 缺的科技）、
+  新建类型的前置科技。**DLC 门槛挂在前置科技的 potential 上**（tech_matter_decompressor → has_megacorp_dlc），不在巨构文件里；
+  科技文件有的 tab 有的 4 空格缩进。本机基础游戏可建：戴森球、环世界、哨站阵列、科学枢纽（+ 星门，没列出）。
+  第 5 局有 4 段 ring_world_ruined（Cemesta 星系 6）：修复 = 升级到 ring_world_restored，10000 合金、3600 天，要 tech_mega_engineering
+  + 星系全部已勘测。升级 / 新建的下单命令没做（等有科技再录）。

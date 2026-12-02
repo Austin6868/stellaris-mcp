@@ -970,3 +970,23 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   管道 op `launch_new_game`（置位，留作以后接上选帝国后用）。
 - MCP：`list_saves`（只读）/ `save_game {name, overwrite}` / `exit_to_menu {confirm}` / `new_game` / `load_game {save, confirm}`（关游戏 → `-quick=` 重启）。
   公平：load_game 只用于崩溃 / 换局恢复，不用来悔棋。
+
+## 星球自动化 / 自动研究 / 议会 / 区划上限（2026-12-02，大臣转达皇帝"游戏自带的自动化也要用上"；录制 + 静态分析）
+- **星球自动化**（星球界面 Automation Settings 右上角按钮）：命令虚表 0x256fbd8（0x30）：+0x20 殖民地 ID、+0x24 国家、+0x28 范围
+  （0 本殖民地 / 1 本星区 = Shift / 2 全国 = Ctrl）、+0x2c 新状态；当前状态 = 殖民地 +0x10a8。【已验证，实投】地球 开 → 读回 1 → 关 → 读回 0。
+  管道 op `planet_automation {colony_id, on, scope, dry_run}`、`automation_state {colony_ids}`（顺带返回自动研究位）。
+  MCP `list_planet_automation`（只读，实时）/ `set_planet_automation {planet_id | all:true | sector:true, on}`。
+  每颗星球的勾选项（防赤字、按规划方向建造、升级建筑…）在存档 colony.automation.settings，改勾选项暂无工具。
+- **自动研究**（研究界面每个领域的齿轮）：命令虚表 0x2572ea0（0x28）：+0x20 国家、+0x24 领域（0 物理 / 1 社会 / 2 工程）、+0x25 新状态；
+  当前状态 = 国家 +0x1aa8 的 bit0/1/2（存档 tech_status.auto_researching_<领域>）。【已验证，实投】物理 开 → 位 1 → 关 → 位 0。
+  管道 op `auto_research {area, on, dry_run}`；MCP `set_auto_research {area: physics|society|engineering|all, on}`。
+- **议会（F2）**：席位 = 存档 government.council_positions → 顶层 council_positions.<ID> {type, leader?}；领袖 council_location =
+  {type=council_position id=席位}（和 location 是两个字段）。元首 = country.ruler，不在席位表里。指派 = 领袖指派命令（0x25abb28）岗位
+  {**9**, 10, 席位 ID}（录制界面"招募并指派"命令 0x2572808 得到；该命令 +0x28 带同一岗位结构）。【已验证 dry-run】指挥官 → 国防通过、
+  指挥官 → 研究被拒、官员（地球总督）→ 国务通过（兼任是否有副作用未核实）。MCP `list_council` / `assign_council {leader_id, position}`。
+  本局（第 5 局 2327.07）录制时经皇帝同意在界面招了科学家 Darya Petrenko（175 凝聚力）任 Head of Research。议程启动暂无工具。
+- **区划总数上限**：校验原因 "This Colony can only support N Districts"（MAX_DISTRICTS_REACHED）——界面每行的 3/8 只是单行上限，
+  殖民地另有总数上限（地球 16、Dis 12）。【坑】付得起时 district_raw 以前丢掉原因只报 "no free district slot"，现在透传 g_why；
+  `_classify_build` 新状态 `district_cap`，"Uses district set habitat"（栖息地区划在地球上）归 not_allowed。
+  原因里夹的科技名（High-Energy Capacitors 等）本国已有，不是缺科技。
+- growth_report 建筑空位：区域文件没写 max_buildings 的用 defines DEFAULT_MAX_PLANET_BUILDINGS_PER_ZONE = 3（以前当 0）。

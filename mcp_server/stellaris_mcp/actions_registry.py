@@ -427,8 +427,29 @@ def _classify_build(msg: str) -> str:
     if msg.startswith('game accepts'):
         return 'ok'
     if msg.startswith('not enough resources'):
+        # 校验先查花费；付不起时原因文本里还带别的硬性拦截（2026-12-02 地球实测）：
+        #   "Uses district set habitat" = 这种区划属于别的区划集合（栖息地区划不能建在地球上）；
+        #   "This Colony can only support N Districts" = 殖民地区划总数到顶（界面每行的 3/8 是单行上限，总数另有上限）
+        if 'Uses district set' in msg:
+            return 'not_allowed'
+        if 'can only support' in msg and 'District' in msg:
+            return 'district_cap'
         return 'unaffordable'
+    if 'can only support' in msg and 'District' in msg:
+        return 'district_cap'  # 付得起但区划总数到顶（原因文本 2026-12-02 起透传）
     return 'not_allowed'
+
+
+def _build_blockers(msg: str) -> list[str]:
+    """把校验原因里能看懂的硬性拦截挑出来（中文）。"""
+    import re
+    out = []
+    m = re.search(r'can only support (\d+) Districts', msg)
+    if m:
+        out.append(f'殖民地区划总数已到上限 {m.group(1)}（游戏规则；界面每行的 x/y 只是单行上限）')
+    # 原因里夹的科技名（如地球发电区划带 "High-Energy Capacitors"）不是缺科技——本国已有 tech_power_plant_1（2026-12-02 核对），
+    # 多半是上限明细里的来源，不当拦截报
+    return out
 
 
 def _our_planet(s, planet_id):
@@ -474,8 +495,12 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
     districts = []
     for k, v in dres.items():
         st = _classify_build(v['msg'])
-        if st == 'ok' or (st == 'unaffordable' and 'unaffordable' in keep and (k in own_types or k in _STD_DISTRICTS)):
-            districts.append({'type': k, 'status': st, 'detail': v['msg']})
+        if st == 'ok' or (st in ('unaffordable', 'district_cap') and 'unaffordable' in keep and (k in own_types or k in _STD_DISTRICTS)):
+            row = {'type': k, 'status': st, 'detail': v['msg']}
+            b = _build_blockers(v['msg'])
+            if b:
+                row['blockers'] = b
+            districts.append(row)
     bkeys = _top_keys(gd / 'buildings')
     buildings = []
     # 【2026-11-30 修正】建筑命令要的是"区域（zone）ID"，不是区划 ID——两套编号各自从小数开始，数字会撞（地球区划 171 和区域 171
@@ -495,7 +520,7 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
                                       'district_type': d['district_type'], 'building': k, 'status': st, 'detail': v['msg']})
     return {'planet_id': pid, 'planet': planet.get('name'), 'districts': districts, 'buildings': buildings,
             'note': '下单：run_action build {kind:"district", planet_id, type} 或 {kind:"building", planet_id, zone_id, type}（zone_id 用这里列出的）。'
-                    '没有区域的区划放不了建筑：先 build_zone'}
+                    '没有区域的区划放不了建筑：先 build_zone。status=district_cap：殖民地区划总数到顶，付得起也建不了'}
 
 
 def _designs_of(s) -> list[tuple[int, str]]:
@@ -4208,6 +4233,7 @@ def _watchlist_check(ctx, max_age_s=None) -> dict:
 
 # ---------------- 发展体检（growth_report；第 4 局复盘：好几年没发现的问题集中查一遍） ----------------
 _ZONE_MAX_BUILDINGS: dict = {}
+_DEFAULT_ZONE_BUILDINGS = 3  # common/defines/00_defines.txt DEFAULT_MAX_PLANET_BUILDINGS_PER_ZONE（4.x）
 
 
 def _zone_max_buildings() -> dict:
@@ -4265,6 +4291,8 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
                     continue
                 z = Z.get(str(zid)) or {}
                 mx = zmax.get(str(z.get('type')))
+                if mx is None and str(z.get('type')) in zmax:
+                    mx = _DEFAULT_ZONE_BUILDINGS  # 区域文件没写 max_buildings = defines 默认（地球上 Civilian Industry 等各 3 格）
                 if mx:
                     free_building_slots += max(0, mx - len(_as_list_any(z.get('buildings'))))
         row = {'planet_id': int(pid), 'name': render(p.get('name')), 'pops': _f(col.get('num_pops'), 0),
@@ -4316,3 +4344,196 @@ def _close_start_screen(ctx) -> dict:
         return {'ok': False, 'error': '找不到游戏窗口'}
     keyboard.post_key(hwnd, 0x0D, 0x1C)
     return {'ok': True, 'output': 'posted RETURN to the game window', 'note': '看不到窗口状态（界面窗口不在存档里），请皇帝看一眼是否关掉'}
+
+
+# ---------------- 星球自动化 / 自动研究 / 议会（2026-12-02，录制 + 静态分析；见 CLAUDE.md） ----------------
+
+def _our_colonies(s) -> list[tuple[int, dict, str]]:
+    """[(星球 ID, 星球, 殖民地 ID)]，我方已殖民的星球。"""
+    me = str(s.player_country_id())
+    out = []
+    for pid, p in (s._section('planets')['planet']).items():
+        if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None:
+            out.append((int(pid), p, str(p['colony'])))
+    return out
+
+
+@action('list_planet_automation', '星球自动化（只读，读游戏实时状态）：每颗我方殖民地的星球自动化（Planetary Automation）开关、规划方向；'
+        '以及三个领域的自动研究开关',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _list_planet_automation(ctx, max_age_s: float = 120) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    cols = _our_colonies(s)
+    r = ctx.pipe().request('automation_state', colony_ids=','.join(c for _, _, c in cols))
+    live = r.get('automation') or {}
+    C = s._section('colony') or {}
+    rows = []
+    for pid, p, cid in cols:
+        col = C.get(cid) or {}
+        st = live.get(cid)
+        rows.append({'planet_id': pid, 'name': render(p.get('name')), 'colony_id': int(cid),
+                     'automation': None if st is None or st < 0 else bool(st),
+                     'designation': col.get('final_designation'),
+                     'automation_settings': (col.get('automation') or {}).get('settings')})
+    bits = r.get('auto_research_bits')
+    areas = ('physics', 'society', 'engineering')
+    auto = {a: bool(bits >> i & 1) for i, a in enumerate(areas)} if isinstance(bits, int) and bits >= 0 else None
+    return {'colonies': rows, 'auto_research': auto,
+            'note': '自动化按每颗星球自己的"Automation Settings"勾选项（默认全勾：防赤字、按规划方向建造、升级建筑、宜居、住房、犯罪…）'
+                    '自动排建造；开关：set_planet_automation。自动研究：set_auto_research'}
+
+
+@action('set_planet_automation', '【会改动游戏】星球自动化开关——和星球界面"Automation Settings"右上角按钮一样（Shift = 本星区、Ctrl = 全国）。'
+        '给 planet_id 只动这一颗；all=true 一键对全部殖民地',
+        params={'planet_id': '星球 ID', 'all': '对全国所有殖民地（同界面 Ctrl+点），默认 false',
+                'sector': '对这颗星球所在星区的所有殖民地（同 Shift+点），默认 false',
+                'on': 'true 开 / false 关', 'dry_run': '只校验，默认 false'})
+def _set_planet_automation(ctx, on, planet_id=None, all: bool = False, sector: bool = False, dry_run: bool = False) -> dict:  # noqa: A002
+    s = ctx.snapshot(300)
+    cols = _our_colonies(s)
+    if not cols:
+        raise ValueError('没有我方殖民地')
+    if planet_id is None:
+        if not all:
+            raise ValueError('给 planet_id，或 all=true')
+        pid, _, cid = next(((pid, p, c) for pid, p, c in cols if pid == 3), cols[0])
+    else:
+        hit = next(((pid, p, c) for pid, p, c in cols if pid == int(planet_id)), None)
+        if hit is None:
+            raise ValueError(f'星球 {planet_id} 不是我方殖民地')
+        pid, _, cid = hit
+    scope = 2 if all else (1 if sector else 0)
+    on = on if isinstance(on, bool) else str(on).lower() in ('1', 'true', 'yes', 'on')
+    r = ctx.pipe().request('planet_automation', colony_id=int(cid), on=bool(on), scope=scope, dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'scope': ('colony', 'sector', 'empire')[scope]}
+    if out['ok'] and not dry_run:
+        import time
+        time.sleep(0.6)
+        st = ctx.pipe().request('automation_state', colony_ids=','.join(c for _, _, c in cols)).get('automation') or {}
+        out['now_on'] = sorted(pid for pid, _, c in cols if st.get(c) == 1)
+        out['now_off'] = sorted(pid for pid, _, c in cols if st.get(c) == 0)
+    return out
+
+
+@action('set_auto_research', '【会改动游戏】自动研究开关——和研究界面每个领域右边的齿轮按钮一样（开了游戏自动从三选一里挑）',
+        params={'area': 'physics / society / engineering / all', 'on': 'true 开 / false 关', 'dry_run': '只校验，默认 false'})
+def _set_auto_research(ctx, area, on, dry_run: bool = False) -> dict:
+    areas = ('physics', 'society', 'engineering')
+    want = areas if str(area) == 'all' else (str(area),)
+    if any(a not in areas for a in want):
+        raise ValueError(f'area 只能是 {areas} 或 all')
+    on = on if isinstance(on, bool) else str(on).lower() in ('1', 'true', 'yes', 'on')
+    pipe = ctx.pipe()
+    res = {a: pipe.request('auto_research', area=areas.index(a), on=bool(on), dry_run=bool(dry_run)) for a in want}
+    out = {'ok': all(r.get('game_ok') for r in res.values()), 'output': {a: r.get('output') for a, r in res.items()}, 'dry_run': bool(dry_run)}
+    if not dry_run:
+        import time
+        time.sleep(0.6)
+        bits = pipe.request('automation_state', colony_ids='').get('auto_research_bits')
+        if isinstance(bits, int) and bits >= 0:
+            out['auto_research_now'] = {a: bool(bits >> i & 1) for i, a in enumerate(areas)}
+    return out
+
+
+_COUNCILOR_CLASSES: dict = {}
+
+
+def _councilor_classes() -> dict:
+    """common/governments/councilors：席位类型 -> 可任职业（leader_class）。"""
+    if _COUNCILOR_CLASSES:
+        return _COUNCILOR_CLASSES
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'governments' / 'councilors').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^([A-Za-z0-9_]+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            lc = re.search(r'leader_class\s*=\s*\{([^}]*)\}', body)
+            _COUNCILOR_CLASSES[m.group(1)] = lc.group(1).split() if lc else []
+    return _COUNCILOR_CLASSES
+
+
+@action('list_council', '议会（只读）：元首 + 各议会席位（Head of Research 等）、现任、空缺、能任的职业和我方空闲的合适人选；当前议程进度',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_council(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    gov = c.get('government') or {}
+    CP = s._section('council_positions') or {}
+    CP = CP.get('council_positions', CP)
+    mine, pool = _leader_pool(s)
+    cls_of = _councilor_classes()
+    seated = {}
+    for lid, l in mine.items():
+        cl = l.get('council_location') if isinstance(l.get('council_location'), dict) else None
+        if cl and cl.get('type') == 'council_position':
+            seated[str(cl.get('id'))] = lid
+    positions = []
+    for pos_id in _as_list_any(gov.get('council_positions')):
+        cp = CP.get(str(pos_id)) or {}
+        t = cp.get('type')
+        lid = str(cp.get('leader')) if cp.get('leader') is not None else seated.get(str(pos_id))
+        row = {'position_id': int(pos_id), 'type': t, 'name': render({'key': t}) if t else None,
+               'classes': cls_of.get(str(t), []), 'vacant': lid is None}
+        if lid is not None:
+            l = mine.get(lid) or {}
+            row['leader'] = {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level')}
+        positions.append(row)
+    def busy(l):
+        loc = l.get('location') if isinstance(l.get('location'), dict) else {}
+        return loc.get('type') not in (None, 'none')
+    free = [{'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level'),
+             'has_other_job': busy(l)}
+            for lid, l in mine.items() if not (isinstance(l.get('council_location'), dict) and l['council_location'].get('type'))
+            and str(c.get('ruler')) != lid]
+    ruler = c.get('ruler')
+    return {'ruler': {'leader_id': int(ruler), 'name': s._leader_name(str(ruler)), 'class': (mine.get(str(ruler)) or {}).get('class')}
+            if ruler is not None else None,
+            'positions': positions, 'candidates_not_on_council': free,
+            'pool_size': len(pool),
+            'agenda': {'current': gov.get('council_agenda'), 'progress': _f_or_none(gov.get('council_agenda_progress'))},
+            'note': '指派：run_action assign_council {leader_id, position}（position = position_id 或席位类型名）。'
+                    '空缺席位没有合适人选：recruit_leader 先招（领袖池里有人），再 assign_council。'
+                    '议程（agenda）进度满了会出"Council Agenda Ready"提醒，启动议程暂无工具'}
+
+
+def _f_or_none(x):
+    try:
+        return round(float(x), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+@action('assign_council', '【会改动游戏】把我方领袖放进议会席位——和议会界面点空席位选人一样（游戏校验职业：Head of Research 要科学家等）',
+        params={'leader_id': '我方领袖 ID（领袖池里的先 recruit_leader）', 'position': '席位 ID（list_council 的 position_id）或类型名（councilor_research 等）',
+                'dry_run': '只校验，默认 false'})
+def _assign_council(ctx, leader_id, position, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, pool = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid not in mine:
+        # 【坑】游戏校验允许指派领袖池里没招的人（同 assign_leader），这里拦
+        raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
+    _, c = s.country(None)
+    gov = c.get('government') or {}
+    CP = s._section('council_positions') or {}
+    CP = CP.get('council_positions', CP)
+    ids = [str(x) for x in _as_list_any(gov.get('council_positions'))]
+    pos = str(position)
+    if pos not in ids:
+        hit = [x for x in ids if (CP.get(x) or {}).get('type') == pos]
+        if not hit:
+            raise ValueError(f'没有席位 {position}；本国席位：' + ', '.join(f'{x}={(CP.get(x) or {}).get("type")}' for x in ids))
+        pos = hit[0]
+    want = _councilor_classes().get(str((CP.get(pos) or {}).get('type')), [])
+    cls = mine[lid].get('class')
+    if want and cls not in want:
+        raise ValueError(f'席位 {(CP.get(pos) or {}).get("type")} 要 {want}，领袖 {lid} 是 {cls}')
+    # 岗位 {9 = 议会席位, 任务 10, 席位 ID}（2026-12-02 录制）
+    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=9, target=int(pos), task=10, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'position_id': int(pos),
+            'position_type': (CP.get(pos) or {}).get('type')}

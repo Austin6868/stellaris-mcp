@@ -1,0 +1,128 @@
+{
+ "items": [
+  {
+   "id": 1,
+   "note": "consumer_goods 存量够撑 12 个月以上，不够就市场补 / 查消耗",
+   "check": {
+    "check": "runway",
+    "resource": "consumer_goods",
+    "min_months": 12
+   },
+   "added_date": "2292.06.02",
+   "added_at": "2026-12-01 01:13",
+   "until": null
+  },
+  {
+   "id": 2,
+   "note": "food 存量够撑 12 个月以上，不够就市场补 / 查消耗",
+   "check": {
+    "check": "runway",
+    "resource": "food",
+    "min_months": 12
+   },
+   "added_date": "2292.06.02",
+   "added_at": "2026-12-01 01:13",
+   "until": null
+  },
+  {
+   "id": 3,
+   "note": "exotic_gases 存量够撑 12 个月以上，不够就市场补 / 查消耗",
+   "check": {
+    "check": "runway",
+    "resource": "exotic_gases",
+    "min_months": 12
+   },
+   "added_date": "2292.06.02",
+   "added_at": "2026-12-01 01:14",
+   "until": null
+  },
+  {
+   "id": 4,
+   "note": "volatile_motes 存量够撑 12 个月以上，不够就市场补 / 查消耗",
+   "check": {
+    "check": "runway",
+    "resource": "volatile_motes",
+    "min_months": 12
+   },
+   "added_date": "2292.06.02",
+   "added_at": "2026-12-01 01:14",
+   "until": null
+  },
+  {
+   "id": 5,
+   "note": "rare_crystals 存量够撑 12 个月以上，不够就市场补 / 查消耗",
+   "check": {
+    "check": "runway",
+    "resource": "rare_crystals",
+    "min_months": 12
+   },
+   "added_date": "2292.06.02",
+   "added_at": "2026-12-01 01:14",
+   "until": null
+  },
+  {
+   "id": 6,
+   "note": "energy 存量够撑 12 个月以上，不够就市场补 / 查消耗",
+   "check": {
+    "check": "runway",
+    "resource": "energy",
+    "min_months": 12
+   },
+   "added_date": "2292.06.02",
+   "added_at": "2026-12-01 01:14",
+   "until": null
+  },
+  {
+   "id": 12,
+   "note": "alloys 存量够撑 12 个月以上（2285 合金见底触发短缺局势第 2 阶段：全国劳动力 -30%）",
+   "check": {
+    "check": "runway",
+    "resource": "alloys",
+    "min_months": 12
+   },
+   "added_date": null,
+   "added_at": "2026-12-01 21:12",
+   "until": null
+  },
+  {
+   "id": 18,
+   "note": "Colony Ascension: Dis tier 1 (2291.12, 2560), Earth tier 1 (2295.06, 5008). Cap 1 per planet. Next costs rise; compare with next tradition (~14900). Next candidates: New Roanoke 222, Anchor 3901.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-01 21:56",
+   "until": null
+  },
+  {
+   "id": 22,
+   "note": "Rare crystals: -1.2/mo (factory_2 upkeep 1.8 vs crystal plant output 0.6 via artisans/metallurgists). Just buy 2 lots/year (~13 trade/unit). No more tier-2 upgrades with crystal upkeep.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-01 23:29",
+   "until": null
+  },
+  {
+   "id": 23,
+   "note": "Habitats: 7 colonized (6084, 6088, 6089, 6090, 6092, 6099, 6106). Building: #8 Hakalax III 2613 (constructor 1707, ~2329), #9 Ranction V 4428 (constructor 707, ordered 2327.07, ~2332) -> colonize each when its constructor goes idle. Next: Gilprim I 4433. Alloys swing 3.7-11 trade/unit on the galactic market: buy big when < 5.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 00:08",
+   "until": null
+  },
+  {
+   "id": 24,
+   "note": "Leaders / buildings (2327.07, emperor flagged): governors now on Earth (33554450), Dis (83886505), New Roanoke (100663795); commander 16777735 on fleet 3. Still to do: governors for Anchor / New Coventry / others (pool had only 3 officials), council seats (tool requested), fill zone building slots on every planet (Earth done 4: factory, farming/generator/mining _districts_1). Tool session asked for planet automation + council + list_build_options district bug.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 00:19",
+   "until": null
+  },
+  {
+   "id": 25,
+   "note": "Minerals are now the bottleneck (2327: income +15/mo, market 3.4-3.5 trade/unit). Stop selling minerals. Districts are capped per colony (Earth 16, Dis 12: game says 'This Colony can only support N Districts'), so grow output via zone buildings (*_districts_1, factory, food processing). Dis farming_districts_1 (zone 483) still to build (360 minerals).",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 00:26",
+   "until": null
+  }
+ ]
+}

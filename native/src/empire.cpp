@@ -103,6 +103,12 @@ struct {
     void** asc_country_tbl = nullptr;
     int(__fastcall* asc_slots)(void* country) = nullptr;
     const int* asc_def[4] = {};  // STARTING_POINT, MIN, ASCENSION_PERKS_SLOTS, COMPLETION_BONUS
+    // 星球自动化 / 自动研究
+    const void* pa_vtbl = nullptr;
+    void** pa_colony_tbl = nullptr;
+    int pa_flag_off = -1;
+    const void* ar_vtbl = nullptr;
+    int ar_flag_off = -1;
 } G;
 
 std::map<std::string, int> g_action_ids;
@@ -845,6 +851,70 @@ int ascend_raw(uint32_t colony_id, bool dry, char* msg, size_t cap) {
     }
 }
 
+// 星球自动化：rc 1 通过 / 已投递，0 拒绝。state_out = 当前开关（-1 读不到）
+int automation_raw(uint32_t colony_id, bool on, int scope, uint32_t player, bool dry, int* state_out, char* msg, size_t cap) {
+    *state_out = -1;
+    __try {
+        uint8_t* col = table_lookup(G.pa_colony_tbl, colony_id, 0x10);
+        if (!col) { snprintf(msg, cap, "no such colony %u", colony_id); return 0; }
+        *state_out = col[G.pa_flag_off] ? 1 : 0;
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.pa_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = colony_id;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = static_cast<uint32_t>(scope);
+        c[0x2c] = on ? 1 : 0;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the planet automation toggle: %s", why_or("not our colony?"));
+        else snprintf(msg, cap, "%s planet automation %s for colony %u (scope %d; was %s)", dry ? "game accepts turning" : "turned",
+                      on ? "ON" : "OFF", colony_id, scope, *state_out ? "on" : "off");
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the planet automation command");
+        return -1;
+    }
+}
+
+int automation_state_raw(uint32_t colony_id) {
+    __try {
+        uint8_t* col = table_lookup(G.pa_colony_tbl, colony_id, 0x10);
+        return col ? (col[G.pa_flag_off] ? 1 : 0) : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+int auto_research_bits_raw(uint32_t player) {
+    __try {
+        uint8_t* country = table_lookup(G.asc_country_tbl, player, 0x20);
+        return country ? (country[G.ar_flag_off] & 7) : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+int auto_research_raw(int area, bool on, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        int bits = auto_research_bits_raw(player);
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.ar_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        c[0x24] = static_cast<uint8_t>(area);
+        c[0x25] = on ? 1 : 0;
+        int rc = validate_post(c, dry);
+        static const char* names[] = {"physics", "society", "engineering"};
+        if (!rc) snprintf(msg, cap, "game rejected the auto-research toggle: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s auto-research %s for %s (bits before: %d)", dry ? "game accepts turning" : "turned", on ? "ON" : "OFF",
+                      names[area], bits);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the auto-research command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -993,6 +1063,17 @@ bool init(void* alloc, void* post) {
         G.asc_def[2] = reinterpret_cast<const int*>(scan::rel32(p + kAcMaxSlots));
         G.asc_def[3] = reinterpret_cast<const int*>(scan::rel32(p + kAcBonus));
     }
+    if (uint8_t* p = find_first("PlanetAutomation", kPlanetAutomation, &hits); p && hits == 1) {
+        G.pa_colony_tbl = reinterpret_cast<void**>(scan::rel32(p + kPaColonyTbl));
+        G.pa_flag_off = *reinterpret_cast<int32_t*>(p + kPaFlagOff);
+        G.pa_vtbl = scan::rel32(p + kPaVtbl);
+    }
+    if (uint8_t* p = find_first("AutoResearch", kAutoResearch, &hits); p && hits == 1) {
+        G.ar_flag_off = *reinterpret_cast<int32_t*>(p + kArFlagOff);
+        G.ar_vtbl = scan::rel32(p + kArVtbl);
+    }
+    bridge::log::write("planet automation: %d (flag 0x%x); auto research: %d (flag 0x%x)", G.pa_vtbl != nullptr, G.pa_flag_off,
+                       G.ar_vtbl != nullptr, G.ar_flag_off);
     bridge::log::write("colony ascension: cmd %d, tier offset 0x%x, cost %d", G.asc_vtbl != nullptr, G.asc_tier_off,
                        G.asc_cost != nullptr);
     bool ok = G.post && G.perk_vtbl && G.perk_db && G.edict_on_vtbl && G.edict_off_vtbl && G.edict_db;
@@ -1516,6 +1597,48 @@ bool ascend_colony(uint32_t colony_id, bool dry, std::string& out) {
     int rc = ascend_raw(colony_id, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.asc_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("ascend colony %u -> rc=%d %s", colony_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool automation_ready() { return G.post && G.pa_vtbl && G.pa_colony_tbl && G.pa_flag_off > 0; }
+bool auto_research_ready() { return G.post && G.ar_vtbl && G.ar_flag_off > 0 && G.asc_country_tbl; }
+
+bool set_planet_automation(uint32_t colony_id, bool on, int scope, uint32_t player, bool dry, std::string& out) {
+    if (!automation_ready()) { out = "planet automation not available (signature missing)"; return false; }
+    if (scope < 0 || scope > 2) { out = "scope must be 0 (this colony), 1 (its sector) or 2 (whole empire)"; return false; }
+    char msg[1600];
+    int state = -1;
+    uint64_t before = commands::enqueue_count();
+    int rc = automation_raw(colony_id, on, scope, player, dry, &state, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.pa_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("planet automation colony %u on=%d scope %d -> rc=%d %s", colony_id, on, scope, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+std::string automation_state_json(const std::vector<uint32_t>& colony_ids) {
+    if (!automation_ready()) return "null";
+    std::string s = "{";
+    char b[64];
+    for (size_t i = 0; i < colony_ids.size(); ++i) {
+        snprintf(b, sizeof b, "%s\"%u\":%d", i ? "," : "", colony_ids[i], automation_state_raw(colony_ids[i]));
+        s += b;
+    }
+    return s + "}";
+}
+
+int auto_research_bits(uint32_t player) { return auto_research_ready() ? auto_research_bits_raw(player) : -1; }
+
+bool set_auto_research(int area, bool on, uint32_t player, bool dry, std::string& out) {
+    if (!auto_research_ready()) { out = "auto-research toggle not available (signature missing)"; return false; }
+    if (area < 0 || area > 2) { out = "area must be 0 physics / 1 society / 2 engineering"; return false; }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = auto_research_raw(area, on, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.ar_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("auto research area %d on=%d -> rc=%d %s", area, on, rc, msg);
     out = msg;
     return rc == 1;
 }

@@ -891,3 +891,32 @@ inline constexpr int kAcBonus = 0x132;      // PLANET_ASCENSION_COMPLETION_BONUS
 inline constexpr const char* kMainThreadTick = nullptr;  // TODO(RE)
 
 }  // namespace bridge::sig
+
+// ---------------- 星球自动化 / 自动研究（2026-12-02，录制 + 静态分析） ----------------
+// 星球自动化开关（界面"Automation Settings"右上角按钮，sub_134ba40）：命令虚表 0x256fbd8（0x30 字节）：
+//   +0x20 殖民地 ID（星球子对象 +0xc0）、+0x24 国家、+0x28 范围（0 本殖民地 / 1 本星区 = Shift / 2 全国 = Ctrl，界面输入状态 vtbl[0x28] / [0x38]）、
+//   +0x2c u8 新状态（= 殖民地 +0x10a8 当前开关取反）。校验 sub_780500(&cmd, 0)，堆上 0x30 照抄后投递。
+// 【已验证，录制 2327.07】地球点一次 = {0x86000000, 0, 0, 1}，再点 = {..., 0}。
+inline constexpr const char* kPlanetAutomation =
+    "48 8B 8B A0 00 00 00 E8 ?? ?? ?? ?? 8B 98 C0 00 00 00 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 8B C3 25 FF FF FF 00 3B 42 20 73 ?? "
+    "8B C8 48 03 C9 48 8B 42 18 48 8B 4C C8 08 48 85 C9 74 ?? 39 59 10 74 ?? 48 8B 0D ?? ?? ?? ?? 80 B9 A8 10 00 00 00 40 0F 94 C5 "
+    "45 33 F6 48 8B 05 ?? ?? ?? ?? 48 8B 88 00 01 00 00 48 8B 01 FF 50 28 84 C0 74 ?? 41 8D 76 01 EB ?? 48 8B 05 ?? ?? ?? ?? 48 8B 88 "
+    "00 01 00 00 48 8B 01 FF 50 38 41 8B F6 B9 02 00 00 00 84 C0 0F 45 F1 48 85 FF 75 ?? BF FF FF FF FF EB ?? 8B 7F 20 C7 44 24 28 "
+    "FF FF FF FF 44 89 74 24 2C C7 44 24 30 00 00 FF FF 66 44 89 74 24 34 44 88 74 24 36 44 89 74 24 38 4C 8D 25 ?? ?? ?? ?? 4C 89 "
+    "64 24 20 89 5C 24 40 89 7C 24 44";
+inline constexpr int kPaColonyTbl = 0x15;  // mov rdx,[rip+] 殖民地表（0x33410f0，项 +0x10 = ID）
+inline constexpr int kPaFlagOff = 0x4b;    // cmp byte [rcx+disp32],0 殖民地自动化开关偏移（0x10a8）
+inline constexpr int kPaVtbl = 0xcd;       // lea r12, 命令虚表（0x256fbd8）
+// 自动研究开关（研究界面每个领域的齿轮按钮，sub_10f3ed0）：命令虚表 0x2572ea0（0x28 字节）：+0x20 国家、+0x24 u8 领域（0 物理 / 1 社会 / 2 工程）、
+//   +0x25 u8 新状态（= 国家 +0x1aa8 的第"领域"位取反）。界面直接投递（不先校验）；克隆 = 槽 0x60（sub_79bd50）。
+// 【已验证，录制 2327.07】物理开 = {0, 0, 1}，再关 = {0, 0, 0}。
+inline constexpr const char* kAutoResearch =
+    "B9 28 00 00 00 48 8B F8 E8 ?? ?? ?? ?? 44 0F B6 4B 70 4C 8B C0 48 89 44 24 38 41 8B D1 45 85 C9 74 ?? 83 EA 01 74 ?? 83 FA 01 "
+    "74 ?? 32 C9 EB ?? 0F B6 8F A8 1A 00 00 C0 E9 02 EB ?? 0F B6 8F A8 1A 00 00 D0 E9 EB ?? 0F B6 8F A8 1A 00 00 80 E1 01 80 F1 01 "
+    "B8 FF FF FF FF 48 85 FF 74 ?? 8B 47 20 45 33 D2 41 88 48 25 48 8D 15 ?? ?? ?? ?? 41 C7 40 08 FF FF FF FF 49 89 10 49 8B C8 33 D2 "
+    "45 89 50 0C 41 C7 40 10 00 00 FF FF 66 45 89 50 14 45 88 50 16 45 89 50 18";
+inline constexpr int kArFlagOff = 0x33;  // movzx ecx, byte [rdi+disp32] 国家自动研究位（0x1aa8）
+inline constexpr int kArVtbl = 0x6b;     // lea rdx, 命令虚表（0x2572ea0）
+// 议会席位指派 = 领袖指派命令（0x25abb28）的岗位类型 9：{9, 任务 10, 议会席位 ID（存档 council_positions 的键）}。
+// 【已验证，录制 2327.07】界面"招募并指派"（0x2572808）带的岗位 = {9, 10, 587202562 = councilor_research}；dry-run：指挥官 -> 国防席位通过、
+// 指挥官 -> 研究席位被拒（职业不符）、官员 -> 国务席位通过。存档：领袖 council_location = {type=council_position id=席位}，席位 leader = 领袖。

@@ -278,7 +278,7 @@ int district_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t play
         if (!validate_with_cost(c, cost, &cn)) {
             describe_cost(cost, cn, true, cs, sizeof cs);
             if (cs[0]) snprintf(msg, cap, "not enough resources: %s%s%s", cs, g_why[0] ? " | " : "", g_why);
-            else snprintf(msg, cap, "game rejected the district (no free district slot / not allowed here)");
+            else snprintf(msg, cap, "game rejected the district: %s", g_why[0] ? g_why : "(no reason text) not allowed here");
             rc = 0;
         } else if (dry) {
             describe_cost(cost, cn, false, cs, sizeof cs);

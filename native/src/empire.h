@@ -68,6 +68,13 @@ bool offer_peace(int32_t war_id, uint32_t target_country, int32_t term, bool dry
 std::string ascension_info_json(const std::vector<uint32_t>& colony_ids, uint32_t player);
 bool ascend_colony(uint32_t colony_id, bool dry_run, std::string& out);
 
+// 星球自动化开关（界面"Automation Settings"按钮）：scope 0 本殖民地 / 1 本星区 / 2 全国；状态 JSON {殖民地 ID: 0/1/-1}（不可用 "null"）
+bool set_planet_automation(uint32_t colony_id, bool on, int scope, uint32_t player, bool dry_run, std::string& out);
+std::string automation_state_json(const std::vector<uint32_t>& colony_ids);
+// 自动研究开关（研究界面齿轮）：area 0 物理 / 1 社会 / 2 工程；返回国家当前自动研究位（bit0 物理 ...，-1 不可用）
+int auto_research_bits(uint32_t player);
+bool set_auto_research(int area, bool on, uint32_t player, bool dry_run, std::string& out);
+
 // 游戏生命周期：状态（in_game / front_end）、存本地档（不走云）、回主菜单、开新局（前端置位，用游戏设置里现有的设置）
 std::string lifecycle_status_json();
 bool save_game(const std::string& name, bool overwrite, std::string& out);

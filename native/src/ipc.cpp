@@ -557,6 +557,60 @@ std::string handle(const std::string& line) {
         if (!r.executed) return task_response(id, r);
         return "{\"id\":" + id + ",\"ok\":true,\"ascension\":" + js + "}";
     }
+    if (op->second.str == "automation_state") {
+        // {colony_ids: "a,b,c"} -> {automation: {殖民地: 0/1/-1}, auto_research_bits}
+        auto k = req.find("colony_ids");
+        std::vector<uint32_t> ids;
+        if (k != req.end() && k->second.kind == json::Value::String) {
+            for (const char* q = k->second.str.c_str(); *q;) {
+                char* e = nullptr;
+                unsigned long v = strtoul(q, &e, 10);
+                if (e == q) break;
+                ids.push_back(static_cast<uint32_t>(v));
+                q = *e == ',' ? e + 1 : e;
+            }
+        }
+        std::string js;
+        int bits = -1;
+        auto r = mainthread::run_task([&](std::string& out) {
+            js = empire::automation_state_json(ids);
+            bits = empire::auto_research_bits(actions::player_country_id());
+            out = "ok";
+            return true;
+        }, 15000);
+        if (!r.executed) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"automation\":" + js + ",\"auto_research_bits\":" + std::to_string(bits) + "}";
+    }
+    if (op->second.str == "planet_automation") {
+        // {colony_id, on, scope: 0 本殖民地 / 1 星区 / 2 全国, dry_run}
+        bool hc = false;
+        double cid = num(req, "colony_id", -1, &hc);
+        if (!hc || cid < 0) return error_response(id, "planet_automation needs colony_id, on");
+        auto o = req.find("on");
+        if (o == req.end() || o->second.kind != json::Value::Bool) return error_response(id, "planet_automation needs on (true/false)");
+        bool on = o->second.b;
+        int scope = static_cast<int>(num(req, "scope", 0));
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t C = static_cast<uint32_t>(cid);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "auto_research") {
+        // {area: 0 物理 / 1 社会 / 2 工程, on, dry_run}
+        bool ha = false;
+        double area = num(req, "area", -1, &ha);
+        auto o = req.find("on");
+        if (!ha || o == req.end() || o->second.kind != json::Value::Bool) return error_response(id, "auto_research needs area (0/1/2), on");
+        bool on = o->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        int A = static_cast<int>(area);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::set_auto_research(A, on, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "ascend_colony") {
         bool hc = false;
         double cid = num(req, "colony_id", -1, &hc);

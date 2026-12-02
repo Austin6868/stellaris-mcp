@@ -27,6 +27,8 @@ async def extra():
             print('VICTORY:', json.dumps({k: v for k, v in vs.items() if k not in ('note', 'formula')}, ensure_ascii=False)[:400])
             ir = await call(s, 'run_action', {'name': 'idle_report', 'params': {}})
             print('IDLE REPORT:', json.dumps(ir, ensure_ascii=False)[:600])
+            ct = await call(s, 'run_action', {'name': 'list_colony_targets', 'params': {}})
+            print('COLONY TARGETS:', [(t['planet_id'], t['name'], t['planet_class']) for t in ct.get('targets', [])], 'need_outpost_first:', len(ct.get('need_outpost_first', [])))
 
 if __name__ == '__main__':
     import econsum

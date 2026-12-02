@@ -6579,3 +6579,35 @@ def _set_job_limit(ctx, planet_id, job, jobs, dry_run: bool = False) -> dict:
         raise ValueError(f'jobs 要在 0..{h["jobs_max"]} 之间（{h["type"]} 总数 {h["jobs_max"]}）')
     r = ctx.pipe().request('job_limit', job_id=h['job_id'], limit=n * 100, dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'planet': name, 'job': h, 'new_limit_jobs': n, 'dry_run': bool(dry_run)}
+
+
+# ---------------- 收藏岗位（2026-12-02，大臣：Thinis 让出来的人先去填了殖民者岗位，采矿排最后） ----------------
+@action('set_favorite_job', '【会改动游戏】收藏 / 取消收藏星球某类岗位——和星球界面点岗位的收藏星标一样。收藏 = 该阶层"最高优先"，'
+        '新人口先填它（defines FAVORITE_JOB_WEIGHT_MULT ×10）；每个阶层一个，收藏别的会替换。游戏命令是切换，工具先读存档判断当前状态',
+        params={'planet_id': '星球 ID', 'job': '岗位类型（如 miner）或 job_id', 'on': '收藏 true / 取消 false，默认 true', 'dry_run': '只校验，默认 false'})
+def _set_favorite_job(ctx, planet_id, job, on: bool = True, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(0)
+    name, rows = _colony_jobs(s, planet_id)
+    hit = [r for r in rows if str(r['job_id']) == str(job) or r['type'] == str(job)]
+    if len(hit) != 1:
+        raise ValueError(f'{name} 上找不到唯一的岗位 {job}；有：{[(r["type"], r["job_id"]) for r in rows]}')
+    h = hit[0]
+    p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
+    col_id = str(p.get('colony'))
+    col = (s._section('colony') or {}).get(col_id) or {}
+    fav_raw = col.get('favorite_jobs')
+    is_fav = h['type'] is not None and h['type'] in str(fav_raw)
+    if bool(on) == is_fav:
+        return {'ok': True, 'output': f"{h['type']} 已经是{'收藏' if is_fav else '非收藏'}状态，没发命令", 'favorite_jobs_raw': fav_raw}
+    r = ctx.pipe().request('favorite_job', colony_id=int(col_id), job_id=h['job_id'], dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'planet': name, 'job': h, 'on': bool(on), 'dry_run': bool(dry_run),
+           'favorite_jobs_before': fav_raw}
+    if not dry_run and out['ok']:
+        try:
+            c2 = (ctx.snapshot(0)._section('colony') or {}).get(col_id) or {}
+            out['favorite_jobs_after'] = c2.get('favorite_jobs')
+            if (h['type'] in str(c2.get('favorite_jobs'))) != bool(on):
+                out['warning'] = '读回存档没看到预期的收藏状态（存档键 favorite_jobs 是推测的；以界面星标为准）'
+        except Exception as e:  # noqa: BLE001
+            out['readback_error'] = str(e)
+    return out

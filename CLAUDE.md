@@ -1117,5 +1117,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **岗位上限（2026-12-02，静态 + 读内存；大臣：暂时少开铸造厂岗位）**：命令 0x256f618（0x30：+0x20 国家、+0x24 岗位 ID = 存档 pop_jobs 键、
   +0x28 int64 上限 = 存档单位 ×100000，100 = 1 个岗位）。校验 sub_7822b0：我方殖民地、夹到 [0, max] 后要和当前不同；执行写岗位 +0x110。
   【已验证，读内存】岗位 +0x100 = max_workforce ×100000、+0x110 = workforce_limit、+0x218 = 殖民地。【已验证 dry-run 2216.01】Thinis 铸造厂 5→4 / 0 通过，
-  不变（5）被拒，不存在的岗位被拒。实投未测。管道 op `job_limit {job_id, limit(存档单位), dry_run}`；MCP `list_job_limits {planet_id}` / `set_job_limit {planet_id, job, jobs}`；
+  不变（5）被拒，不存在的岗位被拒。【已验证，实投（大臣，2216.01）】Thinis 铸造厂 5→3：confirmed，job_limits 1662 500→300，当场拆出 200 人；两个月后铸造厂 3/3，但让出来的人先填了殖民者（0.25→2.0），采矿只 0.02→0.29——岗位按阶层内优先级填，所以另做了收藏岗位。管道 op `job_limit {job_id, limit(存档单位), dry_run}`；MCP `list_job_limits {planet_id}` / `set_job_limit {planet_id, job, jobs}`；
   `_facts.job_limits` 记我方各岗位 "上限/总数"。
+- **收藏岗位（2026-12-02，静态）**：命令 0x256f9b0（0x30：+0x20 国家、+0x24 殖民地、+0x28 岗位类型对象 = 岗位 +0x18），执行 sub_eeabe0 = **切换**：
+  殖民地 +0x1060 哈希表按岗位类型 +0xb80（阶层键）存该阶层的收藏，同一岗位再投 = 取消，别的岗位 = 替换。FAVORITE_JOB_WEIGHT_MULT = 10。
+  岗位表全局 0x3340fd0（同 kFavoriteJob 特征码里取）。【已验证 dry-run 2216.09】Thinis miner / colonist / foundry 通过；岗位不在该殖民地、不存在被拒。
+  存档键 favorite_jobs 是推测（exe 字符串；当时全国都没有收藏，存档里没出现）——`set_favorite_job {planet_id, job, on}` 先按它判断当前状态再切换，实投后读回。

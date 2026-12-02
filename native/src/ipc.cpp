@@ -613,6 +613,16 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "favorite_job") {
+        bool hc = false, hj = false;
+        double col = num(req, "colony_id", -1, &hc), jid = num(req, "job_id", -1, &hj);
+        if (!hc || !hj || col < 0 || jid < 0) return error_response(id, "favorite_job needs colony_id, job_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t C = static_cast<uint32_t>(col), J = static_cast<uint32_t>(jid);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::toggle_favorite_job(C, J, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "job_limit") {
         bool hj = false, hl = false;
         double jid = num(req, "job_id", -1, &hj), lim = num(req, "limit", -1, &hl);

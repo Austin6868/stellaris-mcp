@@ -47,6 +47,8 @@ bool resettle(uint32_t pop_group, uint32_t target_colony, uint32_t player, bool 
 bool reinforce_template(uint32_t template_id, uint32_t player, bool dry_run, std::string& out);
 // 星球岗位上限（界面岗位 +/−）：limit_fixed = 存档单位 ×100000（100 = 1 个岗位）
 bool set_job_limit(uint32_t job_id, int64_t limit_fixed, uint32_t player, bool dry_run, std::string& out);
+// 收藏岗位（切换：同一岗位再投 = 取消）
+bool toggle_favorite_job(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry_run, std::string& out);
 // 物种公民身份（物种权利界面）：只换公民身份一格，其余权利照旧。游戏校验不查 allow，调用方先查
 bool set_citizenship(uint32_t species_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 // 银河议会：what = vote_support / vote_oppose / vote_abstain（表决中的决议）、support / oppose / abstain（提案队列表态），都要 resolution_id；

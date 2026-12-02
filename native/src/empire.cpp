@@ -117,6 +117,8 @@ struct {
     const void* resettle_vtbl = nullptr;
     const void* reinforce_a_vtbl = nullptr;
     const void* job_limit_vtbl = nullptr;
+    const void* fav_job_vtbl = nullptr;
+    void** job_tbl = nullptr;
     const void* reinforce_b_vtbl = nullptr;
     const void* mt_edit_vtbl = nullptr;
     const void* mt_remove_vtbl = nullptr;
@@ -1235,6 +1237,33 @@ int job_limit_raw(uint32_t job_id, int64_t limit_fixed, uint32_t player, bool dr
     }
 }
 
+int fav_job_raw(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* tbl = static_cast<uint8_t*>(*G.job_tbl);
+        if (!tbl) { snprintf(msg, cap, "no job table"); return 0; }
+        uint32_t idx = job_id & 0xffffff;
+        if (idx >= *reinterpret_cast<uint32_t*>(tbl + 0x20)) { snprintf(msg, cap, "no such job %u", job_id); return 0; }
+        uint8_t* data = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+        uint8_t* job = *reinterpret_cast<uint8_t**>(data + idx * 16 + 8);
+        if (!job || *reinterpret_cast<uint32_t*>(job + 0x10) != job_id) { snprintf(msg, cap, "no such job %u", job_id); return 0; }
+        if (*reinterpret_cast<uint32_t*>(job + 0x218) != colony_id) { snprintf(msg, cap, "job %u is not on colony %u", job_id, colony_id); return 0; }
+        void* jtype = *reinterpret_cast<void**>(job + 0x18);
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.fav_job_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = colony_id;
+        *reinterpret_cast<void**>(c + 0x28) = jtype;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the favorite toggle: %s", why_or("this job type cannot be favorited / not our colony"));
+        else snprintf(msg, cap, "%s favorite toggle for job %u on colony %u", dry ? "game accepts" : "posted", job_id, colony_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the favorite job command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1407,6 +1436,10 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("Resettle", kResettle, &hits); p && hits == 1) G.resettle_vtbl = scan::rel32(p + kRsVtbl);
     if (uint8_t* p = find_first("ReinforceA", kReinforceA, &hits); p && hits == 1) G.reinforce_a_vtbl = scan::rel32(p + kRfaVtbl);
     if (uint8_t* p = find_first("JobLimit", kJobLimit, &hits); p && hits == 1) G.job_limit_vtbl = scan::rel32(p + kJlVtbl);
+    if (uint8_t* p = find_first("FavoriteJob", kFavoriteJob, &hits); p && hits == 1) {
+        G.fav_job_vtbl = scan::rel32(p + kFjVtbl);
+        G.job_tbl = reinterpret_cast<void**>(scan::rel32(p + kFjJobTbl));
+    }
     if (uint8_t* p = find_first("ReinforceB", kReinforceB, &hits); p && hits == 1) G.reinforce_b_vtbl = scan::rel32(p + kRfbVtbl);
     if (uint8_t* p = find_first("AutoResAllow", kAutoResAllow, &hits); p && hits == 1) G.ar_allow_vtbl = scan::rel32(p + kAraVtbl);
     if (uint8_t* p = find_first("AutoResDeny", kAutoResDeny, &hits); p && hits == 1) G.ar_deny_vtbl = scan::rel32(p + kArdVtbl);
@@ -2110,6 +2143,18 @@ bool set_job_limit(uint32_t job_id, int64_t limit_fixed, uint32_t player, bool d
     int rc = job_limit_raw(job_id, limit_fixed, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.job_limit_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("job limit %u = %lld -> rc=%d %s", job_id, (long long)limit_fixed, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool toggle_favorite_job(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.fav_job_vtbl && G.job_tbl)) { out = "favorite jobs not available (signature missing)"; return false; }
+    char msg[1700];
+    uint64_t before = commands::enqueue_count();
+    int rc = fav_job_raw(colony_id, job_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.fav_job_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("favorite job %u colony %u -> rc=%d %s", job_id, colony_id, rc, msg);
     out = msg;
     return rc == 1;
 }

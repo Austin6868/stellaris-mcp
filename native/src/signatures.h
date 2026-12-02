@@ -1072,4 +1072,16 @@ inline constexpr const char* kJobLimit =
     "4C 89 7C 24 20 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 70 20 89 74 24 40 8B 5B 10 89 5C 24 44 48 89 7C 24 48";
 inline constexpr int kJlVtbl = 0x27;
 
+// ---------------- 收藏岗位（favorite job，2026-12-02，静态） ----------------
+// 界面点岗位"收藏"（sub_133e1d0）投命令 0x256f9b0（0x30）：+0x20 国家、+0x24 殖民地 ID、+0x28 岗位类型对象（= 岗位对象 +0x18）。
+// 校验 sub_782850（查岗位类型、殖民地归属…）；执行 sub_eeabe0(殖民地, 岗位类型)：殖民地 +0x1060 的哈希表按 岗位类型 +0xb80（阶层键）存"该阶层的收藏岗位"——
+// 同一岗位再点 = 取消收藏；别的岗位 = 替换。defines FAVORITE_JOB_WEIGHT_MULT = 10（同阶层里优先填）。存档键推测 favorite_jobs（exe 字符串，没设时不写）。
+inline constexpr const char* kFavoriteJob =
+    "4C 8B C9 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 81 18 07 00 00 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 "
+    "48 8B 44 C8 08 48 85 C0 74 ?? 44 39 40 10 74 ?? 48 8B 05 ?? ?? ?? ?? 48 8B 70 18 49 8B 89 90 00 00 00 48 8B 89 A0 00 00 00 E8 ?? ?? ?? ?? "
+    "8B 98 C0 00 00 00 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 78 20 C7 44 24 28 FF FF FF FF 33 ED 89 6C 24 2C C7 44 24 30 00 00 FF FF 66 89 6C 24 34 "
+    "40 88 6C 24 36 89 6C 24 38 4C 8D 3D ?? ?? ?? ?? 4C 89 7C 24 20 89 7C 24 40 89 5C 24 44 48 89 74 24 48 33 D2";
+inline constexpr int kFjJobTbl = 0x06;  // mov rdx,[rip+] 全局：岗位表（0x3340fd0；+0x18 数据、+0x20 条数、每格 16 字节 +8 指针；项 +0x10 = ID）
+inline constexpr int kFjVtbl = 0x96;
+
 }  // namespace bridge::sig

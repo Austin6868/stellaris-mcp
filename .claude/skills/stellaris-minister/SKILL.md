@@ -197,6 +197,8 @@ for 75 years.
 - Expand early: colonies (`list_colony_targets` → `colonize`), outposts, upgrade the capital
   (city zone slot 2 needs a level-2 capital), buy strategic resources early (every level-2 building needs them).
 - Keep the fleet at the naval cap (`run_action empire_stats`); upgrade fleets after new tech (`upgrade_fleet`).
+  Naval cap per ship in 4.x: corvette 5 (= its command-limit size). Ships to add = free cap / 5 per corvette; going
+  over cap inflates energy and alloy upkeep (2245: 120/105 cut energy income from +33 to +5.6).
 - Adopt traditions as soon as unity allows (`get_traditions` / `adopt_tradition`); pick ascension perks
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).
 - Budget detail: `query_gamestate country.0.budget.current_month.expenses`.

@@ -469,11 +469,16 @@ int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, ui
             auto has = reinterpret_cast<PlannerHasFn>((*reinterpret_cast<void***>(planner))[0x98 / 8]);
             if (has(planner, pe)) { snprintf(msg, cap, "planet %u is already in our expansion plan", planet_id); return 0; }
         }
+        // 可达性：界面 sub_1477f10 里它只往 tooltip 加一行 EXPANSION_PLANNER_TARGET_UNREACHABLE_CURRENTLY，不影响返回值
+        // （返回值只看已在计划中 + 命令校验）。2026-12-01：建成的栖息地（Sol 6084）这里一直报不可达，界面照样给 Colonize 按钮。
+        // 所以只当警告。
+        bool unreachable = false;
         {
             uint8_t* o = pe + 0x20;
             auto vget = reinterpret_cast<VGetFn>((*reinterpret_cast<void***>(o))[0x80 / 8]);
-            if (!G.reachable(vget(o))) { snprintf(msg, cap, "planet %u is currently unreachable", planet_id); return 0; }
+            unreachable = !G.reachable(vget(o));
         }
+        const char* warn = unreachable ? " | warning: game marks the target 'currently unreachable' (tooltip only; the UI still allows it)" : "";
         uint8_t* sb = table_lookup(G.starbase_tbl, starbase_id, 0x8);
         if (!sb) { snprintf(msg, cap, "no such starbase %u", starbase_id); return 0; }
         if (!table_lookup(G.design_tbl, design_id, 0x10)) { snprintf(msg, cap, "no such ship design %u", design_id); return 0; }
@@ -502,8 +507,8 @@ int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, ui
                                "already targeted / design not a colony ship / cannot afford)");
             rc = 0;
         } else if (dry) {
-            snprintf(msg, cap, "game accepts colonizing planet %u (colony ship design %u from starbase %u)", planet_id, design_id,
-                     starbase_id);
+            snprintf(msg, cap, "game accepts colonizing planet %u (colony ship design %u from starbase %u)%s", planet_id, design_id,
+                     starbase_id, warn);
             rc = 1;
         } else {
             auto* heap = static_cast<uint8_t*>(G.alloc(0x608));
@@ -512,7 +517,7 @@ int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, ui
             *reinterpret_cast<uint32_t*>(heap + 0x20) = player;
             G.spec_copy(heap + 0x28, c + 0x28);
             G.post(heap, 0);
-            snprintf(msg, cap, "colonization of planet %u ordered (colony ship queued at starbase %u)", planet_id, starbase_id);
+            snprintf(msg, cap, "colonization of planet %u ordered (colony ship queued at starbase %u)%s", planet_id, starbase_id, warn);
             rc = 1;
         }
         G.spec_dtor(c + 0x28);

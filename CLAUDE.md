@@ -422,7 +422,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **【坑】`sub_791b90` 很宽松**：实测对"殖民地球（已是殖民地）""用建造船设计殖民"都说可以。界面的把关在 `sub_1477f10`
   （算 COLONIZABLE_MISSING_TECH / HABITABILTIY_TOO_LOW / EXPANSION_PLANNER_ALREADY_HAD_EXPANSION_ENTRY / …_UNREACHABLE_CURRENTLY）。
   工具照搬其中：已是殖民地 → 拒；`sub_f219e0(星球表项, 玩家, 0)` 不能殖民 → 拒；`sub_812b70(玩家)`→vtbl[0x98] 已在计划 → 拒；
-  (星球表项+0x20)->vtbl[0x80]→`sub_14741f0` 不可达 → 拒。Python 层再拦"设计不是 colonizer"。科技、宜居度下限（全局 0x337e520）两项 TODO(RE)。
+  (星球表项+0x20)->vtbl[0x80]→`sub_14741f0` 不可达 → **只警告**（【更正 2026-12-01】界面里它只往 tooltip 加一行 EXPANSION_PLANNER_TARGET_UNREACHABLE_CURRENTLY，返回值不受影响；原来当成拒绝，第 5 局 2287 Sol 栖息地 6084 和 Canopus III / Masqal II / Unur IIIa / Lem IVa 全被误拦，`list_colony_targets` 一直是 0 个——界面上它们都有 Colonize 按钮）。Python 层再拦"设计不是 colonizer"。科技、宜居度下限（全局 0x337e520）两项 TODO(RE)。
+  **【坑】管道 `build_dry_batch` 一次最多 2000 个键，超出的静默丢掉**——`list_colony_targets` 候选（全银河无主星球，5972 个）现在分块发。
+  栖息地 = 普通殖民（pc_habitat，spawn_habitat_effect 生成的无主星球），用殖民船；宜居度不看物种偏好（界面 55%）。
 - 【已验证，dry-run】地球（已殖民）、火星（不能殖民）、他国殖民地、已在计划中的天狼星 III 都被拒。**实投未测**（目前没有新的可殖民目标）。
 - 管道 op `colonize {planet_id, species_id, design_id, starbase_id, designation, dry_run}`；`build_dry_batch kind=colonize`（批量，1.2 秒）。
   MCP：`run_action list_colony_targets`（只读）、`run_action colonize {planet_id, designation?}`（**会改动游戏**）。

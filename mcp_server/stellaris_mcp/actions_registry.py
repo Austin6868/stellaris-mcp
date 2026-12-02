@@ -809,7 +809,16 @@ def _colonizer_designs(s) -> list[int]:
 def _planet_label(p: dict) -> str:
     from .localisation import render
     try:
-        return render(p.get('name'))
+        n = p.get('name')
+        # 栖息地名字 {key: HABITAT_PLANET_NAME, variables: [{key: prev.solar_system.GetName, value: {key: NAME_Sol}}]}：
+        # 本地化文本里的 [prev.solar_system.GetName] 不会被 render 展开，这里按变量值替换
+        txt = render(n)
+        if isinstance(n, dict):
+            vs = n.get('variables') or []
+            for v in (vs if isinstance(vs, list) else [vs]):
+                if isinstance(v, dict) and v.get('key') and isinstance(v.get('value'), dict):
+                    txt = txt.replace(f"[{v['key']}]", render(v['value']))
+        return txt
     except Exception:  # noqa: BLE001
         return str(p.get('name'))
 
@@ -848,6 +857,9 @@ def _habitability_guess(species: dict, planet_class: str) -> str:
     if planet_class == pref:
         return '理想类型'
     cl = _planet_climates()
+    if cl.get(planet_class) == 'artificial':
+        # 栖息地 / 环世界等人造星球：不分物种偏好（pc_habitat 修正 pop_environment_tolerance +0.40；2287 界面 Sol 栖息地 55%）
+        return '人造星球（不看物种偏好；栖息地约 55%）'
     if cl.get(planet_class) and cl.get(planet_class) == cl.get(pref):
         return '同气候组（次优）'
     return '不同气候（差）'
@@ -897,7 +909,11 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
     dist = _visible_systems(s, 30)
     by_planet = {}
     for sp in sp_ids:
-        res = ctx.pipe().build_dry_batch('colonize', cands, species_id=int(sp), design_id=designs[0], starbase_id=0).get('results', {})
+        # 管道批量 op 一次最多 2000 个键（超出的静默丢掉——2026-12-01 大星系 5972 个候选，栖息地 6084 因此漏列），分块发
+        res = {}
+        for i in range(0, len(cands), 1500):
+            res.update(ctx.pipe().build_dry_batch('colonize', cands[i:i + 1500], species_id=int(sp), design_id=designs[0],
+                                                  starbase_id=0).get('results', {}))
         spd = sdb.get(sp) or {}
         for pid in cands:
             if (res.get(str(pid)) or {}).get('ok'):

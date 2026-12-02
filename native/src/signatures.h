@@ -369,7 +369,7 @@ inline constexpr int kCtdGlobal = 0x59;   // mov rdx,[rip+]  全局：殖民地�
 // 殖民前置检查（照扩张规划界面算"为什么不能殖民"的 sub_1477f10）：殖民命令的校验 sub_791b90 很宽松——
 // 【实测】对"殖民地球（已是殖民地）""用建造船设计殖民"都说可以，真正的把关在界面上。照搬其中三项：
 //   sub_f219e0(星球表项, 玩家, 0) 本国能否殖民；sub_812b70(玩家) → 扩张计划对象 → vtbl[0x98](计划, 星球表项) 已在计划中；
-//   (星球表项+0x20)->vtbl[0x80]() → sub_14741f0(…) 可达。科技（COLONIZABLE_MISSING_TECH）、宜居度（HABITABILTIY_TOO_LOW，
+//   (星球表项+0x20)->vtbl[0x80]() → sub_14741f0(…) 可达（界面里不可达只加 tooltip、不拦——工具只当警告，2026-12-01 更正）。科技（COLONIZABLE_MISSING_TECH）、宜居度（HABITABILTIY_TOO_LOW，
 //   下限在全局 0x337e520）两项依赖界面状态，TODO(RE)。
 inline constexpr const char* kColCanColonize =
     "4C 8B C7 49 8B D7 48 8B CE E8 ?? ?? ?? ?? 84 C0 75 ?? 48 85 FF 0F 84 ?? ?? ?? ?? 45 32 E4 48 8B 05 ?? ?? ?? ?? 49 39 86 "

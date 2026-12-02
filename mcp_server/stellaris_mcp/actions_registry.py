@@ -146,7 +146,9 @@ def _facts(s) -> dict:
     for _tid in [str(x) for x in _as_list_any((c.get('fleet_template_manager') or {}).get('fleet_template'))]:
         _t = (s._section('fleet_template') or {}).get(_tid) or {}
         out['fleet_templates'][_tid] = ','.join(
-            f"{((e.get('ship_design_implementation') or {}).get('design'))}x{e.get('count')}"
+            f"{((e.get('ship_design_implementation') or {}).get('design'))}"
+            f"{'' if str((e.get('ship_design_implementation') or {}).get('upgrade')) in ('4294967295', 'None') else '>' + str((e.get('ship_design_implementation') or {}).get('upgrade'))}"
+            f"x{e.get('count')}"
             for e in _as_list_any(_t.get('fleet_template_design')) if isinstance(e, dict))
     # 岗位上限（set_job_limit 核对用）：我方殖民地每个有上限的岗位 → workforce_limit / max_workforce
     _mycols = {str(p.get('colony')) for p in ((s._section('planets') or {}).get('planet') or {}).values()
@@ -5955,13 +5957,33 @@ def _add_to_fleet_template(ctx, fleet_id=None, template_id=None, ship_size=None,
     elif str(int(template_id)) not in temps:
         raise ValueError(f'模板 {template_id} 不是我方的')
     designs = _designs_of(s)
+    picked_from = None
     if design_id is None:
         if not ship_size:
             raise ValueError('给 ship_size 或 design_id')
-        ds = [d for d, sz in designs if sz == ship_size]
-        if not ds:
-            raise ValueError(f'本国没有 {ship_size} 的设计')
-        design_id = ds[-1]
+        # 先用模板里现有的同尺寸设计（大臣 2245.07 报：按"最新设计"减船，模板里实际是自动升级后的另一个设计 ID，补员照旧按原数造，超了海军容量）
+        sizes = dict(designs)
+        sd_sec = s.gs.section('ship_design')
+
+        def _size_of(did):
+            if int(did) in sizes:
+                return sizes[int(did)]
+            d0 = sd_sec.get(str(did)) or {}
+            gs = d0.get('growth_stages') if isinstance(d0, dict) else None
+            gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+            return gs.get('ship_size')
+        in_tpl = [str((e.get('ship_design_implementation') or {}).get('design'))
+                  for e in _as_list_any(temps[str(int(template_id))].get('fleet_template_design')) if isinstance(e, dict)]
+        in_tpl = [d for d in in_tpl if _size_of(d) == ship_size]
+        if in_tpl:
+            design_id, picked_from = int(in_tpl[0]), 'template'
+        else:
+            if remove:
+                raise ValueError(f'模板 {template_id} 里没有 {ship_size}，没得减')
+            ds = [d for d, sz in designs if sz == ship_size]
+            if not ds:
+                raise ValueError(f'本国没有 {ship_size} 的设计')
+            design_id, picked_from = ds[-1], 'newest_design'
     elif int(design_id) not in {d for d, _ in designs}:
         raise ValueError(f'设计 {design_id} 不在本国设计里')
     if not 1 <= int(count) <= 10:
@@ -5973,10 +5995,25 @@ def _add_to_fleet_template(ctx, fleet_id=None, template_id=None, ship_size=None,
         return {'ok': False, 'refused_by_tool': True, 'command_limit': cap,
                 'output': f"加完模板规模 {cap['size_after']} > 估算指挥上限 {cap['limit']}：游戏会接受加船，但补员会被拒"
                           f"（Cannot reinforce a template which is larger than the current Command Limit）。确认估算有误再给 force=true"}
+    # 海军容量：模板变大后补员会把多出来的船都造出来，超容量 = 全部舰船维护费上涨（大臣 2245.07：140/120）
+    naval = None
+    if not remove:
+        try:
+            st = _empire_stats(ctx)  # 已用量来自存档 used_naval_capacity，上限来自游戏实时计算
+            used, mx = _f_float(st.get('naval_capacity_used')), _f_float(st.get('naval_capacity_max'))
+            per = cap.get('per_ship') or 0
+            naval = {'used': used, 'max': mx, 'adds': per * int(count), 'after_reinforce': used + per * int(count)}
+            if mx and naval['after_reinforce'] > mx:
+                naval['warning'] = f"补员后海军容量 {naval['after_reinforce']:.0f} / {mx:.0f}，超了（超容量全部舰船维护费上涨）"
+        except Exception as e:  # noqa: BLE001
+            naval = {'error': str(e)}
     r = ctx.pipe().request('fleet_template_add', template_id=int(template_id), design_id=int(design_id), count=int(count),
                            remove=bool(remove), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'template_id': int(template_id),
-            'design_id': int(design_id), 'command_limit': cap}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'template_id': int(template_id),
+           'design_id': int(design_id), 'design_picked_from': picked_from, 'command_limit': cap, 'naval_capacity': naval}
+    if naval and naval.get('warning'):
+        out['warning'] = naval['warning']
+    return out
 
 
 # ---------------- 修正来源查找 / 影响力规划（2026-12-02，大臣：影响力每月 +4.5，修前哨太慢） ----------------

@@ -1151,3 +1151,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `list_terraform_targets`（只读）。下令命令没逆向：建造 / 勘测命令的种类 0..23 dry-run 都不是改造（只有 5 采矿站 / 6 研究站 / 9 观察站有原因）；
   取消改造命令 0x251ddd0（TERRAFORM_CANNOT_BE_CANCELLED）。待录制一次界面"Terraform"。
   【2230.07 录制未成】大臣同意改 Port Karakosov → 大陆，界面 Terraform 按钮灰着："We need Ecological Adaptation to terraform inhabited planets."——有人住的星球另要 tech_ecological_adaptation（社会 3 级，前置 terrestrial_sculpting，feature_flags terraform_inhabited），没投任何命令。工具已把它加进殖民地选项的科技要求。现在我方没有任何能改的星球（殖民地缺这项、荒芜候选缺 climate_restoration）。
+- **舰队模板减船选错设计（大臣 2245.07 报）**：add_to_fleet_template 按 ship_size 取"本国最新设计"，而模板里是自动升级后的另一个设计 ID——
+  减的是不在模板里的那个设计，补员照旧按原数造，海军容量超到 140 / 120（靠 disband_ship 解决）。现在按 ship_size 时先用模板里现有的同尺寸设计
+  （`design_picked_from: template`），模板里没有该尺寸时减船直接报错；加船时按 empire_stats（存档已用 + 游戏实时上限）算补员后海军容量，超了给 warning。
+  `_facts.fleet_templates` 带 upgrade（设计>升级 ID x 艘数）。

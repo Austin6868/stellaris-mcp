@@ -200,6 +200,12 @@ Civilians migrate (10/month per planet) only to planets with free jobs, housing 
 Colony Ascension (`list_colony_ascension` / `ascend_colony`) boosts designation and cuts sprawl, but tier cap =
 perk slots - 2 (first tier needs 3 perks) and cost = empire size x 10 x (1 + 0.6 x tiers taken); in 2259 tier 1
 cost 2030 unity. Until the 3rd perk, unity goes to finishing tradition trees (each finished tree = a perk slot).
+**Never spend a stockpile to 0 while its income is negative.** In 2284 a habitat took alloys 1503 -> 3 with
+alloys at -3/month. A year at 0 pushed the Alloys Shortage situation to stage 2: -30% workforce
+empire-wide, -66% ship armor/fire rate, military 1266 -> 577, food -20 -> -61. A deficit situation only
+drains 5/month when the *income* is >= 0 (buying on the market keeps the stock up but drains just
+1/month). Before a big purchase, fix the income first, and keep >= 12 months of upkeep in stock after
+paying. Alloy upkeep comes mostly from ships (over naval cap inflates it) and robot assembly (3.3/month).
 
 **Clone Vats are a trap here (tested 2241-2242, campaign 5):** 500 minerals + 500 food, upkeep
 15 food + 2 energy each. Two vats on 4-5-pop colonies added ~+2 and ~+13 internal pops in four

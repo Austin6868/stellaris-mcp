@@ -107,6 +107,10 @@ def _facts(s) -> dict:
     out['claims'] = sorted(str(sid) for sid, g in (s._section('galactic_object') or {}).items() if isinstance(g, dict)
                            and any(isinstance(x, dict) and str(x.get('owner')) == me for x in _as_list_any(g.get('claims'))))
     out['megastructures'] = sorted(str(x) for x in _as_list_any(c.get('owned_megastructures')))
+    out['monthly_trades'] = sorted(
+        f"{(t.get('trade_data') or {}).get('trade_type')}:{(t.get('trade_data') or {}).get('resource')}:{t.get('amount')}@{t.get('price')}#{t.get('id')}"
+        for t in _as_list_any((s._section('market') or {}).get('monthly_trades'))
+        if isinstance(t, dict) and str((t.get('trade_data') or {}).get('country')) == me)
     cols = s._section('colony') or {}
     out['ascension'] = {str(pid): str((cols.get(str(p.get('colony'))) or {}).get('ascension_tier'))
                         for pid, p in ((s._section('planets') or {}).get('planet') or {}).items()
@@ -5559,23 +5563,22 @@ _MARKET_BASIC = ('energy', 'minerals', 'food', 'alloys', 'consumer_goods')
 
 
 def _monthly_trades(s) -> tuple:
-    """(现有每月交易列表（原样）, 下一个编号)。存档 market 段：next_monthly_trade_item_id；交易本身的字段名在有交易时才出现，按关键字找。"""
+    """(我方每月交易 [{id, side, resource, amount, price}], 下一个编号)。
+    【已核对 2208，大臣实投 4 条】存档 market.monthly_trades = [{trade_data: {trade_type: market_sell|market_buy, resource, country},
+    amount, price, id}]（全部国家一张表，按 country 过滤）；market.next_monthly_trade_item_id。"""
     m = s._section('market') or {}
     me = str(s.player_country_id())
-    found = []
-    def walk(x, path):
-        if isinstance(x, dict):
-            for k, v in x.items():
-                if 'monthly' in str(k) and 'next_' not in str(k):
-                    found.append({'path': path + [k], 'value': v})
-                else:
-                    walk(v, path + [k])
-        elif isinstance(x, list):
-            for i, v in enumerate(x):
-                walk(v, path + [i])
-    walk(m, [])
-    mine = [f for f in found if me in [str(p) for p in f['path']] or 'country' not in [str(p) for p in f['path']]]
-    return mine or found, m.get('next_monthly_trade_item_id')
+    rows = []
+    for t in _as_list_any(m.get('monthly_trades')):
+        if not isinstance(t, dict):
+            continue
+        td = t.get('trade_data') or {}
+        if str(td.get('country')) != me:
+            continue
+        rows.append({'id': int(t['id']) if str(t.get('id', '')).lstrip('-').isdigit() else t.get('id'),
+                     'side': 'sell' if td.get('trade_type') == 'market_sell' else 'buy' if td.get('trade_type') == 'market_buy' else td.get('trade_type'),
+                     'resource': td.get('resource'), 'amount': _f_or_none(t.get('amount')), 'price': _f_or_none(t.get('price'))})
+    return rows, m.get('next_monthly_trade_item_id')
 
 
 @action('list_monthly_trades', '每月自动市场交易（只读）：现有的每月交易（存档原样）和下一个编号',
@@ -5593,10 +5596,19 @@ def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
         params={'action': 'add / update / remove', 'resource': 'energy / minerals / food / alloys / consumer_goods（战略资源要市场允许）',
                 'side': 'buy / sell', 'amount': '每月数量（1–20000）', 'price': '价格限制（卖 = 最低价、买 = 最高价；0 = 不限，默认 0）',
                 'item_id': '现有交易编号（update / remove）', 'dry_run': '只校验，默认 false'})
-def _set_monthly_trade(ctx, action, resource, side='sell', amount=0, price=0, item_id=None, dry_run: bool = False) -> dict:  # noqa: A002
+def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=0, item_id=None, dry_run: bool = False) -> dict:  # noqa: A002
     act = str(action).lower()
     if act not in ('add', 'update', 'remove'):
         raise ValueError('action 只能是 add / update / remove')
+    s = ctx.snapshot(30)
+    if act == 'remove' and item_id is not None:
+        rows, _ = _monthly_trades(s)
+        hit = next((r for r in rows if str(r['id']) == str(int(item_id))), None)
+        if hit is None:
+            raise ValueError(f'我方没有编号 {item_id} 的每月交易；现有：{[r["id"] for r in rows]}')
+        resource = hit['resource']  # 删除只要编号，资源等照抄现有交易
+    if resource is None:
+        raise ValueError('要给 resource（remove 给 item_id 即可）')
     res = str(resource)
     if res not in _MARKET_BASIC:
         # 战略资源：照市场工具问游戏能不能买 1 手（不能交易的会直接拒）
@@ -5604,17 +5616,17 @@ def _set_monthly_trade(ctx, action, resource, side='sell', amount=0, price=0, it
         out = (r.get('output') or '').lower()
         if not r.get('game_ok') and 'not enough' not in out and 'lacking' not in out:
             raise ValueError(f'{res} 现在不能在市场交易（{r.get("output")}）')
-    s = ctx.snapshot(30)
     if act != 'add':
         if item_id is None:
             raise ValueError('update / remove 要给 item_id')
-        _, nxt = _monthly_trades(s)
-        try:
-            if nxt is not None and int(item_id) >= int(nxt):
-                raise ValueError(f'编号 {item_id} 还没用过（下一个编号是 {nxt}）')
-        except (TypeError, ValueError) as e:
-            if '编号' in str(e):
-                raise
+        rows, _ = _monthly_trades(s)
+        hit = next((r for r in rows if str(r['id']) == str(int(item_id))), None)
+        if hit is None:
+            # 游戏校验不查编号存在——这里拦
+            raise ValueError(f'我方没有编号 {item_id} 的每月交易；现有：{[r["id"] for r in rows]}')
+        if act == 'remove':
+            # 删除时游戏用编号定位，其余字段照抄现有的（界面也是从现有交易抄进对话框）
+            resource, side, amount, price = hit['resource'], hit['side'], int(hit['amount'] or 0), int(hit['price'] or 0)
     side = str(side).lower()
     if side not in ('buy', 'sell'):
         raise ValueError('side 只能是 buy / sell')

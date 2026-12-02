@@ -204,6 +204,11 @@ cost 2030 unity. Until the 3rd perk, unity goes to finishing tradition trees (ea
 and then goes idle. That idle constructor is the signal to run `list_colony_targets` and colonize the
 new `pc_habitat` planet. Campaign 5's Sol habitat sat empty from 2284 to 2288. Habitat districts are
 `district_hab_energy/science/mining/housing`; they need Voidborne (+2 districts) to have free slots.
+**Once growth works, jobs become the cap: run `growth_report` every few years and read `civilians`.**
+In 2308 Earth, Dis and New Roanoke had 3,200 unemployed civilians while food and energy were in deficit.
+Add farming / generator districts (270 minerals each) and fill empty zone slots before buying deficits
+on the market. Tier-2 buildings (factory_2, research_lab_2, engineering_facility_2) cost 1-2
+strategic resources a month in upkeep; secure that income (crystal plant, gas refinery) first.
 **Never spend a stockpile to 0 while its income is negative.** In 2284 a habitat took alloys 1503 -> 3 with
 alloys at -3/month. A year at 0 pushed the Alloys Shortage situation to stage 2: -30% workforce
 empire-wide, -66% ship armor/fire rate, military 1266 -> 577, food -20 -> -61. A deficit situation only

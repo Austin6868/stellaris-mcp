@@ -6063,3 +6063,101 @@ def _reinforce_fleets(ctx, fleet_id=None, template_id=None, dry_run: bool = Fals
     return {'ok': any(r.get('game_ok') for r in res.values()), 'dry_run': bool(dry_run),
             'results': {tid: r.get('output') for tid, r in res.items()},
             'note': '被拒的多半是不缺船（模板和实有一致）或超了指挥上限 / 付不起'}
+
+
+# ---------------- 闲置巡检（2026-12-02：建造船 Amazon 在 Ijax 闲了一阵没人发现） ----------------
+@action('idle_report', '闲置巡检（只读，一次看全）：没指令的民用船（建造 / 科学 / 殖民）、没科学家的科学船、某领域没在研究也没开自动研究、'
+        '付维护费却没岗位的领袖、空议会席位、建造队列空着的殖民地、能采的传统 / 能选的天赋、待处理弹窗。每轮推进前后跑一次',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _idle_report(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    todo, errors = [], []
+    # 1) 民用船
+    try:
+        fo = _fleet_orders(ctx)
+        civ = {'shipclass_science_ship': '科学船', 'shipclass_constructor': '建造船', 'shipclass_colonizer': '殖民船'}
+        for f in fo.get('fleets') or []:
+            kind = civ.get(f.get('class'))
+            if not kind:
+                continue
+            if f.get('order') is None:
+                todo.append({'what': 'idle_ship', 'fleet_id': f['fleet_id'], 'name': f.get('name'), 'kind': kind,
+                             'hint': {'建造船': 'rank_outpost_targets / list_station_targets，或 automate_fleet mining_stations,research_stations',
+                                      '科学船': 'automate_science_ship / survey_system',
+                                      '殖民船': 'colonize'}[kind]})
+            if f.get('warning') and kind == '科学船':
+                todo.append({'what': 'science_ship_no_scientist', 'fleet_id': f['fleet_id'], 'name': f.get('name'), 'hint': f['warning']})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'fleets: {e}')
+    # 2) 研究
+    try:
+        r = s.research()
+        for a in ('physics', 'society', 'engineering'):
+            if not (r.get('current') or {}).get(a) and not (r.get('auto_research') or {}).get(a):
+                todo.append({'what': 'research_idle', 'area': a, 'options': [o['key'] for o in (r.get('options') or {}).get(a) or []],
+                             'hint': 'set_research 或 set_auto_research'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'research: {e}')
+    # 3) 领袖 / 议会
+    try:
+        ll = _list_leaders(ctx)
+        for l in ll.get('our_leaders') or []:
+            if l.get('idle') and not l.get('is_ruler') and l.get('class') != 'envoy':
+                todo.append({'what': 'leader_idle_paying_upkeep', 'leader_id': l['leader_id'], 'name': l.get('name'), 'class': l.get('class'),
+                             'unity_upkeep_base': l.get('unity_upkeep_base'), 'hint': 'assign_leader / assign_council，用不上就 dismiss_leader'})
+            elif l.get('idle') and l.get('class') == 'envoy':
+                todo.append({'what': 'envoy_idle', 'leader_id': l['leader_id'], 'name': l.get('name'),
+                             'hint': 'assign_envoy improve / spy_network / first_contact（使节不付维护费）'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'leaders: {e}')
+    try:
+        for p in (_list_council(ctx).get('positions') or []):
+            if p.get('vacant'):
+                todo.append({'what': 'council_vacant', 'position_id': p.get('position_id'), 'type': p.get('type'), 'classes': p.get('classes'),
+                             'hint': 'assign_council'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'council: {e}')
+    # 4) 殖民地建造队列
+    try:
+        busy = set()
+        items = ((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}
+        for it in (items.values() if isinstance(items, dict) else []):
+            if isinstance(it, dict):
+                busy.add(str(it.get('queue')))
+        from .localisation import render
+        for pid, p in ((s._section('planets') or {}).get('planet') or {}).items():
+            if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None and p.get('build_queue') is not None:
+                if str(p.get('build_queue')) not in busy:
+                    todo.append({'what': 'colony_build_queue_empty', 'planet_id': int(pid), 'name': render(p.get('name')),
+                                 'hint': 'list_build_options / growth_report 看空位'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'build queues: {e}')
+    # 5) 传统 / 天赋
+    try:
+        tr = _get_traditions(ctx)
+        can = [x.get('key') if isinstance(x, dict) else x for x in tr.get('available_now') or []]
+        for t in tr.get('adopted_trees') or []:
+            can += [x['key'] for x in t.get('remaining') or [] if x.get('can_adopt')]
+        if can:
+            todo.append({'what': 'tradition_adoptable', 'traditions': can, 'unity': tr.get('unity'), 'cost': tr.get('next_tradition_cost'),
+                         'hint': 'adopt_tradition'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'traditions: {e}')
+    try:
+        pk = _list_ascension_perks(ctx)
+        if pk.get('can_pick_now'):
+            todo.append({'what': 'perk_pickable', 'perks': [x.get('perk') if isinstance(x, dict) else x for x in pk['can_pick_now']][:12],
+                         'hint': 'pick_ascension_perk'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'perks: {e}')
+    # 6) 弹窗
+    try:
+        pops = ctx.pipe().request('list_popups')
+        n = len(pops.get('popups') or []) if isinstance(pops, dict) else 0
+        if n:
+            todo.append({'what': 'popups_pending', 'count': n, 'hint': 'list_popups → answer_event'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'popups: {e}')
+    return {'snapshot_date': s.date, 'count': len(todo), 'todo': todo, 'errors': errors,
+            'note': '只读汇总；军舰闲着不算（防守待命正常）。建筑空位 / 囤积看 growth_report'}

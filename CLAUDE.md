@@ -1088,3 +1088,6 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   任务在 `mission.mission`（默认 passive_observation，预算 station_observer_missions 社会研究 +4）。【坑】list_primitives 原来按 fleets_of 的 `class` 认、
   又读不存在的 orbit_planet 字段 → 一直报"没有观察站"（Ijax II 已有 fleet 792）。已改为扫 owned_fleets。任务设置工具暂不做：
   specimen_collection 要政策 interference_active / aggressive（本局 interference_not_allowed），现在只有被动观察可选。
+- **闲置巡检 `idle_report`（2026-12-02，只读，约 3 秒）**：没指令的民用船、没科学家的科学船、某领域没研究也没开自动、付维护费却闲着的领袖、闲置使节、
+  空议会席位、建造队列空的殖民地（construction.item_mgr.items[*].queue 对星球 build_queue）、能采的传统 / 能选的天赋、待处理弹窗。
+  2212.05 首跑：建造船 UNS Jordan 闲着、两个使节闲着。

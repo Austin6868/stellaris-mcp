@@ -6134,8 +6134,12 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
             if isinstance(it, dict):
                 busy.add(str(it.get('queue')))
         from .localisation import render
+        cols = s._section('colony') or {}
         for pid, p in ((s._section('planets') or {}).get('planet') or {}).items():
             if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None and p.get('build_queue') is not None:
+                # 殖民中（colony 带 colonizing_species）不能建造，界面报 "Planet is under colonization"——不算空闲（大臣 2213 报）
+                if 'colonizing_species' in (cols.get(str(p.get('colony'))) or {}):
+                    continue
                 if str(p.get('build_queue')) not in busy:
                     todo.append({'what': 'colony_build_queue_empty', 'planet_id': int(pid), 'name': render(p.get('name')),
                                  'hint': 'list_build_options / growth_report 看空位'})

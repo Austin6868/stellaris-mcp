@@ -210,6 +210,13 @@ for 75 years.
   minerals every month took alloys 9.6 -> 2.6, CG 2.3 -> 0.9 and minerals 0.8 -> 2.0 trade in ~4 years, and the
   trade reserve went 17k -> 0.9k. Keep monthly market trades small, re-check prices (dry_run) every tick, and only
   expand mineral-hungry foundries as far as your own mining (not the market) can feed them.
+- MONTHLY MARKET BUYS COUNT AS GROSS INCOME in the victory economy score; sells do not subtract. Verified 2369:
+  saved economy_power 6463 vs production-only 5632, gap 831 = the monthly buys (22 crystals x10 + 22 motes x10
+  + 250 energy + 150 food = 840 points); cutting a 110 mineral + 150 food buy the year before dropped economy ~190.
+  So idle trade value and surplus stockpiles are score: sell surplus (minerals / CG / alloys stock), spend trade on
+  the buy with the best points per trade = weight / buy price (2369: CG 1.06, alloys 0.93, energy 0.89, gas 0.85,
+  food 0.76, crystals 0.57, motes 0.47, minerals 0.44). Spend the reserve down slowly (it must last to 2500), and
+  don't buy and sell the same resource.
 - Adopt traditions as soon as unity allows (`get_traditions` / `adopt_tradition`); pick ascension perks
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).
 - Budget detail: `query_gamestate country.0.budget.current_month.expenses`.

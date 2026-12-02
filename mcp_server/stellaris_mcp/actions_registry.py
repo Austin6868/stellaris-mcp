@@ -6826,3 +6826,106 @@ def _growth_levers(ctx, planet_id=None, max_age_s: float = 120) -> dict:
                      'resettle_pops 一次迁 100 人（约 65 能量 + 6.5 凝聚力），对小殖民地相当于几十个月的自然增长；目标星球要有空岗位，否则迁过去是平民。'
                      '殖民中的星球每月固定 +3（COLONY_MONTHLY_GROWTH），比殖民完成后的小殖民地（~0.3）快 10 倍——多开殖民地本身就是最大的人口来源（还 +50 分）。'
                      'growth_modifier_sources 只列定义位置，条件（potential / DLC）另查')}
+
+
+# ---------------- 地形改造（只读，2026-12-02，大臣要求；改造命令本身还没逆向） ----------------
+_TERRA_LINKS: list = []
+
+
+def _terraform_links() -> list:
+    """common/terraform/*.txt：[{from, to, energy, biomass, days, techs, needs_candidate, needs_flag_or_perk, potential_raw}]"""
+    if _TERRA_LINKS:
+        return _TERRA_LINKS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    for f in sorted((config.GAME_DIR / 'common' / 'terraform').glob('*.txt')):
+        raw = f.read_bytes()
+        txt = raw.decode('utf-8-sig', errors='ignore')
+        local = dict(num.findall(txt))
+        # 花费在 inline_script 参数里（ENERGY_COST = @x / BIOMASS_COST = @y），按块用正则抓
+        for m in re.finditer(r'terraform_link\s*=\s*\{', txt):
+            depth, i = 0, m.end() - 1
+            while i < len(txt):
+                if txt[i] == '{':
+                    depth += 1
+                elif txt[i] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                i += 1
+            blk = txt[m.start():i + 1]
+            g = lambda rx: (re.search(rx, blk) or [None, None])[1]  # noqa: E731
+            val = lambda v: _svar_num(local.get(v, v)) if v else None  # noqa: E731
+            pot = ''
+            pm = re.search(r'\bpotential\s*=\s*\{', blk)
+            if pm:
+                d2, j = 0, pm.end() - 1
+                while j < len(blk):
+                    d2 += {'{': 1, '}': -1}.get(blk[j], 0)
+                    if d2 == 0:
+                        break
+                    j += 1
+                pot = blk[pm.end():j]
+            to_cls = g(r'\n\tto\s*=\s*"?(pc_\w+)') or ''
+            _TERRA_LINKS.append({
+                'from': (g(r'from\s*=\s*"?(pc_\w+)') or ''), 'to': (g(r'\n\tto\s*=\s*"?(pc_\w+)') or ''),
+                'energy': val(g(r'ENERGY_COST\s*=\s*(@?\w+)')), 'biomass': val(g(r'BIOMASS_COST\s*=\s*(@?\w+)')),
+                'days': val(g(r'duration\s*=\s*(@?\w+)')),
+                'techs': re.findall(r'has_technology\s*=\s*"?(tech_\w+)', blk),
+                'needs_candidate': 'terraforming_candidate' in pot,
+                # 星球要带的修正（from = { has_modifier = X }，如 terraforming_candidate / previously_terraformed_planet）
+                'needs_mods': re.findall(r'has_modifier\s*=\s*"?(\w+)', pot),
+                'special': any(k in pot for k in ('has_planet_flag', 'has_ascension_perk', 'has_origin', 'is_machine', 'is_hive', 'has_civic',
+                                                  'is_wilderness', 'has_global_flag', 'has_country_flag', 'is_country_type'))
+                           or to_cls == 'pc_nuked',
+                'standard': 'should_show_standard_terraforming' in pot,
+                'file': f.name})
+    return _TERRA_LINKS
+
+
+@action('list_terraform_targets', '地形改造候选（只读）：我方星系里每颗星球能改成什么（common/terraform 的 terraform_link）、能源 / 生物质花费、工期、'
+        '要的科技有没有、是不是"地形改造候选"（荒芜星球要 terraforming_candidate 修正 + tech_climate_restoration）、改完对建国物种的宜居度粗估。'
+        '下令的工具还没做（4.x 改造走建造船指令，待逆向）',
+        params={'include_colonies': '包含我方已殖民星球（改成更合适的类型），默认 true', 'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _list_terraform_targets(ctx, include_colonies: bool = True, max_age_s: float = 120) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(None)
+    have = {str(x) for x in _as_list_any((c.get('tech_status') or {}).get('technology'))}
+    owned = {str(x) for x in s.owned_system_ids()}
+    sp = _founder_species_obj(s)
+    links = _terraform_links()
+    rows = []
+    for pid, p in ((s._section('planets') or {}).get('planet') or {}).items():
+        if not isinstance(p, dict):
+            continue
+        sid = str((p.get('coordinate') or {}).get('origin'))
+        if sid not in owned:
+            continue
+        cls = p.get('planet_class')
+        is_col = p.get('colony') is not None and str(p.get('owner')) == me
+        if is_col and not include_colonies:
+            continue
+        if p.get('colony') is not None and not is_col:
+            continue
+        mods = {str(x.get('modifier')) for x in _as_list_any((p.get('timed_modifier') or {}).get('items')) if isinstance(x, dict)}
+        cand = 'terraforming_candidate' in mods
+        opts = []
+        for L in links:
+            if L['from'] != cls or L['special'] or not all(m in mods for m in L['needs_mods']):
+                continue
+            opts.append({'to': L['to'], 'habitability_guess': _habitability_guess(sp, L['to']), 'energy': L['energy'], 'biomass': L['biomass'],
+                         'years': round((L['days'] or 0) / 360, 1), 'techs': L['techs'], 'tech_ok': all(t in have for t in L['techs'])})
+        if not opts:
+            continue
+        opts.sort(key=lambda o: (not o['tech_ok'], '理想' not in o['habitability_guess'], o['energy'] or 0))
+        rows.append({'planet_id': int(pid), 'name': render(p.get('name')), 'system': s._system_name(sid), 'class': cls,
+                     'size': _f_int(p.get('planet_size')), 'colony': is_col, 'current_habitability_guess': _habitability_guess(sp, cls),
+                     'terraforming_candidate': cand, 'options': opts[:8]})
+    rows.sort(key=lambda r: (not any(o['tech_ok'] for o in r['options']), not r['colony'], -(r['size'] or 0)))
+    return {'snapshot_date': s.date, 'targets': rows,
+            'note': ('tech_terrestrial_sculpting 只能在可居住类型之间改（同气候 2000 能量 / 5 年，跨气候 5000 / 10 年）；荒芜（pc_barren*）要 terraforming_candidate '
+                     '+ tech_climate_restoration（5000 能量 / 10 年起）。生物质（biomass）只对荒野帝国有用。宜居度是粗估。改造期间星球照常产出')}

@@ -1144,3 +1144,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   2226.04 生成、在星系内慢慢飞向前 FTL 母星 Ijax II，预计 2228.05.03 撞上后自毁），对 Ijax 下前哨报 "Hostile fleets are present in the system."。
   移动命令 dry-run 不查路线、find_route 只看边境，所以都说能走。2224.12 追加的前哨单"悄悄消失"多半同因。`find_route` 现在列 hostile_fleets_on_path
   （路上非帝国国家的军用舰队，含预计离开日期）并给 warning。
+- **地形改造（2026-12-02，只读部分）**：common/terraform 的 terraform_link（259 条，103 条特殊：星球旗标 / 天赋 / 起源 / 荒野 / 核爆等，工具排除）。
+  tech_terrestrial_sculpting 只在可居住类型之间改：同气候 2000 能量 / 1800 天，跨气候 5000 / 3600 天（01_advanced）；荒芜（pc_barren / barren_cold）
+  要星球带 terraforming_candidate 修正 + tech_climate_restoration（社会 4 级，8000 研究点）：→ 沙漠 / 干旱等 5000 / 3600 天，→ 大陆 10000 / 5400 天。
+  2230.02 我方星系里的候选：wenkwort 2（24）、Trappist VI（18）、Trappist IV（14）、Mars（13）——都要 climate_restoration（没有，前置齐了，还没抽到）。
+  `list_terraform_targets`（只读）。下令命令没逆向：建造 / 勘测命令的种类 0..23 dry-run 都不是改造（只有 5 采矿站 / 6 研究站 / 9 观察站有原因）；
+  取消改造命令 0x251ddd0（TERRAFORM_CANNOT_BE_CANCELLED）。待录制一次界面"Terraform"。

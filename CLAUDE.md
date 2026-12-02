@@ -1100,7 +1100,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   堕落帝国分数（2212 核对，同一公式）：科技实力 175787（×0.25 = 4.4 万）+ 经济实力 1.7–1.9 万 → 6.1–6.3 万。本地化 FE_VICTORY_TOOLTIP：
   到期时"分数最高的帝国获胜"，没有排除堕落帝国的说法 → **按分数赢要么分数超过它们，要么先把它们打掉**（未在结算画面实证）。
 - **前哨追加（2026-12-02，大臣建议）**：`run_action outpost {…, append: true}` 走 fleet_target_order（目标 {3, -1, 星系}、种类 0x0a、+0x3d 追加），
-  【已验证 dry-run】与 build_outpost 对同一目标的游戏原因逐字相同。【已验证，实投（大臣，2213.06）】Amazon 采矿站 → 追加研究站 → 追加前哨 Zimtauri：confirmed=true，排队数 1→2，下单时不扣影响力（推测轮到执行时扣，待核对）。
+  【已验证 dry-run】与 build_outpost 对同一目标的游戏原因逐字相同。【已验证，实投（大臣，2213.06）】Amazon 采矿站 → 追加研究站 → 追加前哨 Zimtauri：confirmed=true，排队数 1→2。【已核对 2214.06】下单时不扣影响力，轮到执行、前哨修成时才扣（180→142，扣掉月收入正好 −67）；轮到时影响力不够会怎样未测。
 - idle_report：殖民中的星球（colony 带 `colonizing_species`，界面 "Planet is under colonization"）不算建造队列空。
 - 法令速查：recycling_campaign = 人口消费品维护 −10%（planet_pops_consumer_goods_upkeep_mult），education_campaign = 领袖经验 +10%；
   两者都是 campaigns 类、@campaignDuration = -1（不限时）、15 能量 / 月 × edict_size_effect。

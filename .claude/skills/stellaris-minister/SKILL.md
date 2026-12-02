@@ -199,6 +199,13 @@ for 75 years.
 - Keep the fleet at the naval cap (`run_action empire_stats`); upgrade fleets after new tech (`upgrade_fleet`).
   Naval cap per ship in 4.x: corvette 5 (= its command-limit size). Ships to add = free cap / 5 per corvette; going
   over cap inflates energy and alloy upkeep (2245: 120/105 cut energy income from +33 to +5.6).
+- Unemployment is the silent killer: check `growth_report` civilians every tick and spend stockpiles on job
+  buildings, research zones and building upgrades (campaign 6 had ~8000 civilians and 20k idle minerals for decades;
+  fixing it took research from 189 to 430/mo). Level-2 buildings consume strategic resources - set up refineries /
+  crystal plants or monthly market buys BEFORE mass-upgrading.
+- Do NOT switch economic_policy to Civilian to fix a consumer-goods deficit: alloys count x4 in victory score and
+  CG only x2 (2302: economy_power fell 2115 -> 1869 for +52 CG/mo) and the policy is then locked for 10 years.
+  Fix CG with factory zones / factory_2 upgrades and market buys instead.
 - Adopt traditions as soon as unity allows (`get_traditions` / `adopt_tradition`); pick ascension perks
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).
 - Budget detail: `query_gamestate country.0.budget.current_month.expenses`.

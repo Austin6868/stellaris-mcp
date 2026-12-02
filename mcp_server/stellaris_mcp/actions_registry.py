@@ -6937,7 +6937,7 @@ def _terraform_links() -> list:
 
 @action('list_terraform_targets', '地形改造候选（只读）：我方星系里每颗星球能改成什么（common/terraform 的 terraform_link）、能源 / 生物质花费、工期、'
         '要的科技有没有、是不是"地形改造候选"（荒芜星球要 terraforming_candidate 修正 + tech_climate_restoration）、改完对建国物种的宜居度粗估。'
-        '下令的工具还没做（4.x 改造走建造船指令，待逆向）',
+        '下令：run_action terraform {planet_id, to}',
         params={'include_colonies': '包含我方已殖民星球（改成更合适的类型），默认 true', 'max_age_s': '快照最大陈旧秒数，默认 120'})
 def _list_terraform_targets(ctx, include_colonies: bool = True, max_age_s: float = 120) -> dict:
     from .localisation import render
@@ -6970,7 +6970,7 @@ def _list_terraform_targets(ctx, include_colonies: bool = True, max_age_s: float
             # 有人住的星球另要 tech_ecological_adaptation（feature_flags terraform_inhabited；2230.07 界面原话
             # "We need Ecological Adaptation to terraform inhabited planets."）
             techs = list(L['techs']) + (['tech_ecological_adaptation'] if p.get('colony') is not None else [])
-            opts.append({'to': L['to'], 'habitability_guess': _habitability_guess(sp, L['to']), 'energy': L['energy'], 'biomass': L['biomass'],
+            opts.append({'to': L['to'], 'link_id': links.index(L), 'habitability_guess': _habitability_guess(sp, L['to']), 'energy': L['energy'], 'biomass': L['biomass'],
                          'years': round((L['days'] or 0) / 360, 1), 'techs': techs, 'tech_ok': all(t in have for t in techs)})
         if not opts:
             continue
@@ -6982,3 +6982,33 @@ def _list_terraform_targets(ctx, include_colonies: bool = True, max_age_s: float
     return {'snapshot_date': s.date, 'targets': rows,
             'note': ('tech_terrestrial_sculpting 只能在可居住类型之间改（同气候 2000 能量 / 5 年，跨气候 5000 / 10 年）；荒芜（pc_barren*）要 terraforming_candidate '
                      '+ tech_climate_restoration（5000 能量 / 10 年起）。生物质（biomass）只对荒野帝国有用。宜居度是粗估。改造期间星球照常产出')}
+
+
+@action('terraform', '【会改动游戏】地形改造——和星球界面 Terraform 窗口点目标类型一样（游戏校验、扣能量、工期见 list_terraform_targets）。'
+        '有人住的星球要 tech_ecological_adaptation；荒芜候选要 tech_climate_restoration。荒野帝国才付生物质，我们只付能量',
+        params={'planet_id': '星球 ID', 'to': '目标星球类型（如 pc_continental；list_terraform_targets 的 options.to）', 'dry_run': '只校验，默认 false'})
+def _terraform(ctx, planet_id, to, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id)))
+    if not isinstance(p, dict):
+        raise ValueError(f'没有星球 {planet_id}')
+    cls = p.get('planet_class')
+    links = _terraform_links()
+    # 链接 ID = terraform_link 按文件名顺序的序号（2282.09 录制核对：pc_alpine → pc_continental = 68）；同一对 from/to 可能有多条（特殊条件版），
+    # 逐条让游戏校验，取第一条通过的
+    cands = [i for i, L in enumerate(links) if L['from'] == cls and L['to'] == str(to)]
+    if not cands:
+        raise ValueError(f'{cls} 没有改成 {to} 的路线；可选：{sorted({L["to"] for L in links if L["from"] == cls})}')
+    pipe = ctx.pipe()
+    last = None
+    for i in cands:
+        r = pipe.request('terraform', planet_id=int(planet_id), link_id=i, dry_run=True)
+        last = r
+        if r.get('game_ok'):
+            if dry_run:
+                return {'ok': True, 'output': r.get('output'), 'link_id': i, 'cost_energy': links[i]['energy'],
+                        'years': round((links[i]['days'] or 0) / 360, 1), 'dry_run': True}
+            r2 = pipe.request('terraform', planet_id=int(planet_id), link_id=i, dry_run=False)
+            return {'ok': bool(r2.get('game_ok')), 'output': r2.get('output'), 'link_id': i, 'cost_energy': links[i]['energy'],
+                    'years': round((links[i]['days'] or 0) / 360, 1), 'dry_run': False}
+    return {'ok': False, 'output': (last or {}).get('output'), 'tried_links': cands, 'dry_run': bool(dry_run)}

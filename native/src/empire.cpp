@@ -118,6 +118,7 @@ struct {
     const void* reinforce_a_vtbl = nullptr;
     const void* job_limit_vtbl = nullptr;
     const void* fav_job_vtbl = nullptr;
+    const void* terraform_vtbl = nullptr;
     void** job_tbl = nullptr;
     const void* reinforce_b_vtbl = nullptr;
     const void* mt_edit_vtbl = nullptr;
@@ -1264,6 +1265,25 @@ int fav_job_raw(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry, 
     }
 }
 
+int terraform_raw(uint32_t planet_id, uint32_t link_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.terraform_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = planet_id;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = link_id;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = player;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the terraforming: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s terraforming planet %u via link %u%s%s", dry ? "game accepts" : "posted", planet_id, link_id,
+                      g_why[0] ? " | " : "", g_why);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the terraform command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1436,6 +1456,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("Resettle", kResettle, &hits); p && hits == 1) G.resettle_vtbl = scan::rel32(p + kRsVtbl);
     if (uint8_t* p = find_first("ReinforceA", kReinforceA, &hits); p && hits == 1) G.reinforce_a_vtbl = scan::rel32(p + kRfaVtbl);
     if (uint8_t* p = find_first("JobLimit", kJobLimit, &hits); p && hits == 1) G.job_limit_vtbl = scan::rel32(p + kJlVtbl);
+    if (uint8_t* p = find_first("Terraform", kTerraform, &hits); p && hits == 1) G.terraform_vtbl = scan::rel32(p + kTfVtbl);
     if (uint8_t* p = find_first("FavoriteJob", kFavoriteJob, &hits); p && hits == 1) {
         G.fav_job_vtbl = scan::rel32(p + kFjVtbl);
         G.job_tbl = reinterpret_cast<void**>(scan::rel32(p + kFjJobTbl));
@@ -2155,6 +2176,18 @@ bool toggle_favorite_job(uint32_t colony_id, uint32_t job_id, uint32_t player, b
     int rc = fav_job_raw(colony_id, job_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.fav_job_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("favorite job %u colony %u -> rc=%d %s", job_id, colony_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool terraform(uint32_t planet_id, uint32_t link_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.terraform_vtbl)) { out = "terraforming not available (signature missing)"; return false; }
+    char msg[1700];
+    uint64_t before = commands::enqueue_count();
+    int rc = terraform_raw(planet_id, link_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.terraform_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("terraform planet %u link %u -> rc=%d %s", planet_id, link_id, rc, msg);
     out = msg;
     return rc == 1;
 }

@@ -613,6 +613,16 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "terraform") {
+        bool hp = false, hl = false;
+        double pl = num(req, "planet_id", -1, &hp), li = num(req, "link_id", -1, &hl);
+        if (!hp || !hl || pl < 0 || li < 0) return error_response(id, "terraform needs planet_id, link_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t P = static_cast<uint32_t>(pl), L = static_cast<uint32_t>(li);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::terraform(P, L, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "favorite_job") {
         bool hc = false, hj = false;
         double col = num(req, "colony_id", -1, &hc), jid = num(req, "job_id", -1, &hj);

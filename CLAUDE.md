@@ -1159,3 +1159,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   扫 .rdata 里指向这些函数的指针（虚表 = 指针地址 − 0x70）得到全 exe 68 个行动虚表。原表（工厂 sub_acb620 扫出）57 个全部一致，
   新增 11 个附庸 / 宗主类（工厂里没有，各有构造函数），其中 0x25a7260 = action_demand_subjugation（构造 sub_c23a40，编号 0x2eb1 = 注册表
   "action_demand_subjugation"）：对方要求我方臣服。
+- **地形改造命令（2026-12-02，录制 + 静态）**：命令 0x256fa68（0x30：+0x20 星球 ID、+0x24 改造链接 ID、+0x28 国家），界面 sub_134b1b0；校验槽 0x40
+  sub_780e30(cmd, 原因)；执行 sub_780c80。链接 ID = common/terraform 全部 terraform_link 按文件名顺序的序号（`_terraform_links()` 的下标）。
+  【已录制 2282.09，大臣同意】Salaam（5179）高山 → 大陆：+0x24 = 68 = 第 68 条（01_advanced pc_alpine → pc_continental），5000 能量 / 3600 天。
+  【已验证 dry-run】Spring → 大陆（链接 38）、Port Karakosov → 大陆（4）、地球 → 热带（0）通过；Salaam 再下报 "This Planet is already being terraformed!"。
+  生物质只有荒野帝国付（inline_scripts/terraform/triggered_costs）。MCP `terraform {planet_id, to}`（同 from/to 多条时逐条 dry-run 取第一条通过的）。

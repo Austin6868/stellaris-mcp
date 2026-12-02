@@ -1084,4 +1084,14 @@ inline constexpr const char* kFavoriteJob =
 inline constexpr int kFjJobTbl = 0x06;  // mov rdx,[rip+] 全局：岗位表（0x3340fd0；+0x18 数据、+0x20 条数、每格 16 字节 +8 指针；项 +0x10 = ID）
 inline constexpr int kFjVtbl = 0x96;
 
+// ---------------- 地形改造（2026-12-02，录制 + 静态） ----------------
+// 星球界面 Terraform 窗口点目标类型（sub_134b1b0）投命令 0x256fa68（0x30）：+0x20 星球 ID、+0x24 改造链接 ID（链接对象 +8 =
+// common/terraform 全部 terraform_link 按文件名顺序的序号）、+0x28 国家。校验槽 0x40 = sub_780e30(cmd, 原因) → sub_780e40；执行 sub_780c80；克隆槽 0x60。
+// 【已录制 2282.09，大臣同意】Salaam（星球 5179，高山）→ 大陆：+0x20 = 5179、+0x24 = 68（= 第 68 条：01_advanced 的 pc_alpine → pc_continental）、+0x28 = 0；
+// 界面随即显示 "Terraforming to Continental World"（5000 能量、3600 天）。
+inline constexpr const char* kTerraform =
+    "48 8B 86 D0 00 00 00 C7 44 24 28 FF FF FF FF 33 ED 89 6C 24 2C C7 44 24 30 00 00 FF FF 66 89 6C 24 34 40 88 6C 24 36 89 6C 24 38 "
+    "4C 8D 3D ?? ?? ?? ?? 4C 89 7C 24 20 89 7C 24 40 8B 70 08 89 74 24 44 89 5C 24 48";
+inline constexpr int kTfVtbl = 0x2e;
+
 }  // namespace bridge::sig

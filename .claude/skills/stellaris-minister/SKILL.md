@@ -96,8 +96,10 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
     queue research_lab_1 in the Archives (zone_research_unity) and default zones yourself
     (`list_build_options {planet_id: 3}`); buy minerals with surplus energy.
   - **Science ships cross big trinary systems slowly:** a neighbour can take 1-2 years to fully survey, and
-    automation stalls with `survey_planet_order -> None`. Give explicit `survey_system` orders (append a
-    second system) to the nearest neighbours first, since outposts need fully surveyed systems.
+    automation sometimes stalls with `survey_planet_order -> None`. Emperor (2206): "科研船可以自动化
+    自动化的可以利用 但是监管不能懈怠". So keep `automate_science_ship` on, but read tick's
+    `SCIENCE stuck` line every tick. Re-post automation for any stuck ship, and use explicit
+    `survey_system` orders when a specific neighbour must be surveyed for an outpost.
   - **Don't sell minerals as "surplus":** they become the bottleneck once buildings and metallurgists
     scale up.
   - **Read every Fallen Empire popup's body** before answering; they can be demands (see

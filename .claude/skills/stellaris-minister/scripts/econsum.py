@@ -46,6 +46,11 @@ async def main():
             fo = await call(s, 'run_action', {'name': 'fleet_orders', 'params': {}})
             idle_f = [(f['fleet_id'], f['class'][10:], f.get('warning', '')[:20]) for f in fo.get('fleets', []) if not f['order'] and f['class'] in ('shipclass_constructor', 'shipclass_science_ship')]
             print('IDLE civil ships:', idle_f)
+            # Automated science ships that lost their target (automate_fleet_order with no sub-order) are
+            # stalled: re-post automate_science_ship or give survey_system orders.
+            stuck = [f['fleet_id'] for f in fo.get('fleets', []) if f['class'] == 'shipclass_science_ship'
+                     and f['order'] in ('automate_fleet_order', 'survey_planet_order') and not f.get('sub_order')]
+            print('SCIENCE stuck (no sub-order, re-automate):', stuck)
             print('WARN:', [(f['fleet_id'], f['warning'][:30]) for f in fo.get('fleets', []) if f.get('warning')])
             pp = await call(s, 'run_action', {'name': 'list_popups', 'params': {}})
             print('POPUPS', [(x['player_event_id'], x['event']) for x in pp.get('popups', [])])

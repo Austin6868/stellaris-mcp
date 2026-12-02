@@ -439,7 +439,11 @@ class Snapshot:
             'researched_count': len(_as_list(ts.get('technology'))),
             'stored_points': {a: _f(points[i]) for i, a in enumerate(areas) if i < len(points)},
             'auto_research': {a: ts.get(f'auto_researching_{a}') == 'yes' for a in areas},
-            'options': {a: [{'key': k, 'name': _loc(k)} for k in _as_list(alts.get(a))] for a in areas},
+            # 【已验证 2215.08】换研究后原项目进度存在 tech_status.stored_techpoints_for_tech {科技: 点数}，再选它时接着算
+            'options': {a: [{'key': k, 'name': _loc(k),
+                             'stored_progress': _f((ts.get('stored_techpoints_for_tech') or {}).get(k)) if isinstance(ts.get('stored_techpoints_for_tech'), dict)
+                             and k in ts.get('stored_techpoints_for_tech') else None}
+                            for k in _as_list(alts.get(a))] for a in areas},
         }
         # 【已验证 2026-11-29】在研项目在 tech_status.<area>_queue = { { technology=... date=... } }；没选时没有这个键
         current = {}

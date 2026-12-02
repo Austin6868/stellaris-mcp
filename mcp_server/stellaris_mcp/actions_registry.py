@@ -6460,8 +6460,10 @@ def _research_advice(ctx, max_age_s: float = 120) -> dict:
             d = defs.get(k) or {}
             kd = _tech_kind(k)
             nxt = [t for t in leads.get(k, []) if t not in have and _tech_kind(t)['kind'] == 'economy' and not defs[t]['repeatable']]
+            _st = ts.get('stored_techpoints_for_tech')
             rows.append({'tech': k, 'name': _loc_key(k), 'kind': kd['kind'], 'tier': d.get('tier'), 'category': d.get('category'),
-                         'cost': d.get('cost'), 'modifier': d.get('modifier'), 'unlock_refs': kd['unlock_refs'],
+                         'cost': d.get('cost'), 'stored_progress': _f_float(_st.get(k)) if isinstance(_st, dict) and k in _st else None,
+                         'modifier': d.get('modifier'), 'unlock_refs': kd['unlock_refs'],
                          'leads_to_economy': nxt[:8], 'dangerous': d.get('dangerous'), 'researching_now': k in cur})
         rows.sort(key=lambda r: (rank[r['kind']], -len(r['leads_to_economy']), r['cost'] or 0))
         auto = ts.get(f'auto_researching_{a}') == 'yes'
@@ -6503,7 +6505,7 @@ def _loc_key(k):
 
 
 @action('switch_research', '【会改动游戏】中途换研究——和科技界面先取消当前研究再点新选项一样。tech 必须在该领域当前三选一里；'
-        '领域正忙时 set_research 必被拒（游戏的"能否研究"检查要求领域空着），用这个。原项目进度留在存档 stored_techpoints_for_tech（未实证）',
+        '领域正忙时 set_research 必被拒（游戏的"能否研究"检查要求领域空着），用这个。原项目进度保留（stored_techpoints_for_tech，2215 实测）',
         params={'tech': '要换成的科技键（research_advice / get_research 的选项）', 'dry_run': '只校验，默认 false'})
 def _switch_research(ctx, tech, dry_run: bool = False) -> dict:
     s = ctx.snapshot(0)

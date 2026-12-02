@@ -200,6 +200,10 @@ Civilians migrate (10/month per planet) only to planets with free jobs, housing 
 Colony Ascension (`list_colony_ascension` / `ascend_colony`) boosts designation and cuts sprawl, but tier cap =
 perk slots - 2 (first tier needs 3 perks) and cost = empire size x 10 x (1 + 0.6 x tiers taken); in 2259 tier 1
 cost 2030 unity. Until the 3rd perk, unity goes to finishing tradition trees (each finished tree = a perk slot).
+**A finished habitat is an empty planet: colonize it yourself.** The constructor builds it (1800 days)
+and then goes idle. That idle constructor is the signal to run `list_colony_targets` and colonize the
+new `pc_habitat` planet. Campaign 5's Sol habitat sat empty from 2284 to 2288. Habitat districts are
+`district_hab_energy/science/mining/housing`; they need Voidborne (+2 districts) to have free slots.
 **Never spend a stockpile to 0 while its income is negative.** In 2284 a habitat took alloys 1503 -> 3 with
 alloys at -3/month. A year at 0 pushed the Alloys Shortage situation to stage 2: -30% workforce
 empire-wide, -66% ship armor/fire rate, military 1266 -> 577, food -20 -> -61. A deficit situation only

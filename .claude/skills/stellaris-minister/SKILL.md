@@ -148,6 +148,11 @@ for 75 years.
   foundries / civilian industry fully staffed (refining minerals into alloys is a net score gain), feed
   them with minerals bought with trade (trade itself scores nothing), and never cap foundry jobs except
   to stop an actual mineral stockpile running out. Selling alloys for trade loses score.
+- **Pop growth ≈ 0.0025 × pops × (1 − pops/housing) per month** (peer analysis 2225, `growth_levers`): small
+  colonies are slow by formula; colonising (+3/month while colonising, +50 score) and housing on big planets
+  are the real levers. When a planet hits its district cap, replace a low-value building (commercial zone:
+  trade scores 0) with `building_luxury_residence` (+1500 housing, +1500 amenities, **no jobs**). Prefer it
+  over Holo-Theatres for amenities: entertainer jobs out-prioritise artisans and empty the factories.
 
 - **Deficit situations end in bankruptcy.** When any resource (including strategic ones such as exotic
   gases consumed by level-2 labs) runs out, the game opens a deficit situation with popups

@@ -1084,6 +1084,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   0x2599b98（0x28：+0x20 国家、+0x24 模板 ID；校验查指挥上限等）和 0x2599c70（同布局）。【已录制 2211.06】1st Fleet 模板 7 / 实有 6 →
   Sol 队列出现 Beagle-class 护卫舰。【已验证 dry-run】排了补员之后再补 → "Fleet is already at full strength"。工具实投未测。
   管道 op `reinforce_template {template_id, dry_run}`；MCP `reinforce_fleets {fleet_id | template_id | 都不给 = 全部}`。`_facts` 加了 fleet_templates（设计x艘数）。
+  【已验证，实投（大臣，2213.12）】模板 10 护卫舰时补员 ok、confirmed，Sol 队列出现 buildable_ship_reinforcement，扣 110 合金。模板 11 时被拒 "Cannot reinforce a template which is larger than the current Command Limit"。
+- **指挥上限（估算）**：COMMAND_LIMIT_BASE 50 + 已有科技 / 传统 / 天赋 / 公民性 / 指挥官特质的 command_limit_add，×(1 + command_limit_mult)；模板规模 = Σ 艘数 × ship_sizes 的 size_multiplier（护卫舰 5、驱逐舰 10、巡洋舰 20、战列舰 40）。2214 核对：估 50、模板 10 护卫舰 = 50，与实测一致。`add_to_fleet_template` 加完超上限时拒（`force` 绕过）；MCP `fleet_command_limits`（只读）。银河设置的指挥上限倍率按 1 算。
 - **观察站（2026-12-02，存档核对 2211）**：观察站 = 我方 fleet，`ship_class=shipclass_observation_station`，母星在 `movement_manager.orbit.orbitable.planet`，
   任务在 `mission.mission`（默认 passive_observation，预算 station_observer_missions 社会研究 +4）。【坑】list_primitives 原来按 fleets_of 的 `class` 认、
   又读不存在的 orbit_planet 字段 → 一直报"没有观察站"（Ijax II 已有 fleet 792）。已改为扫 owned_fleets。任务设置工具暂不做：

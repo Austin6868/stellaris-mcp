@@ -5883,9 +5883,10 @@ def _list_fleet_templates(ctx, max_age_s: float = 60) -> dict:
 @action('add_to_fleet_template', '【会改动游戏】舰队模板加 / 减船——和舰队管理器里点"+" / "−"一样（游戏校验，带原因）。模板加了之后游戏在母港补造；'
         'remove=true 是减（0x264d898，"Cannot remove N ships" = 减多了）',
         params={'fleet_id': '舰队 ID（或给 template_id）', 'template_id': '模板 ID', 'ship_size': '舰船尺寸（corvette 等，取最新设计）',
-                'design_id': '或直接给设计 ID', 'count': '几艘（1–50），默认 1', 'remove': '减船，默认 false（加）', 'dry_run': '只校验，默认 false'})
+                'design_id': '或直接给设计 ID', 'count': '几艘（1–10），默认 1', 'remove': '减船，默认 false（加）', 'dry_run': '只校验，默认 false',
+                'force': '加完超过估算的指挥上限也照样加，默认 false'})
 def _add_to_fleet_template(ctx, fleet_id=None, template_id=None, ship_size=None, design_id=None, count: int = 1, remove: bool = False,
-                           dry_run: bool = False) -> dict:
+                           dry_run: bool = False, force: bool = False) -> dict:
     s = ctx.snapshot(60)
     temps = _our_templates(s)
     if template_id is None:
@@ -5909,10 +5910,16 @@ def _add_to_fleet_template(ctx, fleet_id=None, template_id=None, ship_size=None,
     if not 1 <= int(count) <= 10:
         # 游戏"加船"校验不查舰队容量（2210 dry-run：一次加 50 也接受；界面步长 sub_1711d10 自己按容量封顶）——一次最多 10，防手滑
         raise ValueError('count 一次 1–10（游戏校验不查舰队容量，多了会一口气排很多补员）')
+    # 指挥上限：加船校验不查，但补员（reinforce）会拒 "larger than the current Command Limit"（大臣 2213.12 实测：模板 9→11 后补不了）
+    cap = _template_command_check(s, str(int(template_id)), temps[str(int(template_id))], int(design_id), int(count), bool(remove))
+    if not remove and cap.get('over') and not force:
+        return {'ok': False, 'refused_by_tool': True, 'command_limit': cap,
+                'output': f"加完模板规模 {cap['size_after']} > 估算指挥上限 {cap['limit']}：游戏会接受加船，但补员会被拒"
+                          f"（Cannot reinforce a template which is larger than the current Command Limit）。确认估算有误再给 force=true"}
     r = ctx.pipe().request('fleet_template_add', template_id=int(template_id), design_id=int(design_id), count=int(count),
                            remove=bool(remove), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'template_id': int(template_id),
-            'design_id': int(design_id)}
+            'design_id': int(design_id), 'command_limit': cap}
 
 
 # ---------------- 修正来源查找 / 影响力规划（2026-12-02，大臣：影响力每月 +4.5，修前哨太慢） ----------------
@@ -6243,3 +6250,113 @@ def _victory_status(ctx, max_age_s: float = 120) -> dict:
                    '堕落帝国分数极高（科技实力巨大）排在最前，它们算不算到期胜利没核实——先盯 rank_among_regular_empires。'
                    '殖民地一个 50 分、星系一个 10 分——扩张是最直接的加分；经济实力看经济产出')
     return out
+
+
+# ---------------- 指挥上限估算（2026-12-02，大臣：模板超指挥上限后补员被拒） ----------------
+_SVARS: dict = {}
+
+
+def _svar_num(v):
+    """数值或 @变量 → float（变量按 common/scripted_variables 全局表；解不出返回 None）。"""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        pass
+    if not _SVARS:
+        import re
+        from . import config
+        num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+        for f in sorted((config.GAME_DIR / 'common' / 'scripted_variables').glob('*.txt')):
+            _SVARS.update(dict(num.findall(f.read_bytes().decode('utf-8-sig', errors='ignore'))))
+    x = _SVARS.get(str(v))
+    return float(x) if x is not None else None
+
+
+def _ship_size_cost(size):
+    """舰船尺寸占用（ship_sizes 的 size_multiplier：护卫舰 5、驱逐舰 10、巡洋舰 20、战列舰 40）。"""
+    for cat, key, val in _modifier_index().get('size_multiplier', []):
+        if cat == 'ship_sizes' and key == size:
+            return _svar_num(val)
+    return None
+
+
+def _command_limit_estimate(s, fleet_id=None) -> dict:
+    """指挥上限 ≈ COMMAND_LIMIT_BASE 50 + 本国科技 / 传统 / 天赋 / 公民性 的 command_limit_add + 该舰队指挥官特质的 command_limit_add，
+    再 ×(1 + command_limit_mult)。银河设置的指挥上限倍率按 1 算。估算，不是游戏实时值。"""
+    _, c = s.country(None)
+    have = set()
+    ts = c.get('tech_status') or {}
+    have |= {str(x) for x in _as_list_any(ts.get('technology'))}
+    have |= {str(x) for x in _as_list_any(c.get('traditions'))}
+    have |= {str(x) for x in _as_list_any(c.get('ascension_perks'))}
+    have |= {str(x) for x in _as_list_any((c.get('government') or {}).get('civics'))}
+    traits = set()
+    if fleet_id is not None:
+        ships = {str(x) for x in _as_list_any(((s._section('fleet') or {}).get(str(fleet_id)) or {}).get('ships'))}
+        for l in (s._section('leaders') or {}).values():
+            loc = l.get('location') if isinstance(l, dict) else None
+            if isinstance(loc, dict) and loc.get('type') == 'ship' and str(loc.get('id')) in ships:
+                traits |= {str(x) for x in _as_list_any(l.get('traits'))}
+    idx = _modifier_index()
+    add, mult, src, unk = 0.0, 0.0, [], []
+    for mod in ('command_limit_add', 'command_limit_mult'):
+        for cat, key, val in idx.get(mod, []):
+            if key in have or (cat == 'traits' and key in traits):
+                v = _svar_num(val)
+                if v is None:
+                    unk.append(f'{key}:{mod}={val}')
+                    continue
+                if mod == 'command_limit_add':
+                    add += v
+                else:
+                    mult += v
+                src.append({'source': key, 'category': cat, 'modifier': mod, 'value': v})
+    return {'limit': round((50 + add) * (1 + mult), 1), 'base': 50, 'sources': src, 'unresolved': unk}
+
+
+def _template_command_check(s, tid, t, design_id, count, remove) -> dict:
+    sizes = dict(_designs_of(s))
+    sd = s.gs.section('ship_design')
+
+    def size_of(did):
+        try:
+            sz = sizes.get(int(did))
+        except (TypeError, ValueError):
+            sz = None
+        if sz is None:
+            d = sd.get(str(did)) or {}
+            gs = d.get('growth_stages') if isinstance(d, dict) else None
+            gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+            sz = gs.get('ship_size')
+        return sz, (_ship_size_cost(sz) if sz else None)
+
+    now = 0.0
+    for e in _as_list_any(t.get('fleet_template_design')):
+        if isinstance(e, dict):
+            _, cst = size_of((e.get('ship_design_implementation') or {}).get('design'))
+            now += (cst or 0) * float(e.get('count') or 0)
+    sz, cst = size_of(design_id) if count else (None, 0)
+    after = now + (-1 if remove else 1) * (cst or 0) * count
+    lim = _command_limit_estimate(s, t.get('fleet'))
+    return {'size_now': now, 'size_after': after, 'ship_size': sz, 'per_ship': cst, 'limit': lim['limit'],
+            'limit_sources': lim['sources'], 'unresolved': lim['unresolved'], 'over': after > lim['limit'],
+            'note': '指挥上限是估算（基础 50 + 已有科技 / 传统 / 天赋 / 公民性 / 指挥官特质）'}
+
+
+@action('fleet_command_limits', '舰队指挥上限（只读，估算）：每个模板现在多大 / 指挥上限多少 / 还能加几艘各尺寸的船。模板超上限时补员（reinforce_fleets）会被游戏拒',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _fleet_command_limits(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    rows = []
+    for tid, t in _our_templates(s).items():
+        chk = _template_command_check(s, tid, t, 0, 0, False)
+        room = chk['limit'] - chk['size_now']
+        can = {}
+        for sz in ('corvette', 'destroyer', 'cruiser', 'battleship'):
+            c = _ship_size_cost(sz)
+            if c:
+                can[sz] = int(room // c)
+        rows.append({'template_id': int(tid), 'fleet_id': t.get('fleet'), 'size': chk['size_now'], 'command_limit': chk['limit'],
+                     'room': room, 'can_add': can, 'limit_sources': chk['limit_sources'], 'unresolved': chk['unresolved']})
+    return {'snapshot_date': s.date, 'templates': rows,
+            'note': '估算：基础 50 + 科技 / 传统 / 天赋 / 公民性 / 指挥官特质的 command_limit_add；游戏实时值以 reinforce 拒绝原因为准'}

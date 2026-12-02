@@ -52,6 +52,11 @@ async def main():
             stuck = [f['fleet_id'] for f in fo.get('fleets', []) if f['class'] == 'shipclass_science_ship'
                      and f['order'] in ('automate_fleet_order', 'survey_planet_order') and not f.get('sub_order')]
             print('SCIENCE stuck (no sub-order, re-automate):', stuck)
+            # Automated constructors also stall silently (campaign 6: Ganges idle 2215-2218 with 25 unbuilt
+            # station sites, likely because minerals were never in surplus). Give them manual orders.
+            cstuck = [f['fleet_id'] for f in fo.get('fleets', []) if f['class'] == 'shipclass_constructor'
+                      and f['order'] == 'automate_fleet_order' and not f.get('sub_order')]
+            print('CONSTRUCTOR automation stalled (give manual orders):', cstuck)
             print('WARN:', [(f['fleet_id'], f['warning'][:30]) for f in fo.get('fleets', []) if f.get('warning')])
             pp = await call(s, 'run_action', {'name': 'list_popups', 'params': {}})
             print('POPUPS', [(x['player_event_id'], x['event']) for x in pp.get('popups', [])])

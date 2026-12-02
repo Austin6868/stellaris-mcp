@@ -871,7 +871,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   条目 {id, note, check?, until?}；check 按 `check` 字段：runway / stockpile / fleet / pact（`pact` = relation 布尔字段名）/ situation / war（厌战度）/ queued
   （`build_kind`）；没 check = 每轮列出的纯提醒。只读存档快照（不导出），结果带快照日期。MCP `watchlist_add / watchlist_rm / watchlist_check`；
   CLI `tools/watchlist.py list|add|rm|check [--hook EVENT]`（hook 模式按快照 + 清单修改时间缓存：首次 ~2.9 秒、命中 0.3 秒；PostToolUse 只在命令含
-  wait_month 时出声；清单空时不输出）。hook 配置样例 `tools/watchlist_hooks.example.json`——**装进 .claude/settings.json 要皇帝本人批准**。
+  wait_month 时出声；清单空时不输出）。hook 配置样例 `tools/watchlist_hooks.example.json`；**2026-12-01 皇帝批准，已装进项目 `.claude/settings.json`**（UserPromptSubmit 每轮注入；PostToolUse 只在 Bash / PowerShell 命令含 wait_month 后注入）。本目录下所有会话都会收到。
   和谈接受度检查没做：offer_peace dry-run 不返回 AI 接受度数值。
 - **写操作统一核对（2026-12-01，第 4 局复盘第 1 项）**：`action` 装饰器把说明里带"会改动游戏"的操作（41 个，生命周期操作除外）包一层：
   实投（非 dry_run / list）前后各 `snapshot(0)` 一次，对比 `_facts`（库存、建造队列、舰队指令 + 姿态、领袖岗位、法令、政策、传统 / 天赋、

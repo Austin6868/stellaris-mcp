@@ -1021,4 +1021,22 @@ inline constexpr const char* kResettle =
     "89 54 24 60 89 44 24 64 89 4C 24 68";
 inline constexpr int kRsVtbl = 0x46;
 
+// ---------------- 舰队模板加 / 减船（2026-12-02，静态分析） ----------------
+// 【更正】0x264d898 是"减"（执行 sub_1ed09d0 循环 sub_f370f0 删一艘；校验报 "Cannot remove N ships from the fleet template"
+// = FLEET_TEMPLATE_COMMAND_MIN_MULTIPLE，2210 dry-run 实测）。"加" = 0x264d7e0（sub_1714ba0）：同布局但 +0x560 国家、+0x564 u8 1、
+// +0x568 加几艘（执行 sub_1ed05b0 循环；界面步长 sub_1711d10）。
+// 舰队管理器"−"（sub_1714d90）：命令虚表 0x264d898（0x568）：+0x20 模板 ID（存档 fleet_template 的键；表 0x3341020，项 +8 = ID）、
+//   +0x28 设计引用对象（0x538，同造船的设计引用：+0x530 设计 ID、+0x534 升级 / 阶段）、+0x560 u8 1、+0x564 加几艘（执行 sub_1ed09d0
+//   按它循环加；界面 = sub_1711f10 算的步长：默认 1，Shift / Ctrl 5 / 10，封顶舰队容量）。校验槽 0x40 = sub_1ed0a70（带原因），克隆槽 0x60。
+//   存档：fleet_template.<ID> = {fleet, home_base, fleet_template_design: [{ship_design_implementation: {design, upgrade, growth_stage}, count}],
+//   all_queued, fleet_size}。模板加船后游戏自己在 home_base 排补员（推测，待实投核对）。
+inline constexpr const char* kFleetTemplateAdd =
+    "C7 44 24 28 FF FF FF FF 33 C9 89 4C 24 2C C7 44 24 30 00 00 FF FF 66 89 4C 24 34 88 4C 24 36 89 4C 24 38 48 8D 05 ?? ?? ?? ?? "
+    "48 89 44 24 20 8B 86 70 04 00 00 89 44 24 40 48 8D 96 78 04 00 00 48 8D 4C 24 48 E8 ?? ?? ?? ??";
+inline constexpr int kFtaVtbl = 0x26;   // 减
+inline constexpr const char* kFleetTemplateAddReal =
+    "E8 ?? ?? ?? ?? 8B F8 C7 44 24 28 FF FF FF FF 33 C9 89 4C 24 2C C7 44 24 30 00 00 FF FF 66 89 4C 24 34 88 4C 24 36 89 4C 24 38 "
+    "48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 41 8B 85 70 04 00 00 89 44 24 40 49 8D 95 78 04 00 00 48 8D 4C 24 48";
+inline constexpr int kFtarVtbl = 0x2d;  // 加
+
 }  // namespace bridge::sig

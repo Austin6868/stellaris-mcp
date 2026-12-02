@@ -35,6 +35,9 @@ bool build_platform(uint32_t starbase_id, uint32_t design_id, uint32_t player, b
 // 星球规划方向：key = 殖民地类型键（col_mining / col_research …），空串 = 自动
 bool set_designation(uint32_t planet_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 
+// 舰队模板加船（舰队管理器"+"）：模板 ID = 存档 fleet_template 的键
+bool fleet_template_add(uint32_t template_id, uint32_t design_id, int count, bool remove, uint32_t player, bool dry_run, std::string& out);
+
 // 恒星基地：kind 0 = 模块（key = common/starbase_modules 的键，slot = 模块槽位）、1 = 建筑（common/starbase_buildings，slot = 建筑槽位）、
 // 2 = 升级（key = 下一级 starbase_level_* 键，slot 不用）。和恒星基地界面点按钮一样进恒星基地建造队列。
 bool starbase_build(int kind, uint32_t starbase_id, const std::string& key, int slot, uint32_t player, bool dry_run,

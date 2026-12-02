@@ -94,10 +94,10 @@
   },
   {
    "id": 14,
-   "note": "Monthly market orders (2207.12): sell 40 food, sell 50 energy, buy 40 minerals, buy 10 CG (list_monthly_trades / set_monthly_trade). Re-check each tick: trade stock must stay positive ('cannot afford monthly trade' alert), adjust amounts as surpluses change. Automation may not spend alloys / strategic resources (set_automation_resource).",
+   "note": "Monthly market orders (2210.10): sell 90 food, sell 50 energy, buy 70 minerals, buy 10 CG (list_monthly_trades / set_monthly_trade). Re-check each tick: trade stock must stay positive, adjust as surpluses change. Automation may not spend alloys / strategic resources.",
    "check": null,
    "added_date": null,
-   "added_at": "2026-12-02 02:25",
+   "added_at": "2026-12-02 02:44",
    "until": null
   }
  ]

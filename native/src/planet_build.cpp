@@ -72,6 +72,8 @@ struct {
     ObjFn dr_dtor = nullptr;
     void** dr_global_a = nullptr;
     void** dr_global_b = nullptr;
+    const void* fleet_template_vtbl = nullptr;      // 减（0x264d898）
+    const void* fleet_template_add_vtbl = nullptr;  // 加（0x264d7e0）
     // 殖民
     const void* colonize_vtbl = nullptr;
     ObjFn spec_ctor = nullptr;
@@ -375,6 +377,68 @@ int record_fault(EXCEPTION_POINTERS* ep) {
     }
     bridge::log::write("ship_raw fault at rva 0x%llx, stack:%s", (unsigned long long)g_fault_rva, buf);
     return EXCEPTION_EXECUTE_HANDLER;
+}
+
+// 舰队模板加船：在命令里就地构造设计引用（同 ship_raw），校验（带原因）→ 克隆投递 → 析构栈上的设计引用
+int fleet_template_raw(uint32_t template_id, uint32_t design_id, int count, bool remove, uint32_t player, bool dry, char* msg, size_t cap) {
+    int stage = 0;
+    __try {
+        if (!table_lookup(G.design_tbl, design_id, 0x10)) { snprintf(msg, cap, "no such ship design %u", design_id); return 0; }
+        alignas(16) uint8_t c[0x570];
+        memset(c, 0, sizeof c);
+        fill_header(c, remove ? G.fleet_template_vtbl : G.fleet_template_add_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = template_id;
+        uint8_t* d = c + 0x28;
+        *reinterpret_cast<const void**>(d) = G.dr_tmp_vtbl;
+        stage = 1;
+        G.dr_ctor(d + 0x10);
+        *reinterpret_cast<void**>(d + 0x520) = *G.dr_global_a;
+        *reinterpret_cast<uint64_t*>(d + 0x528) = 0;
+        *reinterpret_cast<void**>(d + 0x478) = *G.dr_global_b;
+        *reinterpret_cast<const void**>(d) = G.dr_vtbl;
+        *reinterpret_cast<uint64_t*>(d + 0x530) = ~0ull;
+        auto set_design = reinterpret_cast<SetDesignFn>((*reinterpret_cast<void***>(d))[0x20 / 8]);
+        stage = 2;
+        set_design(d, design_id);
+        if (remove) {
+            c[0x560] = 1;
+            *reinterpret_cast<int32_t*>(c + 0x564) = count;
+        } else {
+            *reinterpret_cast<uint32_t*>(c + 0x560) = player;
+            c[0x564] = 1;
+            *reinterpret_cast<int32_t*>(c + 0x568) = count;
+        }
+        stage = 3;
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        game::pdx_string_make(rs, "");
+        void** vt = *reinterpret_cast<void***>(c);
+        bool ok = reinterpret_cast<ValidateFn>(vt[0x40 / 8])(c, rs) != 0;
+        char why[1500];
+        game::pdx_string_plain(rs, why, sizeof why);
+        game::pdx_string_free(rs);
+        int rc;
+        if (!ok) {
+            snprintf(msg, cap, "game rejected the fleet template change: %s", why[0] ? why : "(no reason text)");
+            rc = 0;
+        } else if (dry) {
+            snprintf(msg, cap, "game accepts %s %d x design %u %s fleet template %u", remove ? "removing" : "adding", count, design_id,
+                     remove ? "from" : "to", template_id);
+            rc = 1;
+        } else {
+            stage = 4;
+            void* heap = reinterpret_cast<void*(__fastcall*)(void*)>(vt[0x60 / 8])(c);
+            if (heap) G.post(heap, 0);
+            snprintf(msg, cap, heap ? "%s %d x design %u, fleet template %u" : "clone failed", remove ? "removed" : "added", count, design_id,
+                     template_id);
+            rc = heap ? 1 : 0;
+        }
+        stage = 9;
+        G.dr_dtor(d + 0x10);
+        return rc;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at stage %d, rva 0x%llx", stage, (unsigned long long)g_fault_rva);
+        return -1;
+    }
 }
 
 int ship_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, char* msg, size_t cap) {
@@ -918,6 +982,8 @@ bool init(void* alloc, void* post) {
         G.reachable = reinterpret_cast<ReachableFn>(scan::rel32(c3 + kCrFn));
     if (uint8_t* cd = find_one("ColonyTypeDb", kColonyTypeDb, &hits); cd && hits == 1)
         G.colony_type_db = reinterpret_cast<void**>(scan::rel32(cd + kCtdGlobal));
+    if (uint8_t* ft = find_one("FleetTemplateRemove", kFleetTemplateAdd, &hits); ft && hits == 1) G.fleet_template_vtbl = scan::rel32(ft + kFtaVtbl);
+    if (uint8_t* ft = find_one("FleetTemplateAdd", kFleetTemplateAddReal, &hits); ft && hits == 1) G.fleet_template_add_vtbl = scan::rel32(ft + kFtarVtbl);
     if (uint8_t* sd = find_one("SetDesignation", kSetDesignation, &hits); sd && hits == 1) {
         G.desig_vtbl = scan::rel32(sd + kSdVtbl);
         G.desig_default = reinterpret_cast<void**>(scan::rel32(sd + kSdDefault));
@@ -1047,6 +1113,26 @@ bool starbase_build(int kind, uint32_t starbase_id, const std::string& key, int 
     int rc = starbase_raw(kind, starbase_id, key.c_str(), key.size(), slot, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("starbase_build kind %d starbase %u %s slot %d -> rc=%d %s", kind, starbase_id, key.c_str(), slot, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool fleet_template_add(uint32_t template_id, uint32_t design_id, int count, bool remove, uint32_t player, bool dry, std::string& out) {
+    if (!((remove ? G.fleet_template_vtbl : G.fleet_template_add_vtbl) && G.dr_tmp_vtbl && G.dr_vtbl && G.dr_ctor && G.dr_dtor && G.dr_global_a && G.dr_global_b && G.design_tbl &&
+          G.post)) {
+        out = "fleet templates not available (signature missing)";
+        return false;
+    }
+    if (count < 1 || count > 50) { out = "count must be 1..50"; return false; }
+    char msg[1700];
+    uint64_t before = commands::enqueue_count();
+    int rc = fleet_template_raw(template_id, design_id, count, remove, player, dry, msg, sizeof msg);
+    const void* vt = remove ? G.fleet_template_vtbl : G.fleet_template_add_vtbl;
+    if (rc == 1 && !dry && !(commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vt)) {
+        snprintf(msg, sizeof msg, "posted but the game did not enqueue it");
+        rc = 0;
+    }
+    if (!dry) bridge::log::write("fleet template %u + %d x design %u -> rc=%d %s", template_id, count, design_id, rc, msg);
     out = msg;
     return rc == 1;
 }

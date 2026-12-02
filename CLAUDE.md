@@ -1069,3 +1069,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **growth_report 区域槽误报（2026-12-02，大臣报）**：资源区划的槽（slot_energy / minerals / food）要科技解锁（common/zone_slots 的 unlock：
   tech_power_hub_1 / tech_mineral_purification_1 / tech_food_processing_1），没科技时界面 can_build 为空。现在按 `_zone_slot_techs` 单列
   `zone_slots_locked_by_tech`，不算待办。大臣脚本（.claude/skills/stellaris-minister/scripts/*.py）开头加了 stdout UTF-8（cp1252 遇中文崩）。
+- **舰队模板（2026-12-02，静态分析；大臣优先级第一）**：减船 0x264d898（0x568：+0x20 模板、+0x28 设计引用 0x538、+0x560 u8 1、+0x564 几艘；
+  执行循环删，校验 "Cannot remove N ships from the fleet template"），加船 0x264d7e0（同布局，+0x560 国家、+0x564 u8 1、+0x568 几艘）。
+  **【坑】第一版把"减"当成"加"**（dry-run 加 50 报"Cannot remove 50 ships"才发现）。**加船校验不查舰队容量**（加 50 也接受），Python 一次限 10。
+  设计引用就地构造在命令 +0x28（同 ship_raw），克隆用槽 0x60，投完析构栈上那份。存档 fleet_template.<ID> = {fleet, home_base, fleet_template_design, all_queued, fleet_size}。
+  MCP `list_fleet_templates` / `add_to_fleet_template {fleet_id | template_id, ship_size | design_id, count, remove?}`。实投未测（加了以后游戏是否自动在母港排补员待核对）。

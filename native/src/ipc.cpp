@@ -277,6 +277,20 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_template_add") {
+        bool ht = false, hd = false;
+        double tid = num(req, "template_id", -1, &ht), did = num(req, "design_id", -1, &hd);
+        if (!ht || !hd || tid < 0 || did < 0) return error_response(id, "fleet_template_add needs template_id, design_id (count)");
+        int count = static_cast<int>(num(req, "count", 1));
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t T = static_cast<uint32_t>(tid), D = static_cast<uint32_t>(did);
+        auto rm = req.find("remove");
+        bool remove = rm != req.end() && rm->second.kind == json::Value::Bool && rm->second.b;
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return planet_build::fleet_template_add(T, D, count, remove, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "set_designation") {
         // {planet_id, designation(空 = 自动), dry_run}
         bool hp = false;

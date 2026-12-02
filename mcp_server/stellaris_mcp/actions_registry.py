@@ -5815,3 +5815,75 @@ def _resettle_pops(ctx, pop_group_id, target_planet_id, dry_run: bool = False) -
         raise ValueError('现行政策不允许迁移（policy_flags 里没有 resettlement_allowed）')
     r = ctx.pipe().request('resettle', pop_group_id=int(pop_group_id), colony_id=int(cols[int(target_planet_id)]), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 舰队模板（2026-12-02，静态分析；大臣优先级第一） ----------------
+# 命令 0x264d898（signatures.h kFleetTemplateAdd）：模板加 N 艘某设计；模板 = 存档 fleet_template.<ID>
+# {fleet, home_base: {orbitable: {starbase}}, fleet_template_design: [{ship_design_implementation: {design, upgrade, growth_stage}, count}],
+#  all_queued, fleet_size}；国家 fleet_template_manager.fleet_template = 本国模板 ID 列表。
+
+def _our_templates(s) -> dict:
+    _, c = s.country(None)
+    ids = [str(x) for x in _as_list_any((c.get('fleet_template_manager') or {}).get('fleet_template'))]
+    ft = s._section('fleet_template') or {}
+    return {i: ft.get(i) for i in ids if isinstance(ft.get(i), dict)}
+
+
+@action('list_fleet_templates', '舰队模板（只读）：我方每支舰队的模板——对应舰队、母港恒星基地、每种设计的目标艘数、舰队实际规模、排队中的补员',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_fleet_templates(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    sd = dict(_designs_of(s))
+    fl = s._section('fleet') or {}
+    rows = []
+    for tid, t in _our_templates(s).items():
+        designs = []
+        for e in _as_list_any(t.get('fleet_template_design')):
+            if not isinstance(e, dict):
+                continue
+            impl = e.get('ship_design_implementation') or {}
+            did = impl.get('design')
+            designs.append({'design_id': int(did) if str(did).isdigit() else did, 'ship_size': sd.get(int(did)) if str(did).isdigit() else None,
+                            'count': int(e.get('count') or 0), 'upgrade': impl.get('upgrade')})
+        f = fl.get(str(t.get('fleet'))) or {}
+        rows.append({'template_id': int(tid), 'fleet_id': t.get('fleet'), 'fleet_name': s._fleet_name(str(t.get('fleet'))) if hasattr(s, '_fleet_name') else None,
+                     'home_starbase': ((t.get('home_base') or {}).get('orbitable') or {}).get('starbase'),
+                     'designs': designs, 'fleet_size': t.get('fleet_size'), 'ships_now': len(_as_list_any(f.get('ships'))),
+                     'queued': t.get('all_queued')})
+    return {'templates': rows, 'note': '加船：run_action add_to_fleet_template {fleet_id | template_id, ship_size | design_id, count}。'
+                                       '模板变大后游戏在母港排补员（扣合金）；实际有没有自动排，第一次实投后核对 queued / 建造队列'}
+
+
+@action('add_to_fleet_template', '【会改动游戏】舰队模板加 / 减船——和舰队管理器里点"+" / "−"一样（游戏校验，带原因）。模板加了之后游戏在母港补造；'
+        'remove=true 是减（0x264d898，"Cannot remove N ships" = 减多了）',
+        params={'fleet_id': '舰队 ID（或给 template_id）', 'template_id': '模板 ID', 'ship_size': '舰船尺寸（corvette 等，取最新设计）',
+                'design_id': '或直接给设计 ID', 'count': '几艘（1–50），默认 1', 'remove': '减船，默认 false（加）', 'dry_run': '只校验，默认 false'})
+def _add_to_fleet_template(ctx, fleet_id=None, template_id=None, ship_size=None, design_id=None, count: int = 1, remove: bool = False,
+                           dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    temps = _our_templates(s)
+    if template_id is None:
+        if fleet_id is None:
+            raise ValueError('给 fleet_id 或 template_id')
+        template_id = next((tid for tid, t in temps.items() if str(t.get('fleet')) == str(int(fleet_id))), None)
+        if template_id is None:
+            raise ValueError(f'舰队 {fleet_id} 没有我方模板（list_fleet_templates）')
+    elif str(int(template_id)) not in temps:
+        raise ValueError(f'模板 {template_id} 不是我方的')
+    designs = _designs_of(s)
+    if design_id is None:
+        if not ship_size:
+            raise ValueError('给 ship_size 或 design_id')
+        ds = [d for d, sz in designs if sz == ship_size]
+        if not ds:
+            raise ValueError(f'本国没有 {ship_size} 的设计')
+        design_id = ds[-1]
+    elif int(design_id) not in {d for d, _ in designs}:
+        raise ValueError(f'设计 {design_id} 不在本国设计里')
+    if not 1 <= int(count) <= 10:
+        # 游戏"加船"校验不查舰队容量（2210 dry-run：一次加 50 也接受；界面步长 sub_1711d10 自己按容量封顶）——一次最多 10，防手滑
+        raise ValueError('count 一次 1–10（游戏校验不查舰队容量，多了会一口气排很多补员）')
+    r = ctx.pipe().request('fleet_template_add', template_id=int(template_id), design_id=int(design_id), count=int(count),
+                           remove=bool(remove), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'template_id': int(template_id),
+            'design_id': int(design_id)}

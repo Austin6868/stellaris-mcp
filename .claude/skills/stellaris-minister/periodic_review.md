@@ -90,8 +90,151 @@ Tool: `list_council` / `assign_council` (requested 2026-12-02; until it exists, 
 - **Situations:** review with `list_situations`.
 - **Galactic Community:** vote and back proposals.
 
+## 10. Fallen Empires (read every FE popup in full)
+- FE popups can be **demands**. The machine FE's "Custodian protocol" asked for no new colonies for 10 years;
+  campaign 5 clicked "That's not good..." without reading the body, kept colonizing and failed it ("Uh-oh...").
+- A failed or refused demand gives that FE about -100 opinion and a punishment casus belli for as long as the
+  opinion lasts. Its humiliation war costs all influence, -33% influence and -10% happiness for 10 years, and
+  can kill the ruler.
+- Before answering any FE popup, read its text via `list_popups`.
+- Comply when the cost is small (pausing colonization, giving a few resources).
+- Never fight a dormant FE.
+
+## 11. Military and defense
+- **Hulls (4.6):**
+  - corvette: 5 capacity / 200 hull
+  - destroyer: 10 / 1200
+  - cruiser: 20 / 2400
+  - battleship: 40 / 4800
+  - Each of those hull techs gives +10 command limit. Titans need Apocalypse, which we don't own.
+- **Against the AI, range wins.**
+  - Mid game: carrier or missile cruisers, since the AI rarely brings point defense.
+  - Late game: kinetic artillery + torpedo cruisers, or artillery battleships.
+- **Designs:** auto-designs follow the Fleet Doctrine, Weapon Preference and Defense Preference policies.
+  New designs do NOT refit existing ships; run `upgrade_fleet` at a shipyard after every weapon/armor tech.
+- **Capacity:**
+  - Naval capacity: going over it raises upkeep by the same percentage.
+  - Command limit is 50 base; Galactic Force Projection gives +100.
+  - The Minister of Defense seat being empty costs -25% naval capacity.
+- **When the AI attacks:** only when it uses >= 50% of its naval capacity and has >= 6 assault armies; it
+  attacks a system only when 20% stronger than the fleets there. It is 2-4x more likely to attack when it
+  can't expand.
+- **Deterrence:** keep the main fleet at least equal to any neighbor's at our chokepoints, behind upgraded
+  starbases:
+  - FTL Inhibition tech (physics tier 2) puts an inhibitor on every starport+.
+  - Gun batteries add weapons and platform slots.
+  - Star Fortress needs engineering tier 3, Citadel tier 4.
+  - Starbases and platforms repair 5x faster out of combat in 4.6.
+- **Wars:**
+  - A defender picks its war goal within 1 year.
+  - War exhaustion 100% for 24 months lets either side force status quo; status quo keeps occupied claimed
+    systems.
+  - Defend chokepoints, bleed their ships, retake claimed systems before accepting.
+
+## 12. Endgame
+- **Crisis timing:** the end-game year defaults to start + 200 = **2400**; a crisis check runs every 5 years
+  after that.
+  - Base-game crises: Prethoryn Scourge, Unbidden, Contingency.
+  - Prepare by ~2390: full naval capacity, citadels at the borders, stockpiles, artillery/torpedo cruisers.
+- **Contingency:** it wakes the Ancient Caretakers FE, which has a 1/3 chance of attacking everyone.
+- **FE awakening:** after the end-game year, if any empire passes 70k fleet power.
+- War in Heaven, Custodian and Imperium need DLC we don't own.
+
+## 13. Megastructures, terraforming, exploration
+- **Mega-Engineering** (rare engineering tier 5) needs Star Fortress + Zero-Point Power + Battleships.
+  - It unlocks Ring World, Dyson Sphere, Science Nexus (+100/200/300 research) and Sentry Array.
+  - It also gives +3 starbase capacity and +20k storage.
+  - Only one multi-stage megastructure can be under construction at a time.
+  - Each of our **4 ruined ring-world segments** costs 10,000 alloys and 3600 days to repair, then gives a
+    planet with 100% habitability for every species (still has to be colonized).
+- **Terraforming:** Terrestrial Sculpting -> Ecological Adaptation (needed for inhabited planets) -> Climate
+  Restoration. Gaia worlds need the World Shaper perk.
+  - Every 1% habitability below 100 costs +1% upkeep and -0.5% job output and growth.
+- **Gateways:** Gateway Activation (rare physics tier 4); a repair costs 6000 energy + 2500 alloys.
+- **Anomalies:** 5% per surveyed body. A scientist far below the anomaly's level takes forever, so keep one
+  levelled scientist on a science ship for anomalies and dig sites.
+- **Relics:** activation costs 3000 unity, with a shared 10-year cooldown.
+
+## 14. Technology and research
+- **Draws:** 3 cards per draw. A card shown and not picked is half as likely next time.
+  - +1 card from the Science Division tradition, tech_self_aware_logic, or a scientist with Inquisitive /
+    Erudite.
+- **Research stockpile:** monthly progress = output x speed + min(stockpile, output), so a stockpile can
+  double progress. Don't panic about stored research.
+- **Research agreements:** +25% speed on techs the partner already has (0.25 influence/month, +0.1 trust).
+  Sign one with every partner that will accept.
+- **Builder techs to take whenever offered:**
+  - genome_mapping (+10% growth)
+  - housing_1/2
+  - planetary_infrastructure_1/2 and habitat_2/3 (+1 habitat district each)
+  - collective_production_methods / resource_processing_algorithms / synthetic_thought_patterns (+2.5% all
+    jobs each)
+  - neuro_quantum_links (+2.5% specialists)
+  - administrative_ai / new_numbers / positronic_implants / sapient_ai (+5% research each)
+  - psionic_theory (-5% sprawl from pops)
+- **Skip:** tech_synthetic_workers (our robots-minor rule).
+- **AI policy:** keep full rights or outlawed; robots in servitude can start a machine uprising.
+
+## 15. Diplomacy, government, species
+- **Envoys:** an envoy on improve-relations gives +0.25 opinion/month (x3 with an embassy, cap +150) and is
+  locked for 1 year.
+- **Trust:** caps at 50 by default, 75 with a non-aggression pact, 100 with a defensive pact.
+- **Threat:** colony x8, upgraded starbase x4, system x2. A non-aggression or defensive pact halves it.
+- **Useful pacts:** commercial, research and migration pacts need an embassy plus positive opinion or
+  >= 20 trust.
+- **Pre-FTL civilisations:**
+  - An observation post on a pre-FTL world gives +8-10 society research.
+  - "Provide Technology" makes them reach FTL as our subject: +50% of their victory score.
+  - Uplifting a pre-sapient species: tech_epigenetic_triggers, 3000 society research.
+- **Democracy:** 10-year terms with mandates; backing a candidate costs unity. "Embrace faction" (5000
+  unity) changes our ethics.
+- **Pop growth:** logistic, peaks at half capacity, capped at 5/month per planet.
+  - Overcrowding at 1.15x housing stops growth; at 1.25x pops decline.
+  - New colonies only send migrants after 61 months.
+- **Living standards:** Utopian Abundance (egalitarian) gives +20% happiness and civilians make +0.5 of each
+  research and unity, at consumer-goods upkeep 1.0 for every stratum. Worth it once consumer goods are in
+  surplus.
+- **Horizon Signal:** take the early rewards, refuse the options that change the founder species.
+- Enclaves need Leviathans, which we don't own.
+
+## 16. Economy extras and victory score
+- **Storage:** 15k per resource (trade 50k), raised by Resource Silos and Mega-Engineering.
+- **Trade policy:** default 1 trade value -> 0.5 trade + 0.5 energy. The Mercantile tradition unlocks the
+  consumer-goods or unity versions.
+- **Market:** prices swing -80% to +400% and return to base over 1800 days. Buy when cheap; monthly orders
+  exist in the UI.
+- **Strategic resources:**
+  - Refinery / Chemical Plant / Crystal Plant: one per planet, +0.1 of the resource per industrial job.
+  - Living metal, Zro and dark matter come only from deposits.
+- **Victory score (end year 2500):**
+  - +50 per colony, +10 per system, +2 per 100 pops
+  - +1 per economic power, +0.25 per tech power
+  - +50% of each subject's score
+  - relics 1000-20000 each
+  - **Military power counts 0.**
+  - So: more colonies (habitats count), systems, pops, economy and subjects.
+
 ## Tool gaps (raise with the tool session)
-1. Council seats and agendas (biggest gap: three empty seats cost -25% each).
+Done 2026-12-02: council seats + agendas (`list_council`, `assign_council`, `list_agendas`, `set_agenda`),
+planet automation (`set_planet_automation`), auto-research (`set_auto_research`), civics (`add_civic`).
+
+Still open (priority order, 2333):
+- A. Fallen Empire / diplomatic standing read-out (opinion modifiers, who holds a casus belli on us).
+- B. Megastructures beyond habitats + ruined ring-world restoration.
+- C. Defense platforms (current tool broken) + starbase defense layout.
+- D. Living standards / migration and population controls.
+- E. Terraforming orders.
+- F. Pre-FTL: observation posts + missions, Provide Technology / guidance, uplift.
+- G. Relic activation.
+- H. Monthly market orders.
+- I. Ship designer.
+- J. Sectors + sector governors.
+- K. Resettlement.
+- L. Factions / elections.
+- M. Open/close borders, rivalries, guarantee.
+
+Original list (2327):
+1. Council seats and agendas.
 2. Planet automation toggle.
 3. Sectors and sector governors.
 4. Job priorities, disabling buildings.

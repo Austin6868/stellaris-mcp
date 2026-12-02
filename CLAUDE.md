@@ -1135,3 +1135,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   殖民中每月固定 +3（COLONY_MONTHLY_GROWTH），到 100（COLONY_POPS_REQUIRED）殖民完成后掉到 ~0.3。修正：logistic_growth_mult（医疗岗每个 +5%、
   healthcare_campaign 法令 +10%）、bonus_pop_growth（每月固定加，多是 DLC / 克隆）。习性是否进公式没核实（Salaam 0.3、Spring 0.35）。
   `growth_levers`（只读）：各星预测 vs 实际、+500 住房的增益、"迁 100 人"各组合的全国增长变化、增长修正来源。
+- **run_action 参数检查（2026-12-02）**：`action` 装饰器统一包一层 `_with_arg_check`：未知参数 / 缺必填参数 → ValueError（服务端原文透传）。
+  之前 TypeError 被 mcp 藏成 "Error executing tool run_action"（大臣报 growth_levers {planet_id} 无原因失败）。138 个操作都没有 **kwargs。
+  growth_levers 加了 planet_id 过滤；住房过半的星用城市区划 dry-run 探区划上限（原因 "This Colony can only support N Districts"），满了给 housing_hint
+  （换建 building_luxury_residence：住房 + 宜居、无岗位——大臣 2225 地球 19 区划满后采用）。

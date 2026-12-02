@@ -33,9 +33,31 @@ def action(name: str, description: str, params: dict[str, str] | None = None):
         # 光看 output 不可靠。生命周期操作（读档 / 新局 / 回主菜单）不包。
         if '会改动游戏' in description and name not in ('exit_to_menu', 'new_game', 'load_game'):
             f = _with_confirmation(fn, name)
+        f = _with_arg_check(fn, f, name)
         REGISTRY[name] = Action(name, description, params or {}, f)
         return fn
     return deco
+
+
+def _with_arg_check(orig, f, name):
+    """未知参数 / 缺必填参数 → ValueError（服务端 _guard 会把 ValueError 原文转给模型）。
+    起因（2026-12-02 大臣）：run_action growth_levers {planet_id: 3} 只报 "Error executing tool run_action"——TypeError 的原文被 mcp 藏掉了。"""
+    import functools
+    import inspect
+    sig = inspect.signature(orig)
+    names = [p for p in sig.parameters if p != 'ctx']
+
+    @functools.wraps(orig)
+    def w(ctx, *a, **kw):
+        bad = [k for k in kw if k not in sig.parameters or k == 'ctx']
+        if bad:
+            raise ValueError(f'{name} 不认识参数 {bad}；可用参数：{names}')
+        try:
+            sig.bind(ctx, *a, **kw)
+        except TypeError as e:
+            raise ValueError(f'{name} 参数不对：{e}；可用参数：{names}') from None
+        return f(ctx, *a, **kw)
+    return w
 
 
 def _facts(s) -> dict:
@@ -6680,8 +6702,8 @@ def _logistic(P, K):
 @action('growth_levers', '人口增长杠杆（只读）：各殖民地按 logistic 公式（月增长 ≈ 0.0025 × 人口 × (1 − 人口 / 住房)，存档拟合）的预测 vs 实际、'
         '离最快增长点（人口 = 住房的一半）多远；"从 A 迁 100 人到 B"每个组合让全国月增长变多少（resettle_pops 一次 100 人）；'
         '游戏文件里能加增长的来源（logistic_growth_mult / bonus_pop_growth），标出已有 / 没有',
-        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
-def _growth_levers(ctx, max_age_s: float = 120) -> dict:
+        params={'planet_id': '只看这颗星（可选；迁人组合仍按全国算）', 'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _growth_levers(ctx, planet_id=None, max_age_s: float = 120) -> dict:
     from .localisation import render
     s = ctx.snapshot(max_age_s)
     me = str(s.player_country_id())
@@ -6747,6 +6769,27 @@ def _growth_levers(ctx, max_age_s: float = 120) -> dict:
             src.append({'source': key, 'category': cat, 'modifier': mod, 'value': v if v is not None else val,
                         'have': key in have if cat in ('technology', 'traditions', 'ascension_perks') else None})
     src.sort(key=lambda r: (r['have'] is True, r['category'], -(r['value'] if isinstance(r['value'], (int, float)) else 0)))
+    # 区划满了没法加城市区划时，提示换建住宅（大臣 2225：地球 "This Colony can only support 19 Districts"，改用 building_luxury_residence）
+    try:
+        pipe = ctx.pipe()
+        for c_ in cols:
+            if c_['colonizing'] or not c_['housing'] or c_['pops'] / c_['housing'] < 0.5:
+                continue
+            why = str(pipe.request('build_district', planet_id=c_['planet_id'], type='district_city', dry_run=True).get('output') or '')
+            if 'can only support' in why:
+                import re as _re3
+                m = _re3.search(r'can only support (\d+) Districts', why)
+                c_['district_cap'] = int(m.group(1)) if m else True
+                c_['housing_hint'] = ('区划已满：加住房只能靠建筑——把产贸易值 / 冗余的建筑换建成 building_luxury_residence（住房 + 宜居、无岗位），'
+                                      'build {kind: building, replace_building_id}；list_planet_buildings 看可换的')
+    except Exception as e:  # noqa: BLE001
+        for c_ in cols:
+            c_.setdefault('district_cap_check_error', str(e))
+    if planet_id is not None:
+        cols = [c for c in cols if c['planet_id'] == int(planet_id)]
+        moves = [m for m in moves if int(planet_id) in (m['from_planet_id'], m['to_planet_id'])]
+        if not cols:
+            raise ValueError(f'星球 {planet_id} 不是我方殖民地')
     return {'snapshot_date': s.date, 'colonies': sorted(cols, key=lambda r: r['pops'], reverse=True),
             'resettle_100_best': moves[:8], 'growth_modifier_sources': src[:60],
             'note': ('公式是存档拟合（r=0.0025、K=住房），不是逆向出来的；修正（logistic_growth_mult / bonus_pop_growth）的精确叠加方式没核实。'

@@ -104,6 +104,13 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 - `set_fleet_stance aggressive` on the starting fleet. **Every newly built or event-gifted fleet
   defaults to passive and will never engage** — set aggressive after every build.
 
+## Periodic review (every 5 game years)
+
+Read and run [periodic_review.md](periodic_review.md) at game start and every 5 years: council seats (empty =
+-25% research / naval capacity / diplomatic weight), governors, empty zone building slots, specializations,
+designation + automation, civilians, edict fund, traditions / perks, shortages, factions. Campaign 5 skipped it
+for 75 years.
+
 ## Economy checklist (every tick)
 
 - **Deficit situations end in bankruptcy.** When any resource (including strategic ones such as exotic

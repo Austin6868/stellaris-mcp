@@ -79,6 +79,9 @@ bool council_agenda(bool launch, const std::string& key, uint32_t player, bool d
 // 政府改革（公民性）：civics = 改革后的全部公民性键（权力类型不变）；current_civics = 当前公民性（逗号分隔，不可用为空）
 std::string current_civics(uint32_t player);
 bool reform_civics(const std::vector<std::string>& civics, uint32_t player, bool dry_run, std::string& out);
+// 星球自动化勾选项（scope 0 本殖民地 / 1 星区 / 2 全国）；自动化可用资源（全国）
+bool planet_automation_setting(uint32_t colony_id, const std::string& key, bool on, int scope, uint32_t player, bool dry_run, std::string& out);
+bool automation_resource(const std::string& key, bool allow, uint32_t player, bool dry_run, std::string& out);
 
 // 游戏生命周期：状态（in_game / front_end）、存本地档（不走云）、回主菜单、开新局（前端置位，用游戏设置里现有的设置）
 std::string lifecycle_status_json();

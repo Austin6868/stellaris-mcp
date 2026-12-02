@@ -597,6 +597,38 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "planet_automation_setting") {
+        // {colony_id, setting, on, scope, dry_run}
+        bool hc = false;
+        double cid = num(req, "colony_id", -1, &hc);
+        auto k = req.find("setting");
+        auto o = req.find("on");
+        if (!hc || cid < 0 || k == req.end() || k->second.kind != json::Value::String || o == req.end() || o->second.kind != json::Value::Bool)
+            return error_response(id, "planet_automation_setting needs colony_id, setting, on");
+        std::string key = k->second.str;
+        bool on = o->second.b;
+        int scope = static_cast<int>(num(req, "scope", 0));
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t C = static_cast<uint32_t>(cid);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::planet_automation_setting(C, key, on, scope, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "automation_resource") {
+        // {resource, allow, dry_run}
+        auto k = req.find("resource");
+        auto a = req.find("allow");
+        if (k == req.end() || k->second.kind != json::Value::String || a == req.end() || a->second.kind != json::Value::Bool)
+            return error_response(id, "automation_resource needs resource, allow");
+        std::string key = k->second.str;
+        bool allow = a->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::automation_resource(key, allow, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "reform_civics") {
         // {civics: "a,b,c"（改革后的全部公民性；空 = 只读当前）, dry_run}
         auto k = req.find("civics");
@@ -989,8 +1021,10 @@ std::string handle(const std::string& line) {
         auto fid = static_cast<uint32_t>(fleet);
         auto mode = static_cast<int32_t>(num(req, "mode", 2));
         auto flags = static_cast<uint16_t>(num(req, "flags", 3));
+        auto dr = req.find("dry_run");
+        bool dry = dr != req.end() && dr->second.kind == json::Value::Bool && dr->second.b;
         auto r = mainthread::run_task(
-            [=](std::string& out) { return actions::automate_fleet(fid, opts, mode, flags, out); }, 15000);
+            [=](std::string& out) { return actions::automate_fleet(fid, opts, mode, flags, out, dry); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "build_outpost") {

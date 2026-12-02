@@ -197,7 +197,7 @@ int outpost_raw(uint32_t fleet_id, uint32_t system_id, bool dry, char* msg, size
 // 命令字段（由 validate 函数 0xb58bc0 反推）：+0x20 指令模式，+0x24 国家 ID（须等于舰队所有者 fleet+0x448），+0x28 舰队 ID，
 // +0x30 设置对象（vtbl[0x38] / vtbl[0xa0] 会被调用，所以不能用全局默认值）。
 int automation_raw(uint32_t fleet_id, const char* const* opts, int n_opts, int32_t mode, uint16_t flags, char* msg,
-                   size_t cap) {
+                   size_t cap, bool dry = false) {
     alignas(16) uint8_t strs[16 * game::kPdxStringSize];
     int made = 0;
     __try {
@@ -227,6 +227,11 @@ int automation_raw(uint32_t fleet_id, const char* const* opts, int n_opts, int32
         if (!G.automation_validate(c, 0)) {
             snprintf(msg, cap, "game rejected the automation order (not our fleet / wrong ship type / no valid option?)");
             return 0;
+        }
+        if (dry) {
+            // 设置对象（游戏 new 的 0x78 字节）不投递就不会被释放：dry-run 每次泄漏一个，可接受
+            snprintf(msg, cap, "game accepts the automation order (fleet %u, %d option(s), mode %d)", fleet_id, n_opts, mode);
+            return 1;
         }
         void* heap = G.automation_clone(c);
         if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
@@ -524,13 +529,13 @@ bool research(const std::string& key, std::string& out) {
 }
 
 bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, int32_t mode, uint16_t flags,
-                    std::string& out) {
+                    std::string& out, bool dry) {
     if (!g_ready_automation) { out = "automation action not available (signature missing)"; return false; }
     if (options.empty() || options.size() > 16) { out = "need 1..16 automation options"; return false; }
     const char* opts[16];
     for (size_t i = 0; i < options.size(); ++i) opts[i] = options[i].c_str();
     char msg[256];
-    return finish(automation_raw(fleet_id, opts, static_cast<int>(options.size()), mode, flags, msg, sizeof msg), msg, out,
+    return finish(automation_raw(fleet_id, opts, static_cast<int>(options.size()), mode, flags, msg, sizeof msg, dry), msg, out,
                   "automate_fleet");
 }
 

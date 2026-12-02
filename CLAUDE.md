@@ -1034,3 +1034,15 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   复用 `_CountryTriggers`；收集 custom_tooltip 的 fail_text 当原因）。第 6 局人类：生活标准可选 utopian / good / normal，
   academic_privilege（empire_not_materialist）、人口控制（empire_xenophile, same_species_disallowed）被拦。
   管道 op 仍叫 `set_citizenship`（键可以是任意类别）。MCP `list_species_right_options {species_id?, category?}` / `set_species_right`。实投未测。
+- **自动化全家（2026-12-02，皇帝："整个帝国都有自动化的工具 都可加以利用 但不要放松监管"；录制 + 静态）**：
+  - 舰队自动化：勾选项（exe AUTOMATION_*）科学船 explore / survey / anomalies / special_projects / digsites（astral_rifts 要 Astral Planes）；
+    建造船 mining_stations / research_stations / observation_posts（gravity_snares 要 Grand Archive）；convert_planets / arkships 要 FoW / 游牧。
+    **【坑】游戏校验不按船种限制勾选项**（军舰勾采矿站也接受）——Python 按船种放行。管道 `automate_fleet` 加了 `dry_run`
+    （dry 时游戏 new 的 0x78 设置对象不释放，泄漏可接受）。MCP `list_fleet_automation_options` / `automate_fleet {fleet_id, options}`。
+  - 星球自动化勾选项：命令 0x256fb20（0x38）：+0x20 殖民地、+0x24 所有者、+0x28 类别对象（类别库 0x333e7b0，13 项 planet_automation_*；
+    运行时在资源库 0x333e858 ±32 个指针里按首项名字认）、+0x30 新状态、+0x31 Shift 星区、+0x32 Ctrl 全国。界面不校验直接投。
+    【已录制 2207.12】地球 Clear Blockers 关 / 开。MCP `set_planet_automation_setting {setting, on, planet_id | sector | all}`。
+  - 自动化可用资源（**全国**）：允许 0x2645f40 / 禁止 0x2645dd0（0x30：+0x20 国家、+0x28 资源；资源 +0x280 != 0 才能勾，unity / influence 不能）。
+    存档里没找到当前状态。MCP `set_automation_resource {resource, allow}`。
+  - 【坑】录制器默认 max 64，会被每帧的 0x2588268 命令灌满——录制用 max=2000 并过滤这个虚表。
+  - 未做（按价值）：每月市场单、星区自动扩张、舰队模板补员、谍报自动重开、领袖自动选特质。一览 `list_automation_switches`。

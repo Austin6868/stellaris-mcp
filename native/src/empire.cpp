@@ -111,6 +111,9 @@ struct {
     int ar_flag_off = -1;
     const void* agenda_launch_vtbl = nullptr;
     const void* reform_vtbl = nullptr;
+    const void* pa_set_vtbl = nullptr;
+    const void* ar_allow_vtbl = nullptr;
+    const void* ar_deny_vtbl = nullptr;
     const void* civic_vec_vtbl = nullptr;
     void(__fastcall* vec_assign)(void* vec, int pos, void* const* data, int n) = nullptr;
     void** civic_db = nullptr;
@@ -1054,6 +1057,62 @@ int reform_raw(const char* const* keys, const size_t* klens, int n, uint32_t pla
     }
 }
 
+// 在资源库前后 ±32 个指针里按首项名字前缀找相邻的数据库（运行时核对，不写死偏移）
+void** db_near_resource(const char* prefix) {
+    if (!G.asc_res_db) return nullptr;
+    for (int d = -32; d <= 32; ++d)
+        if (db_first_name_starts_e(G.asc_res_db + d, prefix)) return G.asc_res_db + d;
+    return nullptr;
+}
+
+int pa_setting_raw(uint32_t colony_id, const char* key, size_t klen, bool on, int scope, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!table_lookup(G.pa_colony_tbl, colony_id, 0x10)) { snprintf(msg, cap, "no such colony %u", colony_id); return 0; }
+        void** db = db_near_resource("planet_automation_");
+        if (!db) { snprintf(msg, cap, "planet automation category database not found"); return 0; }
+        uint8_t* catp = db_find(db, key, klen);
+        if (!catp) { snprintf(msg, cap, "unknown planet automation setting %.*s", static_cast<int>(klen), key); return 0; }
+        alignas(16) uint8_t c[0x38];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.pa_set_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = colony_id;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = player;
+        *reinterpret_cast<void**>(c + 0x28) = catp;
+        c[0x30] = on ? 1 : 0;
+        c[0x31] = scope == 1 ? 1 : 0;
+        c[0x32] = scope == 2 ? 1 : 0;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the automation setting: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s %.*s %s (colony %u, scope %d)", dry ? "game accepts turning" : "turned", static_cast<int>(klen), key,
+                      on ? "ON" : "OFF", colony_id, scope);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the automation setting command");
+        return -1;
+    }
+}
+
+int auto_resource_raw(const char* key, size_t klen, bool allow, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* res = db_find(G.asc_res_db, key, klen);
+        if (!res) { snprintf(msg, cap, "unknown resource %.*s", static_cast<int>(klen), key); return 0; }
+        if (!res[0x280]) { snprintf(msg, cap, "resource %.*s cannot be used by planet automation", static_cast<int>(klen), key); return 0; }
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, allow ? G.ar_allow_vtbl : G.ar_deny_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<void**>(c + 0x28) = res;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the automation resource change: %s", why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s planet automation %s %.*s", dry ? "game accepts:" : "done:", allow ? "may spend" : "may NOT spend",
+                      static_cast<int>(klen), key);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the automation resource command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1212,6 +1271,9 @@ bool init(void* alloc, void* post) {
         G.ar_vtbl = scan::rel32(p + kArVtbl);
     }
     if (uint8_t* p = find_first("AgendaLaunch", kAgendaLaunch, &hits); p && hits == 1) G.agenda_launch_vtbl = scan::rel32(p + kAlVtbl);
+    if (uint8_t* p = find_first("PlanetAutoSetting", kPlanetAutoSetting, &hits); p && hits == 1) G.pa_set_vtbl = scan::rel32(p + kPasVtbl);
+    if (uint8_t* p = find_first("AutoResAllow", kAutoResAllow, &hits); p && hits == 1) G.ar_allow_vtbl = scan::rel32(p + kAraVtbl);
+    if (uint8_t* p = find_first("AutoResDeny", kAutoResDeny, &hits); p && hits == 1) G.ar_deny_vtbl = scan::rel32(p + kArdVtbl);
     if (uint8_t* p = find_first("ReformCmd", kReformCmd, &hits); p && hits == 1) {
         G.civic_vec_vtbl = scan::rel32(p + kRfVecVtbl);
         G.vec_assign = reinterpret_cast<decltype(G.vec_assign)>(scan::rel32(p + kRfVecAssign));
@@ -1825,6 +1887,31 @@ bool reform_civics(const std::vector<std::string>& civics, uint32_t player, bool
     int rc = reform_raw(keys, lens, static_cast<int>(civics.size()), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.reform_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("reform civics (%zu) -> rc=%d %s", civics.size(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool planet_automation_setting(uint32_t colony_id, const std::string& key, bool on, int scope, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.pa_set_vtbl && G.pa_colony_tbl && G.asc_res_db)) { out = "planet automation settings not available (signature missing)"; return false; }
+    if (scope < 0 || scope > 2) { out = "scope must be 0 / 1 / 2"; return false; }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = pa_setting_raw(colony_id, key.c_str(), key.size(), on, scope, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.pa_set_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("planet automation setting %u %s on=%d scope %d -> rc=%d %s", colony_id, key.c_str(), on, scope, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool automation_resource(const std::string& key, bool allow, uint32_t player, bool dry, std::string& out) {
+    const void* vt = allow ? G.ar_allow_vtbl : G.ar_deny_vtbl;
+    if (!(G.post && vt && G.asc_res_db)) { out = "automation resource usage not available (signature missing)"; return false; }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = auto_resource_raw(key.c_str(), key.size(), allow, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, vt)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("automation resource %s allow=%d -> rc=%d %s", key.c_str(), allow, rc, msg);
     out = msg;
     return rc == 1;
 }

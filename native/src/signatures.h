@@ -961,4 +961,25 @@ inline constexpr int kCountryGovOff = 0x1db0;  // 【已验证】多处 mov rcx,
 inline constexpr int kGovAuthorityOff = 0x18;  // 【已验证，读内存】
 inline constexpr int kGovCivicsOff = 0x20;     // 【已验证，读内存】向量对象起点（数据 +8、条数 +0x14）
 
+// ---------------- 星球自动化勾选项 / 自动化可用资源（2026-12-02，录制 + 静态分析） ----------------
+// 勾选项（Automation Settings 面板每一行的勾，sub_16b0a60）：命令虚表 0x256fb20（0x38）：+0x20 殖民地 ID、+0x24 所有者、
+//   +0x28 类别对象（类别库 0x333e7b0，planet_automation_* 共 13 项）、+0x30 新状态、+0x31 Shift（本星区）、+0x32 Ctrl（全国）。
+//   界面不校验直接投递。【已验证，录制 2207.12】地球 Clear Blockers 关 = {0x84000000, 0, 类别, 0}，再开 = {…, 1}。
+inline constexpr const char* kPlanetAutoSetting =
+    "48 8B 93 90 00 00 00 48 8B AB 10 01 00 00 48 8B 8B 18 01 00 00 83 B9 18 01 00 00 01 40 0F 94 C6 48 8B 8A A0 00 00 00 E8 ?? ?? ?? ?? "
+    "48 8B 08 4C 8B 41 58 8B B8 C0 00 00 00 C7 44 24 28 FF FF FF FF 33 C9 89 4C 24 2C C7 44 24 30 00 00 FF FF 66 89 4C 24 34 88 4C 24 36 "
+    "89 4C 24 38 4C 8D 25 ?? ?? ?? ?? 4C 89 64 24 20 89 7C 24 40";
+inline constexpr int kPasVtbl = 0x5f;
+// 自动化可用资源（面板下方 Resources Usage 的勾，sub_16b1530；**全国设置**，不分星球）：允许 0x2645f40 / 禁止 0x2645dd0（0x30）：
+//   +0x20 国家、+0x28 资源对象（资源库 0x333e858；资源 +0x280 != 0 才能勾）。【已验证，录制】能量 关 → 0x2645dd0，开 → 0x2645f40。
+inline constexpr const char* kAutoResAllow =
+    "48 8B 79 68 48 8B 81 E8 00 00 00 48 8B 0D ?? ?? ?? ?? 83 B8 18 01 00 00 01 0F 85 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 BB FF FF FF FF "
+    "74 ?? 8B 58 20 C7 45 FF FF FF FF FF 33 F6 89 75 03 C7 45 07 00 00 FF FF 66 89 75 0B 40 88 75 0D 89 75 0F 89 5D 17 48 89 7D 1F "
+    "4C 8D 3D ?? ?? ?? ?? 4C 89 7D F7 48 8B 07 48 8B CF";
+inline constexpr int kAraVtbl = 0x59;
+inline constexpr const char* kAutoResDeny =
+    "33 D2 48 8B CE E8 ?? ?? ?? ?? 90 E9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 BB FF FF FF FF 74 ?? 8B 58 20 C7 45 FF FF FF FF FF 33 F6 "
+    "89 75 03 C7 45 07 00 00 FF FF 66 89 75 0B 40 88 75 0D 89 75 0F 89 5D 17 48 89 7D 1F 4C 8D 3D ?? ?? ?? ?? 4C 89 7D F7 48 8B 07 48 8B CF";
+inline constexpr int kArdVtbl = 0x4a;
+
 }  // namespace bridge::sig

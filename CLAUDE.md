@@ -1026,3 +1026,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   平台走 `build_ship`（恒星基地 + 平台设计）：Brooklyn-class（military_station_small）450 合金 "Lacking 177" = 界面完全一致
   （Defenses 页签 0/6、设计提示 Components 210 + Sections 240）。`build_defense_platform` 已改走 build_ship。实投未测（合金不够）。
   界面点付不起的平台设计不投递命令（录制器没收到）。
+- **物种权利其余各项（2026-12-02，大臣缺口 D；`empire.cpp::rights_raw` 通用化）**：同一个命令（0x25712c0），按键前缀
+  （citizenship_ / living_standard_ / military_service_ / slavery_ / purge_ / population_control_ / migration_control_ / colonization_control_）
+  找权利设置里那一格；各类别类型库是相邻全局（【已验证，peek dbscan】0x333e728 purge … 0x333e750 citizenship … 0x333e760 living_standard），
+  在公民身份库 ±8 个指针里按首项名字前缀认，不写死。【已验证 dry-run 2206】人类：生活标准 +0x18、兵役 +0x20、人口控制 +0x38、移民控制 +0x48。
+  **游戏校验对所有类型都放行**（唯物主义才有的 academic_privilege 也接受）——Python `_SpeciesTriggers`（物种作用域 + from = 本国，
+  复用 `_CountryTriggers`；收集 custom_tooltip 的 fail_text 当原因）。第 6 局人类：生活标准可选 utopian / good / normal，
+  academic_privilege（empire_not_materialist）、人口控制（empire_xenophile, same_species_disallowed）被拦。
+  管道 op 仍叫 `set_citizenship`（键可以是任意类别）。MCP `list_species_right_options {species_id?, category?}` / `set_species_right`。实投未测。

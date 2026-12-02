@@ -643,6 +643,25 @@ int gc_raw(int what, uint32_t resolution_id, int vote, const char* key, size_t k
 }
 
 // 定义对象（标准数据库项）的键：+0x20 std::string
+// 数据库首项名字是否以 prefix 开头（SEH 保护；用于在相邻全局里认库）
+bool db_first_name_starts_e(void** global, const char* prefix) {
+    __try {
+        auto* db = static_cast<uint8_t*>(*global);
+        if (!db) return false;
+        int n = *reinterpret_cast<int*>(db + 0x64);
+        auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+        if (!arr || n <= 0 || n > 20000 || !arr[0]) return false;
+        uint8_t* t = arr[0];
+        uint64_t size = *reinterpret_cast<uint64_t*>(t + 0x30), cap = *reinterpret_cast<uint64_t*>(t + 0x38);
+        if (size > 200) return false;
+        const char* s = cap >= 16 ? *reinterpret_cast<const char**>(t + 0x20) : reinterpret_cast<const char*>(t + 0x20);
+        size_t pl = strlen(prefix);
+        return size >= pl && memcmp(s, prefix, pl) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool def_key_is(const uint8_t* d, const char* prefix) {
     uint64_t size = *reinterpret_cast<const uint64_t*>(d + 0x30), cap = *reinterpret_cast<const uint64_t*>(d + 0x38);
     if (size > 200) return false;
@@ -662,8 +681,22 @@ int rights_raw(uint32_t species_id, const char* key, size_t klen, uint32_t playe
         if (!(module && reinterpret_cast<uint8_t(__fastcall*)(void*)>(vt(module)[0x88 / 8])(module))) module = *G.rights_default_module;
         void* cur = G.rights_get(module, sp);
         if (!cur) { snprintf(msg, cap, "no current rights settings for species %u", species_id); return 0; }
-        uint8_t* want = db_find(G.citizenship_db, key, klen);
-        if (!want) { snprintf(msg, cap, "unknown citizenship type %.*s", static_cast<int>(klen), key); return 0; }
+        // 权利类别 = 键前缀；各类别的类型库是相邻的全局（【已验证 2204，peek.py dbscan】0x333e728 purge_ … 0x333e750 citizenship_ …
+        // 0x333e760 living_standard_），在公民身份库前后 ±0x40 里按首项名字前缀找，运行时核对，不写死偏移
+        static const char* kCats[] = {"citizenship_", "living_standard_", "military_service_", "slavery_", "purge_",
+                                      "population_control_", "migration_control_", "colonization_control_"};
+        const char* cat = nullptr;
+        for (const char* p : kCats)
+            if (klen > strlen(p) && memcmp(key, p, strlen(p)) == 0) { cat = p; break; }
+        if (!cat) { snprintf(msg, cap, "unknown species right category for %.*s", static_cast<int>(klen), key); return 0; }
+        void** db = nullptr;
+        for (int d = -8; d <= 8 && !db; ++d) {
+            void** g = G.citizenship_db + d;
+            if (db_first_name_starts_e(g, cat)) db = g;
+        }
+        if (!db) { snprintf(msg, cap, "could not locate the %s type database", cat); return 0; }
+        uint8_t* want = db_find(db, key, klen);
+        if (!want) { snprintf(msg, cap, "unknown %stype %.*s", cat, static_cast<int>(klen), key); return 0; }
         alignas(16) uint8_t c[0xf8];
         memset(c, 0, sizeof c);
         fill_header(c, G.rights_vtbl);
@@ -674,15 +707,15 @@ int rights_raw(uint32_t species_id, const char* key, size_t klen, uint32_t playe
         int slot = -1;
         for (int off = 0x10; off <= 0x50; off += 8) {
             auto* d = *reinterpret_cast<uint8_t**>(c + 0x28 + off);
-            if (d && def_key_is(d, "citizenship_")) { slot = off; break; }
+            if (d && def_key_is(d, cat)) { slot = off; break; }
         }
-        if (slot < 0) { snprintf(msg, cap, "could not find the citizenship slot in the rights settings"); return 0; }
+        if (slot < 0) { snprintf(msg, cap, "could not find the %s slot in the rights settings", cat); return 0; }
         auto** field = reinterpret_cast<uint8_t**>(c + 0x28 + slot);
         if (*field == want) { snprintf(msg, cap, "species %u already has %.*s", species_id, static_cast<int>(klen), key); return 0; }
         *field = want;
         int rc = validate_post(c, dry);
         if (!rc) snprintf(msg, cap, "game rejected the species rights change: %s", why_or("(no reason text)"));
-        else snprintf(msg, cap, "%s citizenship %.*s for species %u (slot +0x%x)%s%s", dry ? "game accepts" : "posted",
+        else snprintf(msg, cap, "%s species right %.*s for species %u (slot +0x%x)%s%s", dry ? "game accepts" : "posted",
                       static_cast<int>(klen), key, species_id, slot, g_why[0] ? " | " : "", g_why);
         return rc;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1517,7 +1550,7 @@ bool set_citizenship(uint32_t species_id, const std::string& key, uint32_t playe
     uint64_t before = commands::enqueue_count();
     int rc = rights_raw(species_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.rights_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
-    if (!dry) bridge::log::write("set_citizenship %u %s -> rc=%d %s", species_id, key.c_str(), rc, msg);
+    if (!dry) bridge::log::write("set_species_right %u %s -> rc=%d %s", species_id, key.c_str(), rc, msg);
     out = msg;
     return rc == 1;
 }

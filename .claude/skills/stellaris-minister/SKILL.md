@@ -57,6 +57,10 @@ The game runs unpaused between ticks. One tick:
    situation, a fleet, a war threshold), `watchlist_add {note, check}`; `watchlist_rm {id}` once done.
    Most past disasters were forgotten follow-ups, not bad decisions.
 4. Popups arrive asynchronously via the Monitor; answer them immediately (game can be running).
+5. Campaign 6 form: `scripts/wait_month.py N` then `tick.py`, launched with the Bash tool's
+   `run_in_background` flag. Never start it with a trailing shell `&` (the process is killed when the
+   shell call returns, the game is left running unwatched and no completion notice arrives). Stop it
+   with TaskStop and `game_paused true` before any peer hot reload.
 
 ## Event popups
 

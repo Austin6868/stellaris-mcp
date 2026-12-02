@@ -5736,11 +5736,18 @@ def _list_primitives(ctx, max_age_s: float = 120) -> dict:
     known = s.known_country_ids()
     P = s._section('planets')['planet']
     owners = _system_owners(s)
-    obs_at = set()
-    for f in s.fleets_of(me, include_stations=True, _skip_fog=True):
-        if 'observation' in str(f.get('class')):
-            obs_at.add(str(f.get('orbit_planet') or f.get('planet') or ''))
-            obs_at.add(str(f.get('system_id') or ''))
+    # 观察站 = 我方 fleet，ship_class=shipclass_observation_station，movement_manager.orbit.orbitable.planet = 母星，
+    # mission.mission = 当前任务（2211 核对：Ijax II 919 上的 fleet 792，passive_observation，预算 station_observer_missions 社会研究 +4）
+    obs_at = {}
+    _, _mc = s.country(me)
+    _flt = s._section('fleet') or {}
+    for _ref in _as_list_any((_mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(_ref.get('fleet') if isinstance(_ref, dict) else _ref)
+        f = _flt.get(fid)
+        if not isinstance(f, dict) or 'observation' not in str(f.get('ship_class')):
+            continue
+        pl = str((((f.get('movement_manager') or {}).get('orbit') or {}).get('orbitable') or {}).get('planet'))
+        obs_at[pl] = {'fleet_id': int(fid), 'mission': (f.get('mission') or {}).get('mission')}
     rows = []
     for cid, c in s.countries().items():
         if not isinstance(c, dict) or c.get('type') != 'primitive' or str(cid) not in known:
@@ -5751,7 +5758,7 @@ def _list_primitives(ctx, max_age_s: float = 120) -> dict:
                 rows.append({'country_id': int(cid), 'name': render(c.get('name')), 'planet_id': int(pid), 'planet': render(p.get('name')),
                              'planet_class': p.get('planet_class'), 'system_id': int(sid) if sid.isdigit() else sid,
                              'system_owner': owners.get(sid), 'inside_our_borders': str(owners.get(sid)) == me,
-                             'our_observation_post_here': pid in obs_at or sid in obs_at})
+                             'our_observation_post_here': str(pid) in obs_at, 'observation_post': obs_at.get(str(pid))})
     return {'primitives': rows, 'note': '建观察站：run_action build_observation_post {fleet_id(建造船), planet_id}（或给建造船开 automate_fleet observation_posts）。'
                                         '观察站任务（被动观察 = 社会研究）的设置工具等有了第一座观察站再录'}
 

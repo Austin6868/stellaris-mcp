@@ -1084,3 +1084,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   0x2599b98（0x28：+0x20 国家、+0x24 模板 ID；校验查指挥上限等）和 0x2599c70（同布局）。【已录制 2211.06】1st Fleet 模板 7 / 实有 6 →
   Sol 队列出现 Beagle-class 护卫舰。【已验证 dry-run】排了补员之后再补 → "Fleet is already at full strength"。工具实投未测。
   管道 op `reinforce_template {template_id, dry_run}`；MCP `reinforce_fleets {fleet_id | template_id | 都不给 = 全部}`。`_facts` 加了 fleet_templates（设计x艘数）。
+- **观察站（2026-12-02，存档核对 2211）**：观察站 = 我方 fleet，`ship_class=shipclass_observation_station`，母星在 `movement_manager.orbit.orbitable.planet`，
+  任务在 `mission.mission`（默认 passive_observation，预算 station_observer_missions 社会研究 +4）。【坑】list_primitives 原来按 fleets_of 的 `class` 认、
+  又读不存在的 orbit_planet 字段 → 一直报"没有观察站"（Ijax II 已有 fleet 792）。已改为扫 owned_fleets。任务设置工具暂不做：
+  specimen_collection 要政策 interference_active / aggressive（本局 interference_not_allowed），现在只有被动观察可选。

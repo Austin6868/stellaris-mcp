@@ -5539,9 +5539,9 @@ def _list_automation_switches(ctx, max_age_s: float = 120) -> dict:
         {'switch': '舰队自动化：科学船（探索 / 勘测 / 异常 / 特殊项目 / 考古）、建造船（采矿站 / 研究站 / 观察站）', 'tool': 'automate_fleet',
          'state': auto_fleets},
         {'switch': '议会议程（选择；满了游戏自己启动）', 'tool': 'set_agenda', 'state': None},
+        {'switch': '每月自动市场交易', 'tool': 'set_monthly_trade', 'state': '见 list_monthly_trades'},
     ]
     missing = [
-        {'switch': '每月自动市场交易（市场界面 automatic_trades）', 'value': '中', 'status': '未做：要录制界面"Add new monthly trade"'},
         {'switch': '星区自动扩张 / 星区设置（sector_edit_view auto_expand）', 'value': '中', 'status': '未做'},
         {'switch': '舰队模板自动补员（fleet_manager reinforce）', 'value': '中', 'status': '未做'},
         {'switch': '谍报行动自动重开（espionage autolaunch_operation）', 'value': '低', 'status': '未做'},
@@ -5550,3 +5550,79 @@ def _list_automation_switches(ctx, max_age_s: float = 120) -> dict:
     ]
     return {'have_tools': have, 'missing_by_value': missing,
             'oversight': '自动化开着也要看：growth_report（体检）、watchlist（盯办）、各星球建造队列；自动化只在勾选的资源范围内花钱'}
+
+
+# ---------------- 每月自动市场交易（2026-12-02，录制 + 静态分析；大臣缺口"每月市场单"） ----------------
+# 命令见 signatures.h kMonthlyTrade*。**游戏校验只查数量（0 → Invalid Amount、> 20000 → Max amount…），不查资源能不能交易、
+# 也不查要改 / 删的编号存不存在**（2207 dry-run：卖 unity、删编号 5 都说接受）——这里拦。
+_MARKET_BASIC = ('energy', 'minerals', 'food', 'alloys', 'consumer_goods')
+
+
+def _monthly_trades(s) -> tuple:
+    """(现有每月交易列表（原样）, 下一个编号)。存档 market 段：next_monthly_trade_item_id；交易本身的字段名在有交易时才出现，按关键字找。"""
+    m = s._section('market') or {}
+    me = str(s.player_country_id())
+    found = []
+    def walk(x, path):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if 'monthly' in str(k) and 'next_' not in str(k):
+                    found.append({'path': path + [k], 'value': v})
+                else:
+                    walk(v, path + [k])
+        elif isinstance(x, list):
+            for i, v in enumerate(x):
+                walk(v, path + [i])
+    walk(m, [])
+    mine = [f for f in found if me in [str(p) for p in f['path']] or 'country' not in [str(p) for p in f['path']]]
+    return mine or found, m.get('next_monthly_trade_item_id')
+
+
+@action('list_monthly_trades', '每月自动市场交易（只读）：现有的每月交易（存档原样）和下一个编号',
+        params={'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
+    s = ctx.snapshot(max_age_s)
+    trades, nxt = _monthly_trades(s)
+    return {'trades': trades, 'next_item_id': nxt,
+            'note': '加 / 改 / 删：run_action set_monthly_trade {action: add|update|remove, resource, side: buy|sell, amount, item_id?}。'
+                    '编号从 0 开始按新建顺序递增（删掉不回收）；改 / 删要给现有交易的编号'}
+
+
+@action('set_monthly_trade', '【会改动游戏】每月自动市场交易——和市场界面 Automatic Trades 的"Add new monthly trade"对话框一样（每月自动按市价买 / 卖，花贸易值）。'
+        'action=add 新建；update / remove 要给 item_id（list_monthly_trades）',
+        params={'action': 'add / update / remove', 'resource': 'energy / minerals / food / alloys / consumer_goods（战略资源要市场允许）',
+                'side': 'buy / sell', 'amount': '每月数量（1–20000）', 'price': '价格限制（卖 = 最低价、买 = 最高价；0 = 不限，默认 0）',
+                'item_id': '现有交易编号（update / remove）', 'dry_run': '只校验，默认 false'})
+def _set_monthly_trade(ctx, action, resource, side='sell', amount=0, price=0, item_id=None, dry_run: bool = False) -> dict:  # noqa: A002
+    act = str(action).lower()
+    if act not in ('add', 'update', 'remove'):
+        raise ValueError('action 只能是 add / update / remove')
+    res = str(resource)
+    if res not in _MARKET_BASIC:
+        # 战略资源：照市场工具问游戏能不能买 1 手（不能交易的会直接拒）
+        r = ctx.pipe().market_trade(res, 1, sell=False, dry_run=True)
+        out = (r.get('output') or '').lower()
+        if not r.get('game_ok') and 'not enough' not in out and 'lacking' not in out:
+            raise ValueError(f'{res} 现在不能在市场交易（{r.get("output")}）')
+    s = ctx.snapshot(30)
+    if act != 'add':
+        if item_id is None:
+            raise ValueError('update / remove 要给 item_id')
+        _, nxt = _monthly_trades(s)
+        try:
+            if nxt is not None and int(item_id) >= int(nxt):
+                raise ValueError(f'编号 {item_id} 还没用过（下一个编号是 {nxt}）')
+        except (TypeError, ValueError) as e:
+            if '编号' in str(e):
+                raise
+    side = str(side).lower()
+    if side not in ('buy', 'sell'):
+        raise ValueError('side 只能是 buy / sell')
+    r = ctx.pipe().request('monthly_trade', what=act, resource=res, sell=(side == 'sell'), amount=int(amount), price=int(price),
+                           item_id=-1 if item_id is None else int(item_id), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if out['ok'] and not dry_run:
+        import time
+        time.sleep(0.6)
+        out['now'] = _list_monthly_trades(ctx, 0)
+    return out

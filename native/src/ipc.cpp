@@ -597,6 +597,25 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "monthly_trade") {
+        // {what: add|update|remove, resource, sell, amount, price, item_id, dry_run}
+        auto w = req.find("what");
+        auto k = req.find("resource");
+        if (w == req.end() || w->second.kind != json::Value::String || k == req.end() || k->second.kind != json::Value::String)
+            return error_response(id, "monthly_trade needs what (add/update/remove) and resource");
+        int what = w->second.str == "add" ? 0 : w->second.str == "update" ? 1 : w->second.str == "remove" ? 2 : -1;
+        std::string key = k->second.str;
+        auto sl = req.find("sell");
+        int type = (sl != req.end() && sl->second.kind == json::Value::Bool && sl->second.b) ? 1 : 0;
+        int amount = static_cast<int>(num(req, "amount", 0));
+        int price = static_cast<int>(num(req, "price", 0));
+        int item = static_cast<int>(num(req, "item_id", -1));
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return empire::monthly_trade(what, key, type, amount, price, item, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "planet_automation_setting") {
         // {colony_id, setting, on, scope, dry_run}
         bool hc = false;

@@ -1046,3 +1046,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
     存档里没找到当前状态。MCP `set_automation_resource {resource, allow}`。
   - 【坑】录制器默认 max 64，会被每帧的 0x2588268 命令灌满——录制用 max=2000 并过滤这个虚表。
   - 未做（按价值）：每月市场单、星区自动扩张、舰队模板补员、谍报自动重开、领袖自动选特质。一览 `list_automation_switches`。
+- **每月自动市场交易（2026-12-02，录制 + 静态；`empire.cpp::monthly_trade_raw`）**：新建 0x25fce80 / 修改 0x25fcd10 / 删除 0x25fcdc8，都是 0x50：
+  +0x20 起 0x30 交易记录（虚表 0x250e5b8、资源引用虚表 0x250e5f0、资源、类型 0 买 / 1 卖、国家、每月数量、价格限制（0 = 不限）、编号（新建 -1））。
+  【已录制 2207.12】界面加"卖食物 11 / 月"马上删掉，没留交易；存档 market.next_monthly_trade_item_id 因此是 1。
+  **游戏校验只查数量**（0 → "Invalid Amount"、> 20000 → "Max amount of 20000 per trade exceeded."），不查资源能否交易、不查编号存在——
+  Python 只放行市场界面的 5 种基础资源，战略资源先用市场 dry-run 问（内部市场要自己有产出才解锁），编号 >= next 的拒。
+  有交易时存档里的字段名还没见过（list_monthly_trades 按关键字 "monthly" 在 market 段里找、原样返回）。MCP `list_monthly_trades` / `set_monthly_trade`。

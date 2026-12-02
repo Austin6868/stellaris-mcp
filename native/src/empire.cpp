@@ -112,6 +112,11 @@ struct {
     const void* agenda_launch_vtbl = nullptr;
     const void* reform_vtbl = nullptr;
     const void* pa_set_vtbl = nullptr;
+    const void* mt_new_vtbl = nullptr;
+    const void* mt_edit_vtbl = nullptr;
+    const void* mt_remove_vtbl = nullptr;
+    const void* mt_rec_vtbl = nullptr;
+    const void* mt_resref_vtbl = nullptr;
     const void* ar_allow_vtbl = nullptr;
     const void* ar_deny_vtbl = nullptr;
     const void* civic_vec_vtbl = nullptr;
@@ -1113,6 +1118,36 @@ int auto_resource_raw(const char* key, size_t klen, bool allow, uint32_t player,
     }
 }
 
+// 每月市场交易：what 0 新建 / 1 修改 / 2 删除
+int monthly_trade_raw(int what, const char* key, size_t klen, int type, int amount, int price, int item_id, uint32_t player, bool dry,
+                      char* msg, size_t cap) {
+    __try {
+        uint8_t* res = db_find(G.asc_res_db, key, klen);
+        if (!res) { snprintf(msg, cap, "unknown resource %.*s", static_cast<int>(klen), key); return 0; }
+        const void* vt = what == 0 ? G.mt_new_vtbl : what == 1 ? G.mt_edit_vtbl : G.mt_remove_vtbl;
+        alignas(16) uint8_t c[0x50];
+        memset(c, 0, sizeof c);
+        fill_header(c, vt);
+        *reinterpret_cast<const void**>(c + 0x20) = G.mt_rec_vtbl;
+        *reinterpret_cast<const void**>(c + 0x28) = G.mt_resref_vtbl;
+        *reinterpret_cast<void**>(c + 0x30) = res;
+        *reinterpret_cast<int32_t*>(c + 0x38) = type;
+        *reinterpret_cast<uint32_t*>(c + 0x3c) = player;
+        *reinterpret_cast<int32_t*>(c + 0x40) = amount;
+        *reinterpret_cast<int32_t*>(c + 0x44) = price;
+        *reinterpret_cast<int32_t*>(c + 0x48) = what == 0 ? -1 : item_id;
+        int rc = validate_post(c, dry);
+        static const char* names[] = {"add", "update", "remove"};
+        if (!rc) snprintf(msg, cap, "game rejected the monthly trade %s: %s", names[what], why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s monthly trade %s: %s %d %.*s/month (price limit %d, item %d)", dry ? "game accepts" : "posted", names[what],
+                      type == 1 ? "sell" : "buy", amount, static_cast<int>(klen), key, price, what == 0 ? -1 : item_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the monthly trade command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1272,6 +1307,15 @@ bool init(void* alloc, void* post) {
     }
     if (uint8_t* p = find_first("AgendaLaunch", kAgendaLaunch, &hits); p && hits == 1) G.agenda_launch_vtbl = scan::rel32(p + kAlVtbl);
     if (uint8_t* p = find_first("PlanetAutoSetting", kPlanetAutoSetting, &hits); p && hits == 1) G.pa_set_vtbl = scan::rel32(p + kPasVtbl);
+    if (uint8_t* p = find_first("MonthlyTradeEdit", kMonthlyTradeEdit, &hits); p && hits == 1) {
+        G.mt_edit_vtbl = scan::rel32(p + kMteEditVtbl);
+        G.mt_rec_vtbl = scan::rel32(p + kMteRecVtbl);
+        G.mt_resref_vtbl = scan::rel32(p + kMteResRefVtbl);
+        uint8_t* n = p + kMteNewLea;
+        if (n[0] == 0x48 && n[1] == 0x8D && n[2] == 0x0D) G.mt_new_vtbl = scan::rel32(n + 3);
+        else bridge::log::write("monthly trade: 'new' lea not where expected");
+    }
+    if (uint8_t* p = find_first("MonthlyTradeRemove", kMonthlyTradeRemove, &hits); p && hits == 1) G.mt_remove_vtbl = scan::rel32(p + kMtrVtbl);
     if (uint8_t* p = find_first("AutoResAllow", kAutoResAllow, &hits); p && hits == 1) G.ar_allow_vtbl = scan::rel32(p + kAraVtbl);
     if (uint8_t* p = find_first("AutoResDeny", kAutoResDeny, &hits); p && hits == 1) G.ar_deny_vtbl = scan::rel32(p + kArdVtbl);
     if (uint8_t* p = find_first("ReformCmd", kReformCmd, &hits); p && hits == 1) {
@@ -1912,6 +1956,20 @@ bool automation_resource(const std::string& key, bool allow, uint32_t player, bo
     int rc = auto_resource_raw(key.c_str(), key.size(), allow, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, vt)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("automation resource %s allow=%d -> rc=%d %s", key.c_str(), allow, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool monthly_trade(int what, const std::string& key, int type, int amount, int price, int item_id, uint32_t player, bool dry, std::string& out) {
+    const void* vt = what == 0 ? G.mt_new_vtbl : what == 1 ? G.mt_edit_vtbl : G.mt_remove_vtbl;
+    if (!(G.post && vt && G.mt_rec_vtbl && G.mt_resref_vtbl && G.asc_res_db)) { out = "monthly market trades not available (signature missing)"; return false; }
+    if (what < 0 || what > 2) { out = "what must be add / update / remove"; return false; }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = monthly_trade_raw(what, key.c_str(), key.size(), type, amount, price, item_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, vt)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("monthly trade %d %s type %d amount %d price %d item %d -> rc=%d %s", what, key.c_str(), type, amount, price, item_id, rc, msg);
     out = msg;
     return rc == 1;
 }

@@ -82,6 +82,8 @@ bool reform_civics(const std::vector<std::string>& civics, uint32_t player, bool
 // 星球自动化勾选项（scope 0 本殖民地 / 1 星区 / 2 全国）；自动化可用资源（全国）
 bool planet_automation_setting(uint32_t colony_id, const std::string& key, bool on, int scope, uint32_t player, bool dry_run, std::string& out);
 bool automation_resource(const std::string& key, bool allow, uint32_t player, bool dry_run, std::string& out);
+// 每月自动市场交易：what 0 新建 / 1 修改 / 2 删除；type 0 买 / 1 卖；price 0 = 不限；item_id = 存档 monthly_trades 的编号（新建忽略）
+bool monthly_trade(int what, const std::string& key, int type, int amount, int price, int item_id, uint32_t player, bool dry_run, std::string& out);
 
 // 游戏生命周期：状态（in_game / front_end）、存本地档（不走云）、回主菜单、开新局（前端置位，用游戏设置里现有的设置）
 std::string lifecycle_status_json();

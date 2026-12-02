@@ -982,4 +982,24 @@ inline constexpr const char* kAutoResDeny =
     "89 75 03 C7 45 07 00 00 FF FF 66 89 75 0B 40 88 75 0D 89 75 0F 89 5D 17 48 89 7D 1F 4C 8D 3D ?? ?? ?? ?? 4C 89 7D F7 48 8B 07 48 8B CF";
 inline constexpr int kArdVtbl = 0x4a;
 
+// ---------------- 每月自动市场交易（2026-12-02，录制 + 静态分析） ----------------
+// 市场界面 Automatic Trades → "Add new monthly trade" 对话框（sub_12ec530 确定 / sub_12ec430 删除）。三个命令都是 0x50 字节，
+// +0x20 起是 0x30 的交易记录（sub_12ec380 从对话框抄）：+0x00 虚表 0x250e5b8、+0x08 资源引用虚表 0x250e5f0、+0x10 资源对象、
+// +0x18 类型（0 买 / 1 卖；默认 2 = 未选）、+0x1c 国家、+0x20 每月数量、+0x24 价格限制（对话框 +0x60c；录到 0 = 不限）、
+// +0x28 交易编号（新建 -1；改 / 删 = 现有编号，存档 monthly_trades / next_monthly_trade_item_id）。
+// 新建 0x25fce80（add_monthly_trade_command）/ 修改 0x25fcd10（update）/ 删除 0x25fcdc8（remove）。
+// 【已录制 2207.12】卖食物 11 / 月：新建 {res, 1, 0, 11, 0, -1}；删除 {…, 编号 0}。界面加完马上删了，没留交易。
+inline constexpr const char* kMonthlyTradeEdit =
+    "83 B9 10 06 00 00 FF 0F 8E ?? ?? ?? ?? E8 ?? ?? ?? ?? C7 45 8F FF FF FF FF 33 FF 89 7D 93 C7 45 97 00 00 FF FF 66 89 7D 9B 40 88 "
+    "7D 9D 89 7D 9F 48 8D 0D ?? ?? ?? ?? 48 89 4D 87 4C 8D 35 ?? ?? ?? ?? 4C 89 75 A7 4C 8D 3D ?? ?? ?? ?? 4C 89 7D AF";
+inline constexpr int kMteEditVtbl = 0x33;
+inline constexpr int kMteRecVtbl = 0x3e;
+inline constexpr int kMteResRefVtbl = 0x49;
+inline constexpr int kMteNewLea = 0xcf;   // 同一函数里"新建"分支的 lea rcx,[新建虚表]（0x12ec61f），运行时核对字节 48 8D 0D
+inline constexpr const char* kMonthlyTradeRemove =
+    "83 B9 10 06 00 00 FF 0F 8E ?? ?? ?? ?? 48 8D 54 24 20 E8 ?? ?? ?? ?? 48 8B D0 C7 44 24 58 FF FF FF FF 33 C9 89 4C 24 5C C7 44 24 60 "
+    "00 00 FF FF 66 89 4C 24 64 88 4C 24 66 89 4C 24 68 48 8D 05 ?? ?? ?? ?? 48 89 44 24 50 48 8D 05 ?? ?? ?? ?? 48 89 44 24 70 48 8D 05 "
+    "?? ?? ?? ?? 48 89 44 24 78";
+inline constexpr int kMtrVtbl = 0x40;
+
 }  // namespace bridge::sig

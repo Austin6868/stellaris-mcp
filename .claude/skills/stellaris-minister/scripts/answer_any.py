@@ -6,6 +6,7 @@ blindly take option 0. For real choices, read list_popups + the event file and p
 option the player would actually see.
 Usage: python answer_any.py <player_event_id> [max_options=20]"""
 import asyncio, json, os, sys
+import sys as _sys_utf8; _sys_utf8.stdout.reconfigure(encoding='utf-8', errors='replace')  # cp1252 控制台遇到中文会崩（大臣 2210 报）
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from econsum import call, ROOT
 from mcp import ClientSession, StdioServerParameters

@@ -1,5 +1,6 @@
 """Unpause, wait until the game month changes (or N months), then pause. Usage: python wait_month.py [months=1]"""
 import asyncio, json, sys, time
+import sys as _sys_utf8; _sys_utf8.stdout.reconfigure(encoding='utf-8', errors='replace')  # cp1252 控制台遇到中文会崩（大臣 2210 报）
 import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from econsum import ROOT
 from mcp import ClientSession, StdioServerParameters

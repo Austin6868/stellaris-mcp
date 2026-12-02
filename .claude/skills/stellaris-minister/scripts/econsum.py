@@ -1,5 +1,6 @@
 """Peacetime summary: stockpiles, idle research, traditions, idle civilian ships, warnings, popups, proposals, naval cap."""
 import asyncio, json
+import sys as _sys_utf8; _sys_utf8.stdout.reconfigure(encoding='utf-8', errors='replace')  # cp1252 控制台遇到中文会崩（大臣 2210 报）
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client

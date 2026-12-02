@@ -4299,7 +4299,26 @@ def _zone_max_buildings() -> dict:
     return _ZONE_MAX_BUILDINGS
 
 
-@action('growth_report', '发展体检（只读）：每颗殖民地人口、上月增长按原因拆（增长 / 移民出入 / 晋升…）、住房 / 宜居、稳定度、平民（无业）人口、'
+_ZONE_SLOT_TECHS: dict = {}
+
+
+def _zone_slot_techs() -> dict:
+    """common/zone_slots：{槽类型: [unlock 里要求的科技]}（TECH = x / has_technology = x）。"""
+    if _ZONE_SLOT_TECHS:
+        return _ZONE_SLOT_TECHS
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'zone_slots').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(slot_\w+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            um = re.search(r'unlock\s*=\s*\{(.*)', body, re.S)
+            _ZONE_SLOT_TECHS[m.group(1)] = re.findall(r'(?:TECH|has_technology)\s*=\s*(tech_\w+)', um.group(1)) if um else []
+    return _ZONE_SLOT_TECHS
+
+
+@action('growth_report','发展体检（只读）：每颗殖民地人口、上月增长按原因拆（增长 / 移民出入 / 晋升…）、住房 / 宜居、稳定度、平民（无业）人口、'
         '空的区域槽、区域里还有空位的建筑槽；全国：科研 / 月、殖民地数、库存超过 12 个月收入的资源、法令数、传统 / 飞升天赋（完成的传统树多于天赋 = 可能有空天赋槽）',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _growth_report(ctx, max_age_s: float = 60) -> dict:
@@ -4316,6 +4335,7 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
     Z = s._section('zones') or {}
     D = s._section('districts') or {}
     zmax = _zone_max_buildings()
+    techs = _CountryTriggers(s).techs
     planets, issues = [], []
     for pid, p in P.items():
         if not isinstance(p, dict) or str(p.get('owner')) != me or p.get('colony') is None:
@@ -4331,11 +4351,18 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
             for k, v in zip(ks, vs):
                 growth[str(k).replace('GROWTH_CAT_', '').lower()] += _f(v, 0)
         empty_zone_slots, free_building_slots = 0, 0
+        locked = Counter()
         for did in _as_list_any(col.get('districts')):
             for slot in _as_list_any((D.get(str(did)) or {}).get('zone_slots')):
                 zid = (ZS.get(str(slot)) or {}).get('zone')
                 if zid is None:
-                    empty_zone_slots += 1
+                    # 【2026-12-02 大臣报误报】资源区划的槽（slot_energy / minerals / food）要科技解锁（zone_slots 文件 unlock 里的 TECH），
+                    # 没科技时界面 can_build 为空——单列"缺科技"，不算待办
+                    need = [t for t in _zone_slot_techs().get(str((ZS.get(str(slot)) or {}).get('zone_slot')), []) if t not in techs]
+                    if need:
+                        locked[need[0]] += 1
+                    else:
+                        empty_zone_slots += 1
                     continue
                 z = Z.get(str(zid)) or {}
                 mx = zmax.get(str(z.get('type')))
@@ -4347,7 +4374,8 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
                'growth_last_month': {k: round(v, 1) for k, v in growth.items() if abs(v) >= 0.05},
                'net_growth': round(sum(growth.values()), 1), 'free_housing': _f(col.get('free_housing')),
                'free_amenities': _f(col.get('free_amenities')), 'stability': _f(col.get('stability')), 'civilians': civ,
-               'empty_zone_slots': empty_zone_slots, 'free_building_slots_approx': free_building_slots}
+               'empty_zone_slots': empty_zone_slots, 'zone_slots_locked_by_tech': dict(locked) or None,
+               'free_building_slots_approx': free_building_slots}
         planets.append(row)
         if growth.get('emigration', 0) < 0 and row['net_growth'] <= 0:
             issues.append(f'{row["name"]}：外迁 {growth["emigration"]:.1f} 吃掉增长，净 {row["net_growth"]:+.1f}')

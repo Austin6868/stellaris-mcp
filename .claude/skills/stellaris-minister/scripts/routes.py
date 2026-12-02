@@ -4,6 +4,7 @@ usage: routes.py FLEET[,FLEET...] TARGET[,TARGET...]
   TARGET is s<system_id> or p<planet_id>, e.g. routes.py 2,366 s541,p3398
 """
 import asyncio, json, sys
+import sys as _sys_utf8; _sys_utf8.stdout.reconfigure(encoding='utf-8', errors='replace')  # cp1252 控制台遇到中文会崩（大臣 2210 报）
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client

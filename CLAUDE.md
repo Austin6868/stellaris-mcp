@@ -1064,4 +1064,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   校验 sub_1ebf830 带原因（CANNOT_AFFORD、"Pop is invalid We can only move Pops belonging to our empire."）。【已验证 dry-run 2209】
   地球平民组 1（978）→ Thinis（殖民地 63）接受。一次迁多少由游戏定（local_pop_amount），实投未测。
   MCP `list_resettle_options`（各星球人口组 / 空住房 / 平民）/ `resettle_pops {pop_group_id, target_planet_id}`（要政策旗标 resettlement_allowed）。
+  【已验证，实投（大臣，2210.4）】一次迁 100（地球组 1 978→878，Thinis 1→101），每次 65 能量 + 6.5 凝聚力，confirmed=true。
   `_facts` 加了 pops（我方各人口组规模），写操作核对能看到迁移。
+- **growth_report 区域槽误报（2026-12-02，大臣报）**：资源区划的槽（slot_energy / minerals / food）要科技解锁（common/zone_slots 的 unlock：
+  tech_power_hub_1 / tech_mineral_purification_1 / tech_food_processing_1），没科技时界面 can_build 为空。现在按 `_zone_slot_techs` 单列
+  `zone_slots_locked_by_tech`，不算待办。大臣脚本（.claude/skills/stellaris-minister/scripts/*.py）开头加了 stdout UTF-8（cp1252 遇中文崩）。

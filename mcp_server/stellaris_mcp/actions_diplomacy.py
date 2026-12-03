@@ -59,6 +59,7 @@ _ACTION_VTBLS = {
     '0x2592410': 'action_ask_to_join_galactic_empire',
     '0x25925b8': 'action_break_research_agreement',
     '0x2592760': 'action_form_research_agreement',
+    '0x259f520': 'action_form_research_agreement',  # 2449.01: second class, same name function (slot 0x70 sub_aca3e0) as 0x2592760; the name scan kept one vtable per function
     '0x2592908': 'action_break_commercial_pact',
     '0x2592ab0': 'action_break_support',
     '0x2592c58': 'action_support_independence',

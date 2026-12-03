@@ -180,7 +180,12 @@ def _domestic_alerts(s, add) -> None:
         caps = _resource_caps(s)
         for r, cap in caps.items():
             have_r = st['stock'].get(r, 0.0)
-            if cap > 0 and have_r >= 0.95 * cap and st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0) > 0:
+            # A stock that sits exactly on a round 5000 is almost certainly the real cap (2456: energy 30000, food 20000,
+            # consumer goods 20000 while the estimate said 35000 / 25000 / 30000 - some cap sources are not modelled)
+            at_round = have_r >= 10000 and abs(have_r - round(have_r / 5000) * 5000) < 0.5
+            if cap > 0 and (have_r >= 0.95 * cap or at_round) and st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0) > 0:
+                if at_round and have_r < 0.95 * cap:
+                    cap = have_r
                 capnote = f'~{cap:.0f} (estimated cap)' if have_r <= cap * 1.01 else                     f'more than the estimated {cap:.0f} - some cap source is not modelled; a round stock usually means it is at the cap'
                 add('alert_capped_resources', f'{r}: {have_r:.0f} of {capnote}, and still growing - income is wasted; '
                     'sell (market / set_monthly_trade) or spend', {'resource': r}, priority='MEDIUM')

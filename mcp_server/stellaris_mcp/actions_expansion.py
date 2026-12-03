@@ -929,3 +929,63 @@ def _build_megastructure(ctx, fleet_id, planet_id, type, dry_run: bool = False) 
     r = ctx.pipe().request('build_megastructure', fleet_id=int(fleet_id), planet_id=int(planet_id), type=t, dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'cost': x.get('cost'),
             'build_days': x.get('build_days')}
+
+
+# ---------------- Special projects (debris research etc.; recorded 2443.12 from the Situation Log) ----------------
+def _special_projects(s) -> list:
+    """Our open special projects (country events.special_project): id, what, system, days_left (timed ones)."""
+    from .localisation import render
+    _, c = s.country(None)
+    D = s._section('debris') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    out = []
+    for sp in _as_list_any((c.get('events') or {}).get('special_project')):
+        if not isinstance(sp, dict):
+            continue
+        coord = sp.get('coordinate') or {}
+        sysid = None
+        if sp.get('debris') is not None:
+            d = D.get(str(sp['debris'])) or {}
+            sysid = str((d.get('coordinate') or {}).get('origin'))
+            what = 'debris from ' + (render((s.country(str(d.get('from_country')))[1] or {}).get('name')) if d.get('from_country') in s.countries() else '?') \
+                + (f" (resources {d.get('resources')})" if d.get('resources') else '')
+        else:
+            what = sp.get('special_project')
+            if str(coord.get('type')) == '2':
+                sysid = str(((P.get(str(coord.get('id'))) or {}).get('coordinate') or {}).get('origin'))
+        out.append({'project_id': int(sp['id']), 'what': what, 'system_id': int(sysid) if sysid and sysid.isdigit() else None,
+                    'system': s._system_name(sysid) if sysid else None, 'days_left': _f_int(sp.get('days_left')) if sp.get('days_left') else None})
+    return out
+
+
+@action('list_special_projects', '特殊项目（只读）：我方待研究的特殊项目（含战斗残骸，限时的带剩余天数）、所在星系，以及我方每艘科学船能不能去研究'
+        '（游戏逐个校验，带原因，如 "We have no way to reach this project"）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    sci = [f for f in s.fleets_of(me) if 'science' in str(f.get('class'))]
+    pipe = ctx.pipe()
+    rows = _special_projects(s)
+    for r in rows:
+        ok, why = [], {}
+        for f in sci:
+            g = pipe.request('fleet_research_project', fleet_id=int(f['fleet_id']), project_id=r['project_id'], dry_run=True)
+            if g.get('game_ok'):
+                ok.append(f"{f['name']} ({f['fleet_id']})")
+            else:
+                why.setdefault(str(g.get('output', '')).replace('game rejected the research order: ', ''), []).append(f['fleet_id'])
+        r['science_ships_that_can'] = ok
+        r['others_rejected'] = {k: len(v) for k, v in why.items()}
+    rows.sort(key=lambda r: (r['days_left'] is None, r['days_left'] or 0))
+    return {'snapshot_date': s.date, 'projects': rows,
+            'note': 'order: run_action research_project {fleet_id, project_id} (the ship flies there and researches; debris give tech '
+                    'progress on the components seen). A ship must be able to reach it (access / borders)'}
+
+
+@action('research_project', '【会改动游戏】派科学船研究一个特殊项目（含战斗残骸）——和局势日志 / 右键残骸点 "Research Project" 一样（游戏校验，带原因）。'
+        '会替换这艘船的当前指令（含自动化）',
+        params={'fleet_id': '我方科学船舰队 ID', 'project_id': '特殊项目 ID（list_special_projects）', 'dry_run': '只校验，默认 false'})
+def _research_project(ctx, fleet_id, project_id, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('fleet_research_project', fleet_id=int(fleet_id), project_id=int(project_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

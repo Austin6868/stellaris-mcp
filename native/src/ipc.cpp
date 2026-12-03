@@ -991,6 +991,20 @@ std::string handle(const std::string& line) {
             [ids, dry](std::string& out) { return fleet::merge(ids, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_research_project") {
+        // {fleet_id, project_id, dry_run}
+        auto f = req.find("fleet_id");
+        auto pr = req.find("project_id");
+        if (f == req.end() || f->second.kind != json::Value::Number || pr == req.end() || pr->second.kind != json::Value::Number)
+            return error_response(id, "fleet_research_project needs fleet_id and project_id");
+        uint32_t fid = static_cast<uint32_t>(f->second.num);
+        uint32_t pid = static_cast<uint32_t>(pr->second.num);
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [fid, pid, dry](std::string& out) { return fleet::research_project(fid, pid, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "fleet_emergency_ftl") {
         // {fleet_id, dry_run}
         auto f = req.find("fleet_id");

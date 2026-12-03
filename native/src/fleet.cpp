@@ -44,6 +44,7 @@ struct {
     const void* stance_vtbl = nullptr;
     const void* split_vtbl = nullptr;
     const void* emergency_vtbl = nullptr;
+    const void* project_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -287,6 +288,46 @@ int stance_raw(uint32_t fid, int stance, uint32_t player, bool dry, char* msg, s
     }
 }
 
+int project_raw(uint32_t fid, uint32_t project_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.project_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = 0xffffffffu;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = project_id;
+        *reinterpret_cast<uint32_t*>(c + 0x2c) = 2;  // as recorded from the UI
+        char why[600];
+        if (!validate_with_reason(c, why, sizeof why)) {
+            snprintf(msg, cap, "game rejected the research order: %s", why[0] ? why : "(no reason text)");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts: fleet %u researches special project %u", fid, project_id); return 1; }
+        void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "fleet %u: research of special project %u ordered", fid, project_id);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the research order");
+        return -1;
+    }
+}
+
+// Does the function in vtable slot `slot_off` call `target` (call rel32) within its first `len` bytes? (SEH-guarded reads)
+bool slot_calls(const void* vtbl, size_t slot_off, size_t len, const uint8_t* target) {
+    __try {
+        const uint8_t* fn = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(vtbl) + slot_off);
+        if (!fn) return false;
+        for (size_t i = 0; i + 5 <= len; ++i)
+            if (fn[i] == 0xE8 && fn + i + 5 + *reinterpret_cast<const int32_t*>(fn + i + 1) == target) return true;
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 int emergency_raw(uint32_t fid, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         if (!check_fleet(fid, player, msg, cap)) return 0;
@@ -475,6 +516,24 @@ bool init(void* alloc, void* post) {
     if (uint8_t* fs = find_first("FleetStanceCmd", kFleetStanceCmd)) G.stance_vtbl = scan::rel32(fs + kFleetStanceVtbl);
     if (uint8_t* sp = find_first("FleetSplitCmd", kFleetSplitCmd)) G.split_vtbl = scan::rel32(sp + kFsVtbl);
     if (uint8_t* ef = find_first("EmergencyFtlCmd", kEmergencyFtlCmd)) G.emergency_vtbl = scan::rel32(ef + kEfVtbl);
+    if (uint8_t* reach = find_first("SpecialProjectReach", kSpecialProjectReach)) {
+        // several command classes share the clone template; keep the one whose validate (slot 0x40) calls the reach check
+        scan::Range text = scan::main_text();
+        uint8_t* end = text.begin + text.size;
+        uint8_t* p = text.begin;
+        int n = 0;
+        while (p && p < end && n < 16) {
+            int h = 0;
+            scan::Range r{p, static_cast<size_t>(end - p)};
+            uint8_t* m = scan::find(r, kCmdClone30, &h);
+            if (!m) break;
+            ++n;
+            const void* vtbl = scan::rel32(m + kCc30Vtbl);
+            if (slot_calls(vtbl, 0x40, 0x900, reach)) G.project_vtbl = vtbl;
+            p = m + 1;
+        }
+        bridge::log::write("special project command: %d clone candidates, resolved=%d", n, G.project_vtbl != nullptr);
+    }
     bool ok = G.alloc && G.post && G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.merge_vtbl && G.vec_vtbl &&
               G.vec_assign;
     bridge::log::write("fleet commands ready: %d", ok);
@@ -520,6 +579,17 @@ bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::str
     int rc = merge_raw(ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.merge_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet merge %zu fleets (first %u) rc=%d %s", ids.size(), ids[0], rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool research_project(uint32_t fid, uint32_t project_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.project_vtbl && G.fleet_tbl && G.post)) { out = "special project research not available (signature missing)"; return false; }
+    char msg[800];
+    uint64_t before = commands::enqueue_count();
+    int rc = project_raw(fid, project_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.project_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet %u research project %u rc=%d %s", fid, project_id, rc, msg);
     out = msg;
     return rc == 1;
 }

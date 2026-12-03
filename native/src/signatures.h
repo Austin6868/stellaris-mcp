@@ -819,6 +819,22 @@ inline constexpr const char* kEmergencyFtlCmd =
     "FF FF FF FF 44 89 40 0C C7 40 10 00 00 FF FF 66 44 89 40 14 44 88 40 16 44 89 40 18 48 83 C4 20 5B";
 inline constexpr int kEfVtbl = 0x10;
 
+// Research a special project with a science ship (2026-12-03, recorded: Situation Log / right-click debris "Research Project"
+// with UNS Cortez at Annawan, v4.6.1): command vtable 0x25a4558, 0x30 bytes: header + +0x20 fleet ID, +0x24 -1, +0x28 special
+// project ID (country events.special_project id), +0x2c 2 (as recorded). Validate slot 0x40 sub_b59270 (calls the reach check
+// sub_dff9f0: SPECIAL_PROJECT_OUT_OF_REACH / _ALREADY_HAS_SHIPS / _REQUIRES_NO_SHIP), execute slot 0x48 sub_b58950, clone slot
+// 0x60 sub_b677c0. The clone template below matches 5 command classes; the right one is the vtable whose validate calls
+// the reach check (kSpecialProjectReach, unique), resolved at runtime.
+inline constexpr const char* kCmdClone30 =
+    "B9 30 00 00 00 E8 ?? ?? ?? ?? 4C 8B C0 48 89 44 24 30 48 8D 05 ?? ?? ?? ?? 49 89 00 8B 53 08 41 89 50 08 41 C7 40 0C 00 00 00 00 "
+    "0F B7 53 10 66 41 89 50 10 0F B7 53 12 66 41 89 50 12 0F B6 4B 14 41 88 48 14 0F B6 4B 15 41 88 48 15 0F B6 43 16 41 88 40 16 "
+    "8B 43 18 41 89 40 18 48 8D 05 ?? ?? ?? ?? 49 89 00 8B 43 20 41 89 40 20 8B 43 24 41 89 40 24 8B 43 28 41 89 40 28 8B 43 2C "
+    "41 89 40 2C 49 8B C0 48 83 C4 20 5B C3";
+inline constexpr int kCc30Vtbl = 0x5f;
+inline constexpr const char* kSpecialProjectReach =
+    "4C 89 44 24 18 55 57 41 56 48 81 EC D0 00 00 00 48 8D 6C 24 20 48 89 9D D0 00 00 00 48 89 B5 D8 00 00 00 49 8B F0 48 8B FA "
+    "4C 8B F1 8B 82 48 04 00 00 4C 8B 05 ?? ?? ?? ?? 4D 85 C0 74 ?? 8B C8";
+
 // Fleet split / "new fleet from ships" (2026-12-02, static): command vtable 0x2560150, 0x78 bytes, built by the fleet view
 // sub_13a0040 (FLEET_IN_FTL / NOT_ALLOWED_TO_LEAVE_FLEET in its validator sub_b55370): +0x20 country; +0x28 CVector<u32> of
 // ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 DESTINATION fleet ID: -1 = a new fleet

@@ -6,9 +6,84 @@ from __future__ import annotations
 from .actions_core import _as_list_any, _dlc_requirements, _f_int, _f_or_none, _strip_fmt_any, _system_owners, _visible_systems, action
 
 
+
+_VTBL_NAMES: dict = {}
+
+
+def action_vtbl_names() -> dict:
+    """{vtable RVA hex: action name} read from the installed stellaris.exe: every .rdata vtable whose slot 0x70 points to a
+    name function 'lea rax, "ACTION_XXX"; ret'. The hard-coded _ACTION_VTBLS was built on 4.6.0; after the 4.6.1 update
+    every RVA moved and proposals showed as unknown (minister 2449 / 2451). Cached per exe size + mtime (~2 s to build)."""
+    import json
+    import struct
+    from . import config
+    exe = config.GAME_DIR / 'stellaris.exe'
+    try:
+        st = exe.stat()
+    except OSError:
+        return {}
+    key = f'{st.st_size}:{int(st.st_mtime)}'
+    if _VTBL_NAMES.get('_key') == key:
+        return _VTBL_NAMES
+    cache = config.SAVE_DIR.parent / 'mcp_action_vtbls.json'
+    try:
+        c = json.loads(cache.read_text(encoding='utf-8'))
+        if c.get('_key') == key:
+            _VTBL_NAMES.clear()
+            _VTBL_NAMES.update(c)
+            return _VTBL_NAMES
+    except (OSError, ValueError):
+        pass
+    data = exe.read_bytes()
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    nsec = struct.unpack_from('<H', data, pe + 6)[0]
+    opt = struct.unpack_from('<H', data, pe + 20)[0]
+    image_base = struct.unpack_from('<Q', data, pe + 24 + 24)[0]
+    secs = []
+    for i in range(nsec):
+        o = pe + 24 + opt + 40 * i
+        name = data[o:o + 8].rstrip(bytes(1)).decode(errors='replace')
+        vsize, va, rsize, raw = struct.unpack_from('<IIII', data, o + 8)
+        secs.append((name, va, max(vsize, rsize), raw, rsize))
+
+    def off(rva):
+        for _n, va, size, raw, rsize in secs:
+            if va <= rva < va + size and rva - va < rsize:
+                return raw + rva - va
+        return None
+    rd = next((x for x in secs if x[0] == '.rdata'), None)
+    out = {'_key': key}
+    if rd:
+        _n, va, _size, raw, rsize = rd
+        names = {}
+        for o in range(raw, raw + rsize - 8, 8):
+            fn = struct.unpack_from('<Q', data, o)[0] - image_base
+            if not 0x1000 < fn < 0x4000000:
+                continue
+            if fn not in names:
+                fo = off(fn)
+                nm = None
+                if fo is not None and data[fo:fo + 3] == bytes((0x48, 0x8d, 0x05)) and data[fo + 7] == 0xc3:
+                    so = off(fn + 7 + struct.unpack_from('<i', data, fo + 3)[0])
+                    if so is not None:
+                        s = data[so:so + 80].split(bytes(1), 1)[0]
+                        if s.startswith(b'ACTION_') and s.upper() == s and s.replace(b'_', b'').isalnum():
+                            nm = 'action_' + s[7:].decode().lower()
+                names[fn] = nm
+            if names[fn]:
+                out[hex(va + (o - raw) - 0x70)] = names[fn]
+    try:
+        cache.write_text(json.dumps(out), encoding='utf-8')
+    except OSError:
+        pass
+    _VTBL_NAMES.clear()
+    _VTBL_NAMES.update(out)
+    return _VTBL_NAMES
+
+
 # ---------------- 外交：答复对方发来的提案（命令层，和外交答复窗口点"接受 / 拒绝"一样） ----------------
 
-# 行动虚表 → 行动名（2026-11-30：扫工厂 sub_acb620 里每个 'mov edx, 编号 … lea 虚表'，编号按注册表 sub_185940 对名字；60 项，手工核对过 7 项）
+# Fallback only - built on v4.6.0; action_vtbl_names() reads the installed exe. 行动虚表 → 行动名（2026-11-30：扫工厂 sub_acb620 里每个 'mov edx, 编号 … lea 虚表'，编号按注册表 sub_185940 对名字；60 项，手工核对过 7 项）
 _ACTION_VTBLS = {
     # 附庸 / 宗主类（2026-12-02 补：这些不在工厂 sub_acb620 里，另有构造函数如 sub_c22020；按虚表槽 0x70 的名字函数
     # "lea rax, ACTION_XXX; ret" 反查——全 exe 68 个行动虚表，与原表 57 个一致（4 个只是本地化键少了 _status 后缀））
@@ -109,7 +184,7 @@ def _list_diplomatic_proposals(ctx) -> dict:
     except Exception:  # noqa: BLE001
         pass
     for row in rows:
-        row['action'] = _ACTION_VTBLS.get(row.get('vtbl_rva'), '未知（' + str(row.get('vtbl_rva')) + '）')
+        row['action'] = action_vtbl_names().get(row.get('vtbl_rva')) or _ACTION_VTBLS.get(row.get('vtbl_rva')) or             '未知（' + str(row.get('vtbl_rva')) + '）'
         for k in ('party_a', 'party_b'):
             row[k + '_name'] = names.get(str(row.get(k)))
     return {'available': True, 'pending': rows,

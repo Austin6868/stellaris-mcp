@@ -354,3 +354,19 @@ def test_surveyed_by_read_only_in_hint():
             if "get('surveyed_by')" in line and not (f.name == 'gamestate.py' and 'return bool(_as_list(' in line):
                 bad.append(f'{f.relative_to(ROOT).as_posix()}:{i}')
     assert not bad, f'read surveyed_by via Snapshot.planet_surveyed_hint: {bad}'
+
+
+def test_no_hardcoded_rva_tables_in_python():
+    """2451 (minister): the diplomatic action table keyed by v4.6.0 vtable RVAs went stale after the 4.6.1 update and every
+    proposal showed as unknown. Addresses in Python must come from the installed exe (actions_diplomacy.action_vtbl_names) or
+    the bridge; string literals like '0x2599e68' are only allowed in the documented fallback table."""
+    allowed = {'actions_diplomacy.py'}
+    rx = re.compile(r"""['"]0x2[0-9a-f]{6}['"]""")
+    bad = []
+    for f in _py_sources():
+        if f.name in allowed:
+            continue
+        for i, line in enumerate(f.read_text(encoding='utf-8').splitlines(), 1):
+            if rx.search(line) and not line.lstrip().startswith('#'):
+                bad.append(f'{f.relative_to(ROOT).as_posix()}:{i}')
+    assert not bad, f'hard-coded RVA literals (go stale on game updates): {bad}'

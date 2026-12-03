@@ -10,7 +10,16 @@ of a running, non-Ironman, single-player game using **only the stellaris MCP too
 emperor **in Chinese**, in a short court-minister tone ("禀陛下……"). This file is in English; the
 conversation is not.
 
-## Ground rules (non-negotiable)
+## How to read this file (emperor, 2026-12-03)
+
+The emperor's only hard rule for this skill: **it exists to stop the minister from making rules too
+rigid.** Everything below the ground rules is lessons: what happened, why, and what to weigh. They are
+not laws. Decide case by case from the live situation (powers, positions, stockpiles, the enemy's
+fleet). When something truly must always hold (a mechanical trap, a check that must never be skipped),
+do not write it here as "never/always": send it to the tools session so a tool enforces or warns about
+it, and keep only the reasoning here.
+
+## Ground rules (game integrity, the only non-negotiables)
 
 - **Fair play.** No cheats: no `exec_effect`, no resource/console cheats, no `activate_tradition`, no
   `play`/`trigger` to peek through fog. `exec_console` only for `game_paused true|false` and `speed N`.
@@ -366,7 +375,10 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    issued, do not re-issue or recall it: each new order restarts the trip (campaign 4 lost years
    that way). Check `fleet.<id>.movement_manager.coordinate` over time before calling a fleet
    stuck, and research thrusters.
-   Keep one doomstack. **Never split or chase fleets.** Retreated fleets go MIA for months.
+   A single doomstack was usually right in campaigns 1-4 (splitting let the enemy pick off halves, and
+   long chases pulled fleets into fortresses); retreated fleets go MIA for months. Split or chase when
+   the numbers say each part still wins and the chase ends before the enemy's fortified systems
+   (`set_pursuit_leash` keeps it bounded).
 5. Move orders issued before the war starts are dropped if the route crosses closed borders — reissue
    them after declaring.
 6. Newly recruited armies spawn in orbit as transport fleets (UI "Deploy in orbit"), so they do not
@@ -376,7 +388,8 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
 7. Invasions: research army techs first, recruit assault armies on several planets in parallel (each
    colony has its own one-at-a-time army queue), `embark_armies`, land everything at once
    (`list_invasion_targets` → `land_armies`). 6 defence armies beat 11 of ours in campaign 1.
-   **Transports never travel alone (emperor's order, 2410).** In campaign 6 Transport Fleet 1 waited
+   **Transports and escorts (emperor, 2410).** Transports moving through contested space go with a
+   warfleet (`set_escort`); armies already landed need no escort. In campaign 6 Transport Fleet 1 waited
    one jump behind the warfleet at Jolderuun; a roaming enemy fleet caught it, one transport died and
    the rest emergency-FTL'd home, MIA for 4 years, so the invasion had no armies. Keep transports in the
    same system as the doomstack (move both with the same orders, transports evasive) and land only
@@ -390,15 +403,15 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    enemy uses, let the warfleet finish its fight, then bring them together. Check positions with
    `fleet.<id>.movement_manager.coordinate` (jump point to system B lies on the edge toward B).
    **Answering a popup by hand resumes the game.** In 2410 a manual answer_event un-paused it and it ran
-   8 months unattended while I queued builds. Always send `game_paused true` right after a manual
-   answer_event (war_loop does this itself).
+   8 months unattended while I queued builds. Re-pause after a manual answer_event when you mean to
+   stay paused (war_loop does this itself; asked the tools session to make answer_event keep the pause).
    **In wartime watch both sides every step (emperor's order, 2411).** Step 1 month while fleets are in
    contact and run `scripts/war_watch.py` after refresh: our fleets (power, location, ETA, MIA) and every
    enemy warfleet in sight (our fleet/station systems, occupied systems, and their neighbours). Compare
    powers before moving; never leave transports or weak fleets where an enemy stack can reach them.
    **Be proactive, after weighing win/loss (emperor's order, 2411).** Every step, compare powers and give
    each warfleet a purposeful order: destroy (`attack_fleet` follow-and-attack works), intercept, or
-   evade. Never just sit. Hit what you can beat (2411: skipped Deneb star fortress 5249 vs our 5169
+   evade; an idle warfleet should have a reason to be idle. Hit what you can beat (2411: skipped Deneb star fortress 5249 vs our 5169
    with a 2.8k enemy fleet at large; took star holds ~2k instead). Group escorts so the escort beats
    the strongest enemy fleet at large (1st+2nd fleets together with the transports, not the 2nd alone).
    Cross monster-held systems on passive stance (aggressive fleets attack Placid Leviathans / tiyanki

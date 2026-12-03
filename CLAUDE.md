@@ -1227,3 +1227,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   Machine Age). Non-habitat game path untested (no megastructure tech yet). Election support: command 0x2572528 (0x28: +0x20 country, +0x24 leader),
   UI sub_13cfe60, validation sub_78b010 (SELECT_LEADER / NOT_ENOUGH_UNITY / election_cost); pipe op `support_candidate`, MCP `support_candidate {leader_id}`.
   Built; not yet hot-reloaded / tested (minister's war_loop was running). Next election 2416.11.11.
+- **merge then move (2026-12-02, minister 2410: merge 3+16779356 then move_fleet in the same pause -> merged fleet sat at Sirius 5 months)**:
+  the merge executes on the next frame and wipes move orders given to those fleets before it lands. `merge_fleets {…, then_move_to_system | then_move_to_planet}`
+  polls fleets_live (memory) every 0.25 s up to ~7 s until only one of the merged IDs is left, then issues move_fleet to that survivor (reports merged_into).
+  Real merge path untested.

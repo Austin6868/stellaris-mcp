@@ -1227,14 +1227,37 @@ def _disband_ship(ctx, ship_ids, dry_run: bool = False) -> dict:
 
 
 @action('merge_fleets', '【会改动游戏】合并舰队——和舰队界面"合并"一样（须同属我方、在同一处，由游戏判断）。'
-        '合并后保留哪支的编号未实测确认，合并后用 fleet_orders 看',
-        params={'fleet_ids': '舰队 ID 列表（≥2），如 [3, 386] 或 "3,386"', 'dry_run': '只校验，默认 false'})
-def _merge_fleets(ctx, fleet_ids, dry_run: bool = False) -> dict:
+        '【坑】合并在下一帧执行、会清掉同一暂停里给这几支舰队下的移动令（大臣 2410：合并后再 move_fleet，舰队在天狼星停了 5 个月）——'
+        '要合并后移动就用 then_move_to：工具等合并落地（读内存），再给留下的那支下移动令',
+        params={'fleet_ids': '舰队 ID 列表（≥2），如 [3, 386] 或 "3,386"', 'dry_run': '只校验，默认 false',
+                'then_move_to_system': '合并落地后移动到这个星系（可选）', 'then_move_to_planet': '或：移动到这颗星球（可选）'})
+def _merge_fleets(ctx, fleet_ids, dry_run: bool = False, then_move_to_system=None, then_move_to_planet=None) -> dict:
+    import time
     ids = [int(x) for x in (fleet_ids.split(',') if isinstance(fleet_ids, str) else fleet_ids)]
     if len(ids) < 2:
         raise ValueError('至少两支舰队')
-    r = ctx.pipe().request('fleet_merge', fleet_ids=','.join(map(str, ids)), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    pipe = ctx.pipe()
+    r = pipe.request('fleet_merge', fleet_ids=','.join(map(str, ids)), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if dry_run or not out['ok'] or (then_move_to_system is None and then_move_to_planet is None):
+        return out
+    # Commands run on the next frame even while paused: poll the live fleet table until only one of the merged fleets
+    # is left, then give the move order to that survivor (a move issued before the merge lands is wiped by it).
+    survivor = None
+    for _ in range(30):
+        time.sleep(0.25)
+        mine = {int(f['id']) for f in (pipe.request('fleets_live', systems='').get('fleets') or [])}
+        left = [i for i in ids if i in mine]
+        if len(left) == 1:
+            survivor = left[0]
+            break
+    out['merged_into'] = survivor
+    if survivor is None:
+        out['warning'] = '7 秒内没看到合并落地（几支舰队都还在）：没有下移动令，合并后自己 move_fleet'
+        return out
+    mv = _move_fleet(ctx, survivor, system_id=then_move_to_system, planet_id=then_move_to_planet)
+    out['move'] = mv
+    return out
 
 
 _MONSTER_TYPES = {'tiyanki', 'amoeba', 'crystal', 'drone', 'vluur', 'shroud', 'global_event', 'tiyanki_garrison',

@@ -469,8 +469,34 @@ def _score_parts(s, cid: str, c: dict, sys_count: dict) -> dict:
     return {'raw': parts, 'points': pts, 'computed': round(sum(pts.values()), 1)}
 
 
+def _score_history(s, mine: dict) -> dict:
+    """Keep our score parts per game date in a local file and return the change since the previous and the first entry,
+    so a falling score can be attributed (2413 patrol: 15500 -> 14914 in three years and no way to tell why)."""
+    import json
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'score_history.json'
+    try:
+        hist = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        hist = []
+    row = {'date': s.date, 'score': mine.get('score'), 'federation': mine.get('federation_points'), **mine['points'],
+           **{f'econ_{k}': v for k, v in ((mine.get('economy_breakdown') or {}).get('points') or {}).items()}}
+    hist = [h for h in hist if h.get('date') != s.date] + [row]
+    hist.sort(key=lambda h: tuple(int(x) for x in str(h['date']).split('.')))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(hist[-200:], ensure_ascii=False), encoding='utf-8')
+
+    def delta(a, b):
+        return {k: round(b[k] - a[k], 1) for k in b if k != 'date' and isinstance(b.get(k), (int, float)) and isinstance(a.get(k), (int, float))
+                and abs(b[k] - a[k]) >= 0.5}
+    i = hist.index(row)
+    return {'entries': len(hist), 'since_previous': {'from': hist[i - 1]['date'], **delta(hist[i - 1], row)} if i > 0 else None,
+            'since_first': {'from': hist[0]['date'], **delta(hist[0], row)} if i > 0 else None}
+
+
 @action('victory_status', '胜利分 / 排名（只读，等同"胜利"界面）：我方名次和分数构成（经济实力 ×1、科技实力 ×0.25、人口 ×0.02、殖民地 ×50、星系 ×10，'
-        '军力不计分），已接触国家的名次和分数，胜利年份还剩几年；看分数差在哪一项',
+        '军力不计分；联邦成员额外 +0.1 × 全体成员基础分之和），已接触国家的名次和分数，胜利年份还剩几年；history = 和上次 / 第一次调用相比各项变了多少'
+        '（分数历史只记在本地文件 score_history.json）',
         params={'max_age_s': '快照最大陈旧秒数，默认 120'})
 def _victory_status(ctx, max_age_s: float = 120) -> dict:
     import re as _re2
@@ -492,6 +518,10 @@ def _victory_status(ctx, max_age_s: float = 120) -> dict:
     _, mc = s.country(me)
     mine = _score_parts(s, me, mc, sys_count)
     mine['economy_breakdown'] = actions_planets._econ_power_parts(mc)
+    # Federation term (verified 2413.08 on both members to 0.1 points): score = own base + 0.1 x (sum of every member's
+    # base score, own included). Derived here from our own public score only, without the partners' numbers.
+    mine['federation_points'] = round(_f_float(mc.get('victory_score')) - mine['computed'], 1) if mc.get('federation') is not None else 0.0
+    mine['history'] = _score_history(s, mine)
     regular = [cid for cid, c in rows if c.get('type') == 'default']
     mine.update({'rank': _f_int(mc.get('victory_rank')), 'score': round(_f_float(mc.get('victory_score')), 1), 'ranked_countries': len(rows),
                  'rank_among_regular_empires': regular.index(me) + 1 if me in regular else None, 'regular_empires': len(regular),
@@ -515,7 +545,8 @@ def _victory_status(ctx, max_age_s: float = 120) -> dict:
             out['years_left'] = round(end - float(str(s.date).split('.')[0]) - (float(str(s.date).split('.')[1]) - 1) / 12, 1)
     except Exception as e:  # noqa: BLE001
         out['victory_year_error'] = str(e)
-    out['note'] = ('computed 是按 defines 权重自己算的（2212 核对：普通帝国全部和存档 victory_score 差 < 0.2），有出入说明还有附庸 / 联邦成员 / 危机击杀。'
+    out['note'] = ('computed 是按 defines 权重自己算的基础分（2212 核对：普通帝国全部和存档 victory_score 差 < 0.2）；federation_points = 分数 - 基础分，'
+                   '2413 核对：联邦成员分数 = 基础分 + 0.1 × 全体成员基础分之和（含自己），所以盟友变强也给我们加分。'
                    '堕落帝国分数极高（科技实力巨大）排在最前，它们算不算到期胜利没核实——先盯 rank_among_regular_empires。'
                    '殖民地一个 50 分、星系一个 10 分——扩张是最直接的加分；经济实力看经济产出')
     return out

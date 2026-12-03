@@ -183,7 +183,18 @@ def collect(ctx, s) -> list:
         col = COL.get(str(p['colony'])) or {}
         civ, pops = _f_float(col.get('civilian')), _f_float(col.get('num_pops'))
         if civ >= max(100.0, 0.02 * pops):
-            add('planet_unemployment', f'{render(p.get("name"))}: {civ:.0f} unemployed (civilians) of {pops:.0f} pops',
+            # Jobs we capped ourselves on the same planet (set_job_limit) while pops sit unemployed (2417: artisans capped at
+            # 9 / 14 on three planets produced 270-440 unemployed each)
+            capped = []
+            try:
+                from . import actions_planets
+                _n, rows = actions_planets._colony_jobs(s, int(pid))
+                capped = [f"{r['type']} {r['jobs_limit']:g}/{r['jobs_max']:g}" for r in rows
+                          if r.get('jobs_limit') is not None and r['jobs_limit'] < r['jobs_max'] - 0.01]
+            except Exception:  # noqa: BLE001
+                pass
+            extra = f'; jobs capped by us here: {", ".join(capped)} (set_job_limit back up?)' if capped else ''
+            add('planet_unemployment', f'{render(p.get("name"))}: {civ:.0f} unemployed (civilians) of {pops:.0f} pops{extra}',
                 {'planet_id': int(pid)}, title='Unemployment')
         stab = col.get('stability')
         if stab is not None and _f_float(stab) < 30:

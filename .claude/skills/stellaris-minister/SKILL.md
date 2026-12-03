@@ -227,7 +227,10 @@ for 75 years.
   districts, habitat districts. Check strategic upkeep (motes/crystals) afterwards and raise those buys.
   But dry_run the unit price first: in 2403-05 a 45/mo volatile-motes buy at 37.5 trade each (~1700/mo) plus
   crystals/energy/food buys drained trade 31.5k -> 6.7k in 18 months. Cover strategic upkeep with your own
-  chemical/crystal plants where possible; keep market buys to what the stock runway actually needs. Campaign 6, 2373: two subsidy edicts listed at 30 unity cost ~395 unity/mo because edict
+  chemical/crystal plants where possible; keep market buys to what the stock runway actually needs.
+  It happened again 2409-11 (trade 24k -> 1.8k): prices drift up as you buy (minerals 3.85, crystals 19 each)
+  and buys stop silently when trade runs out. Re-price every buy yearly, keep total buys <= trade income +
+  sells, and keep a watchlist `stockpile` guard on trade. Campaign 6, 2373: two subsidy edicts listed at 30 unity cost ~395 unity/mo because edict
   costs scale with sprawl over the admin cap - check the unity balance the year after enabling any edict.
 - Adopt traditions as soon as unity allows (`get_traditions` / `adopt_tradition`); pick ascension perks
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).

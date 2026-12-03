@@ -61,13 +61,15 @@ _FMT = re.compile(r'§.|£[a-z_]+£?')
 _REF = re.compile(r'\$([A-Za-z0-9_.\-]+)\$')
 
 
-def _loc(key: str | None, depth: int = 0) -> str | None:
-    """本地化 + 展开 $其他key$ 引用（最多 3 层）+ 去掉 §G…§! 颜色码和 £图标£。"""
+def _loc(key: str | None) -> str | None:
+    """本地化 + 展开 $其他key$ 引用（最多 3 层）+ 去掉 §G…§! 颜色码和 £图标£。
+    Iterative: three substitution rounds instead of recursion."""
     if not key:
         return None
-    t = table().get(key, key)
-    if depth < 3:
-        t = _REF.sub(lambda m: _loc(m.group(1), depth + 1) if m.group(1) in table() else m.group(0), t)
+    tbl = table()
+    t = tbl.get(key, key)
+    for _ in range(3):
+        t = _REF.sub(lambda m: tbl[m.group(1)] if m.group(1) in tbl else m.group(0), t)
     return _FMT.sub('', t)
 
 

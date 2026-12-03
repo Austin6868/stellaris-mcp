@@ -46,41 +46,62 @@ def _ordinal(num: str) -> str:
     return f'{n}{suffix}'
 
 
-def _adjective(obj) -> str:
+_MAX_DEPTH = 8
+
+
+def _adjective_text(obj, rendered) -> str:
     key = obj.get('key') if isinstance(obj, dict) else obj
     for k in (f'{key}_adj', f'{key}_ADJ'):
         t = _lookup(k)
         if t:
             return t
-    return render(obj)
+    return rendered
 
 
-def render(obj, depth: int = 0) -> str:
+def _adjective(obj) -> str:
+    return _adjective_text(obj, render(obj))
+
+
+def _leaf(obj, depth):
+    """Rendering of anything that is not an unexpanded dict node (None, too deep, plain string, other scalars)."""
     if obj is None:
         return ''
-    if depth > 8:
+    if depth > _MAX_DEPTH:
         return '…'
     if isinstance(obj, str):
         return _lookup(obj) or obj
-    if not isinstance(obj, dict):
-        return str(obj)
+    return str(obj)
+
+
+def _children(obj, depth):
+    """(child, child_depth) pairs a dict node needs rendered first."""
+    vs = _vars(obj)
+    out = [(v, depth + 1) for v in vs.values()]
+    if obj.get('key', '') == '%ADJECTIVE%':
+        out.append((vs.get('adjective'), 0))  # the adjective fallback renders its object from depth 0
+    return out
+
+
+def _render_node(obj, depth, R) -> str:
+    """Render one dict node; R(child, child_depth) returns an already-rendered child."""
     key = obj.get('key', '')
     vs = _vars(obj)
     if key == '%ADJECTIVE%':
-        return f"{_adjective(vs.get('adjective'))} {render(vs.get('1'), depth + 1)}".strip()
+        adj = vs.get('adjective')
+        return f"{_adjective_text(adj, R(adj, 0))} {R(vs.get('1'), depth + 1)}".strip()
     if key == '%ADJ%':
-        return render(vs.get('1'), depth + 1)
+        return R(vs.get('1'), depth + 1)
     if key == '%SEQ%':
         # 序号名，如 fmt=HUMAN1_FLEET ("$ORD$ Fleet")，num=1 → "1st Fleet"
-        fmt = render(vs.get('fmt'), depth + 1)
-        num = render(vs.get('num'), depth + 1)
+        fmt = R(vs.get('fmt'), depth + 1)
+        num = R(vs.get('num'), depth + 1)
         return fmt.replace('$ORD$', _ordinal(num)).replace('$C$', num).replace('$R$', num)
     text = _lookup(key)
     if text is None:
         if vs:
             # 没有本地化文本的模板（如 PREFIX_NAME_FORMAT）：按变量拼接，前缀放最前
             order = sorted(vs, key=lambda k: 0 if 'PREFIX' in k.upper() else 1)
-            return ' '.join(render(vs[k], depth + 1) for k in order).strip()
+            return ' '.join(R(vs[k], depth + 1) for k in order).strip()
         # 兜底：预设帝国名之类查不到本地化的 key（如 NAME_Commonwealth_of_Man）→ 去前缀、下划线变空格
         text = key[5:].replace('_', ' ') if key.startswith('NAME_') else key
     used = set()
@@ -89,10 +110,35 @@ def render(obj, depth: int = 0) -> str:
         name = m.group(1).split('|')[0]
         if name in vs:
             used.add(name)
-            return render(vs[name], depth + 1)
+            return R(vs[name], depth + 1)
         return m.group(0)
 
     text = _VAR.sub(sub, text)
     if '1' in vs and '1' not in used:
-        text = f"{text} {render(vs['1'], depth + 1)}"
+        text = f"{text} {R(vs['1'], depth + 1)}"
     return text.strip()
+
+
+def render(obj, depth: int = 0) -> str:
+    """Render a localisation object (key + variables) to text. Iterative post-order walk with a memo keyed by
+    (node identity, depth): children are rendered before their parent, so no recursion is needed."""
+    memo = {}
+
+    def R(o, d):
+        if isinstance(o, dict) and d <= _MAX_DEPTH:
+            return memo[(id(o), d)]
+        return _leaf(o, d)
+
+    stack = [(obj, depth, False)]
+    while stack:
+        o, d, expanded = stack.pop()
+        if not isinstance(o, dict) or d > _MAX_DEPTH or (id(o), d) in memo:
+            continue
+        if expanded:
+            memo[(id(o), d)] = _render_node(o, d, R)
+            continue
+        stack.append((o, d, True))
+        for c, cd in _children(o, d):
+            if isinstance(c, dict) and cd <= _MAX_DEPTH and (id(c), cd) not in memo:
+                stack.append((c, cd, False))
+    return R(obj, depth)

@@ -103,7 +103,7 @@ def main():
                     continue
                 we_att = me in att
                 key = (b.get("date"), b.get("system"), b.get("colony"), b.get("type"), b.get("attacker_losses"), b.get("defender_losses"))
-                f = lambda k: float(b.get(k) or 0)  # noqa: E731
+                f = lambda k, b=b: float(b.get(k) or 0)  # noqa: E731
                 out[key] = {"date": b.get("date"), "type": b.get("type"), "system": b.get("system"), "colony": b.get("colony"),
                             "our_losses": int(f("attacker_losses" if we_att else "defender_losses")),
                             "their_losses": int(f("defender_losses" if we_att else "attacker_losses")),

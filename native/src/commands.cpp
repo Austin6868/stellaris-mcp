@@ -189,10 +189,10 @@ uint8_t __fastcall enqueue_detour(void* session, void* cmd) {
             // 加入建造队列命令（0x25a2038，逆向用）：+0x20 是可建造项对象，入队时还活着——连同它的虚表和前 0x60 字节一起记下
             // （招募陆军的参数在可建造项里；2026-11-30 加）。数据库项指针事后可用 tools/re/peek.py 读名字。
             if (vtbl && reinterpret_cast<uintptr_t>(vtbl) - reinterpret_cast<uintptr_t>(g_base) == 0x25a2038) {
-                auto* b = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(cmd) + 0x20);
-                if (b) {
-                    bridge::log::write("  buildable of cmd #%llu: %p vtbl rva 0x%llx", r.seq, b,
-                                       (unsigned long long)rva_of(*reinterpret_cast<void**>(b)));
+                uint8_t* b = nullptr;
+                void* bvt = nullptr;
+                if (safe_copy(&b, static_cast<uint8_t*>(cmd) + 0x20, sizeof b) && b && safe_copy(&bvt, b, sizeof bvt)) {
+                    bridge::log::write("  buildable of cmd #%llu: %p vtbl rva 0x%llx", r.seq, b, (unsigned long long)rva_of(bvt));
                     for (int off = 0; off < 0x60; off += 0x10) {
                         char line[0x10 * 2 + 1];
                         hexdump(b + off, 0x10, line, sizeof line);

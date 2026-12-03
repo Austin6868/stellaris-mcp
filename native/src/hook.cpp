@@ -11,10 +11,10 @@ namespace bridge::hook {
 namespace {
 
 struct Installed {
-    const char* name;
-    uint8_t* target;
+    const char* name = nullptr;
+    uint8_t* target = nullptr;
     uint8_t original[15];
-    uint8_t* tramp;
+    uint8_t* tramp = nullptr;
 };
 Installed g_hooks[16];
 int g_count = 0;

@@ -1,5 +1,5 @@
 """Queue many buildings: python batch_build.py planet:zone:type ..."""
-import asyncio, sys, json
+import asyncio, sys
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 from econsum import call, ROOT
 from mcp import ClientSession, StdioServerParameters

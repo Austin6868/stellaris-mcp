@@ -1,0 +1,268 @@
+"""Static checks for pitfalls we already hit once. Each test names the incident it guards against.
+
+Rule (user, 2026-12-02): every code pitfall becomes a check here instead of a note in memory / CLAUDE.md.
+These tests read source files only - no game, no bridge, no imports of game-dependent code.
+"""
+import ast
+import re
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PKG = ROOT / 'mcp_server' / 'stellaris_mcp'
+REGISTRY_SRC = PKG / 'actions_registry.py'
+IPC_SRC = ROOT / 'native' / 'src' / 'ipc.cpp'
+SIG_SRC = ROOT / 'native' / 'src' / 'signatures.h'
+SCRIPTS = ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'scripts'
+WRITE_MARK = '会改动游戏'
+
+
+def _py_sources():
+    for d in (PKG, ROOT / 'tools', SCRIPTS):
+        yield from d.rglob('*.py')
+
+
+def _ipc_ops() -> set:
+    return set(re.findall(r'op->second\.str == "([a-z_]+)"', IPC_SRC.read_text(encoding='utf-8')))
+
+
+# ---- 1. actions_registry.py top-level names ----
+def test_no_duplicate_top_level_names():
+    """2026-12-01: system_survey's new _founder_species(s) silently replaced the army tools' _founder_species(ctx)."""
+    text = REGISTRY_SRC.read_text(encoding='utf-8')
+    names = re.findall(r'^def ([A-Za-z_][A-Za-z0-9_]*)\(', text, re.M) + re.findall(r'^([A-Z_][A-Z0-9_]*)\s*[:=]', text, re.M)
+    dups = [n for n, c in Counter(names).items() if c > 1]
+    assert not dups, f'duplicate top-level names in actions_registry.py (the later one silently wins): {dups}'
+
+
+# ---- 2. pipe ops used from Python must exist in the DLL ----
+def test_pipe_ops_exist_in_ipc():
+    """A misspelled / renamed op only fails at runtime with 'unknown op' (e.g. fleet_stance called with the wrong name)."""
+    ops = _ipc_ops()
+    pipe_src = (PKG / 'pipe.py').read_text(encoding='utf-8')
+    used = {}
+    for f in _py_sources():
+        for m in re.finditer(r"\.request\(\s*['\"]([a-z_]+)['\"]", f.read_text(encoding='utf-8')):
+            used.setdefault(m.group(1), set()).add(f.relative_to(ROOT).as_posix())
+    used.update({op: {'pipe.py'} for op in re.findall(r"self\.request\(\s*['\"]([a-z_]+)['\"]", pipe_src)})
+    missing = {op: sorted(files) for op, files in used.items() if op not in ops}
+    assert not missing, f'pipe ops used in Python but not handled in native/src/ipc.cpp: {missing}'
+
+
+# ---- 3. signatures.h ----
+def test_signatures_inside_namespace_and_unique():
+    """2026-12-02: signatures appended after the closing '}  // namespace bridge::sig' compiled into the global namespace;
+    kCdGlobal was defined twice (rename to kCivicDbGlobal)."""
+    text = SIG_SRC.read_text(encoding='utf-8')
+    close = text.rfind('}  // namespace bridge::sig')
+    assert close != -1, 'closing tag "}  // namespace bridge::sig" not found'
+    tail = text[close:]
+    assert 'constexpr' not in tail, 'constants defined after the closing tag of namespace bridge::sig'
+    names = re.findall(r'inline constexpr [^=]*?\b(k[A-Za-z0-9_]+)\s*=', text)
+    dups = [n for n, c in Counter(names).items() if c > 1]
+    assert not dups, f'signature constants defined twice: {dups}'
+
+
+# ---- 4. hot reload must know every module ----
+def test_reload_order_covers_package():
+    """server.py reloads only modules listed in _RELOAD_ORDER; an unlisted module keeps running old code until reconnect."""
+    src = (PKG / 'server.py').read_text(encoding='utf-8')
+    m = re.search(r'_RELOAD_ORDER = \[(.*?)\]', src, re.S)
+    listed = set(re.findall(r"'([a-z_]+)'", m.group(1)))
+    modules = {p.stem for p in PKG.glob('*.py')} - {'server', '__init__', '__main__'}
+    missing = modules - listed
+    assert not missing, f'modules missing from server._RELOAD_ORDER (hot reload will not pick them up): {sorted(missing)}'
+
+
+# ---- 5. minister scripts print Chinese ----
+def test_scripts_force_utf8_stdout():
+    """2210: minister scripts crashed with UnicodeEncodeError on the cp1252 console when printing Chinese."""
+    bad = []
+    for f in sorted(SCRIPTS.glob('*.py')):
+        t = f.read_text(encoding='utf-8')
+        if 'print(' in t and 'reconfigure(' not in t:
+            bad.append(f.name)
+    assert not bad, f'scripts that print without sys.stdout.reconfigure(encoding="utf-8"): {bad}'
+
+
+# ---- 6. fog of war ----
+FOG_FALSE_ALLOWED = {'war_watch.py', 'gamestate.py', 'server.py', 'console.py'}
+
+
+def test_fog_false_only_in_whitelisted_files():
+    """Fair play: Snapshot(fog=False) reads everything in the save. war_watch.py uses it but filters to our vision
+    (it once printed enemy fleet destinations - removed 2026-12-02). New uses must be reviewed and whitelisted."""
+    bad = []
+    for f in _py_sources():
+        if f.name in FOG_FALSE_ALLOWED:
+            continue
+        for node in ast.walk(ast.parse(f.read_text(encoding='utf-8'))):
+            if isinstance(node, ast.keyword) and node.arg == 'fog' and isinstance(node.value, ast.Constant) and node.value.value is False:
+                bad.append(f.relative_to(ROOT).as_posix())
+    assert not bad, f'fog=False outside the reviewed whitelist {sorted(FOG_FALSE_ALLOWED)}: {bad}'
+
+
+# ---- 7. actions ----
+def _actions():
+    """[(name, description, declared params, function node)] from @action(...) decorators, via AST."""
+    tree = ast.parse(REGISTRY_SRC.read_text(encoding='utf-8'))
+    out = []
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        for d in node.decorator_list:
+            if isinstance(d, ast.Call) and getattr(d.func, 'id', None) == 'action':
+                name = d.args[0].value
+                desc = ''.join(c.value for c in ast.walk(d.args[1]) if isinstance(c, ast.Constant) and isinstance(c.value, str))
+                params = set()
+                for kw in d.keywords:
+                    if kw.arg == 'params' and isinstance(kw.value, ast.Dict):
+                        params = {k.value for k in kw.value.keys if isinstance(k, ast.Constant)}  # set of names
+                out.append((name, desc, params, node))
+    return out
+
+
+def test_action_params_match_signature():
+    """run_action passes params straight to the function: a documented param the function does not take fails at runtime
+    (2026-12-02: growth_levers {planet_id} -> hidden TypeError); an undocumented param is invisible to the minister."""
+    problems = []
+    for name, _desc, params, fn in _actions():
+        args = [a.arg for a in fn.args.args[1:]] + [a.arg for a in fn.args.kwonlyargs]
+        extra_doc = params - set(args)
+        if extra_doc:
+            problems.append(f'{name}: documented but not accepted: {sorted(extra_doc)}')
+    assert not problems, 'action params out of sync with signatures:\n' + '\n'.join(problems)
+
+
+# Ops that change no game state (save_game only writes a save file)
+NON_GAME_OPS = {'save_game'}
+# (op, keyword) pairs: the op is a pure read when called without that keyword (reform_civics without civics = read current civics)
+READ_WITHOUT_KW = {('reform_civics', 'civics')}
+READ_OPS = {'build_dry_batch', 'can_adopt_traditions', 'diplo_pending', 'empire_stats', 'fleets_live', 'game_info', 'lifecycle_status',
+            'list_popups', 'ping', 'policy_names', 'recent_commands', 'research_queues', 'status', 'tradition_cost', 'wait_events',
+            'wars_live', 'ascension_info', 'automation_state', 'record_commands', 'galactic_community', 'exec_console', 'reload_core'}
+
+
+def test_write_actions_are_marked():
+    """Actions that send a write command must say 会改动游戏 so they get the before/after save check
+    (2026-12-01: build_outpost lost dry_run and really built; a refused-at-execution order went unnoticed)."""
+    write_ops = _ipc_ops() - READ_OPS - NON_GAME_OPS
+    problems = []
+    for name, desc, _params, fn in _actions():
+        if WRITE_MARK in desc:
+            continue
+        for call in ast.walk(fn):
+            if not (isinstance(call, ast.Call) and getattr(call.func, 'attr', None) == 'request' and call.args
+                    and isinstance(call.args[0], ast.Constant) and call.args[0].value in write_ops):
+                continue
+            dry = next((k.value for k in call.keywords if k.arg == 'dry_run'), None)
+            if isinstance(dry, ast.Constant) and dry.value is True:
+                continue  # validation-only call
+            kws = {k.arg for k in call.keywords}
+            if any(op == call.args[0].value and kw not in kws for op, kw in READ_WITHOUT_KW):
+                continue  # read form of the op
+            problems.append(f'{name}: calls write op {call.args[0].value!r} without the {WRITE_MARK} marker')
+    assert not problems, '\n'.join(problems)
+
+
+# ---- 8. anti-patterns: recursion, wild pointers (user, 2026-12-02: "把野指针 递归这种 anti pattern 全禁掉") ----
+import sys as _sys  # noqa: E402
+
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cpp_scan  # noqa: E402
+
+CPP_FILES = sorted((ROOT / 'native' / 'src').glob('*.cpp'))
+# Functions that dereference memory we own (not game memory), so they need no SEH guard; keep the reason next to each.
+UNGUARDED_DEREF_OK = {
+    ('game.cpp', 'pdx_string_plain'): 'reads PdxString objects built by our own pdx_string_make',
+    ('empire.cpp', 'init'): 'reads signature bytes from the stellaris.exe image (always mapped)',
+    ('empire.cpp', 'db_find_unguarded'): 'only called from db_find, which wraps it in __try',
+}
+# Pointer members that cannot take a default initializer (union aliasing a buffer, layout mirrors a game type)
+UNINIT_POINTER_OK = {('game.cpp', 'char* ptr')}
+DELETE_OK = {'delete_obj'}  # calls the game's own virtual destructor on objects we created
+
+
+def _cpp(f):
+    return cpp_scan.strip(f.read_text(encoding='utf-8'))
+
+
+def test_cpp_no_recursion():
+    """No recursion in the injected DLL: it runs on the game's main thread with the game's stack."""
+    found = []
+    for f in CPP_FILES:
+        for cyc in cpp_scan.cycles(cpp_scan.call_graph(cpp_scan.functions(_cpp(f)))):
+            found.append(f'{f.name}: {cyc}')
+    assert not found, 'recursive call cycles in native code:\n' + '\n'.join(found)
+
+
+def test_cpp_game_memory_reads_are_seh_guarded():
+    """Every function that dereferences raw memory (*reinterpret_cast<...>) must have __try, or be called (within its file)
+    only from guarded functions. 2026-12-02: declare_war / save_game / claim_system / the EnqueueCommand detour read game
+    memory unguarded - a stale pointer there crashes the game instead of returning an error."""
+    bad = []
+    for f in CPP_FILES:
+        fs = cpp_scan.functions(_cpp(f))
+        graph = cpp_scan.call_graph(fs)
+        callers = {}
+        for a, cs in graph.items():
+            for c in cs:
+                callers.setdefault(c, set()).add(a)
+        guarded = {n for n, b in fs if '__try' in b}
+        changed = True
+        while changed:
+            changed = False
+            for n, _ in fs:
+                cs = callers.get(n, set())
+                if n not in guarded and cs and all(c in guarded for c in cs):
+                    guarded.add(n)
+                    changed = True
+        for n, b in fs:
+            if '*reinterpret_cast<' in b.replace(' ', '') and n not in guarded and (f.name, n) not in UNGUARDED_DEREF_OK:
+                bad.append(f'{f.name}:{n}')
+    assert not bad, f'raw memory dereference outside any __try call chain: {sorted(set(bad))}'
+
+
+def test_cpp_no_uninitialized_pointers():
+    """Wild pointers: every raw pointer variable / member gets an initializer (= nullptr or a value)."""
+    bad = []
+    for f in CPP_FILES:
+        for m in re.finditer(r'^\s*(?:const\s+)?[A-Za-z_][\w:]*\s*\*+\s*(\w+)\s*;', _cpp(f), re.M):
+            decl = ' '.join(m.group(0).split()).rstrip(';')
+            if (f.name, decl) not in UNINIT_POINTER_OK:
+                bad.append(f'{f.name}: {decl}')
+    assert not bad, f'uninitialized raw pointers: {bad}'
+
+
+def test_cpp_no_delete_or_free_of_game_objects():
+    """We never own game objects: freeing one corrupts the game heap. Only delete_obj (game's virtual destructor on
+    objects we created ourselves) is allowed."""
+    bad = []
+    for f in CPP_FILES:
+        t = _cpp(f)
+        for m in re.finditer(r'(?<![\w.>])(delete|free|HeapFree)\b\s*[\[(]?', t):
+            line = t[m.start():t.find('\n', m.start())].strip()
+            if not any(ok in line for ok in DELETE_OK):
+                bad.append(f'{f.name}: {line[:60]}')
+    assert not bad, f'delete / free in native code: {bad}'
+
+
+def _py_recursion(path):
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    graph = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            calls = {c.func.id for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+            graph.setdefault(node.name, set()).update(calls)
+    names = set(graph)
+    graph = {k: {c for c in v if c in names} for k, v in graph.items()}
+    return cpp_scan.cycles(graph)
+
+
+def test_python_no_recursion():
+    """No recursion in our Python either (deep save trees made recursive walkers risky; use explicit stacks)."""
+    found = []
+    for f in _py_sources():
+        for cyc in _py_recursion(f):
+            found.append(f'{f.relative_to(ROOT).as_posix()}: {cyc}')
+    assert not found, 'recursive call cycles in Python:\n' + '\n'.join(found)

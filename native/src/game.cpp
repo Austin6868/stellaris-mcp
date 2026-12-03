@@ -33,8 +33,8 @@ static_assert(sizeof(PdxString) == 0x30);
 
 // 参数列表（24 字节）：虚表、数据数组、容量、个数（析构函数读 +0x14 作为个数）。
 struct TokenList {
-    const void* vtbl;
-    PdxString* data;  // 【推断】元素就是 PdxString
+    const void* vtbl = nullptr;
+    PdxString* data = nullptr;  // 【推断】元素就是 PdxString
     int32_t cap;
     int32_t count;
 };

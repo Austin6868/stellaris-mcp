@@ -203,7 +203,39 @@ uint8_t* find_first(const char* name, const char* pat, int* hits) {
     return p;
 }
 
+// Guarded reads of game memory for code paths outside any __try (a bad pointer returns false instead of crashing the game).
+bool safe_read_ptr(const void* addr, void** out) {
+    __try {
+        *out = *reinterpret_cast<void* const*>(addr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *out = nullptr;
+        return false;
+    }
+}
+
+bool safe_read_u32(const void* addr, uint32_t* out) {
+    __try {
+        *out = *reinterpret_cast<const uint32_t*>(addr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *out = 0;
+        return false;
+    }
+}
+
+uint8_t* db_find_unguarded(void** global, const char* key, size_t klen);
+
+// Some callers (declare_war, set_species_right...) are not inside a __try, so the lookup guards itself.
 uint8_t* db_find(void** global, const char* key, size_t klen) {
+    __try {
+        return db_find_unguarded(global, key, klen);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+uint8_t* db_find_unguarded(void** global, const char* key, size_t klen) {
     auto* db = static_cast<uint8_t*>(*global);
     if (!db) return nullptr;
     int n = *reinterpret_cast<int*>(db + 0x64);
@@ -1641,8 +1673,8 @@ bool save_game(const std::string& name, bool overwrite, std::string& out) {
     if (name.empty() || name.size() > 100 || name.find_first_of("\\/:*?\"<>|") != std::string::npos) { out = "bad file name"; return false; }
     void* ig = nullptr;
     if (!in_game(&ig)) { out = "not in a game"; return false; }
-    void* mgr = *reinterpret_cast<void**>(static_cast<uint8_t*>(ig) + G.save_mgr_off);
-    if (!mgr) { out = "save manager missing"; return false; }
+    void* mgr = nullptr;
+    if (!safe_read_ptr(static_cast<uint8_t*>(ig) + G.save_mgr_off, &mgr) || !mgr) { out = "save manager missing"; return false; }
     alignas(16) uint8_t s[game::kPdxStringSize];
     game::pdx_string_make(s, name.c_str());
     int rc = save_raw(mgr, s, overwrite);
@@ -1720,7 +1752,8 @@ bool claim_system(uint32_t system_id, uint32_t player, bool dry, std::string& ou
     if (!(G.post && G.claim_vtbl && pm)) { out = "claims not available (signature missing)"; return false; }
     char msg[400];
     uint64_t before = commands::enqueue_count();
-    uint32_t c0 = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(pm) + 0xc0);
+    uint32_t c0 = 0;
+    if (!safe_read_u32(static_cast<uint8_t*>(pm) + 0xc0, &c0)) { out = "player manager not readable"; return false; }
     int rc = claim_raw(system_id, player, c0, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.claim_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("claim system %u -> rc=%d %s", system_id, rc, msg);

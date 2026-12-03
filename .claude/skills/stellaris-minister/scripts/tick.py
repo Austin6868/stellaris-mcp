@@ -1,7 +1,7 @@
 """Peacetime tick: econsum + outpost targets + station targets + contacted countries."""
-import asyncio, json, subprocess, sys
+import asyncio, json
 import sys as _sys_utf8; _sys_utf8.stdout.reconfigure(encoding='utf-8', errors='replace')  # cp1252 控制台遇到中文会崩（大臣 2210 报）
-from econsum import call, ROOT, main as econ
+from econsum import call, ROOT
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 

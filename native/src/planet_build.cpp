@@ -188,8 +188,8 @@ void delete_obj(void* o) {
 
 // 星球子对象（句柄解析结果）+ 所有者 + 殖民地 ID + 队列 ID
 struct PlanetInfo {
-    uint8_t* sub;
-    uint32_t owner, colony_id, queue_id;
+    uint8_t* sub = nullptr;
+    uint32_t owner = 0, colony_id = 0, queue_id = 0;
 };
 
 int planet_info_raw(uint32_t planet_id, PlanetInfo* pi, char* msg, size_t cap) {

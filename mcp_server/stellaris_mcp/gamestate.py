@@ -631,18 +631,22 @@ def date_key(date: str | None) -> tuple:
         return (0, 0, 0)
 
 
-def _mentions_country(node, cid: str, depth: int = 0) -> bool:
-    if depth > 6:
-        return False
-    if isinstance(node, dict):
-        for k, v in node.items():
-            if k in ('country', 'owner', 'leader', 'members', 'attackers', 'defenders') and \
-                    (v == cid or (isinstance(v, list) and cid in v)):
-                return True
-            if _mentions_country(v, cid, depth + 1):
-                return True
-    elif isinstance(node, list):
-        return any(_mentions_country(x, cid, depth + 1) for x in node)
+def _mentions_country(node, cid: str) -> bool:
+    """Does any country-ish field (country / owner / leader / members / attackers / defenders) within 6 levels name cid?
+    Iterative depth-first walk (explicit stack)."""
+    stack = [(node, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > 6:
+            continue
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if k in ('country', 'owner', 'leader', 'members', 'attackers', 'defenders') and \
+                        (v == cid or (isinstance(v, list) and cid in v)):
+                    return True
+                stack.append((v, depth + 1))
+        elif isinstance(cur, list):
+            stack.extend((x, depth + 1) for x in cur)
     return False
 
 

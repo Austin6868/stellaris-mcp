@@ -17,3 +17,7 @@ native/build/
 # 游戏存档 / dump 不进仓库（体积大，且是本地游戏数据）
 *.sav
 *.sav.txt
+
+# Minister runtime state (per-timeline; load_game clears them)
+.claude/skills/stellaris-minister/leashes.json
+.claude/skills/stellaris-minister/escorts.json

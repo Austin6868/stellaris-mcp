@@ -116,7 +116,7 @@ int trade_raw(const char* key, size_t klen, int lots, bool sell, uint32_t player
                      static_cast<int>(klen), key, lots * lot, q);
             return 1;
         }
-        void* heap;
+        void* heap = nullptr;
         if (sell) {
             heap = G.clone_sell(c);  // 界面卖出分支用 sub_cf5c20 复制到堆
         } else {

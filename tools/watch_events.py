@@ -159,7 +159,7 @@ def main() -> int:
             areas, bits = rq.get('areas') or {}, int(rq.get('auto_research_bits') or 0)
         except (BridgeError, OSError, ValueError):
             areas, bits = {}, 0
-        for k, (a, info) in enumerate(sorted(areas.items(), key=lambda x: ['physics', 'society', 'engineering'].index(x[0]))):
+        for a, info in sorted(areas.items(), key=lambda x: ['physics', 'society', 'engineering'].index(x[0])):
             busy = int(info.get('count') or 0) > 0
             auto = bool(bits & (1 << ['physics', 'society', 'engineering'].index(a)))
             if research_busy.get(a) is True and not busy and not auto:
@@ -178,4 +178,4 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:
-        raise SystemExit(130)
+        raise SystemExit(130) from None

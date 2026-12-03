@@ -1433,7 +1433,7 @@ def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = F
                'level': lvl, 'next_level': ld.get('next'), 'modules': mods, 'free_module_slots': free_m,
                'buildings': blds, 'free_building_slots': free_b}
 
-        def opts(kind, keys, slot):
+        def opts(kind, keys, slot, sid=sid):
             res = pipe.request('build_dry_batch', kind=kind, keys=','.join(keys), starbase_id=int(sid), zone_id=slot)
             got, poor = [], 0
             for k, v in (res.get('results') or {}).items():
@@ -1560,7 +1560,7 @@ def _edict_costs() -> dict:
                 continue
             res = body.get('resources') if isinstance(body.get('resources'), dict) else {}
 
-            def amounts(block):
+            def amounts(block, vars_=vars_):
                 out = {}
                 if isinstance(block, dict):
                     for rk, rv in block.items():
@@ -2695,7 +2695,7 @@ def _war_backers(s, cid: str) -> list[dict]:
     防御协定 defensive_pact、同盟 alliance、联邦成员 / 准成员、宗主 overlord、附庸 subjects；再加这些国家各自的附庸（附庸跟宗主参战）。
     游戏实际的参战规则（谁算防守方、附庸协议条款）没核对，这里列的是"有这层关系"的国家。"""
     from .localisation import render
-    from .gamestate import _power_bucket, _f
+    from .gamestate import _power_bucket
     C = s.countries()
     me = str(s.player_country_id())
     known = set(map(str, s.known_country_ids()))
@@ -3272,9 +3272,7 @@ def _new_game(ctx) -> dict:
         params={'save': 'list_saves 里的 save 字段（文件夹/文件名.sav）', 'confirm': '必须为 true'})
 def _load_game(ctx, save: str, confirm: bool = False) -> dict:
     import os
-    import subprocess
     import time as _t
-    from . import config, keyboard
     if not confirm:
         return {'ok': False, 'error': '会关掉并重启游戏；当前进度先 save_game，再带 confirm=true 调用'}
     target = next((r for r in _all_saves() if r['save'] == str(save).replace('\\', '/')), None)
@@ -3327,7 +3325,6 @@ def _game_processes() -> int:
 
 
 def _load_game_locked(ctx, target, meta) -> dict:
-    import subprocess
     import time as _t
     from . import config, keyboard
     pipe = ctx.pipe()
@@ -7009,7 +7006,6 @@ def _terraform_links() -> list:
         return _TERRA_LINKS
     import re
     from . import config
-    from .clausewitz import parse_bytes
     num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
     for f in sorted((config.GAME_DIR / 'common' / 'terraform').glob('*.txt')):
         raw = f.read_bytes()
@@ -7027,8 +7023,8 @@ def _terraform_links() -> list:
                         break
                 i += 1
             blk = txt[m.start():i + 1]
-            g = lambda rx: (re.search(rx, blk) or [None, None])[1]  # noqa: E731
-            val = lambda v: _svar_num(local.get(v, v)) if v else None  # noqa: E731
+            g = lambda rx, blk=blk: (re.search(rx, blk) or [None, None])[1]  # noqa: E731
+            val = lambda v, local=local: _svar_num(local.get(v, v)) if v else None  # noqa: E731
             pot = ''
             pm = re.search(r'\bpotential\s*=\s*\{', blk)
             if pm:
@@ -7590,7 +7586,7 @@ def ground_combat_status(s) -> list:
     P = (s._section('planets') or {}).get('planet') or {}
     col_planet = {str(p.get('colony')): (pid, p) for pid, p in P.items() if isinstance(p, dict) and p.get('colony') is not None}
     by_col = {}
-    for aid, a in (s._section('army') or {}).items():
+    for a in (s._section('army') or {}).values():
         if not isinstance(a, dict) or a.get('colony') is None:
             continue
         by_col.setdefault(str(a['colony']), []).append(a)

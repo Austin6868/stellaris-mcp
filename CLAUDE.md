@@ -1240,3 +1240,16 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **Fleet "never moves" = stale pursuit leash (2026-12-02, minister 2411.03)**: leashes.json had fleet 3 -> Sirius, so war_loop's live leash enforcement
   ordered it back within 2 game days after every move_fleet. Now an explicit move_fleet to another system removes that fleet's leash (with a warning),
   and load_game clears leashes.json / escorts.json (they refer to fleets of the timeline being left).
+
+## Static checks / CI (2026-12-02, user: "every pitfall we hit becomes a static check, not a memory note")
+- Run before every commit: `.venv\Scripts\ruff check mcp_server tools tests .claude/skills/stellaris-minister/scripts` and
+  `.venv\Scripts\python -m pytest -q tests/unit`. CI (`.github/workflows/ci.yml`) runs the same plus a native build (VS 2022 generator).
+- `tests/unit/test_static_pitfalls.py` encodes the pitfalls hit so far (each test's docstring says which incident it comes from):
+  duplicate top-level names in actions_registry.py, pipe ops called from Python but missing in ipc.cpp, signatures outside `bridge::sig` or duplicated,
+  `_RELOAD_ORDER` missing a package module, minister scripts without UTF-8 stdout, `fog=False` outside the whitelisted files,
+  action params vs function signature, write actions not marked "会改动游戏", recursion (Python and C++), game-memory reads without SEH,
+  uninitialized raw pointers, `delete` / `free` of game objects.
+- **Banned anti-patterns**: recursion (use an explicit stack; game data nesting is unbounded), uninitialized pointers (always `= nullptr`),
+  dereferencing game memory outside `__try` (use `safe_read_ptr` / `safe_read_u32` / `safe_copy`), freeing objects the game owns.
+  An exception goes into the test's explicit whitelist with a reason, never silently.
+- New bug class found -> add a check here first, then fix. Code comments / docstrings in English (chat stays Chinese).

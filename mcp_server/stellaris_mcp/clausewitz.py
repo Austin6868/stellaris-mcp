@@ -38,62 +38,96 @@ def _put(d: dict, key: str, val) -> None:
         d[key] = val
 
 
+_OPS = (b'=', b'>', b'<', b'>=', b'<=', b'!=')
+
+
+class _Frame:
+    """One open block while parsing. `attach` says how the finished block goes into its parent:
+    ('item',) / ('item_tag', tag) / ('kv', key, op) / ('kv_tag', key, op, tag)."""
+    __slots__ = ('d', 'items', 'top', 'attach')
+
+    def __init__(self, attach=None, top=False):
+        self.d = None
+        self.items = []
+        self.top = top
+        self.attach = attach
+
+    def result(self):
+        if self.d is None:
+            return self.items
+        if self.items:
+            self.d['_values'] = self.items
+        return self.d
+
+
+def _put_kv(fr: _Frame, key: str, op: bytes, val) -> None:
+    if op != b'=':
+        val = {'_op': op.decode(), '_value': val}
+    if fr.d is None:
+        fr.d = {}
+    _put(fr.d, key, val)
+
+
+def _attach(parent: _Frame, attach: tuple, val) -> None:
+    kind = attach[0]
+    if kind == 'item':
+        parent.items.append(val)
+    elif kind == 'item_tag':
+        parent.items.append({'_tag': attach[1], '_value': val})
+    elif kind == 'kv':
+        _put_kv(parent, attach[1], attach[2], val)
+    else:  # kv_tag
+        _put_kv(parent, attach[1], attach[2], {'_tag': attach[3], '_value': val})
+
+
 def parse_bytes(data: bytes):
-    """把一段 Clausewitz 文本解析成 Python 结构（顶层视为一个块）。"""
+    """把一段 Clausewitz 文本解析成 Python 结构（顶层视为一个块）。
+    Iterative (explicit stack of open blocks) - no recursion, so nesting depth is not limited by the Python stack."""
     toks = _TOKEN.findall(data)
     n = len(toks)
     pos = 0
-
-    def parse_value():
-        nonlocal pos
+    stack = [_Frame(top=True)]
+    while True:
+        fr = stack[-1]
+        if pos >= n:
+            if len(stack) == 1:
+                return fr.result()
+            stack.pop()  # unterminated block at end of input: close it as is
+            _attach(stack[-1], fr.attach, fr.result())
+            continue
         t = toks[pos]
+        if t == b'}':
+            pos += 1
+            if fr.top:
+                continue  # stray '}' at top level: ignore
+            stack.pop()
+            _attach(stack[-1], fr.attach, fr.result())
+            continue
         if t == b'{':
             pos += 1
-            return parse_block()
-        pos += 1
-        # 标签 + 块：rgb { ... } / hsv { ... }
-        if pos < n and toks[pos] == b'{':
+            stack.append(_Frame(('item',)))
+            continue
+        if pos + 1 < n and toks[pos + 1] in _OPS:
+            key, op = _scalar(t), toks[pos + 1]
+            pos += 2
+            if pos >= n:
+                continue  # dangling "key =" at end of input: dropped (as before)
+            v = toks[pos]
             pos += 1
-            return {'_tag': _scalar(t), '_value': parse_block()}
-        return _scalar(t)
-
-    def parse_block(top: bool = False):
-        nonlocal pos
-        d: dict | None = None
-        items: list = []
-        while pos < n:
-            t = toks[pos]
-            if t == b'}':
+            if v == b'{':
+                stack.append(_Frame(('kv', key, op)))
+            elif pos < n and toks[pos] == b'{':
                 pos += 1
-                if not top:
-                    break
-                continue  # 顶层多余的 '}'，忽略
-            if t == b'{':
-                pos += 1
-                items.append(parse_block())
-                continue
-            # 看下一个 token 是不是运算符
-            if pos + 1 < n and toks[pos + 1] in (b'=', b'>', b'<', b'>=', b'<=', b'!='):
-                key = _scalar(t)
-                op = toks[pos + 1]
-                pos += 2
-                if pos >= n:
-                    break
-                val = parse_value()
-                if op != b'=':
-                    val = {'_op': op.decode(), '_value': val}
-                if d is None:
-                    d = {}
-                _put(d, key, val)
+                stack.append(_Frame(('kv_tag', key, op, _scalar(v))))
             else:
-                items.append(parse_value())
-        if d is None:
-            return items
-        if items:
-            d['_values'] = items
-        return d
-
-    return parse_block(top=True)
+                _put_kv(fr, key, op, _scalar(v))
+            continue
+        pos += 1
+        if pos < n and toks[pos] == b'{':  # tag + block: rgb { ... }
+            pos += 1
+            stack.append(_Frame(('item_tag', _scalar(t))))
+        else:
+            fr.items.append(_scalar(t))
 
 
 def parse_text(text: str):

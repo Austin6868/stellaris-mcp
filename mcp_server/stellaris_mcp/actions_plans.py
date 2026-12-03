@@ -157,13 +157,29 @@ def _norm_steps(steps) -> list:
         w = st.get('when')
         if w is not None and not (isinstance(w, dict) and (w.get('cond') in CONDS or w.get('check'))):
             raise ValueError(f'第 {i} 步的 when 要是 {{cond: {"/".join(CONDS)}, ...}} 或 watchlist 的 {{check: ...}}（到警报触发时到期）')
+        fl = st.get('fleet_ids')
+        fl = [int(x) for x in (fl.split(',') if isinstance(fl, str) else (fl if isinstance(fl, list) else [fl]))] if fl not in (None, '', []) else []
         out.append({'n': i, 'do': str(st['do']), **({'after': str(st['after'])} if st.get('after') else {}),
-                    **({'when': w} if w else {}), 'done': False})
+                    **({'when': w} if w else {}), **({'fleet_ids': fl} if fl else {}), 'done': False})
+    return out
+
+
+def fleet_steps() -> dict:
+    """{fleet_id: (plan_id, plan title, step n, step text)} - the first undone step of any plan that names the fleet
+    (step field fleet_ids). Lets the fleet monitor show intentional holds (minister 2418: Transport Fleet 3 held at Najaga
+    until the drones on its route are cleared, plan 7)."""
+    out = {}
+    for p in load()['plans']:
+        for st in p.get('steps') or []:
+            if st.get('done'):
+                continue
+            for fid in st.get('fleet_ids') or []:
+                out.setdefault(int(fid), (p['id'], p['title'], st['n'], st['do']))
     return out
 
 
 @action('plan_add', '新建一个多步计划（作战 / 施政），存在本地文件 plans.json，跨上下文压缩保留：每轮（watchlist hook）和 war_loop 每次 STOP 都会列出'
-        '到期的步骤和下一步。步骤按顺序：{do: 要做什么, after?: 游戏日期, when?: 条件}。条件：{cond: fleet_in_system, fleet_id, system_id} / '
+        '到期的步骤和下一步。步骤按顺序：{do: 要做什么, after?: 游戏日期, when?: 条件, fleet_ids?: [涉及的舰队]}（带 fleet_ids 的步骤会显示在战时舰队监控里）。条件：{cond: fleet_in_system, fleet_id, system_id} / '
         '{cond: no_enemy_fleets_in, system_id}（只看我方视野内）/ {cond: stock_at_least, resource, amount}，或 watchlist 的 {check: ...}（警报触发时到期）。'
         '只记在本地文件，不改游戏',
         params={'title': '计划名', 'steps': '[{do, after?, when?}] 或字符串列表'})

@@ -451,6 +451,8 @@ def war_fleets_text(s) -> str:
     if not actions_fleets._at_war_with(s):
         return ''
     lines = [f'【战时舰队】快照 {s.date}（交战中，全部军舰 / 运兵舰自动监控）']
+    from . import actions_plans
+    plan_of = actions_plans.fleet_steps()
     for r in our_war_fleets(s):
         bits = [f"{r['fleet_id']} {r['name']} {r['class']} x{r['ships']} @ {r['system']}"]
         if r['destination']:
@@ -462,6 +464,9 @@ def war_fleets_text(s) -> str:
             bits.append(f"MIA({r['mia']})")
         if r['hp']:
             bits.append(actions_combat.hp_text(r['hp']).strip())
+        ps = plan_of.get(r['fleet_id'])
+        if ps:
+            bits.append(f'plan #{ps[0]} step {ps[2]}: {ps[3][:80]}')
         lines.append('  ' + ' | '.join(bits))
     ep = [r for r in entry_points(s) if r['sightings'] >= 2]
     if ep:

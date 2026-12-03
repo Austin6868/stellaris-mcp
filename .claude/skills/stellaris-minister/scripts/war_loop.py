@@ -198,8 +198,19 @@ def main():
         power = {str(f["id"]): f["power"] for f in live["fleets"]}
         now, reasons = {}, []
         ours_fighting = [f for f in live["fleets"] if str(f["owner"]) == me and f.get("combat")]
+        owner_of = {str(f["id"]): (f.get("owner_name") or str(f["owner"]), f.get("name")) for f in live["fleets"]}
         for f in live["fleets"]:
-            if str(f["owner"]) != me or not f.get("combat") or f.get("class") not in ("shipclass_military", None):
+            if str(f["owner"]) != me or not f.get("combat"):
+                continue
+            if f.get("class") not in ("shipclass_military", None):
+                # Civilian ship under attack (minister 2450: science ships kept doing emergency FTL and the save keeps no
+                # record of the attacker): name the attacker now, stop once per engagement
+                key = f"civ:{f['id']}:" + ",".join(str(x) for x in sorted(f["combat"]))
+                now[key] = combat_seen.get(key) or {"start": 0.0, "danger": False, "halved": False}
+                if key not in combat_seen:
+                    who = "; ".join(f"{owner_of.get(str(x), ('?', None))[0]} {owner_of.get(str(x), (None, '?'))[1] or x} ({x}, power "
+                                    f"{power.get(str(x), 0.0):.0f})" for x in f["combat"])
+                    reasons.append(f"our {f.get('class')} {f.get('name') or f['id']} ({f['id']}) attacked at system {f['system']}: {who}")
                 continue
             key = f"{f['id']}:" + ",".join(str(x) for x in sorted(f["combat"]))
             theirs = sum(power.get(str(x), 0.0) for x in f["combat"])

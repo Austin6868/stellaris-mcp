@@ -27,7 +27,8 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat'}
+             'monthly_trade_not_filled', 'fleet_in_combat',
+             'civilian_under_attack'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
 # save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
@@ -416,6 +417,19 @@ def collect(ctx, s) -> list:
             add('fleet_in_combat', f'{render(f.get("name")) or fid} in combat with {", ".join(ids)}: our side {ours:.0f} vs {theirs:.0f}'
                 + (' - DANGER: less than 1.2x theirs (emergency_retreat / reinforce?)' if danger else ''),
                 {'fleet_id': int(fid), 'against': sorted(ids)}, title='Fleet in combat', priority='HIGH')
+    # civilian ships under attack (minister 2450: science ships kept doing emergency FTL; the save keeps no attacker record
+    # once the fight is over, so name it while it lasts)
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        if f.get('ship_class') in (None, 'shipclass_military', 'shipclass_starbase'):
+            continue
+        opp = [str(o.get('fleet') if isinstance(o, dict) else o) for o in _as_list_any((f.get('combat') or {}).get('in_combat_with'))]
+        if opp:
+            sid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+            who = ', '.join(f"{render((F.get(o) or {}).get('name')) or o} ({o}, power {_f_float((F.get(o) or {}).get('military_power')):.0f})" for o in opp)
+            add('civilian_under_attack', f"{render(f.get('name')) or fid} ({f.get('ship_class')}) attacked at {s._system_name(sid)}({sid}) by {who}",
+                {'fleet_id': int(fid), 'against': sorted(opp)}, title='Civilian ship attacked', priority='HIGH')
     for g in actions_war.ground_combat_status(s):
         add('alert_army_combat', f'ground combat at {g["planet"]}: our {g["our_health"]:.0f} hp vs their {g["their_health"]:.0f} hp',
             {'planet_id': g['planet_id']})

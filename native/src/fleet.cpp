@@ -200,23 +200,25 @@ int merge_raw(const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, 
     }
 }
 
-int split_raw(uint32_t src, const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, size_t cap) {
+int split_raw(uint32_t src, uint32_t dest, const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         if (!check_fleet(src, player, msg, cap)) return 0;
+        if (dest != 0xFFFFFFFFu && !check_fleet(dest, player, msg, cap)) return 0;
         auto* c = static_cast<uint8_t*>(G.alloc(0x78));
         memset(c, 0, 0x78);
         fill_header(c, G.split_vtbl);
         *reinterpret_cast<uint32_t*>(c + 0x20) = player;
         *reinterpret_cast<const void**>(c + 0x28) = G.vec_vtbl;
         G.vec_assign(c + 0x28, 0, ids, n);
-        *reinterpret_cast<uint32_t*>(c + 0x40) = src;
+        *reinterpret_cast<uint32_t*>(c + 0x40) = dest;  // -1 = new fleet
         *reinterpret_cast<uint64_t*>(c + 0x70) = 15;  // empty std::string name (SSO, size 0 already zeroed)
         char why[300];
         bool ok = validate_with_reason(c, why, sizeof why);
         if (!ok || dry) {
             reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
             if (!ok) snprintf(msg, cap, "game rejected the split: %s", why[0] ? why : "(no reason text)");
-            else snprintf(msg, cap, "game accepts moving %d ship(s) out of fleet %u into a new fleet", n, src);
+            else if (dest == 0xFFFFFFFFu) snprintf(msg, cap, "game accepts moving %d ship(s) out of fleet %u into a new fleet", n, src);
+            else snprintf(msg, cap, "game accepts moving %d ship(s) from fleet %u into fleet %u", n, src, dest);
             return ok ? 1 : 0;
         }
         G.post(c, 0);
@@ -496,7 +498,7 @@ bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::str
     return rc == 1;
 }
 
-bool split(uint32_t src, const std::vector<uint32_t>& ship_ids, uint32_t player, bool dry, std::string& out) {
+bool split(uint32_t src, uint32_t dest, const std::vector<uint32_t>& ship_ids, uint32_t player, bool dry, std::string& out) {
     if (!(G.split_vtbl && G.vec_vtbl && G.vec_assign && G.fleet_tbl && G.alloc && G.post)) {
         out = "fleet split not available (signature missing)";
         return false;
@@ -504,7 +506,7 @@ bool split(uint32_t src, const std::vector<uint32_t>& ship_ids, uint32_t player,
     if (ship_ids.empty() || ship_ids.size() > 200) { out = "need 1..200 ship ids"; return false; }
     char msg[512];
     uint64_t before = commands::enqueue_count();
-    int rc = split_raw(src, ship_ids.data(), static_cast<int>(ship_ids.size()), player, dry, msg, sizeof msg);
+    int rc = split_raw(src, dest, ship_ids.data(), static_cast<int>(ship_ids.size()), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.split_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet split %zu ships from %u rc=%d %s", ship_ids.size(), src, rc, msg);
     out = msg;

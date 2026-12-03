@@ -809,7 +809,9 @@ inline constexpr int kFgVecAssign = 0x60;
 
 // Fleet split / "new fleet from ships" (2026-12-02, static): command vtable 0x2560150, 0x78 bytes, built by the fleet view
 // sub_13a0040 (FLEET_IN_FTL / NOT_ALLOWED_TO_LEAVE_FLEET in its validator sub_b55370): +0x20 country; +0x28 CVector<u32> of
-// ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 source fleet ID; +0x44 / +0x50 zero;
+// ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 DESTINATION fleet ID: -1 = a new fleet
+// (validator path 0xb5548f, NOT_ALLOWED_TO_LEAVE_FLEET), an existing fleet = move the ships into it (path 0xb557e3 checks each
+// ship's fleet / position against it; first version put the source fleet here and every split was refused); +0x44 / +0x50 zero;
 // +0x58 std::string new fleet name (empty: SSO, size +0x68 = 0, capacity +0x70 = 15). Validate = vtable slot 0x40, then post.
 // Unique match at 0x13a00e9 (v4.6.0).
 inline constexpr const char* kFleetSplitCmd =

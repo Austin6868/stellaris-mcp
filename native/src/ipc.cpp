@@ -1010,8 +1010,10 @@ std::string handle(const std::string& line) {
         }
         auto d = req.find("dry_run");
         bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto into = req.find("into_fleet_id");  // optional: move the ships into this existing fleet instead of a new one
+        uint32_t dest = (into != req.end() && into->second.kind == json::Value::Number) ? static_cast<uint32_t>(into->second.num) : 0xFFFFFFFFu;
         auto r = mainthread::run_task(
-            [src, ids, dry](std::string& out) { return fleet::split(src, ids, actions::player_country_id(), dry, out); }, 15000);
+            [src, dest, ids, dry](std::string& out) { return fleet::split(src, dest, ids, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "build_ship") {

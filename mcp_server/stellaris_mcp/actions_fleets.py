@@ -1010,8 +1010,9 @@ def _ship_size_of(s, ship_id) -> str | None:
 @action('split_fleet', '【会改动游戏】从舰队里拆出几艘船组成新舰队——和舰队界面选中船点"新舰队"一样（命令 0x2560150，游戏校验：跃迁中 / 不允许离队的船会被拒）。'
         '三选一：ship_ids（指定船）/ count（任意 N 艘）/ ship_size + count（N 艘某尺寸，如 destroyer）。返回新舰队 ID（读内存等拆分落地）',
         params={'fleet_id': '原舰队 ID', 'ship_ids': '要拆出的船 ID 列表（可选）', 'count': '拆出几艘（可选）',
-                'ship_size': '只拆这个尺寸的船（可选，配合 count）', 'dry_run': '只校验，默认 false'})
-def _split_fleet(ctx, fleet_id, ship_ids=None, count=None, ship_size=None, dry_run: bool = False) -> dict:
+                'ship_size': '只拆这个尺寸的船（可选，配合 count）',
+                'into_fleet_id': '可选：不建新舰队，把这些船转进这支现有舰队（同星系）', 'dry_run': '只校验，默认 false'})
+def _split_fleet(ctx, fleet_id, ship_ids=None, count=None, ship_size=None, into_fleet_id=None, dry_run: bool = False) -> dict:
     import time
     s = ctx.snapshot(60)
     fid = str(int(fleet_id))
@@ -1035,9 +1036,10 @@ def _split_fleet(ctx, fleet_id, ship_ids=None, count=None, ship_size=None, dry_r
     if len(want) >= len(ships):
         raise ValueError('要拆出全部船等于没拆：至少留一艘在原舰队（整支调动用 move_fleet）')
     pipe = ctx.pipe()
-    r = pipe.request('fleet_split', fleet_id=int(fid), ship_ids=','.join(want), dry_run=bool(dry_run))
+    extra = {'into_fleet_id': int(into_fleet_id)} if into_fleet_id is not None else {}
+    r = pipe.request('fleet_split', fleet_id=int(fid), ship_ids=','.join(want), dry_run=bool(dry_run), **extra)
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'ship_ids': [int(x) for x in want]}
-    if dry_run or not out['ok']:
+    if dry_run or not out['ok'] or into_fleet_id is not None:
         return out
     # The new fleet appears once the command executes: poll the live fleet table, then confirm with a dump
     before = {str(f['id']) for f in pipe.request('fleets_live', systems='').get('fleets') or []}

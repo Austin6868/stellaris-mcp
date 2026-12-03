@@ -128,17 +128,20 @@ def _domestic_alerts(s, add) -> None:
     # declining pops: one alert listing every colony that shrank last month (colony.last_month_growth_data, pop units)
     P = (s._section('planets') or {}).get('planet') or {}
     COL = s._section('colony') or {}
-    shrinking = []
+    shrinking, empire_change = [], 0.0
     for pid, p in P.items():
         if not (isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None):
             continue
         g = ((COL.get(str(p['colony'])) or {}).get('last_month_growth_data') or {}).get('growth_and_size') or {}
+        empire_change += _f_float(g.get('growth'))
         if _f_float(g.get('growth')) < 0:
             shrinking.append((_f_float(g.get('growth')), f"{render(p.get('name'))}({pid}) {_f_float(g.get('growth')):+.0f} of "
                               f"{_f_float(g.get('month_start_size')):.0f}"))
-    if shrinking:
+    # 2429.06: 20 colonies 'lost' 101 pops, but migration summed to 0 over our colonies - pops moving between our own planets.
+    # Only a net loss for the whole empire is a real decline.
+    if shrinking and empire_change < 0:
         shrinking.sort()
-        add('alert_declining_pops', f"{len(shrinking)} colonies lost pops last month (total {sum(x for x, _ in shrinking):+.0f}): "
+        add('alert_declining_pops', f"empire lost {empire_change:+.0f} pops last month; {len(shrinking)} colonies shrank (total {sum(x for x, _ in shrinking):+.0f}): "
             + ', '.join(t for _, t in shrinking[:10]) + ' - growth_report / growth_levers (emigration, purge, starvation?)',
             {'planets': len(shrinking)}, priority='MEDIUM')
     # special projects with a deadline (days_left): debris research etc.

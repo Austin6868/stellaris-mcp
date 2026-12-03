@@ -24,7 +24,7 @@ from .actions_core import _as_list_any, _f_float, action
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
-IMPORTANT = {'leader_lost', 'fleet_stalled', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
+IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion'}
 NOT_COVERED = ['alert_ai_preparing_war', 'alert_capped_resources', 'alert_declining_pops', 'alert_election', 'alert_council_election',
                'alert_available_council_agenda', 'alert_council_agenda_ready_for_activation', 'alert_unspent_leader_trait_points',
@@ -139,6 +139,20 @@ def collect(ctx, s) -> list:
         out.append({'key': key, 'title': title or _title(key), 'important': key in IMPORTANT,
                     'priority': priority or ('HIGH' if key in IMPORTANT else 'LOW'), 'objects': objects or {}, 'detail': detail})
 
+    # Plan steps whose `when` condition is met (minister 2419: the 10th Fleet reached Shuckon ~2418.11, plan 7 step 2 became due,
+    # war_loop kept running two months). Important -> war_loop stops the first time; date-only steps stay plain reminders.
+    try:
+        from . import actions_plans
+        for pl in actions_plans.load()['plans']:
+            for st in pl.get('steps') or []:
+                if st.get('done') or not st.get('when'):
+                    continue
+                stt = actions_plans.step_status(s, st)
+                if stt.get('due'):
+                    add('plan_step_due', f"plan #{pl['id']} ({pl['title']}) step {st['n']}: {st['do']} - {stt['why']}",
+                        {'plan_id': pl['id'], 'step': st['n']}, title='Plan step due')
+    except Exception:  # noqa: BLE001
+        pass
     for r in stalled_fleets(s):
         add('fleet_stalled', f"{r['name']} ({r['fleet_id']}) stuck at {r['system']} since {r['since']} ({r['days']} days), "
             f"order {r['order']}; should move: {'; '.join(r['why_it_should_move'])}", {'fleet_id': r['fleet_id']}, title='Fleet stalled')

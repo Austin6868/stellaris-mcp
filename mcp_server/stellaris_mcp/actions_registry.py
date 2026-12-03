@@ -7327,3 +7327,29 @@ def _list_fleets_live(ctx, system_id=None, military_only: bool = True) -> dict:
         rows = [f for f in rows if f.get('class') in (None, 'shipclass_military', 'shipclass_starbase', 'shipclass_transport')]
     return {'fleets': rows, 'read_ms': r['ms'], 'visible_systems': len(r['visible_systems']), 'base_snapshot_date': r['base_snapshot_date'],
             'note': '实时值来自游戏内存（军力 / 艘数 / 坐标 / 交战对手）；类别为 None 的是快照之后新出现的舰队'}
+
+
+def enforce_leashes_live(ctx, base, live=None) -> list:
+    """拴绳的实时版（war_loop 每 2 个游戏日调）：读内存里拴住的舰队现在在哪，不在拴绳星系（含在航道上）就直接下令回去。
+    不导出存档：目标星球用 base 快照算，命令直接走管道（_move_fleet 会因快照过旧而导出）。"""
+    L = _load_leashes()
+    if not L:
+        return []
+    live = live or fleets_live(ctx, base)
+    where = {str(f['id']): f['system'] for f in live['fleets']}
+    pipe = ctx.pipe()
+    acts = []
+    for fid, sid in L.items():
+        if fid not in where:
+            continue
+        here = where[fid]
+        if here is not None and str(here) == sid:
+            continue
+        try:
+            planet = _system_target_planet(base, sid)
+            r = pipe.request('fleet_move', fleet_id=int(fid), target_id=int(planet), target_type=1, append=False, dry_run=False)
+            acts.append({'fleet_id': fid, 'at': base._system_name(here) if here is not None else 'in transit',
+                         'leash_system': base._system_name(sid), 'ordered_back': bool(r.get('game_ok')), 'output': r.get('output')})
+        except Exception as e:  # noqa: BLE001
+            acts.append({'fleet_id': fid, 'error': str(e)})
+    return acts

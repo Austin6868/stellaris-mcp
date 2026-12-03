@@ -6,7 +6,8 @@ One persistent process (no mcpcall.py, no MCP server per call - the library is u
 the bridge pipe directly). The game is unpaused once at the start and stays running. Every step (N months or
 N days of game time):
   - every POLL_DAYS (2) game days: war_watch.report_live() - live fleet read from memory (pipe op fleets_live,
-    a few ms, no dump), same ALERT rules; an ALERT stops the loop right away
+    a few ms, no dump), same ALERT rules; an ALERT stops the loop right away. Also wars_live (memory): a new battle
+    triggers one dump to classify it; our war exhaustion +2% between polls stops. Leashes are enforced live too.
   - at the end of the step, exactly one gamestate dump, taken while the game runs; every check below reuses it
   - pursuit leashes (run_action set_pursuit_leash) are enforced: a leashed fleet that is leaving is ordered back
   - war_watch.report() on that dump, the open popups (live, from the bridge), new battles (from the dump)
@@ -125,6 +126,50 @@ def main():
                 return f"enemy warfleet in the system: {[(f['id'], round(f['power'])) for f in war_fleets]}"
         return None
 
+    war_state = {}
+
+    def our_side(wid):
+        w = (base._section("war") or {}).get(str(wid)) or {}
+        me = str(base.player_country_id())
+        att = [str(a.get("country")) for a in A._as_list_any(w.get("attackers")) if isinstance(a, dict)]
+        return "attacker" if me in att else "defender"
+
+    def check_wars_live(d):
+        nonlocal base, seen_battles
+        try:
+            wars = (ctx.pipe().request("wars_live") or {}).get("wars") or []
+        except Exception as e:  # noqa: BLE001
+            print(f"wars_live failed: {e}")
+            return None
+        new_battle = False
+        for w in wars:
+            wid = str(w["id"])
+            side = our_side(wid)
+            ours = w["attacker_exhaustion"] if side == "attacker" else w["defender_exhaustion"]
+            old = war_state.get(wid)
+            war_state[wid] = (w["battles"], ours)
+            if old is None:
+                continue
+            if w["battles"] > old[0]:
+                new_battle = True
+            if ours - old[1] >= 0.02:
+                return f"our war exhaustion jumped {old[1] * 100:.1f}% -> {ours * 100:.1f}% (war {wid}, live at {d})"
+        if new_battle:
+            base = ctx.snapshot(0)  # one dump, only because a battle happened
+            b, _ = battles(REUSE)
+            important = []
+            for k in sorted(set(b) - set(seen_battles), key=lambda x: str(x[0])):
+                why = battle_matters(b[k])
+                bi = b[k]
+                print(f"battle (live {d}) {bi['date']} {bi['type']} our losses {bi['our_losses']}, theirs {bi['their_losses']}"
+                      + (f"  <- {why}" if why else "  (minor, continuing)"))
+                if why:
+                    important.append(f"{bi['date']} {bi['type']} at {bi['system']}: {why}")
+            seen_battles = b
+            if important:
+                return "battle needs attention:" + chr(10) + chr(10).join(important)
+        return None
+
     def stop(why):
         print(f"STOP ({set_paused(True)}) {why}")
 
@@ -154,6 +199,13 @@ def main():
                 if days(d) - last_poll >= POLL_DAYS:
                     last_poll = days(d)
                     live = war_watch.report_live(ctx, base)  # memory read, no dump
+                    # live war read (a few ms): a new battle -> one dump right away to classify it; our exhaustion jump -> stop
+                    why = check_wars_live(d)
+                    if why:
+                        return stop(why)
+                    for a in A.enforce_leashes_live(ctx, base):  # leashed fleet outside its system -> order it back now
+                        print(f"leash (live {d}): fleet {a.get('fleet_id')} at {a.get('at')} -> back to {a.get('leash_system')}: "
+                              f"{a.get('output') or a.get('error')}")
                     alerts = [l for l in live if "ALERT" in l]
                     if alerts:
                         print("\n".join(live))

@@ -1114,6 +1114,14 @@ std::string handle(const std::string& line) {
         if (!ok) return error_response(id, "fleet table not readable");
         return "{\"id\":" + id + ",\"ok\":true,\"fleets\":" + js + "}";
     }
+    if (op->second.str == "wars_live") {
+        std::string js;
+        bool ok = false;
+        auto r = mainthread::run_task([&](std::string& out) { ok = actions::wars_live(js); out = js; return ok; }, 15000);
+        if (!r.executed) return task_response(id, r);
+        if (!ok) return error_response(id, "wars not readable (not in game?)");
+        return "{\"id\":" + id + ",\"ok\":true,\"wars\":" + js + "}";
+    }
     if (op->second.str == "research_queues") {
         std::string js;
         bool ok = false;

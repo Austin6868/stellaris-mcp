@@ -1201,3 +1201,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   attacker_losses / defender_losses、attacker_war_exhaustion / defender_war_exhaustion（本战增加的厌战度）、attacker_victory、type（ships / armies）、system / colony。
   现在只在：我方有损失、我方输了、我方厌战度 +0.5% 以上、或实时读到该星系有敌方军舰（不只是恒星基地 / 前哨）时停；其余打一行"minor, continuing"继续跑。
   大臣首跑（2412.05）：一个进程、游戏一直跑、STOP 时已暂停、无报错。
+- **战争实时读取 + 拴绳实时执行（2026-12-02）**：战争表全局 0x3341018（特征码 kWarTable，sub_7d1ce6 一带：国家 +0x3030 战争 ID 数组 / +0x303c 条数 → 表查找，
+  战争 +0x20 = ID）；战争对象（存档写出 sub_9e1430）+0x118 / +0x120 攻 / 守方厌战度（int64 ×100000）、+0xb8 战斗数组 / +0xc4 战斗数。
+  【已验证，读内存】2412.02 与 2410.01 两份存档：厌战度、战斗数逐一相同；存档 war 段键 = 完整 ID。管道 op `wars_live`（只读，~1.5 ms）。
+  war_loop 每 2 个游戏日：wars_live 战斗数变多 → 立刻导出一次分类这场战斗（只有打了仗才导出）；我方厌战度两次之间 +2% → 停；
+  拴绳用实时位置执行（`enforce_leashes_live`：拴住的舰队不在拴绳星系、含在航道上 → 直接走管道下令回去，不导出）。

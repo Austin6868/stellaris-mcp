@@ -148,6 +148,41 @@ int research_queues_raw(int counts[3], char keys[3][96]) {
     }
 }
 
+void** g_war_tbl = nullptr;
+
+// 只读：我方参与的战争的厌战度 / 战斗数（布局见 signatures.h kWarTable）
+int wars_live_raw(std::string* out) {
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p || !g_war_tbl || !*g_war_tbl) return 0;
+        uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
+        auto* country = static_cast<uint8_t*>(lookup_country(cid));
+        if (!country || country == *G.default_country) return 0;
+        int n = *reinterpret_cast<int32_t*>(country + 0x303c);
+        auto* ids = *reinterpret_cast<uint32_t**>(country + 0x3030);
+        auto* tbl = static_cast<uint8_t*>(*g_war_tbl);
+        uint32_t cnt = *reinterpret_cast<uint32_t*>(tbl + 0x20);
+        auto* base = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+        char buf[256];
+        int k = 0;
+        for (int i = 0; ids && i < n && i < 64; ++i) {
+            uint32_t wid = ids[i], idx = wid & 0xffffff;
+            if (idx >= cnt) continue;
+            uint8_t* w = *reinterpret_cast<uint8_t**>(base + idx * 16ull + 8);
+            if (!w || *reinterpret_cast<uint32_t*>(w + 0x20) != wid) continue;
+            int64_t ea = *reinterpret_cast<int64_t*>(w + 0x118), ed = *reinterpret_cast<int64_t*>(w + 0x120);
+            int nb = *reinterpret_cast<int32_t*>(w + 0xc4);
+            snprintf(buf, sizeof buf, "%s{\"id\":%u,\"attacker_exhaustion\":%.5f,\"defender_exhaustion\":%.5f,\"battles\":%d}",
+                     k ? "," : "", wid, ea / 100000.0, ed / 100000.0, nb);
+            *out += buf;
+            ++k;
+        }
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 int game_info_raw(uint32_t* cid_out) {
     __try {
         void* p = G.get_player(*G.player_mgr);
@@ -436,6 +471,7 @@ bool init() {
     }
     if (uint8_t* t = find_one("TechDb", kTechDb)) G.tech_db = reinterpret_cast<void**>(scan::rel32(t + kTdGlobal));
     if (uint8_t* t = find_one("CancelResearch", kCancelResearch)) G.cancel_research_vtbl = scan::rel32(t + kCrVtbl);
+    if (uint8_t* t = find_one("WarTable", kWarTable)) g_war_tbl = reinterpret_cast<void**>(scan::rel32(t + kWtGlobal));
     g_ready_research = G.get_player && G.tech_db && G.alloc && G.post;
 
     if (uint8_t* o = find_one("OutpostBuilder", kOutpostBuilder)) {
@@ -592,6 +628,13 @@ bool tradition_cost(std::string& out) {
     }
     out += "}";
     return true;
+}
+
+bool wars_live(std::string& out) {
+    std::string body;
+    int rc = g_ready_research ? wars_live_raw(&body) : 0;
+    out = "[" + body + "]";
+    return rc == 1;
 }
 
 bool research_queues(std::string& out) {

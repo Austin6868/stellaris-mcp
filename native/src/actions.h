@@ -17,6 +17,8 @@ bool game_info(std::string& out);
 bool research(const std::string& tech_key, std::string& out);
 // 只读：三个领域在研队列 {"physics":{"count":n,"tech":"key"},...}（主线程调用）
 bool research_queues(std::string& out);
+// 只读：我方战争 [{id, attacker_exhaustion, defender_exhaustion, battles}]（主线程调用）
+bool wars_live(std::string& out);
 // 中途换研究：取消 cancel_key（该领域正在研究的）再选 tech_key
 bool research_switch(const std::string& cancel_key, const std::string& tech_key, bool dry_run, std::string& out);
 

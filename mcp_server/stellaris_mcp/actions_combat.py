@@ -1,0 +1,535 @@
+"""Combat assessment: what each side fights with (weapons by damage type, hull / armor / shields, evasion, range, speed)
+and how they match up, instead of a bare power ratio.
+
+Minister 2026-12-02 (emperor: "别设置硬规则 你可以看看他们用的什么武器 装甲 克制关系 ... 防御工事也是一样").
+
+Game data (4.6, checked):
+- weapon numbers: common/component_templates/weapon_components.csv (min/max damage, hull_damage / shield_damage /
+  armor_damage multipliers, shield_penetration / armor_penetration, windup, cooldown, range, accuracy, tracking);
+  the .txt templates give size, type (instant / missile / point_defence ...) and tags (weapon_type_energy / kinetic /
+  explosive / strike_craft / point_defense ...). 000_documentation.txt: penetration = fraction that bypasses the layer
+  before the layer's multiplier applies.
+- ships in the save: hitpoints / max_hitpoints, shield_hitpoints / max_shield_hitpoints, armor_hitpoints (absent = 0) /
+  max_armor_hitpoints - these already include every modifier. section[].weapon[].template = the ship's actual weapons.
+- evasion: ship size modifier ship_evasion_add (@variables) + utility components' ship_evasion_add; hit chance =
+  accuracy - max(0, evasion - tracking).
+Not modelled (said in the output): weapon damage / fire-rate bonuses from techs, traditions, commanders and doctrines
+(the CSV is base values), shield regeneration, missile / strike craft interception by point defense and flak, formation /
+range closing. Weapon timing is in combat ticks; 10 ticks per day is assumed for the "days" figures.
+
+Fog of war: enemy fleets / starbases only inside our approximate vision (our systems + 1 jump + where our fleets are);
+ship composition and weapons only with military intel tier >= 2 on that empire (intel_report's rule); otherwise ship
+count and power only, and the output says what is unknown. Non-empire hostiles (monsters, pirates) have no intel system
+and are shown when in sight.
+"""
+from __future__ import annotations
+
+from . import actions_diplomacy
+from .actions_core import _as_list_any, _f_float, _visible_systems, action
+
+_CACHE: dict = {}
+TICKS_PER_DAY = 10.0
+DAMAGE_TYPES = ('energy', 'kinetic', 'explosive', 'strike_craft', 'point_defense', 'psionic', 'space_fauna', 'mandible')
+
+
+def _game_file_blocks(folder: str):
+    """(key, block) for every top-level block of common/<folder>/*.txt, repeated keys expanded (iterative)."""
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else ()):
+            for b in (v if isinstance(v, list) else [v]):
+                if isinstance(b, dict):
+                    yield k, b
+
+
+def _variables() -> dict:
+    """@variables from common/scripted_variables and the ship_sizes files."""
+    if 'vars' in _CACHE:
+        return _CACHE['vars']
+    out = {}
+    for folder in ('scripted_variables', 'ship_sizes', 'component_templates'):
+        from . import config
+        from .clausewitz import parse_bytes
+        for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
+            try:
+                d = parse_bytes(f.read_bytes())
+            except Exception:  # noqa: BLE001
+                continue
+            for k, v in (d.items() if isinstance(d, dict) else ()):
+                if k.startswith('@') and not isinstance(v, (dict, list)):
+                    out[k] = _f_float(v)
+    _CACHE['vars'] = out
+    return out
+
+
+def _num(v) -> float:
+    if isinstance(v, str) and v.startswith('@'):
+        return _variables().get(v, 0.0)
+    return _f_float(v)
+
+
+def weapon_stats() -> dict:
+    """weapon key -> numbers from weapon_components.csv."""
+    if 'weapons' in _CACHE:
+        return _CACHE['weapons']
+    from . import config
+    out, cols = {}, None
+    path = config.GAME_DIR / 'common' / 'component_templates' / 'weapon_components.csv'
+    for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+        cells = line.split(';')
+        if cells[0] == 'key':
+            cols = cells
+            continue
+        if not cols or not cells[0] or cells[0].startswith('#'):
+            continue
+        row = {}
+        for c, v in zip(cols[1:], cells[1:]):
+            try:
+                row[c] = float(v)
+            except ValueError:
+                pass
+        out[cells[0]] = row
+    _CACHE['weapons'] = out
+    return out
+
+
+def components() -> dict:
+    """component key -> {size, type, tags, modifier} from the component templates."""
+    if 'components' in _CACHE:
+        return _CACHE['components']
+    out = {}
+    for kind, b in _game_file_blocks('component_templates'):
+        key = b.get('key')
+        if not isinstance(key, str):
+            continue
+        tags = [t for t in _as_list_any(b.get('tags')) if isinstance(t, str)]
+        mod = b.get('modifier') if isinstance(b.get('modifier'), dict) else {}
+        out[key] = {'kind': kind, 'size': b.get('size'), 'type': b.get('type'), 'tags': tags,
+                    'modifier': {k: _num(v) for k, v in mod.items() if not isinstance(v, (dict, list))}}
+    _CACHE['components'] = out
+    return out
+
+
+def size_evasion() -> dict:
+    if 'size_evasion' in _CACHE:
+        return _CACHE['size_evasion']
+    out = {}
+    for k, b in _game_file_blocks('ship_sizes'):
+        mod = b.get('modifier') if isinstance(b.get('modifier'), dict) else {}
+        out[k] = _num(mod.get('ship_evasion_add', 0))
+    _CACHE['size_evasion'] = out
+    return out
+
+
+def damage_type(key: str) -> str:
+    c = components().get(key) or {}
+    if key.upper().startswith('FLAK') or 'FLAK' in key.upper():
+        return 'flak'
+    for t in c.get('tags') or []:
+        if t.startswith('weapon_type_') and t[12:] in DAMAGE_TYPES:
+            return t[12:]
+    if c.get('type') == 'point_defence':
+        return 'point_defense'
+    return 'other'
+
+
+def _weapon_row(key: str) -> dict | None:
+    w = weapon_stats().get(key)
+    if not w:
+        return None
+    period = (w.get('cooldown', 0) + (w.get('min_windup', 0) + w.get('max_windup', 0)) / 2) / TICKS_PER_DAY
+    avg = (w.get('min_damage', 0) + w.get('max_damage', 0)) / 2
+    return {'key': key, 'type': damage_type(key), 'avg_damage': avg, 'period_days': period or 1.0,
+            'per_day': avg / (period or 1.0), 'range': w.get('range', 0), 'accuracy': w.get('accuracy', 1),
+            'tracking': w.get('tracking', 0), 'hull_damage': w.get('hull_damage', 1), 'shield_damage': w.get('shield_damage', 1),
+            'armor_damage': w.get('armor_damage', 1), 'shield_penetration': w.get('shield_penetration', 0),
+            'armor_penetration': w.get('armor_penetration', 0), 'missile': (components().get(key) or {}).get('type') == 'missile'}
+
+
+def _design(s, did) -> dict:
+    return (s._section('ship_design') or {}).get(str(did)) or {}
+
+
+def _design_components(design: dict) -> list:
+    stages = _as_list_any(design.get('growth_stages')) or [design]
+    st = stages[0] if stages and isinstance(stages[0], dict) else {}
+    comps = []
+    for sec in _as_list_any(st.get('section')):
+        if isinstance(sec, dict):
+            comps += [c.get('template') for c in _as_list_any(sec.get('component')) if isinstance(c, dict)]
+    comps += [c for c in _as_list_any(st.get('required_component')) if isinstance(c, str)]
+    return [c for c in comps if c], st.get('ship_size')
+
+
+def ship_profile(s, sid: str) -> dict | None:
+    sh = (s._section('ships') or {}).get(str(sid))
+    if not isinstance(sh, dict):
+        return None
+    impl = sh.get('ship_design_implementation') or {}
+    design = _design(s, impl.get('design'))
+    comps, size = _design_components(design)
+    weapons = []
+    for sec in _as_list_any(sh.get('section')):
+        if isinstance(sec, dict):
+            weapons += [w.get('template') for w in _as_list_any(sec.get('weapon')) if isinstance(w, dict) and w.get('template')]
+    if not weapons:
+        weapons = [c for c in comps if c in weapon_stats()]
+    ev = size_evasion().get(size, 0.0) + sum((components().get(c) or {}).get('modifier', {}).get('ship_evasion_add', 0) for c in comps)
+    return {'ship_id': int(sid), 'size': size, 'design_id': impl.get('design'), 'weapons': weapons,
+            'hull': _f_float(sh.get('hitpoints')), 'hull_max': _f_float(sh.get('max_hitpoints')),
+            'armor': _f_float(sh.get('armor_hitpoints')), 'armor_max': _f_float(sh.get('max_armor_hitpoints')),
+            'shields': _f_float(sh.get('shield_hitpoints')), 'shields_max': _f_float(sh.get('max_shield_hitpoints')),
+            'evasion': min(ev, 90.0), 'speed': _f_float(sh.get('speed'))}
+
+
+def group_profile(s, ship_ids: list, label: str) -> dict:
+    """Aggregate of a group of ships (a fleet, or a starbase + its platforms)."""
+    from collections import Counter
+    ships = [p for p in (ship_profile(s, x) for x in ship_ids) if p]
+    by_type, sizes = {}, Counter(p['size'] for p in ships)
+    wrows = []
+    for p in ships:
+        for k in p['weapons']:
+            r = _weapon_row(k)
+            if r:
+                wrows.append(r)
+                t = by_type.setdefault(r['type'], {'count': 0, 'per_day': 0.0, 'ranges': []})
+                t['count'] += 1
+                t['per_day'] += r['per_day']
+                t['ranges'].append(r['range'])
+    for t in by_type.values():
+        t['avg_range'] = round(sum(t.pop('ranges')) / t['count'], 1)
+        t['per_day'] = round(t['per_day'], 1)
+    hp = lambda k: round(sum(p[k] for p in ships))  # noqa: E731
+    tot = sum(p['hull'] + p['armor'] + p['shields'] for p in ships) or 1.0
+    return {'label': label, 'ships': len(ships), 'sizes': dict(sizes),
+            'hull': hp('hull'), 'hull_max': hp('hull_max'), 'armor': hp('armor'), 'armor_max': hp('armor_max'),
+            'shields': hp('shields'), 'shields_max': hp('shields_max'),
+            'evasion_avg': round(sum(p['evasion'] * (p['hull'] + p['armor'] + p['shields']) for p in ships) / tot, 1) if ships else 0,
+            'speed_min': round(min((p['speed'] for p in ships if p['speed']), default=0), 1),
+            'weapons_by_type': by_type, '_weapons': wrows}
+
+
+def _layered_fight(att: dict, dfn: dict, days: int = 600) -> dict:
+    """Day-by-day exchange: each side's weapons hit the other's pooled shields -> armor -> hull with penetration and
+    layer multipliers; firepower shrinks with the side's remaining share of its hit points (Lanchester-like)."""
+    def pools(g):
+        return {'s': float(g['shields']), 'a': float(g['armor']), 'h': float(g['hull'])}
+    P = {'A': pools(att), 'D': pools(dfn)}
+    start = {k: sum(v.values()) or 1.0 for k, v in P.items()}
+    ev = {'A': att['evasion_avg'], 'D': dfn['evasion_avg']}
+    W = {'A': att['_weapons'], 'D': dfn['_weapons']}
+    strip = {'A': {}, 'D': {}}
+    for day in range(1, days + 1):
+        dealt = {}
+        for side, foe in (('A', 'D'), ('D', 'A')):
+            frac = sum(P[side].values()) / start[side]  # firepower shrinks with the side's remaining hit points
+            hits = []
+            for w in W[side]:
+                if w['type'] in ('point_defense', 'flak'):
+                    continue  # anti-missile / anti-strike-craft only
+                hit = max(0.0, min(1.0, w['accuracy'] - max(0.0, ev[foe] / 100.0 - w['tracking'])))
+                hits.append((w['per_day'] * hit * frac, w))
+            dealt[foe] = hits
+        for foe, hits in dealt.items():
+            p = P[foe]
+            for d, w in hits:
+                x = d
+                if p['s'] > 0:
+                    to_s = x * (1 - w['shield_penetration']) * w['shield_damage']
+                    used = min(p['s'], to_s)
+                    p['s'] -= used
+                    x = x * w['shield_penetration'] + (to_s - used) / max(w['shield_damage'], 1e-9)
+                if p['a'] > 0 and x > 0:
+                    to_a = x * (1 - w['armor_penetration']) * w['armor_damage']
+                    used = min(p['a'], to_a)
+                    p['a'] -= used
+                    x = x * w['armor_penetration'] + (to_a - used) / max(w['armor_damage'], 1e-9)
+                if x > 0:
+                    p['h'] = max(0.0, p['h'] - x * w['hull_damage'])
+            for layer, name in (('s', 'shields_gone_day'), ('a', 'armor_gone_day'), ('h', 'destroyed_day')):
+                if p[layer] <= 0 and name not in strip[foe]:
+                    strip[foe][name] = day
+        if P['A']['h'] <= 0 or P['D']['h'] <= 0:
+            break
+    left = {k: round(100 * sum(v.values()) / start[k]) for k, v in P.items()}
+    return {'days_simulated': day, 'attacker': {'left_pct': left['A'], **strip['A']}, 'defender': {'left_pct': left['D'], **strip['D']}}
+
+
+def _matchup_notes(a: dict, b: dict) -> list:
+    """Why one side's weapons suit the other's defenses (from the CSV multipliers, not hard rules)."""
+    notes = []
+    for side, foe, name in ((a, b, a['label']), (b, a, b['label'])):
+        if not side['_weapons']:
+            continue
+        lay = foe['shields'] + foe['armor'] + foe['hull'] or 1.0
+        sh, ar = foe['shields'] / lay, foe['armor'] / lay
+        avg = lambda k, ws=side['_weapons']: sum(w[k] * w['per_day'] for w in ws) / (sum(w['per_day'] for w in ws) or 1)  # noqa: E731
+        sd, ad, sp, ap = avg('shield_damage'), avg('armor_damage'), avg('shield_penetration'), avg('armor_penetration')
+        notes.append(f"{name}: weapons average x{sd:.2f} vs shields (penetrate {sp:.0%}), x{ad:.2f} vs armor (penetrate {ap:.0%}); "
+                     f"target is {sh:.0%} shields / {ar:.0%} armor of its hit points")
+        if sh > 0.35 and sd < 0.9 and sp < 0.3:
+            notes.append(f"{name}: poor match - the target is shield-heavy and these weapons are weak against shields")
+        if ar > 0.35 and ad < 0.9 and ap < 0.3:
+            notes.append(f"{name}: poor match - the target is armor-heavy and these weapons are weak against armor")
+        missiles = sum(1 for w in side['_weapons'] if w['missile'] or w['type'] == 'strike_craft')
+        pd = foe['weapons_by_type'].get('point_defense', {}).get('count', 0) + foe['weapons_by_type'].get('flak', {}).get('count', 0)
+        if missiles and pd:
+            notes.append(f"{name}: {missiles} missile / strike craft weapons vs {pd} enemy point defense / flak - part will be shot down (not modelled)")
+    rng = lambda g: max((t['avg_range'] for t in g['weapons_by_type'].values()), default=0)  # noqa: E731
+    if a['weapons_by_type'] and b['weapons_by_type']:
+        notes.append(f"longest average weapon range: {a['label']} {rng(a)} vs {b['label']} {rng(b)}")
+    return notes
+
+
+def _strip(g: dict) -> dict:
+    return {k: v for k, v in g.items() if not k.startswith('_')}
+
+
+def _fleet_ships(s, fid) -> list:
+    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    return [str(x) for x in _as_list_any(f.get('ships'))]
+
+
+def _combat_fleet_system(s, fid) -> str | None:
+    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    o = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+    return str(o) if o is not None else None
+
+
+def _fleet_owner(s, fid) -> str | None:
+    for cid, c in (s._section('country') or {}).items():
+        if isinstance(c, dict):
+            for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+                if isinstance(x, dict) and str(x.get('fleet')) == str(fid):
+                    return cid
+    return None
+
+
+def _vision(s) -> set:
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    ours = [str(x.get('fleet')) for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)]
+    return set(_visible_systems(s, 1)) | {_combat_fleet_system(s, f) for f in ours}
+
+
+def _can_see_details(s, owner: str) -> tuple:
+    """(composition visible?, reason). Empires: military intel tier >= 2; other country types have no intel system."""
+    _, c = s.country(owner)
+    if (c or {}).get('type') not in ('default', 'fallen_empire', 'awakened_fallen_empire'):
+        return True, 'non-empire (no intel system): visible when in sight'
+    val = actions_diplomacy._intel_on(s, owner)
+    lv = next((x for x in actions_diplomacy._intel_levels() if x['min'] <= val <= x['max']), None) or {}
+    tier = lv.get('military', 0)
+    return tier >= 2, f'military intel tier {tier} (intel {val}); composition needs tier 2'
+
+
+def _commander(s, ship_ids) -> dict | None:
+    from .localisation import render
+    ids = set(ship_ids)
+    for lid, l in (s._section('leaders') or {}).items():
+        loc = l.get('location') if isinstance(l, dict) else None
+        if isinstance(loc, dict) and loc.get('type') == 'ship' and str(loc.get('id')) in ids:
+            return {'leader_id': int(lid), 'name': s._leader_name(lid) or render(l.get('name')), 'level': l.get('level'),
+                    'traits': [t for t in _as_list_any(l.get('traits')) if isinstance(t, str)]}
+    return None
+
+
+def system_defenses(s, sid: str, owner_hint: str | None = None) -> dict:
+    """Starbase (+ modules / buildings) and defense platforms in a system, and the colonies' ground defenses."""
+    from .localisation import render
+    sid = str(sid)
+    sbs = ((s._section('starbase_mgr') or {}).get('starbases') or {})
+    S = s._section('ships') or {}
+    F = s._section('fleet') or {}
+    out = {'system_id': int(sid), 'system': s._system_name(sid)}
+    station_fleets = []
+    for k, b in sbs.items():
+        if not isinstance(b, dict):
+            continue
+        st = S.get(str(b.get('station'))) or {}
+        if _combat_fleet_system(s, st.get('fleet')) == sid:
+            out['starbase'] = {'starbase_id': int(k), 'level': b.get('level'), 'owner': _fleet_owner(s, st.get('fleet')),
+                               'modules': [m for m in (b.get('modules') or {}).values()] if isinstance(b.get('modules'), dict) else [],
+                               'buildings': [m for m in (b.get('buildings') or {}).values()] if isinstance(b.get('buildings'), dict) else []}
+            station_fleets.append(str(st.get('fleet')))
+    owner = (out.get('starbase') or {}).get('owner') or owner_hint
+    ships = []
+    for fid in station_fleets:
+        ships += _fleet_ships(s, fid)
+    if owner:
+        _, oc = s.country(owner)
+        for x in _as_list_any(((oc or {}).get('fleets_manager') or {}).get('owned_fleets')):
+            fid = str(x.get('fleet')) if isinstance(x, dict) else None
+            f = F.get(fid) or {}
+            if fid and fid not in station_fleets and f.get('ship_class') == 'shipclass_starbase' and _combat_fleet_system(s, fid) == sid:
+                ships += _fleet_ships(s, fid)
+                station_fleets.append(fid)
+    if ships:
+        g = group_profile(s, ships, f'defenses of {out["system"]}')
+        out['platforms_and_station'] = g
+    # colonies: armies standing on them, fortification-type buildings
+    P = (s._section('planets') or {}).get('planet') or {}
+    G = (s._section('galactic_object') or {}).get(sid) or {}
+    cols = []
+    armies = [a for a in (s._section('army') or {}).values() if isinstance(a, dict) and a.get('colony') is not None]
+    COL = s._section('colony') or s._section('colonies') or {}
+    B = s._section('buildings') or {}
+    for pid in _as_list_any(G.get('planet')):
+        p = P.get(str(pid)) or {}
+        if not p.get('colony'):
+            continue
+        cid = str(p['colony'])
+        mine = [a for a in armies if str(a.get('colony')) == cid and str(a.get('owner')) == str(p.get('owner'))]
+        col = COL.get(cid) or {}
+        btypes = []
+        for bid in _as_list_any((col.get('buildings_cache') or {}).get('buildings') if isinstance(col.get('buildings_cache'), dict) else col.get('buildings_cache')):
+            bt = (B.get(str(bid)) or {}).get('type')
+            if bt:
+                btypes.append(bt)
+        fort = [b for b in btypes if any(x in b for x in ('fortress', 'stronghold', 'military', 'planetary_shield', 'defense'))]
+        cols.append({'planet_id': int(pid), 'planet': render(p.get('name')), 'owner': p.get('owner'), 'controller': p.get('controller'),
+                     'armies': len(mine), 'army_health': round(sum(_f_float(a.get('health')) for a in mine)),
+                     'army_types': sorted({a.get('type') for a in mine}), 'fortification_buildings': fort})
+    if cols:
+        out['colonies'] = cols
+    return out
+
+
+@action('combat_assessment', '战力评估（只读，守战争迷雾）：双方用什么武器（按伤害类型分组：能量 / 动能 / 爆炸 / 舰载机 / 点防 / 防空）、'
+        '船体 / 装甲 / 护盾总量、闪避、射程、航速、姿态、指挥官特质；目标星系的恒星基地（等级、模块、建筑）、防御平台、星球驻军和要塞类建筑；'
+        '对位：各自武器对对方防御层的倍率 / 穿透（取自游戏 weapon_components.csv）、逐日模拟谁先把谁打穿（护盾 / 装甲 / 船体哪天没）、结论和理由。'
+        '敌方只给视野内的；舰船构成和武器要对该国军事情报档 >= 2，不够时只给数量和战力并说明未知项。'
+        '未计入：科技 / 指挥官 / 学说的伤害和射速加成、护盾回复、点防拦截、接敌过程',
+        params={'our_fleet_id': '我方舰队 ID', 'enemy_fleet_id': '敌方舰队 ID（可选）',
+                'system_id': '或：评估这个星系的防御（恒星基地 / 平台 / 星球），可和 enemy_fleet_id 同时给', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    ofid = str(int(our_fleet_id))
+    if _fleet_owner(s, ofid) != me:
+        raise ValueError(f'舰队 {ofid} 不是我方舰队')
+    ours = group_profile(s, _fleet_ships(s, ofid), f'our {render((s._section("fleet") or {}).get(ofid, {}).get("name")) or ofid}')
+    F = s._section('fleet') or {}
+    out = {'snapshot_date': s.date, 'ours': {**_strip(ours), 'fleet_id': int(ofid), 'stance': F.get(ofid, {}).get('fleet_stance') or 'passive',
+                                             'commander': _commander(s, _fleet_ships(s, ofid))}}
+    vis = _vision(s)
+    enemy_groups = []
+    unknown = []
+    if enemy_fleet_id is not None:
+        efid = str(int(enemy_fleet_id))
+        owner = _fleet_owner(s, efid)
+        esys = _combat_fleet_system(s, efid)
+        if esys not in vis:
+            raise ValueError(f'舰队 {efid} 不在我方视野内（近似视野：我方星系 +1 跳、我方舰队所在星系）')
+        ok, why = _can_see_details(s, owner) if owner else (False, 'unknown owner')
+        f = F.get(efid) or {}
+        base = {'fleet_id': int(efid), 'owner': owner, 'owner_name': render((s.country(owner)[1] or {}).get('name')) if owner else None,
+                'system': s._system_name(esys), 'ships': len(_fleet_ships(s, efid)), 'military_power': round(_f_float(f.get('military_power')))}
+        if ok:
+            g = group_profile(s, _fleet_ships(s, efid), f'enemy fleet {efid}')
+            out['enemy_fleet'] = {**base, **_strip(g), 'stance': f.get('fleet_stance') or 'passive', 'visibility': why}
+            enemy_groups.append(g)
+        else:
+            out['enemy_fleet'] = {**base, 'composition': 'unknown', 'visibility': why}
+            unknown.append(f'enemy fleet {efid} composition / weapons ({why})')
+    if system_id is not None:
+        ssid = str(int(system_id))
+        if ssid not in vis:
+            raise ValueError(f'星系 {ssid} 不在我方视野内')
+        d = system_defenses(s, ssid)
+        owner = (d.get('starbase') or {}).get('owner')
+        ok, why = _can_see_details(s, owner) if owner and owner != me else (True, 'ours')
+        g = d.pop('platforms_and_station', None)
+        if g and ok:
+            d['platforms_and_station'] = _strip(g)
+            enemy_groups.append(g)
+        elif g:
+            d['platforms_and_station'] = {'ships': g['ships'], 'composition': 'unknown', 'visibility': why}
+            unknown.append(f'defenses of {d["system"]} ({why})')
+        if not ok:
+            for c in d.get('colonies') or []:
+                c.pop('army_types', None)
+                c['armies_note'] = 'counts visible in sight; types need intel'
+        out['system_defenses'] = d
+    if enemy_groups:
+        merged = {'label': 'enemy', '_weapons': [], 'weapons_by_type': {}, 'shields': 0, 'armor': 0, 'hull': 0, 'evasion_avg': 0.0}
+        tot = 0.0
+        for g in enemy_groups:
+            merged['_weapons'] += g['_weapons']
+            for k in ('shields', 'armor', 'hull'):
+                merged[k] += g[k]
+            w = g['shields'] + g['armor'] + g['hull']
+            merged['evasion_avg'] += g['evasion_avg'] * w
+            tot += w
+            for t, v in g['weapons_by_type'].items():
+                m = merged['weapons_by_type'].setdefault(t, {'count': 0, 'per_day': 0.0, 'avg_range': v['avg_range']})
+                m['count'] += v['count']
+                m['per_day'] += v['per_day']
+        merged['evasion_avg'] = merged['evasion_avg'] / tot if tot else 0.0
+        sim = _layered_fight(ours, merged)
+        notes = _matchup_notes(ours, merged)
+        a, d = sim['attacker'], sim['defender']
+        if 'destroyed_day' in d and 'destroyed_day' not in a:
+            verdict = f"we win: the enemy is destroyed around day {d['destroyed_day']}, we keep ~{a['left_pct']}% of our hit points"
+        elif 'destroyed_day' in a and 'destroyed_day' not in d:
+            verdict = f"we lose: our fleet is destroyed around day {a['destroyed_day']}, the enemy keeps ~{d['left_pct']}%"
+        else:
+            verdict = f"no decision in {sim['days_simulated']} days: we keep ~{a['left_pct']}%, the enemy ~{d['left_pct']}% (retreat / disengage likely)"
+        out['matchup'] = {'simulation': sim, 'verdict': verdict, 'why': notes}
+    out['unknown'] = unknown
+    out['not_modelled'] = ['tech / tradition / commander / doctrine damage and fire-rate bonuses (CSV base values for both sides)',
+                           'shield regeneration', 'point defense / flak interception of missiles and strike craft',
+                           'approach / range closing and formation', 'combat timing assumes 10 ticks per day']
+    return out
+
+
+@action('ship_design_details', '我方舰船设计详情（只读）：每个设计的尺寸、全部组件（武器带伤害类型 / 平均伤害 / 射程 / 对护盾 / 装甲倍率和穿透，'
+        '工具组件带护甲 / 护盾 / 闪避等修正）、用这个设计的现役船数和实际船体 / 装甲 / 护盾。改装前看',
+        params={'design_id': '只看这个设计（可选）', 'ship_size': '只看这个尺寸（可选，如 cruiser）'})
+def _ship_design_details(ctx, design_id=None, ship_size=None) -> dict:
+    from collections import Counter
+    from .localisation import render
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    S = s._section('ships') or {}
+    used = Counter()
+    sample = {}
+    for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        for shid in _fleet_ships(s, fid):
+            d = str(((S.get(shid) or {}).get('ship_design_implementation') or {}).get('design'))
+            used[d] += 1
+            sample.setdefault(d, shid)
+    out = []
+    for did in sorted(used):
+        if design_id is not None and did != str(int(design_id)):
+            continue
+        design = _design(s, did)
+        comps, size = _design_components(design)
+        if ship_size and size != ship_size:
+            continue
+        rows = []
+        for k in comps:
+            r = _weapon_row(k)
+            if r:
+                rows.append({'component': k, 'type': r['type'], 'avg_damage': round(r['avg_damage'], 1), 'per_day': round(r['per_day'], 1),
+                             'range': r['range'], 'accuracy': r['accuracy'], 'tracking': r['tracking'],
+                             'vs_shields': f"x{r['shield_damage']} pen {r['shield_penetration']:.0%}",
+                             'vs_armor': f"x{r['armor_damage']} pen {r['armor_penetration']:.0%}", 'vs_hull': f"x{r['hull_damage']}"})
+            else:
+                mod = (components().get(k) or {}).get('modifier') or {}
+                rows.append({'component': k, 'modifier': {m: v for m, v in mod.items() if any(x in m for x in ('armor', 'shield', 'evasion', 'hull', 'speed', 'regen'))}})
+        p = ship_profile(s, sample[did]) if did in sample else None
+        out.append({'design_id': int(did) if did.isdigit() else did, 'name': render(design.get('name')), 'ship_size': size, 'ships_in_service': used[did],
+                    'auto_design': design.get('auto_gen_design') == 'yes', 'components': rows,
+                    'sample_ship': {k: p[k] for k in ('hull_max', 'armor_max', 'shields_max', 'evasion', 'speed')} if p else None})
+    return {'snapshot_date': s.date, 'designs': out,
+            'note': 'weapon numbers are base values from weapon_components.csv (tech bonuses not included); sample_ship = an actual ship of that design'}

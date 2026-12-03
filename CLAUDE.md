@@ -1288,3 +1288,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   Dead leaders are removed from the save and death messages expire -> leader_roster.json diff; the 2410.01.08 death was the
   ruler Fran Harrington (official 5, trait_ruler_deep_connections). Hostile fleets: at war, or country type with
   faction.hostile = yes (placid Tiyanki are not). idle_report: a council seat counts as a job.
+- **Combat assessment (2026-12-02, emperor: no hard rules, look at weapons / armor / counters / fortifications)**: 4.x weapon numbers
+  are in common/component_templates/weapon_components.csv (not the .txt templates): damage range, hull / shield / armor
+  multipliers, shield / armor penetration, windup, cooldown (combat ticks, 10 per day assumed), range, accuracy, tracking;
+  damage type from template tags (weapon_type_*). Ship hull / armor / shields in the save already include modifiers
+  (armor_hitpoints absent = 0). Evasion = ship size ship_evasion_add (@vars) + utilities. `combat_assessment` simulates the
+  exchange layer by layer; fog: enemy in our vision, composition needs military intel tier >= 2 (non-empires visible in sight).
+  Tech / commander damage bonuses, shield regen and PD interception are not modelled (listed in the output).

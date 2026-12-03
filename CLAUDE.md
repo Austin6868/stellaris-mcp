@@ -1215,7 +1215,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   全局开关 0x2a296d8 为真 → sub_a7f700 读 continue_game.json（解析出 title / desc / date 就置"有继续"）→ 0x9cce74 **用 title 覆盖 -quick 的待读存档路径**（0x2a29bc0）。
   我们每次 debug_dumpgamestate 游戏都把 continue_game.json 改成 save games/dump_mcp.sav.txt，所以 -quick 实际读的是最近一次导出（当时是 2412.02.24）。
   早先"-quick 读档成功"多半是导出恰好和目标同一日期（11-30 那次的核对也可能是巧合）。开关 0x2a296d8 运行中是 1，游戏命令行里没有 -continuelastsave，含义未查清
-  （注册处旁边的字符串是 "Threading.EnableTaskThreads"，不确定是不是它）。修法：load_game 启动前把 continue_game.json 指向目标存档，两条路都读它。【已验证，实投（大臣，2026-12-02 23:22）】load_game war2410 → 进局日期 2410.1.1、战争 83886081 厌战度 3.6% / 5.0%，读对了。
+  （注册处旁边的字符串是 "Threading.EnableTaskThreads"，不确定是不是它）。修法：load_game 启动前把 continue_game.json 指向目标存档，两条路都读它。**【更正，2026-12-02 大臣查实】上面的根因不对或不完整：游戏读的是帝国存档文件夹里修改时间最新的 .sav**，不管 -quick / continue_game.json（keep_2412 最新 → 2412.02.24；自动存档 2411.01 最新 → 2411.01.01，continue_game.json 设只读指向 war2410 也一样；touch war2410.sav 之后 → 2410.01.01）。23:22 那次"成功"是大臣先 touch 过目标存档，我误记成 continue_game.json 修复生效。load_game 现在启动前把目标存档 mtime 设为现在（内容不动），仍写 continue_game.json、读完核对日期。touch 版 load_game 实投待验证。
   另：explorer 启动用的 .bat 原来每行多一个 CR（文本模式写 \r\n），无害，已改 newline=''。
 - **batch / escorts (2026-12-02, minister: 14 army recruit orders took ~3 min because every write dumps the save before and after)**:
   `run_action batch {calls: [{name, params}], verify=true, stop_on_error=false}` runs many actions with one before/after comparison
@@ -1267,3 +1267,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   params), every old top-level name still exported, ruff clean (no undefined names), live read-only smoke test 73 OK / 0 failed.
 - New action: put it in the matching domain module; `tests/unit` checks duplicate names across all parts, duplicate action names,
   and that every part is listed in `PARTS`.
+
+- **merge then move while paused (2026-12-02, minister)**: the merge only landed after unpausing (likely the command marks the fleets and the
+  merge happens on the next game day - inferred), so the 7 s poll saw nothing and no move was issued; `batch` also dropped every result key
+  except `output`, hiding the warning. Now the move is registered in merge_moves.json and issued by `enforce_merge_moves_live` (war_loop's
+  2-day live check, or `run_action enforce_merge_moves`) once only one of the fleets is left; batch rows keep all keys the action returned.

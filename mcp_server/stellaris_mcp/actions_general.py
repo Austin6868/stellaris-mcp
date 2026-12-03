@@ -41,8 +41,12 @@ def _batch(ctx, calls, verify: bool = True, stop_on_error: bool = False) -> dict
         try:
             r = REGISTRY[c['name']].raw(ctx, **(c.get('params') or {}))
             ok = bool(r.get('ok', True)) if isinstance(r, dict) else True
-            results.append({'name': c['name'], 'params': c.get('params'), 'ok': ok,
-                            'output': (r.get('output') if isinstance(r, dict) else r)})
+            row = {'name': c['name'], 'params': c.get('params'), 'ok': ok}
+            if isinstance(r, dict):  # keep everything the action returned (warning, move, merged_into ...), not just output
+                row.update({k: v for k, v in r.items() if k not in ('ok', 'name', 'params')})
+            else:
+                row['output'] = r
+            results.append(row)
         except Exception as e:  # noqa: BLE001
             ok = False
             results.append({'name': c['name'], 'params': c.get('params'), 'ok': False, 'error': f'{type(e).__name__}: {e}'})

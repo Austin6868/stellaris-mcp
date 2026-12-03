@@ -21,3 +21,4 @@ native/build/
 # Minister runtime state (per-timeline; load_game clears them)
 .claude/skills/stellaris-minister/leashes.json
 .claude/skills/stellaris-minister/escorts.json
+.claude/skills/stellaris-minister/merge_moves.json

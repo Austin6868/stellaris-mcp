@@ -219,7 +219,15 @@ def _merge_fleets(ctx, fleet_ids, dry_run: bool = False, then_move_to_system=Non
             break
     out['merged_into'] = survivor
     if survivor is None:
-        out['warning'] = '7 秒内没看到合并落地（几支舰队都还在）：没有下移动令，合并后自己 move_fleet'
+        # Minister 2410 (paused game): the merge only landed after unpausing, so no move was issued. Likely the command just
+        # marks the fleets and the real merge happens on the next game day (inferred, not verified). Register the move;
+        # war_loop's 2-day live check (enforce_merge_moves_live) issues it once only one of the fleets is left.
+        moves = _load_merge_moves()
+        moves.append({'fleet_ids': ids, 'system_id': then_move_to_system, 'planet_id': then_move_to_planet})
+        _merge_moves_path().write_text(__import__('json').dumps(moves), 'utf-8')
+        out['pending_move'] = True
+        out['warning'] = ('7 秒内没看到合并落地（游戏暂停时合并要等下一个游戏日）：移动令已登记，合并落地后 war_loop 每 2 个游戏日的实时检查会补发；'
+                          '不跑 war_loop 时手动 run_action enforce_merge_moves')
         return out
     mv = _move_fleet(ctx, survivor, system_id=then_move_to_system, planet_id=then_move_to_planet)
     out['move'] = mv
@@ -934,6 +942,53 @@ def enforce_leashes_live(ctx, base, live=None) -> list:
         except Exception as e:  # noqa: BLE001
             acts.append({'fleet_id': fid, 'error': str(e)})
     return acts
+
+
+def _merge_moves_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'merge_moves.json'
+
+
+def _load_merge_moves() -> list:
+    import json
+    try:
+        v = json.loads(_merge_moves_path().read_text('utf-8'))
+        return v if isinstance(v, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def enforce_merge_moves_live(ctx, base=None, live=None) -> list:
+    """Issue moves registered by merge_fleets {then_move_to_*} whose merge has landed (exactly one of the fleets left).
+    Reads the live fleet table (memory); entries whose fleets are all gone are dropped."""
+    moves = _load_merge_moves()
+    if not moves:
+        return []
+    mine = {int(f['id']) for f in (live['fleets'] if live else (ctx.pipe().request('fleets_live', systems='').get('fleets') or []))}
+    keep, acts = [], []
+    for m in moves:
+        left = [i for i in m['fleet_ids'] if i in mine]
+        if len(left) > 1:
+            keep.append(m)
+            continue
+        if not left:
+            acts.append({'fleet_ids': m['fleet_ids'], 'status': 'all merged fleets gone, move dropped'})
+            continue
+        try:
+            mv = _move_fleet(ctx, left[0], system_id=m.get('system_id'), planet_id=m.get('planet_id'))
+            acts.append({'fleet_id': left[0], 'to': m.get('system_id') or m.get('planet_id'), 'ok': mv.get('ok'),
+                         'output': mv.get('output')})
+        except Exception as e:  # noqa: BLE001
+            acts.append({'fleet_id': left[0], 'error': str(e)})
+    _merge_moves_path().write_text(__import__('json').dumps(keep), 'utf-8')
+    return acts
+
+
+@action('enforce_merge_moves', '【会改动游戏】补发 merge_fleets {then_move_to_*} 登记的移动令：合并已落地（只剩一支）的就下移动令。'
+        'war_loop 每 2 个游戏日自动调；不跑 war_loop、合并完（取消暂停过一天）后手动调一次', params={})
+def _enforce_merge_moves(ctx) -> dict:
+    acts = enforce_merge_moves_live(ctx)
+    return {'ok': all(a.get('ok', True) and not a.get('error') for a in acts), 'actions': acts, 'pending': len(_load_merge_moves())}
 
 
 # ---------------- Escorts: a transport follows a given warfleet (2026-12-02: transports kept ending up a jump behind) ----------------

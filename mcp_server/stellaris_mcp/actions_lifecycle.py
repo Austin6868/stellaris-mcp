@@ -199,6 +199,7 @@ def _game_processes() -> int:
 
 
 def _load_game_locked(ctx, target, meta) -> dict:
+    import os
     import time as _t
     from . import config, keyboard
     pipe = ctx.pipe()
@@ -246,12 +247,21 @@ def _load_game_locked(ctx, target, meta) -> dict:
                                   ensure_ascii=False, indent='	'), 'utf-8')
         steps.append('continue_game.json -> ' + target['save'])
         # Leashes / escorts refer to fleets of the timeline we are leaving; stale entries would drag fleets around after the load
-        for pth in (actions_fleets._leash_path(), actions_fleets._escort_path()):
+        for pth in (actions_fleets._leash_path(), actions_fleets._escort_path(), actions_fleets._merge_moves_path()):
             if pth.exists():
                 pth.write_text('{}', 'utf-8')
         steps.append('cleared pursuit leashes and escorts')
     except Exception as e:  # noqa: BLE001
         steps.append(f'could not rewrite continue_game.json: {e}')
+    # Root cause found by the minister (2026-12-02, verified): the game loads the most recently modified .sav of the empire
+    # folder, whatever -quick / continue_game.json say (history: keep_2412 newest -> 2412.02.24; autosave 2411.01 newest
+    # -> 2411.01.01 even with a read-only continue_game.json pointing at war2410; after touching war2410.sav -> 2410.01.01).
+    # So make the target the newest file. Only its mtime changes; the content is untouched.
+    try:
+        os.utime(target['_path'], None)
+        steps.append('touched target save (newest .sav in its folder)')
+    except OSError as e:
+        steps.append(f'could not touch target save: {e}')
     steps.append(_launch_detached([str(exe), '-gdpr-compliant', '-quick=' + target['save']], str(config.GAME_DIR)))
     steps.append('launched with -quick=' + target['save'])
     t0 = _t.time()

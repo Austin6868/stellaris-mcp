@@ -243,6 +243,8 @@ def main():
                         if a.get("to") or a.get("error"):
                             print(f"escort (live {d}): fleet {a.get('fleet_id')} -> {a.get('to')} with {a.get('escort')}: "
                                   f"{a.get('output') or a.get('error')}")
+                    for a in A.enforce_merge_moves_live(ctx, base):  # merge_fleets then_move_to: move once the merge landed
+                        print(f"merge-move (live {d}): {a}")
                     for a in A.enforce_leashes_live(ctx, base):  # leashed fleet outside its system -> order it back now
                         print(f"leash (live {d}): fleet {a.get('fleet_id')} at {a.get('at')} -> back to {a.get('leash_system')}: "
                               f"{a.get('output') or a.get('error')}")

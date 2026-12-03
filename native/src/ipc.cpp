@@ -1089,6 +1089,31 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task([](std::string& out) { return actions::game_info(out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleets_live") {
+        // {systems: "1,2,3"} -> 这些星系里的所有舰队 + 我方全部舰队（迷雾过滤由调用方决定传哪些星系）
+        std::vector<uint32_t> sys;
+        auto sv = req.find("systems");
+        if (sv != req.end() && sv->second.kind == json::Value::String) {
+            const std::string& t = sv->second.str;
+            size_t i = 0;
+            while (i < t.size()) {
+                size_t j = t.find(',', i);
+                if (j == std::string::npos) j = t.size();
+                if (j > i) sys.push_back(static_cast<uint32_t>(std::strtoul(t.substr(i, j - i).c_str(), nullptr, 10)));
+                i = j + 1;
+            }
+        }
+        std::string js;
+        bool ok = false;
+        auto r = mainthread::run_task([&](std::string& out) {
+            ok = fleet::fleets_live(sys, actions::player_country_id(), js);
+            out = ok ? "ok" : "failed";
+            return ok;
+        }, 15000);
+        if (!r.executed) return task_response(id, r);
+        if (!ok) return error_response(id, "fleet table not readable");
+        return "{\"id\":" + id + ",\"ok\":true,\"fleets\":" + js + "}";
+    }
     if (op->second.str == "research_queues") {
         std::string js;
         bool ok = false;

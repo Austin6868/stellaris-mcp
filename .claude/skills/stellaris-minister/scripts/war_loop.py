@@ -5,7 +5,9 @@ Usage: python war_loop.py [steps=6] [step=1|10d]
 One persistent process (no mcpcall.py, no MCP server per call - the library is used in-process, talking to
 the bridge pipe directly). The game is unpaused once at the start and stays running. Every step (N months or
 N days of game time):
-  - exactly one gamestate dump, taken while the game runs; every check below reuses it
+  - every POLL_DAYS (2) game days: war_watch.report_live() - live fleet read from memory (pipe op fleets_live,
+    a few ms, no dump), same ALERT rules; an ALERT stops the loop right away
+  - at the end of the step, exactly one gamestate dump, taken while the game runs; every check below reuses it
   - pursuit leashes (run_action set_pursuit_leash) are enforced: a leashed fleet that is leaving is ordered back
   - war_watch.report() on that dump, the open popups (live, from the bridge), new battles (from the dump)
   - notification-only popups (kind notification / likely_notification with <= 1 option) are answered
@@ -40,6 +42,7 @@ STEP = sys.argv[2] if len(sys.argv) > 2 else "1"
 DAYS = int(STEP[:-1]) if STEP.endswith("d") else None
 MONTHS = 0 if DAYS else int(STEP)
 REUSE = 600  # max_age_s for every read after the step's single dump
+POLL_DAYS = 2  # live fleet check (memory read, a few ms, no dump) every this many game days
 
 
 def ym(d):
@@ -88,8 +91,12 @@ def main():
     def stop(why):
         print(f"STOP ({set_paused(True)}) {why}")
 
-    ctx.snapshot(0)
+    base = ctx.snapshot(0)
     seen_battles, _ = battles(REUSE)
+
+    def days(d):
+        y, m, dd = ([int(x) for x in str(d).split(".")] + [1, 1])[:3]
+        return y * 360 + (m - 1) * 30 + dd
     why = handle_popups(ctx)
     if why:
         return stop(why)
@@ -98,6 +105,7 @@ def main():
     for i in range(STEPS):
         target = ym(cur) + (DAYS or MONTHS)
         last, last_change = cur, time.time()
+        last_poll = days(cur)
         while True:
             time.sleep(1.0)
             d = game_date()
@@ -106,6 +114,13 @@ def main():
                 break
             if d and d != last:
                 last, last_change = d, time.time()
+                if days(d) - last_poll >= POLL_DAYS:
+                    last_poll = days(d)
+                    live = war_watch.report_live(ctx, base)  # memory read, no dump
+                    alerts = [l for l in live if "ALERT" in l]
+                    if alerts:
+                        print("\n".join(live))
+                        return stop(f"alerts at {d} (live):\n" + "\n".join(alerts))
                 continue
             # Date not moving for a while: usually an event popup paused the game.
             if time.time() - last_change > 5:
@@ -117,7 +132,7 @@ def main():
                     last_change = time.time()
                 elif time.time() - last_change > 20:
                     return stop("game date frozen for 20 s with no popup open - check the game")
-        s = ctx.snapshot(0)  # the step's only dump; taken while the game runs
+        s = base = ctx.snapshot(0)  # the step's only dump; taken while the game runs (battles, leashes, vision refresh)
         lr = A._enforce_pursuit_leashes(ctx)
         for a in lr.get("actions") or []:
             print(f"leash: fleet {a.get('fleet_id')} at {a.get('at')} heading {a.get('heading')} -> back to "

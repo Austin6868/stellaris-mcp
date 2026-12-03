@@ -336,6 +336,52 @@ int follow_raw(uint32_t fid, uint32_t target, bool append, uint32_t player, bool
     }
 }
 
+// ---- 只读：舰队实时状态（2026-12-02，皇帝："查几个数应该是毫秒级"） ----
+// 舰队对象偏移【全部读内存核对过，2412.05】（舰队表 G.fleet_tbl：+0x18 数据、+0x20 条数、每格 16 字节 +8 指针）：
+//   +0x30 ID、+0x448 所有者（旧已知）；+0x308 军力 int64（1/32768 定点：4097.0625 → 134252544）；+0x320 舰船 ID 数组指针、+0x32c 艘数（24）；
+//   +0x590 / +0x598 星系内 x / y（int64，×100000：129.36791 → 12936791）、+0x5a8 所在星系（183）；
+//   +0x8e0 交战对手舰队 ID 数组（u32）、+0x8ec 条数——与存档 combat.in_combat_with 8 支交战舰队逐一相同（数组容量里可能残留旧 ID，按条数读）。
+int fleets_live_raw(const uint32_t* systems, int nsys, uint32_t owner_always, std::string* out) {
+    __try {
+        auto* tbl = static_cast<uint8_t*>(*G.fleet_tbl);
+        if (!tbl) return 0;
+        uint32_t n = *reinterpret_cast<uint32_t*>(tbl + 0x20);
+        auto* base = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+        char buf[512];
+        int count = 0;
+        for (uint32_t i = 0; i < n && i < (1u << 24); ++i) {
+            uint8_t* f = *reinterpret_cast<uint8_t**>(base + i * 16ull + 8);
+            if (!f) continue;
+            uint32_t id = *reinterpret_cast<uint32_t*>(f + 0x30);
+            if ((id & 0xffffff) != i) continue;
+            uint32_t owner = *reinterpret_cast<uint32_t*>(f + 0x448);
+            uint32_t sys = *reinterpret_cast<uint32_t*>(f + 0x5a8);
+            bool want = owner == owner_always;
+            for (int k = 0; !want && k < nsys; ++k) want = systems[k] == sys;
+            if (!want) continue;
+            int64_t power = *reinterpret_cast<int64_t*>(f + 0x308);
+            int ships = *reinterpret_cast<int32_t*>(f + 0x32c);
+            int64_t x = *reinterpret_cast<int64_t*>(f + 0x590), y = *reinterpret_cast<int64_t*>(f + 0x598);
+            int ncomb = *reinterpret_cast<int32_t*>(f + 0x8ec);
+            snprintf(buf, sizeof buf, "%s{\"id\":%u,\"owner\":%u,\"system\":%u,\"x\":%.2f,\"y\":%.2f,\"ships\":%d,\"power\":%.1f,\"combat\":[",
+                     count ? "," : "", id, owner, sys, x / 100000.0, y / 100000.0, ships, power / 32768.0);
+            *out += buf;
+            if (ncomb > 0 && ncomb < 64) {
+                auto* ids = *reinterpret_cast<uint32_t**>(f + 0x8e0);
+                for (int k = 0; ids && k < ncomb; ++k) {
+                    snprintf(buf, sizeof buf, "%s%u", k ? "," : "", ids[k]);
+                    *out += buf;
+                }
+            }
+            *out += "]}";
+            ++count;
+        }
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -481,6 +527,15 @@ bool follow_attack(uint32_t fleet_id, uint32_t target_fleet, bool append, uint32
     if (rc == 1 && !dry && !posted(before, G.follow_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("follow_attack fleet %u -> %u rc=%d %s", fleet_id, target_fleet, rc, msg);
     out = msg;
+    return rc == 1;
+}
+
+bool fleets_live(const std::vector<uint32_t>& systems, uint32_t owner_always, std::string& out) {
+    if (!G.fleet_tbl) { out = "[]"; return false; }
+    std::string body;
+    body.reserve(64 * 1024);
+    int rc = fleets_live_raw(systems.data(), static_cast<int>(systems.size()), owner_always, &body);
+    out = "[" + body + "]";
     return rc == 1;
 }
 

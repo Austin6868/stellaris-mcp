@@ -30,5 +30,7 @@ bool land_armies(uint32_t fleet_id, uint32_t target, bool append, uint32_t playe
 // 升级舰队：去 starbase_id 的恒星基地换装到最新设计（游戏校验：有没有可升级、能不能到、是否已在升级）
 bool upgrade(uint32_t fleet_id, uint32_t starbase_id, bool append, uint32_t player, bool dry_run, std::string& out);
 bool follow_attack(uint32_t fleet_id, uint32_t target_fleet, bool append, uint32_t player, bool dry_run, std::string& out);
+// 只读：舰队实时状态（所在星系在 systems 里、或所有者 = owner_always）→ JSON 数组 [{id, owner, system, x, y, ships, power, combat:[对手]}]
+bool fleets_live(const std::vector<uint32_t>& systems, uint32_t owner_always, std::string& out);
 
 }  // namespace bridge::fleet

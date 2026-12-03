@@ -182,5 +182,74 @@ def report(s) -> list:
     return out
 
 
+def report_live(ctx, base) -> list:
+    """Same alerts as report(), from live memory (pipe op fleets_live, a few ms) instead of a dump.
+    base = the last full snapshot (enemy list, names, vision, lanes). Shares the alert history file with report()."""
+    from stellaris_mcp import actions_registry as A
+    out = []
+    print = out.append  # noqa: A001
+    me = str(base.player_country_id())
+    live = A.fleets_live(ctx, base)
+    enemies = A._LIVE_CACHE.get("at_war") or A._at_war_with(base)
+    systems = base._section("galactic_object") or {}
+
+    def sysname(sid):
+        if sid is None:
+            return "in transit"
+        o = systems.get(str(sid))
+        return render(o.get("name")) if isinstance(o, dict) else str(sid)
+
+    def neighbours(sid):
+        hl = (systems.get(str(sid)) or {}).get("hyperlane") or []
+        return {str(h["to"]) for h in (hl if isinstance(hl, list) else [hl]) if isinstance(h, dict) and h.get("to") is not None}
+    mine = [f for f in live["fleets"] if str(f["owner"]) == me and f.get("class") in ("shipclass_military", "shipclass_transport", None)]
+    my_sys = {str(f["system"]) for f in mine if f["system"] is not None}
+    near = set(my_sys)
+    for sid in my_sys:
+        near |= neighbours(sid)
+    my_best = max([f["power"] for f in mine if f.get("class") == "shipclass_military"] or [0])
+    print(f"== live ({live['ms']} ms, base dump {live['base_snapshot_date']}) ==")
+    for f in sorted(mine, key=lambda x: -x["power"]):
+        if f.get("class") == "shipclass_transport" and f["ships"] <= 1:
+            continue
+        fight = f" IN COMBAT with {f['combat']}" if f["combat"] else ""
+        print(f"  ours {f['id']} {f.get('name')} x{f['ships']} power {f['power']:.0f} at {sysname(f['system'])}{fight}")
+    hist_path = os.path.join(tempfile.gettempdir(), "war_watch_hist.json")
+    try:
+        hist = json.load(open(hist_path, encoding="utf-8"))
+    except Exception:
+        hist = {}
+    seen_now = {}
+    for f in live["fleets"]:
+        own = str(f["owner"])
+        if own not in enemies or f.get("class") not in ("shipclass_military", None) or f["power"] <= 0:
+            continue
+        fid, sid, power, n_ships = str(f["id"]), str(f["system"]), f["power"], f["ships"]  # enemies are only in visible systems (never None)
+        close = bool(power and my_best and my_best / power < CLOSE_RATIO)
+        where = "our system" if sid in my_sys else ("next to our fleets" if sid in near else "in sight")
+        seen_now[fid] = {"ships": n_ships, "power": power, "close": close, "where": where, "sys": sid}
+        print(f"  enemy {fid} {f['owner_name']} x{n_ships} power {power:.0f} at {sysname(sid)} [{where}]{' IN COMBAT' if f['combat'] else ''}")
+        old = hist.get(fid)
+        if old is None:
+            print(f"  ALERT new enemy fleet in sight: {fid} x{n_ships} power {power:.0f} at {sysname(sid)}")
+            if close:
+                print(f"  ALERT enemy fleet {fid} is within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
+            continue
+        if n_ships > old["ships"] or power > old["power"] * 1.1:
+            print(f"  ALERT enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f}")
+        if close and not old.get("close"):
+            print(f"  ALERT enemy fleet {fid} is now within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
+        if where != "in sight" and (old.get("where") != where or old.get("sys") != sid):
+            print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {where}: {sysname(sid)}")
+    for fid, old in hist.items():
+        if fid not in seen_now:
+            print(f"  info: enemy fleet {fid} (x{old['ships']}, {old['power']:.0f}) no longer in sight")
+    try:
+        json.dump(seen_now, open(hist_path, "w", encoding="utf-8"))
+    except Exception:
+        pass
+    return out
+
+
 if __name__ == "__main__":
     main()

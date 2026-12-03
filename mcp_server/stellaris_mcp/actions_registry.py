@@ -7260,3 +7260,70 @@ def _enforce_pursuit_leashes(ctx, dry_run: bool = False) -> dict:
             row['error'] = str(e)
         acts.append(row)
     return {'ok': True, 'checked': len(L), 'actions': acts, 'dry_run': bool(dry_run)}
+
+
+# ---------------- 舰队实时状态（读内存，毫秒级；2026-12-02 皇帝："查几个数应该是毫秒级"） ----------------
+_LIVE_CACHE: dict = {}
+
+
+def fleets_live(ctx, base=None) -> dict:
+    """实时读内存的舰队状态（管道 op fleets_live），按近似视野过滤：我方全部舰队 + 视野内星系里的别国舰队。
+    视野 = 上一份快照的我方星系 +1 跳，加上我方舰队"现在"所在星系及其相邻（航道图来自快照，不会变）。
+    舰队类别 / 名字来自快照（快照之后新出现的舰队类别标 None）。base = 现成快照（不传就用缓存的，不导出）。"""
+    import time as _t
+    from .localisation import render
+    s = base or ctx.snapshot(None)
+    me = str(s.player_country_id())
+    GO = s._section('galactic_object') or {}
+    F = s._section('fleet') or {}
+
+    def nb(sid):
+        return {str((h or {}).get('to')) for h in _as_list_any((GO.get(str(sid)) or {}).get('hyperlane')) if (h or {}).get('to') is not None}
+    # 视野 / 已接触国家按快照缓存（每次重算要 2 秒多；实时读本身只要几毫秒）
+    key = (id(s), s.date)
+    if _LIVE_CACHE.get('key') != key:
+        _LIVE_CACHE.clear()
+        _LIVE_CACHE.update(key=key, vis={str(k) for k in _visible_systems(s, 1)}, known={str(x) for x in s.known_country_ids()},
+                           at_war=_at_war_with(s))
+    vis = set(_LIVE_CACHE['vis'])
+    pipe = ctx.pipe()
+    t0 = _t.time()
+    r = pipe.request('fleets_live', systems=','.join(sorted(vis)))
+    fl = r.get('fleets') or []
+    extra = set()
+    for f in fl:
+        if str(f['owner']) == me and int(f['system']) != 4294967295:
+            extra |= {str(f['system'])} | nb(f['system'])
+    if extra - vis:
+        vis |= extra
+        r = pipe.request('fleets_live', systems=','.join(sorted(vis)))
+        fl = r.get('fleets') or []
+    ms = round((_t.time() - t0) * 1000, 1)
+    known = _LIVE_CACHE['known']
+    out = []
+    for f in fl:
+        own = str(f['owner'])
+        if int(f['system']) == 4294967295:
+            f['system'] = None  # 在超空间航道上（两星系之间）
+        if own != me and (f['system'] is None or str(f['system']) not in vis):
+            continue
+        raw = F.get(str(f['id'])) or {}
+        f['class'] = raw.get('ship_class')
+        f['name'] = render(raw.get('name')) if raw else None
+        f['owner_name'] = render((s.countries().get(own) or {}).get('name')) if (own == me or own in known) else '未知势力'
+        out.append(f)
+    return {'fleets': out, 'visible_systems': vis, 'ms': ms, 'base_snapshot_date': s.date}
+
+
+@action('list_fleets_live', '舰队实时状态（只读，读内存，几毫秒，不导出存档）：我方全部舰队 + 视野内（我方星系 +1 跳、我方舰队所在及相邻星系）的别国舰队：'
+        '所在星系、星系内坐标、艘数、军力、正在和谁交战。类别 / 名字来自上一份快照',
+        params={'system_id': '只看这个星系（可选）', 'military_only': '只列军舰 / 恒星基地 / 运兵舰，默认 true'})
+def _list_fleets_live(ctx, system_id=None, military_only: bool = True) -> dict:
+    r = fleets_live(ctx)
+    rows = r['fleets']
+    if system_id is not None:
+        rows = [f for f in rows if str(f['system']) == str(int(system_id))]
+    if military_only:
+        rows = [f for f in rows if f.get('class') in (None, 'shipclass_military', 'shipclass_starbase', 'shipclass_transport')]
+    return {'fleets': rows, 'read_ms': r['ms'], 'visible_systems': len(r['visible_systems']), 'base_snapshot_date': r['base_snapshot_date'],
+            'note': '实时值来自游戏内存（军力 / 艘数 / 坐标 / 交战对手）；类别为 None 的是快照之后新出现的舰队'}

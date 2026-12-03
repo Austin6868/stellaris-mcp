@@ -1211,3 +1211,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   00:48 运行中热更换崩溃（调用地址 0、栈顶旧核心）的一个**可能**原因（未实证；这次核对时前一个窗口已销毁）。现在记下全部子类化过的窗口和各自原窗口过程，
   subclass_proc 按窗口转发；卸载时逐个还原，任一活窗口的过程不再是我们的 → 报"不安全"，加载器保留旧核心（泄漏一份 DLL，不崩）。
   【已验证】暂停状态连续两次热更换：都 "unsubclassed … safe to unload"，健康检查 38/38。
+- **load_game 读错存档（根因，2026-12-02，大臣 2412 报：不管 -quick 给哪个存档，进局都是 2412.02.24）**：前端每帧更新 sub_9cc410 在 0x9cccf8：
+  全局开关 0x2a296d8 为真 → sub_a7f700 读 continue_game.json（解析出 title / desc / date 就置"有继续"）→ 0x9cce74 **用 title 覆盖 -quick 的待读存档路径**（0x2a29bc0）。
+  我们每次 debug_dumpgamestate 游戏都把 continue_game.json 改成 save games/dump_mcp.sav.txt，所以 -quick 实际读的是最近一次导出（当时是 2412.02.24）。
+  早先"-quick 读档成功"多半是导出恰好和目标同一日期（11-30 那次的核对也可能是巧合）。开关 0x2a296d8 运行中是 1，游戏命令行里没有 -continuelastsave，含义未查清
+  （注册处旁边的字符串是 "Threading.EnableTaskThreads"，不确定是不是它）。修法：load_game 启动前把 continue_game.json 指向目标存档，两条路都读它。**未实测**。
+  另：explorer 启动用的 .bat 原来每行多一个 CR（文本模式写 \r\n），无害，已改 newline=''。

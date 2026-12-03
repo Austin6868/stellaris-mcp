@@ -3284,7 +3284,7 @@ def _launch_detached(argv: list, cwd: str) -> str:
     # 【实测 2026-12-02】CREATE_BREAKAWAY_FROM_JOB 在嵌套作业里"成功"但孙进程照样被杀，所以直接走 explorer（实测作业关闭后存活）
     bat = os.path.join(tempfile.gettempdir(), 'stellaris_mcp_launch.bat')
     quoted = ' '.join(f'"{a}"' if ' ' in a else a for a in argv[1:])
-    with open(bat, 'w', encoding='ascii', errors='replace') as fh:
+    with open(bat, 'w', encoding='ascii', errors='replace', newline='') as fh:
         fh.write('@echo off' + chr(13) + chr(10) + f'cd /d "{cwd}"' + chr(13) + chr(10) + f'start "" "{argv[0]}" {quoted}' + chr(13) + chr(10))
     subprocess.Popen(['explorer.exe', bat], close_fds=True)
     return 'launched via explorer.exe (outside our job object)'
@@ -3331,6 +3331,21 @@ def _load_game_locked(ctx, target, meta) -> dict:
     # 启动参数 -quick=<存档目录下的相对路径>：命令行解析 sub_166920 把它写进"待读存档"全局（0x2a29bc0），前端每帧更新 sub_9cc410 读到后直接读档。
     # （-continuelastsave 读 continue_game.json，那个文件平时被 debug_dumpgamestate 改成 dump_mcp.sav.txt，实测不读档。）
     exe = config.GAME_DIR / 'stellaris.exe'
+    # 【根因，2026-12-02】前端更新 sub_9cc410 在 0x9cccf8 一带：全局开关 0x2a296d8 为真时读 continue_game.json（sub_a7f700，解析出 title / desc / date
+    # 就置"有继续"），然后**用它的 title 覆盖 -quick 的待读存档路径**（0x9cce74 → 0x2a29bc0）。我们每次 debug_dumpgamestate 都会把 continue_game.json
+    # 改成 save games/dump_mcp.sav.txt，所以 -quick 读的其实是最近一次导出（大臣 2412 报：怎么读都回到 2412.02.24 = 当时的导出）。
+    # 这个开关当时是 1（运行中的游戏命令行里没有 -continuelastsave，开关含义未查清）。办法：启动前把 continue_game.json 指向要读的存档，两条路都读它。
+    try:
+        import json as _json
+        cg = config.USER_DIR / 'continue_game.json' if hasattr(config, 'USER_DIR') else None
+        if cg is None:
+            from pathlib import Path as _P
+            cg = _P.home() / 'Documents' / 'Paradox Interactive' / 'Stellaris' / 'continue_game.json'
+        cg.write_text(_json.dumps({'title': 'save games/' + target['save'], 'desc': meta.get('name') or '', 'date': meta.get('date') or ''},
+                                  ensure_ascii=False, indent='	'), 'utf-8')
+        steps.append('continue_game.json -> ' + target['save'])
+    except Exception as e:  # noqa: BLE001
+        steps.append(f'could not rewrite continue_game.json: {e}')
     steps.append(_launch_detached([str(exe), '-gdpr-compliant', '-quick=' + target['save']], str(config.GAME_DIR)))
     steps.append('launched with -quick=' + target['save'])
     t0 = _t.time()

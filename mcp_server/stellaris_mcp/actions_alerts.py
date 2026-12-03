@@ -1,0 +1,292 @@
+"""Alerts: the in-game top alert bar, reconstructed from the save and live reads, plus leader-loss detection.
+
+Emperor 2026-12-02 (screenshot of the alert bar): "这些都得有提醒" - every alert in that bar must reach the minister.
+A leader died 2410.01.08 and nobody noticed.
+
+How the bar works (static RE, v4.6.0): common/alerts.txt only lists keys / icons / priorities (75 alerts); the conditions are
+engine code. The alert window constructor sub_aab5a0 ("alerticon_window") registers each key with a numeric id through
+sub_aad500(this, id, name) (0x29 alert_unspent_leader_trait_points, 0x2a alert_unassigned_leader, ...); its vtable
+(0x258d620) slot 4 sub_aad890 (~16 KB) is presumably the per-frame evaluation. TODO(RE): read the window's active list
+directly so this module can return exactly the icons on screen instead of re-deriving them.
+
+Until then each alert below is re-derived from the save / live memory; `not_covered` lists the bar alerts we cannot see.
+Leader deaths: dead leaders are dropped from the save and death messages expire, so we keep a roster of our leaders and
+their posts (leader_roster.json) and report anyone who disappears; dismiss_leader marks its own dismissals.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from . import actions_economy, actions_events, actions_fleets, actions_reports, actions_war
+from .actions_core import _as_list_any, _f_float, action
+
+ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
+
+# Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
+IMPORTANT = {'leader_lost', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
+             'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion'}
+NOT_COVERED = ['alert_ai_preparing_war', 'alert_capped_resources', 'alert_declining_pops', 'alert_election', 'alert_council_election',
+               'alert_available_council_agenda', 'alert_council_agenda_ready_for_activation', 'alert_unspent_leader_trait_points',
+               'alert_can_upgrade_government', 'alert_inactive_civics', 'alert_cannot_afford_monthly_trade', 'alert_intel_negative',
+               'alert_spynetwork_lacking_power', 'alert_mia', 'alert_timed_project', 'alert_imminent_situation', 'alert_in_breach',
+               'alert_federation_losing_xp', 'alert_federation_losing_level', 'alert_federation_low_cohesion']
+
+
+def _hostile_country_types() -> set:
+    """Country types whose definition says faction = { hostile = yes } (common/country_types): space amoebas, drones, pirates ...
+    Placid Tiyanki say hostile = no and are not reported."""
+    from . import config
+    from .clausewitz import parse_bytes
+    out = set()
+    for f in sorted((config.GAME_DIR / 'common' / 'country_types').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else ()):
+            fac = v.get('faction') if isinstance(v, dict) else None
+            if isinstance(fac, dict) and fac.get('hostile') == 'yes':
+                out.add(k)
+    return out
+
+
+def _title(key: str) -> str:
+    from . import localisation as L
+    return L._lookup(key + '_title') or L._lookup(key) or key
+
+
+def _load_roster() -> dict:
+    try:
+        d = json.loads(ROSTER.read_text(encoding='utf-8'))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_dismissed(leader_id) -> None:
+    """Called by dismiss_leader so a dismissal is not reported as a death."""
+    d = _load_roster()
+    d.setdefault('dismissed', [])
+    if str(leader_id) not in d['dismissed']:
+        d['dismissed'].append(str(leader_id))
+    ROSTER.parent.mkdir(parents=True, exist_ok=True)
+    ROSTER.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8')
+
+
+def _post(s, l: dict, council_names: dict) -> str:
+    """Human description of a leader's job: council seat / fleet / planet / envoy mission / idle."""
+    from .localisation import render
+    cl = l.get('council_location')
+    if isinstance(cl, dict) and cl.get('type'):
+        return f'council: {council_names.get(str(cl.get("id")), cl.get("id"))}'
+    loc = l.get('location')
+    if not isinstance(loc, dict):
+        return 'idle'
+    t, i = loc.get('type'), str(loc.get('id'))
+    if t == 'ship':
+        sh = (s._section('ships') or {}).get(i) or {}
+        f = (s._section('fleet') or {}).get(str(sh.get('fleet'))) or {}
+        return f'fleet {render(f.get("name")) or sh.get("fleet")} ({sh.get("fleet")})'
+    if t == 'planet':
+        p = ((s._section('planets') or {}).get('planet') or {}).get(i) or {}
+        return f'governor of {render(p.get("name")) or i} ({i})'
+    return f'{t} {loc.get("assignment") or ""} {i}'.strip()
+
+
+def leader_changes(s) -> list:
+    """Compare our leaders with the stored roster: leaders that vanished (died, unless we dismissed them). Updates the roster."""
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    owned = {str(x) for x in c.get('owned_leaders') or []}
+    L = s._section('leaders') or {}
+    council_names = {}
+    CP = s._section('council_positions') or {}
+    CP = CP.get('council_positions', CP)
+    for pid, p in (CP.items() if isinstance(CP, dict) else ()):
+        if isinstance(p, dict) and str(pid) not in council_names:
+            council_names[str(pid)] = _title(str(p.get('type'))) if p.get('type') else str(pid)
+    now = {}
+    for lid in owned:
+        l = L.get(lid)
+        if isinstance(l, dict):
+            ruler = str(c.get('ruler')) == lid  # a ruler has no location (2410.01.08: ruler Fran Harrington died unnoticed)
+            now[lid] = {'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level'),
+                        'post': 'ruler (head of state)' if ruler else _post(s, l, council_names), 'is_ruler': ruler,
+                        'traits': [x for x in _as_list_any(l.get('traits')) if isinstance(x, str)]}
+    old = _load_roster()
+    out = []
+    if old.get('leaders'):
+        dismissed = set(old.get('dismissed') or [])
+        for lid, info in old['leaders'].items():
+            if lid not in now:
+                if lid in dismissed:
+                    continue
+                out.append({'leader_id': int(lid), **info, 'last_seen': old.get('date'),
+                            'what': 'leader no longer ours (died, or left without a dismiss_leader call) - refill the post'})
+    ROSTER.parent.mkdir(parents=True, exist_ok=True)
+    ROSTER.write_text(json.dumps({'date': s.date, 'leaders': now, 'dismissed': []}, ensure_ascii=False, indent=1), encoding='utf-8')
+    return out
+
+
+def collect(ctx, s) -> list:
+    """All re-derived alerts for snapshot s: [{key, title, priority, objects, detail}] (important first)."""
+    from .localisation import render
+    me = str(s.player_country_id())
+    out = []
+
+    def add(key, detail, objects=None, title=None, priority=None):
+        out.append({'key': key, 'title': title or _title(key), 'important': key in IMPORTANT,
+                    'priority': priority or ('HIGH' if key in IMPORTANT else 'LOW'), 'objects': objects or {}, 'detail': detail})
+
+    for d in leader_changes(s):
+        add('leader_lost', f'{d["class"]} {d["name"]} (lvl {d["level"]}) is gone; post was: {d["post"]}',
+            {'leader_id': d['leader_id']}, title='Leader lost')
+    # hostile fleets in our systems: countries we are at war with, and country types the game marks hostile
+    owned_sys = set(s.owned_system_ids())
+    hostile_types = _hostile_country_types()
+    enemies = actions_fleets._at_war_with(s)
+    F = s._section('fleet') or {}
+    C = s._section('country') or {}
+    for cid, cc in (C.items() if isinstance(C, dict) else ()):
+        if cid == me or not isinstance(cc, dict):
+            continue
+        if not (cid in enemies or cc.get('type') in hostile_types):
+            continue
+        for x in _as_list_any((cc.get('fleets_manager') or {}).get('owned_fleets')):
+            fid = str(x.get('fleet')) if isinstance(x, dict) else None
+            f = F.get(fid) or {}
+            if not fid or f.get('ship_class') not in (None, 'shipclass_military') or _f_float(f.get('military_power')) <= 0:
+                continue
+            sid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+            if sid in owned_sys:
+                add('alert_hostile_in_system', f'{render(f.get("name")) or fid} ({render(cc.get("name")) or cid}, power '
+                    f'{_f_float(f.get("military_power")):.0f}) in our system {s._system_name(sid)}',
+                    {'fleet_id': int(fid), 'system_id': int(sid), 'country_id': cid})
+    # our fleets fighting
+    _, mc = s.country(me)
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        opp = _as_list_any((f.get('combat') or {}).get('in_combat_with'))
+        if opp:
+            add('alert_fleet_combat', f'{render(f.get("name")) or fid} in combat', {'fleet_id': int(fid)}, priority='HIGH')
+    for g in actions_war.ground_combat_status(s):
+        add('alert_army_combat', f'ground combat at {g["planet"]}: our {g["our_health"]:.0f} hp vs their {g["their_health"]:.0f} hp',
+            {'planet_id': g['planet_id']})
+    # colonies: unemployment, low stability
+    P = (s._section('planets') or {}).get('planet') or {}
+    COL = s._section('colony') or s._section('colonies') or {}
+    for pid, p in P.items():
+        if not (isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None):
+            continue
+        col = COL.get(str(p['colony'])) or {}
+        civ, pops = _f_float(col.get('civilian')), _f_float(col.get('num_pops'))
+        if civ >= max(100.0, 0.02 * pops):
+            add('planet_unemployment', f'{render(p.get("name"))}: {civ:.0f} unemployed (civilians) of {pops:.0f} pops',
+                {'planet_id': int(pid)}, title='Unemployment')
+        stab = col.get('stability')
+        if stab is not None and _f_float(stab) < 30:
+            add('alert_low_stability', f'{render(p.get("name"))}: stability {_f_float(stab):.0f}', {'planet_id': int(pid)},
+                priority='MEDIUM')
+    # economy: deficits that run out (negative income) / run out within a month (shortage)
+    st = actions_economy.economy_state(s)
+    for r in actions_economy.BASIC + actions_economy.STRATEGIC + ('trade', 'influence', 'unity'):
+        n = st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0)
+        have = st['stock'].get(r, 0.0)
+        if n < 0:
+            months = have / -n if n else None
+            if months is not None and months < 1:
+                add('alert_resource_shortage', f'{r}: {have:.0f} left, {n:.1f}/month (< 1 month)', {'resource': r})
+            elif months is not None and months < 12:
+                add('alert_negative_income', f'{r}: {have:.0f} left, {n:.1f}/month (~{months:.0f} months)', {'resource': r},
+                    priority='MEDIUM')
+    # research areas with nothing queued and no auto research (live)
+    try:
+        rq = ctx.pipe().request('research_queues')
+        bits = int(rq.get('auto_research_bits') or 0)
+        for i, area in enumerate(('physics', 'society', 'engineering')):
+            a = (rq.get('areas') or {}).get(area) or {}
+            if not a.get('count') and not bits & (1 << i):
+                add(f'alert_{area}_research', f'{area}: no research in progress and auto research off', {'area': area}, priority='MEDIUM')
+    except Exception:  # noqa: BLE001
+        pass
+    # wars: exhaustion, missing defender war goal
+    try:
+        for w in actions_war._wars_live(ctx).get('wars') or []:
+            ours = w.get('our_exhaustion_pct')
+            if ours is not None and ours >= 60:
+                add('alert_high_war_exhaustion', f'war {w["war_id"]}: our war exhaustion {ours:.0f}%', {'war_id': w['war_id']})
+        for wid, w in (s._section('war') or {}).items():  # snapshot, not list_wars (~4 s)
+            if not isinstance(w, dict):
+                continue
+            dfn = [str(x.get('country')) for x in _as_list_any(w.get('defenders')) if isinstance(x, dict)]
+            if dfn[:1] == [me] and w.get('have_defender_war_goal') != 'yes':
+                add('alert_set_war_goal', f'war {wid}: we are the main defender without a war goal (set_war_goal)', {'war_id': wid})
+    except Exception:  # noqa: BLE001
+        pass
+    # idle ships / leaders / council / traditions / perks / popups (idle_report)
+    try:
+        idle = actions_reports._idle_report(ctx, 600)
+        for t in idle.get('todo') or []:
+            w = t.get('what')
+            if w == 'idle_ship':
+                key = 'idle_construction_ship' if t.get('kind') == '建造船' else 'idle_science_ship'
+                add(key, f'{t.get("kind")} {t.get("name")} has no orders', {'fleet_id': int(t['fleet_id'])},
+                    title='Idle construction ship' if key == 'idle_construction_ship' else 'Idle science ship')
+            elif w in ('leader_idle_paying_upkeep', 'envoy_idle'):
+                add('alert_unassigned_leader', f'{t.get("class") or "envoy"} {t.get("name")} has no post', {'leader_id': t['leader_id']})
+            elif w == 'council_vacant':
+                add('alert_open_council_position', json.dumps({k: v for k, v in t.items() if k != 'what'}, ensure_ascii=False)[:160])
+            elif w == 'tradition_adoptable':
+                add('alert_unlock_tradition', 'a tradition can be adopted', priority='MEDIUM')
+            elif w == 'perk_pickable':
+                add('alert_unlock_ascension_perk', 'an ascension perk can be picked', priority='MEDIUM')
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for p in actions_events._list_popups(ctx).get('popups') or []:
+            add('event_pending', f'popup {p.get("player_event_id")}: {p.get("title")}', {'player_event_id': p.get('player_event_id')},
+                title='Event pending', priority='MEDIUM')
+    except Exception:  # noqa: BLE001
+        pass
+    order = {'HIGH': 0, 'MEDIUM': 1, 'LOW': 2}
+    out.sort(key=lambda a: (not a['important'], order.get(a['priority'], 3)))
+    return out
+
+
+def alert_id(a: dict) -> str:
+    """Stable identity of one alert occurrence (key + the object it is about)."""
+    return a['key'] + ':' + json.dumps(a.get('objects') or {}, sort_keys=True)
+
+
+@action('game_alerts', '游戏顶栏提醒（只读）：按存档 / 实时内存重建的提醒，每条带 key（alerts.txt 的键或自定义）、标题、对象 ID、说明，重要的在前：'
+        '领袖消失（死亡，带原岗位，好补人）、我方星系里有敌对舰队、舰队 / 地面交战、失业、低稳定、资源将耗尽 / 短缺、研究空转、厌战度高、'
+        '防守没设战争目标、闲置建造 / 科学船、闲置领袖、议会空席、可采传统 / 天赋、待处理弹窗。not_covered = 顶栏上还重建不了的提醒。'
+        '第一次调用会建立领袖名册（leader_roster.json，只记在本地文件），之后谁不见了就报',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _game_alerts(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    alerts = collect(ctx, s)
+    return {'snapshot_date': s.date, 'count': len(alerts), 'important': sum(a['important'] for a in alerts), 'alerts': alerts,
+            'not_covered': NOT_COVERED,
+            'note': 'reconstructed from the save + live reads, not read from the alert bar itself (TODO(RE)); thresholds: '
+                    'unemployment >= max(100, 2% of pops), stability < 30, negative income < 12 months of stock, shortage < 1 month'}
+
+
+# war_loop: alerts already reported (kept across runs, cleared by load_game)
+SEEN = ROSTER.parent / 'alerts_seen.json'
+
+
+def new_alerts(ctx, s) -> tuple:
+    """(new alerts since the last call, all current alerts). The seen set is persisted so a restart does not re-report."""
+    try:
+        seen = set(json.loads(SEEN.read_text(encoding='utf-8')))
+    except (OSError, ValueError):
+        seen = set()
+    cur = collect(ctx, s)
+    ids = {alert_id(a): a for a in cur}
+    new = [a for i, a in ids.items() if i not in seen]
+    SEEN.parent.mkdir(parents=True, exist_ok=True)
+    SEEN.write_text(json.dumps(sorted(ids)), encoding='utf-8')  # alerts that cleared are forgotten (re-reported if they return)
+    return new, cur

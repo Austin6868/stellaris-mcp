@@ -243,6 +243,13 @@ def main():
     print(f"running from {cur}, {STEPS} steps of {STEP}")
     base = ctx.snapshot(0)
     seen_battles, _ = battles(REUSE)
+    # game alerts (actions_alerts: the top alert bar, reconstructed): list what is active at the start, no stop for those
+    try:
+        _new, active = A.actions_alerts.new_alerts(ctx, base)
+        if active:
+            print(f"alerts active at start ({len(active)}): " + "; ".join(f"{a['title']}: {a['detail']}" for a in active[:12]))
+    except Exception as e:  # noqa: BLE001
+        print(f"(alerts not checked: {e})")
     for i in range(STEPS):
         target = ym(cur) + (DAYS or MONTHS)
         last, last_change = cur, time.time()
@@ -291,6 +298,16 @@ def main():
         for a in lr.get("actions") or []:
             print(f"leash: fleet {a.get('fleet_id')} at {a.get('at')} heading {a.get('heading')} -> back to "
                   f"{a.get('leash_system')}: {a.get('output') or a.get('status') or a.get('error')}")
+        # new game alerts since the last step (leader lost, hostile fleet in our space, unemployment, idle construction ship ...)
+        try:
+            new, _active = A.actions_alerts.new_alerts(ctx, s)
+            for a in new:
+                print(f"ALERT-BAR {'!' if a['important'] else '-'} {a['title']}: {a['detail']}")
+            important = [a for a in new if a['important']]
+            if important:
+                return stop("new important alerts:\n" + "\n".join(f"{a['title']}: {a['detail']}" for a in important))
+        except Exception as e:  # noqa: BLE001
+            print(f"(alerts not checked: {e})")
         ww = war_watch.report(s)
         print(f"-- step {i + 1}/{STEPS} at {s.date} --")
         print("\n".join(l for l in ww if "transport x1 " not in l))

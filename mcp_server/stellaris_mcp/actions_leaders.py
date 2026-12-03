@@ -45,7 +45,11 @@ def _list_leaders(ctx, max_age_s: float = 60) -> dict:
         row = _leader_row(s, k, v)
         # 维护费（inline_scripts/paragon/leader_base_upkeep）：凝聚力 2 × 等级，再乘帝国修正；使节类（can_be_envoy）不付维护费
         row['unity_upkeep_base'] = 0 if v.get('class') == 'envoy' else 2 * int(v.get('level') or 0)
-        row['idle'] = not isinstance(v.get('location'), dict)
+        # A council seat is a job too (council_location is a separate field from location; minister 2410: three councillors
+        # were reported as idle leaders paying upkeep)
+        cl = v.get('council_location')
+        row['council_seat'] = cl.get('id') if isinstance(cl, dict) and cl.get('type') else None
+        row['idle'] = not isinstance(v.get('location'), dict) and row['council_seat'] is None
         row['is_ruler'] = str(c.get('ruler')) == str(k)
         ours.append(row)
     return {'snapshot_date': s.date, 'our_leaders': ours,
@@ -80,6 +84,9 @@ def _dismiss_leader(ctx, leader_id, dry_run: bool = False) -> dict:
     if str(c.get('ruler')) == lid:
         raise ValueError(f'领袖 {lid} 是统治者，不能解雇')
     r = ctx.pipe().request('dismiss_leader', leader_id=int(lid), dry_run=bool(dry_run))
+    if r.get('game_ok') and not dry_run:
+        from . import actions_alerts
+        actions_alerts.note_dismissed(lid)  # so game_alerts does not report this leader as lost
     l = mine[lid]
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
             'leader': {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level')}}

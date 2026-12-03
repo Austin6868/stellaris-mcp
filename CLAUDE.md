@@ -1281,3 +1281,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **Smoke test leashed fleet 3 (2026-12-02, my bug)**: set_pursuit_leash only writes leashes.json, had no write marker, so
   tests/smoke_readonly_actions.py called it with the sample fleet 3 -> leash to its current system Sol; war_loop then kept ordering
   fleet 3 home. Local-state writers now carry "只记在本地文件"; the smoke test skips them; a static check requires the marker.
+- **Alert bar (2026-12-02, emperor: "这些都得有提醒")**: `common/alerts.txt` only lists 75 keys / icons; conditions are engine code.
+  Alert window ctor sub_aab5a0 ("alerticon_window") registers key -> id via sub_aad500(this, id, name); vtable 0x258d620 slot 4
+  sub_aad890 (~16 KB) presumably evaluates them. TODO(RE): read the active list from that window. Until then `game_alerts`
+  (actions_alerts.py) re-derives them; war_loop prints new ones each step and stops on important ones (alerts_seen.json).
+  Dead leaders are removed from the save and death messages expire -> leader_roster.json diff; the 2410.01.08 death was the
+  ruler Fran Harrington (official 5, trait_ruler_deep_connections). Hostile fleets: at war, or country type with
+  faction.hostile = yes (placid Tiyanki are not). idle_report: a council seat counts as a job.

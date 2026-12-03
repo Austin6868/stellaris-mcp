@@ -383,6 +383,10 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    contact and run `scripts/war_watch.py` after refresh: our fleets (power, location, ETA, MIA) and every
    enemy warfleet in sight (our fleet/station systems, occupied systems, and their neighbours). Compare
    powers before moving; never leave transports or weak fleets where an enemy stack can reach them.
+   **No idle warships in wartime (emperor's order, 2411).** Every warfleet not escorting transports goes
+   to the front and actively hunts enemy fleets (`attack_fleet` follow-and-attack works) and starbases.
+   Cross monster-held systems on passive stance (aggressive fleets attack Placid Leviathans / tiyanki
+   stacks and lose), then switch back to aggressive at the front.
 8. If losing, take status-quo peace early rather than bleeding systems.
 9. **Don't park fleets in frontier systems next to roaming monsters.** In 2283 the roaming amoeba swarm
    (`amoeba_borderless`, 30 ships, ~4600 power) wandered from Yanduz into Dilen. It hit our two

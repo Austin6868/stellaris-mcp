@@ -117,8 +117,32 @@ def plan_trades(st: dict, quotes: dict, months_target: float, floors: dict) -> d
         sells[r] = amt
         gap -= amt * sp
     if gap > 0:
-        notes.append(f'cannot finance all buys: short {gap:.0f} trade/month even after selling the surplus - '
-                     'cut the least important buys or fix the deficits with buildings (build_options)')
+        # The buys cannot be financed: cut them instead of recommending a plan that drains trade value (2413: the applied
+        # plan took trade from ~20k to 2k). Cut first where the stock lasts longest: (1) let that stock run down to zero over
+        # HORIZON instead of holding its floor, (2) if still short, cut further - that resource will then run out.
+        notes.append(f'cannot finance all buys: short {gap:.0f} trade/month even after selling the surplus - buys cut to what '
+                     'trade can pay; the deficits need production (build_options)')
+
+        def runway(r):
+            n = net.get(r, 0.0)
+            return stock.get(r, 0.0) / -n if n < 0 else float('inf')
+        order = sorted(buys, key=runway, reverse=True)
+        for stage in (1, 2):
+            for r in order:
+                if gap <= 0:
+                    break
+                price = quotes[r]['buy']
+                keep = max(0.0, -net.get(r, 0.0) - stock.get(r, 0.0) / HORIZON) if stage == 1 else 0.0
+                cut = min(max(0.0, buys[r] - keep), gap / price)
+                if cut <= 0:
+                    continue
+                buys[r] -= cut
+                gap -= cut * price
+                n_after = net.get(r, 0.0) + buys[r]
+                months = stock.get(r, 0.0) / -n_after if n_after < 0 else None
+                notes.append(f'{r}: buy cut by {cut:.0f}/month' + (f' -> stock runs out in ~{months:.0f} months' if months else '')
+                             + (' (below its floor)' if stage == 1 else ' (WILL RUN OUT: build production)'))
+        cost = sum(a * quotes[r]['buy'] for r, a in buys.items())
     unused = {r: round(cap - sells.get(r, 0.0), 1) for _, r, cap in pool if cap - sells.get(r, 0.0) > 1}
     if unused:
         notes.append('surplus not needed for financing (kept, not dumped): ' +

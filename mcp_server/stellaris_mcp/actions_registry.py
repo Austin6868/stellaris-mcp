@@ -39,6 +39,7 @@ def _load_parts() -> None:
 def _export_parts() -> None:
     g = globals()
     for name in PARTS:
+        g[name] = sys.modules[f'{__package__}.{name}']  # actions_registry.actions_plans etc. (a part nobody imports was missing)
         for k, v in vars(sys.modules[f'{__package__}.{name}']).items():
             if not k.startswith('__') and k not in ('annotations', 'importlib', 'sys'):
                 g[k] = v

@@ -35,6 +35,13 @@ from stellaris_mcp.localisation import render  # noqa: E402
 
 ME = "0"
 CLOSE_RATIO = 1.15  # our best / enemy below this = the enemy is within ~15% of our best fleet
+MINOR_SHARE = 0.10  # new / grown enemy fleets below this share of our best fleet are info, unless near our fleets / in our space
+
+
+def _level(power, my_best, where) -> str:
+    """ALERT for fleets that matter (>= MINOR_SHARE of our best, or in our system / next to our fleets), info otherwise.
+    Minister 2411: x1 fleets of power 32 / 152 at Deneb stopped war_loop several times a year."""
+    return "ALERT" if where != "in sight" or not my_best or power >= MINOR_SHARE * my_best else "info"
 
 
 def _ids(v):
@@ -158,10 +165,10 @@ def report(s) -> list:
               f" at {sysname(sid)}({sid}) [{where}]{ratio}{' IN COMBAT' if icw else ''}")
         old = hist.get(fid)
         if old is None:
-            print(f"  ALERT new enemy fleet in sight: {fid} x{n_ships} power {power:.0f} at {sysname(sid)}")
+            print(f"  {_level(power, my_best, where)} new enemy fleet in sight: {fid} x{n_ships} power {power:.0f} at {sysname(sid)}")
         else:
             if n_ships > old["ships"] or power > old["power"] * 1.1:
-                print(f"  ALERT enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f} (merge/reinforce)")
+                print(f"  {_level(power, my_best, where)} enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f} (merge/reinforce)")
             if close and not old.get("close"):
                 print(f"  ALERT enemy fleet {fid} is now within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
             elif old.get("close") and not close:
@@ -231,12 +238,12 @@ def report_live(ctx, base) -> list:
         print(f"  enemy {fid} {f['owner_name']} x{n_ships} power {power:.0f} at {sysname(sid)} [{where}]{' IN COMBAT' if f['combat'] else ''}")
         old = hist.get(fid)
         if old is None:
-            print(f"  ALERT new enemy fleet in sight: {fid} x{n_ships} power {power:.0f} at {sysname(sid)}")
+            print(f"  {_level(power, my_best, where)} new enemy fleet in sight: {fid} x{n_ships} power {power:.0f} at {sysname(sid)}")
             if close:
                 print(f"  ALERT enemy fleet {fid} is within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
             continue
         if n_ships > old["ships"] or power > old["power"] * 1.1:
-            print(f"  ALERT enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f}")
+            print(f"  {_level(power, my_best, where)} enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f}")
         if close and not old.get("close"):
             print(f"  ALERT enemy fleet {fid} is now within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
         if where != "in sight" and (old.get("where") != where or old.get("sys") != sid):

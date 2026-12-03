@@ -1231,3 +1231,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   the merge executes on the next frame and wipes move orders given to those fleets before it lands. `merge_fleets {…, then_move_to_system | then_move_to_planet}`
   polls fleets_live (memory) every 0.25 s up to ~7 s until only one of the merged IDs is left, then issues move_fleet to that survivor (reports merged_into).
   Real merge path untested.
+- **Ground combat + stance ordering (2026-12-02, minister 2410.06-11)**: save army.colony = where an army stands (army.ship when embarked), health / max_health.
+  `ground_combat` (read-only) / `ground_combat_status(s)`: our armies on a colony we do not own = invasion in progress, both sides' army count and total hp.
+  war_loop: a transport fleet that vanished between live polls (armies landed) -> one dump -> stop when ground combat starts; every later step prints both
+  sides' hp and stops if ours < 60% of theirs (minister: the Theia invasion ran unnoticed until 5 armies were lost). Not yet seen in a real invasion.
+  Minister also saw a move order cancelled by a stance change issued after it in the same pause: park_fleet / escorts now set stance first, then move;
+  set_fleet_stance description warns about it.

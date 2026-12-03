@@ -7,7 +7,9 @@ the bridge pipe directly). The game is unpaused once at the start and stays runn
 N days of game time):
   - every POLL_DAYS (2) game days: war_watch.report_live() - live fleet read from memory (pipe op fleets_live,
     a few ms, no dump), same ALERT rules; an ALERT stops the loop right away. Also wars_live (memory): a new battle
-    triggers one dump to classify it; our war exhaustion +2% between polls stops. Leashes are enforced live too.
+    triggers one dump to classify it; our war exhaustion +2% between polls stops. Leashes / escorts are enforced live too.
+    A transport fleet that vanished since the last poll (armies landed) triggers one dump and a ground combat check:
+    stop when ground combat starts, and at every later step print both sides' army health; stop if ours < 60% of theirs.
   - at the end of the step, exactly one gamestate dump, taken while the game runs; every check below reuses it
   - pursuit leashes (run_action set_pursuit_leash) are enforced: a leashed fleet that is leaving is ordered back
   - war_watch.report() on that dump, the open popups (live, from the bridge), new battles (from the dump)
@@ -127,6 +129,40 @@ def main():
         return None
 
     war_state = {}
+    transports = {}   # our transport fleet id -> last live system (a vanished transport = its armies landed)
+    ground_seen = set()  # planets where ground combat was already reported
+
+    def ground_report(snap, why_prefix):
+        """Print ground combat lines; return a stop reason when combat newly started or we are losing it."""
+        rows = A.ground_combat_status(snap)
+        reasons = []
+        for g in rows:
+            print(f"ground combat at {g['planet']} ({g['planet_id']}): our {g['our_armies']} armies {g['our_health']:.0f}/{g['our_max']:.0f} hp"
+                  f" vs their {g['their_armies']} armies {g['their_health']:.0f}/{g['their_max']:.0f} hp")
+            if g['planet_id'] not in ground_seen:
+                ground_seen.add(g['planet_id'])
+                reasons.append(f"{why_prefix}ground combat started at {g['planet']}")
+            elif g['their_health'] and g['our_health'] < 0.6 * g['their_health']:
+                reasons.append(f"{why_prefix}losing the ground battle at {g['planet']} ({g['our_health']:.0f} vs {g['their_health']:.0f} hp)")
+        for pid in list(ground_seen):
+            if pid not in {g['planet_id'] for g in rows}:
+                ground_seen.discard(pid)
+                print(f"ground combat at planet {pid} is over")
+        return "; ".join(reasons) or None
+
+    def check_transports_live(d):
+        """A transport fleet that vanished since the last poll most likely landed its armies: dump once and look."""
+        nonlocal base
+        live = A.fleets_live(ctx, base)
+        now = {str(f["id"]): f["system"] for f in live["fleets"]
+               if str(f["owner"]) == str(base.player_country_id()) and f.get("class") == "shipclass_transport"}
+        gone = [fid for fid in transports if fid not in now]
+        transports.clear()
+        transports.update(now)
+        if not gone:
+            return None
+        base = ctx.snapshot(0)
+        return ground_report(base, f"(live {d}) ")
 
     def our_side(wid):
         w = (base._section("war") or {}).get(str(wid)) or {}
@@ -200,7 +236,7 @@ def main():
                     last_poll = days(d)
                     live = war_watch.report_live(ctx, base)  # memory read, no dump
                     # live war read (a few ms): a new battle -> one dump right away to classify it; our exhaustion jump -> stop
-                    why = check_wars_live(d)
+                    why = check_wars_live(d) or check_transports_live(d)
                     if why:
                         return stop(why)
                     for a in A.enforce_escorts_live(ctx, base):  # transports follow their escort warfleet (set_escort)
@@ -239,6 +275,9 @@ def main():
         b, w = battles(REUSE)
         for war in w.get("wars", []) or []:
             print("exhaustion us/them:", war.get("attacker_war_exhaustion_pct"), war.get("defender_war_exhaustion_pct"))
+        why = ground_report(s, "")
+        if why:
+            return stop(why)
         important = []
         for k in sorted(set(b) - set(seen_battles), key=lambda x: str(x[0])):
             bi = b[k]

@@ -1164,10 +1164,9 @@ def _at_war_with(s) -> set:
 @action('park_fleet', '【会改动游戏】把舰队（多用于运兵舰）停到某颗星球轨道并设为被动姿态——不追敌、不逃跑（躲避姿态的运兵舰会往敌方出口跳点跑，大臣 2411 报）',
         params={'fleet_id': '我方舰队 ID', 'planet_id': '停靠的星球 ID（最好是有我方恒星基地 / 舰队的星系）', 'dry_run': '只校验，默认 false'})
 def _park_fleet(ctx, fleet_id, planet_id, dry_run: bool = False) -> dict:
+    # Stance first, then move: a stance change issued after a move in the same pause cancelled the move (minister 2410.06)
+    st = None if dry_run else ctx.pipe().request('fleet_stance', fleet_id=int(fleet_id), stance=0)
     mv = _move_fleet(ctx, fleet_id, planet_id=planet_id, dry_run=dry_run)
-    st = None
-    if mv.get('ok') and not dry_run:
-        st = ctx.pipe().request('fleet_stance', fleet_id=int(fleet_id), stance=0)
     return {'ok': bool(mv.get('ok')) and (dry_run or bool((st or {}).get('game_ok'))), 'move': mv,
             'stance': (st or {}).get('output') if st else ('dry run' if dry_run else None), 'dry_run': bool(dry_run)}
 
@@ -1179,7 +1178,7 @@ def _id_list(v) -> list[int]:
 _STANCES = {'passive': 0, 'aggressive': 1, 'evasive': 2}
 
 
-@action('set_fleet_stance', '【会改动游戏】设置舰队姿态——和舰队界面姿态按钮一样（游戏校验）。aggressive = 主动攻击敌舰和敌方恒星基地；'
+@action('set_fleet_stance', '【会改动游戏】设置舰队姿态——和舰队界面姿态按钮一样（游戏校验）。【坑】同一暂停里先 move_fleet 再改姿态，移动令会被取消（大臣 2410.06）——先改姿态再移动。aggressive = 主动攻击敌舰和敌方恒星基地；'
         'passive = 不主动交战（存档里不写 fleet_stance 就是它；游牧事件送的舰队默认被动）；evasive = 躲避战斗。'
         '舰队在敌方星系不开打时先检查这个',
         params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'stance': 'aggressive / passive / evasive', 'dry_run': '只校验，默认 false'})
@@ -7518,8 +7517,8 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
             continue  # follower itself is in transit; check again once it arrives
         try:
             planet = _system_target_planet(base, es)
+            st = pipe.request('fleet_stance', fleet_id=int(fid), stance=0)  # stance before move (stance after a move cancels it)
             r = pipe.request('fleet_move', fleet_id=int(fid), target_id=int(planet), target_type=1, append=False, dry_run=False)
-            st = pipe.request('fleet_stance', fleet_id=int(fid), stance=0)
             acts.append({'fleet_id': fid, 'to': base._system_name(es), 'escort': eid, 'ordered': bool(r.get('game_ok')),
                          'output': r.get('output'), 'stance': st.get('output')})
         except Exception as e:  # noqa: BLE001
@@ -7568,3 +7567,40 @@ def _support_candidate(ctx, leader_id, dry_run: bool = False) -> dict:
     _, c = s.country(None)
     r = ctx.pipe().request('support_candidate', leader_id=int(leader_id), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'next_election': c.get('next_election'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- Ground combat status (2026-12-02, minister: war_loop missed the Theia invasion until 5 armies were lost) ----------------
+def ground_combat_status(s) -> list:
+    """Planets where our armies stand on a colony we do not own (= an invasion in progress), with both sides' army health.
+    Save fields (checked 2410.11): army.colony = where it stands (army.ship when embarked), health / max_health, owner."""
+    from .localisation import render
+    me = str(s.player_country_id())
+    P = (s._section('planets') or {}).get('planet') or {}
+    col_planet = {str(p.get('colony')): (pid, p) for pid, p in P.items() if isinstance(p, dict) and p.get('colony') is not None}
+    by_col = {}
+    for aid, a in (s._section('army') or {}).items():
+        if not isinstance(a, dict) or a.get('colony') is None:
+            continue
+        by_col.setdefault(str(a['colony']), []).append(a)
+    out = []
+    for col, armies in by_col.items():
+        pid, p = col_planet.get(col, (None, {}))
+        owner = str(p.get('owner'))
+        ours = [a for a in armies if str(a.get('owner')) == me]
+        if not ours or owner == me:
+            continue
+        theirs = [a for a in armies if str(a.get('owner')) == owner]
+        hp = lambda xs: round(sum(_f_float(a.get('health')) for a in xs), 1)  # noqa: E731
+        mx = lambda xs: round(sum(_f_float(a.get('max_health')) for a in xs), 1)  # noqa: E731
+        out.append({'planet_id': int(pid) if pid else None, 'planet': render(p.get('name')), 'owner': owner,
+                    'our_armies': len(ours), 'our_health': hp(ours), 'our_max': mx(ours),
+                    'their_armies': len(theirs), 'their_health': hp(theirs), 'their_max': mx(theirs)})
+    return out
+
+
+@action('ground_combat', '地面战况（只读）：我方陆军正站在别人星球上（=入侵进行中）的地方，双方陆军数量和总血量。'
+        '轨道轰炸 / 再派陆军 / 撤退前先看',
+        params={'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _ground_combat(ctx, max_age_s: float = 30) -> dict:
+    s = ctx.snapshot(max_age_s)
+    return {'snapshot_date': s.date, 'battles': ground_combat_status(s)}

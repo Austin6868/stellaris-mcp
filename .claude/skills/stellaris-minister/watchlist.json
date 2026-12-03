@@ -93,11 +93,235 @@
    "until": null
   },
   {
-   "id": 14,
-   "note": "Monthly market orders (2210.10): sell 90 food, sell 50 energy, buy 70 minerals, buy 10 CG (list_monthly_trades / set_monthly_trade). Re-check each tick: trade stock must stay positive, adjust as surpluses change. Automation may not spend alloys / strategic resources.",
+   "id": 15,
+   "note": "Victory (2500, highest score wins; Fallen Empires appear to count): two FEs ~61-63k score (tech 44k + economy 17-19k), FE military 230-420k. Never provoke them early. Plan: expand (systems +10, colonies +50), economy and tech now; mid/late game either outscore ~63k or take FEs down once fleet/tech allow. Check run_action victory_status yearly.",
    "check": null,
    "added_date": null,
-   "added_at": "2026-12-02 02:44",
+   "added_at": "2026-12-02 03:01",
+   "until": null
+  },
+  {
+   "id": 21,
+   "note": "Robots (2234.01): TWO robot assembly plants (Serendipity 2231, Avalon 2234) = the cap. Emperor's rule: robots only a minor supplement, humans first; never modify humans. Roboticist takes 1 pop per plant (Serendipity artisans dipped to 0.81). Do not build more plants.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 05:02",
+   "until": null
+  },
+  {
+   "id": 27,
+   "note": "Diplomacy (2240.01): accepted Scyldari's offer of federation ASSOCIATE status (their federation with Khemplar) -> no war on them; security vs far-stronger Quvarian/Buvhondon/Uthabulan/Ekwynian. Defensive pact with Quvarian. Pobelin (weakest) unreachable. War is off the table; score via economy, strategic resources (volatile-motes station Ampal Dir I ordered 2240.01), refineries after tech_exotic_gases, terraforming techs.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 05:31",
+   "until": null
+  },
+  {
+   "id": 33,
+   "note": "Strategic buildings (2250.07): tech_volatile_motes + rare_crystals done. Queued chemical plant (motes) on Thinis foundry zone and crystal plant on Serendipity zone_default, 600 minerals each. Strategic resources count x10 in economy score. When they finish check economy_breakdown for volatile_motes / rare_crystals and that jobs fill; if good, add more where zone slots allow (Earth has none free). Earth amenities fixed 2245.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 06:32",
+   "until": null
+  },
+  {
+   "id": 35,
+   "note": "THREAT (2253.01): Quvarian (16777220, fleet 'far stronger', holds cb_subjugation) sent action_demand_subjugation; DECLINED. Expect possible war. Only Quvarian border = Alpha Centauri (345, Thinis) <-> Iflillon (69) bridge lane. Prepared: Alpha Centauri starbase 61 -> starhold (1000 alloys), both fleets moved there, aggressive. Allies: Menjeti defensive pact (rank 3). If war: list_wars, defend Thinis, offer_peace status quo when possible. Next: defense platforms at 61 after upgrade; consider armies on Thinis.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 06:48",
+   "until": null
+  },
+  {
+   "id": 36,
+   "note": "Unemployment (2256.01): zones worked - Thinis civilians 244->22, Avalon 161->64, research 147->156/mo. Queued: Serendipity research zone 338 research_lab + physics_lab; Avalon research zone 336 research_lab + chemical plant (motes x10) in zone_default. Earth still ~526 civilians: Earth mine_generic + hydroponics + purification + food processing queued 2254-55 (wait); Earth zone slot locked behind tech_power_hub_1 (researching). Recheck growth_report civilians each year; keep adding job buildings where civ > 50.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 07:08",
+   "until": null
+  },
+  {
+   "id": 38,
+   "note": "Economy (2259.07): monthly trades = sell 25 food, sell 100 minerals, buy 60 energy, buy 20 consumer goods (CG was -16/mo). Trade stock ~30k (+120/mo) pays for it. Navy 120/125. Pacts: Quvarian, Scyldari, Menjeti (defensive), Ekwynian (NAP, research, commercial). mining_subsidies on. Score 2955 rank 10, tech 1002, research ~188/mo.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 07:24",
+   "until": null
+  },
+  {
+   "id": 41,
+   "note": "Leaders/unity (2263.09): unity income rose to +50/mo, 1839 banked -> farming_subsidies re-enabled (with mining_subsidies). Expect net ~0. Cancel farming if unity < 600, mining if < 300. Keep >=175 for a dead councilor. Explorer (fleet 1) + James Cook (399) science ships idle without scientists (Kimiko -> Head of Research); deliberate.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 07:45",
+   "until": null
+  },
+  {
+   "id": 42,
+   "note": "Galactic Community (2264.09): influence 827 unused. Voted OPPOSE Natural Sanctuaries (id 9, -5% build speed). Stances: support regulatory_facilitation (0), cooperative_research_channels (4), readied_shield (7, naval cap +10%). PLAN: once regulatory_facilitation passes, propose resolution_industry_collective_waste_management (150 influence; minerals +10%, alloys +5%, workers +2.5%), then building_a_better_tomorrow (200). run_action galactic_community_act {what: propose, type}. Each tick check galactic_community 'voting' and vote.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 07:51",
+   "until": null
+  },
+  {
+   "id": 45,
+   "note": "Research tactic (2267.09): tech_power rises ~12.5-20 per COMPLETED tech regardless of cost, so prefer the CHEAPEST option (tier 1 = 1250 base) over tier-3 (6000) unless the expensive one is an economy unlock we need. Switched society tech_society_3 -> tech_federation_code (progress 1694 stored). Engineering_3 ~60% done, finishing. Use run_action research_advice to see costs; switch_research keeps stored progress.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 08:06",
+   "until": null
+  },
+  {
+   "id": 48,
+   "note": "THREATS (2273.09): three subjugation demands, all DECLINED - Quvarian 2253, Menjeti 2265, Khemplar (1) 2273. Menjeti federation (Menjeti, Khemplar, Scyldari; associates Quvarian, Pobelin) is closing in. None has declared war yet (20 years). Our side: Ekwynian defensive pact (weak), Buvhondon NAP, Quvarian defensive pact (dubious). If war: list_wars, defend colonies, offer_peace status quo ASAP; watch_events reports war_status.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 08:31",
+   "until": null
+  },
+  {
+   "id": 53,
+   "note": "HABITATS + TERRAFORM (2289.10): habitats done -> colonizing Iversene 6254, Barnard's Star 6255, Sirius 6256, Alpha Centauri 6257 (colony ships queued at Sol). Tragula's Cross II still building (fleet 16780310). Next influence use: outposts (Nell'Fri 351 etc.) vs habitat (200). TERRAFORM to continental ~2292: Port Karakosov 3850, Salaam 5179, Spring 5181, Salaam-Tragula 739, La Isabela 744. Naval cap 175 (doctrine_navy_size_2), used 120.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 09:44",
+   "until": null
+  },
+  {
+   "id": 54,
+   "note": "JOBS / UPGRADES (2294.10): score 4220 rank 9 (2291: 3443). Unemployment 8000 -> 4900. 2294.10 queued 22 upgrades (upgrade_all.py): building_capital (Planetary Administration) on Thinis 226 / Serendipity 311 / Avalon 3080 -> unlocks slot_city_02 there; research_lab_2 / physics_lab_2 / engineering_facility_2 on all colonies (600 minerals + 50 exotic gases each). NEXT when capitals finish: zone_research.py on 226 311 3080 (slot_city_02), then fill with labs (batch_build.py). Factory_2 needs 100 rare crystals (have 180). CG -110/mo covered by buy 160/mo. Remaining civilians: Earth 1484, Thinis 1242, Serendipity 1386, Avalon 663.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 10:22",
+   "until": null
+  },
+  {
+   "id": 57,
+   "note": "Score race (2312.07): economic_policy reverted civilian -> BALANCED (alloys back; CG production will dip slightly - watch CG). 2311.09 score 4613 rank 9. Bridging CG/food/exotic with one-off market buys funded by idle minerals (0.4 trade each) and volatile motes (~6.4). Next reassess 2320.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 11:45",
+   "until": null
+  },
+  {
+   "id": 125,
+   "note": "2387 SHS WAR PLAN (emperor: step by step, simulate; NOT bordering). Facts: we have explored 0 SHS systems (border_map can't path); our only neighbours are Menjeti/Scyldari/Quvarian/Ekwynian. SHS: 22 systems, starfortress Deneb(2), starholds Annawan(199)/Mauthula(260)/Firam(569), starports Roxelana(202)/Rimmock(403); intel 50 (military tier 1). We have ~0 assault armies. Step 1 (done 2387.02): envoy Salma Hussein -> spy network on SHS (intel 60 = fleet details); recruited scientist Miroslava Titova -> Explorer (fleet 1) auto-explore. Step 2: once a route is known, find_route from Sol (needs open borders through neighbours), estimate travel time. Step 3: build ~10 assault armies + transports. Step 4: re-assess, then ask emperor to declare.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 18:17",
+   "until": null
+  },
+  {
+   "id": 127,
+   "note": "2389.01 EMPEROR: drive a wedge between ally Quvarian and target SHS so the federation war vote passes. Findings: the direct tools (espionage Smear Campaign / Diplomatic Incident) need Nemesis DLC - NOT available; galcom denounce needs Federations/Nemesis - NOT available; envoy 'harm' only affects OUR relation with the target. Levers we do have: (1) keep envoy Jiro Nakajima improving Quvarian's opinion of US (higher opinion -> AI more likely to vote yes); (2) keep SHS isolated - each tick check list_country_allies 33554483 for new pacts; (3) do NOT rival SHS early (makes it seek allies) - rivalry/CB only right before war; (4) federation vote is the real test - propose war when ready, leave federation if it fails.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 18:31",
+   "until": null
+  },
+  {
+   "id": 129,
+   "note": "2389.01 FEDERATION with Quvarian (16777220, 'alliance'). EMPEROR'S ORDERS: keep them at arm's length - take every benefit, don't get close, leave the moment something smells wrong (leave = auto-accepted, needs peace). SHS liberation plan CONTINUES: grow strength, map/spy SHS, lower the cost. War needs federation unanimous vote (declare_war_unanimous_vote) -> if Quvarian votes no, leave federation then declare alone. Score: subjects x0.5, federation members x0.1.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 18:34",
+   "until": null
+  },
+  {
+   "id": 130,
+   "note": "2391.01 NAVY (emperor: scrap 2 surplus cruisers): disbanded cruiser 33558458 (3rd fleet) + 4th Fleet 33557700 (1 cruiser; showed still present right after - recheck). 3rd fleet template cut 7->6 cruisers. Relative power now: SHS FAR WEAKER than us (was slightly weaker), Uthabulan/CoM/Brallix/Gox far weaker, Ekwynian slightly weaker, Menjeti EQUAL; Quvarian/Khemplar/Scyldari/Buvhondon/Immutharan far stronger, Pobelin slightly stronger. Naval was 300/225 before disband - recheck it falls to ~260.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 18:39",
+   "until": null
+  },
+  {
+   "id": 131,
+   "note": "2391.10 SHS ROUTE FOUND (find_route from_system 462 -> to_system 2 Deneb): 40 jumps Sol->our space->Menjeti (19 systems)->CoM (Buvhondon's subject)->Synthoid Continuance->CoM->SHS (Nikalor, Shuckon, Jolderuun, Omaggus, Deneb). Tiyanki whales (placid) on path - warships fine. Deneb already surveyed by us. Expedition = years each way; depends on Menjeti/CoM/Synthoid keeping borders open. ARMIES: 10 assault armies queued on Earth 2391.10 (1000 minerals). Next: embark_armies when done; consider jump-drive tech; ask emperor before moving fleet out.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 18:43",
+   "until": null
+  },
+  {
+   "id": 133,
+   "note": "2393.01 EMPEROR DECISION: SAVE INFLUENCE FOR THE SHS BEACHHEAD CLAIM - NO MORE HABITATS until a claim is placed. Target: Deneb (2, SHS starfortress/capital, ~460 influence before the -10%) or Firam (569). Influence 158, net ~+2.4/mo (income 5.06: base 3, councilor 0.5, power projection 1.56; costs: federation 0.75, research agreements 0.94, commercial pacts 0.94). Switched diplomatic stance expansionist -> BELLIGERENT (claim cost -10%, naval cap +10%, war exhaustion -10%). Each tick: claim_system dry_run on 2/569/199; claim as soon as affordable, then report to emperor. Ideas to speed up: power projection grows with navy vs empire size; avoid influence spends.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 18:51",
+   "until": null
+  },
+  {
+   "id": 138,
+   "note": "2399.02: EMPEROR: low-long-term-cost investments must be made. Done: all 3 fleets refitting at Sol; 3rd fleet then continues to Dirmius (454, border staging for SHS expedition). 29 building upgrades queued (factory_3/foundry_3 x many, building_capital on 739/741/744/3850/5179/5181) to absorb unemployment 1687 and capped minerals/alloys. NEXT TICK: check motes/crystals upkeep (raise buys ids 25/17), energy balance. Naval cap restored 250 (used 260). Influence 310/~415 for Deneb claim.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 19:16",
+   "until": null
+  },
+  {
+   "id": 139,
+   "note": "2399.08 EXPEDITION LAUNCHED (emperor: 'go after the refit, godspeed'): 3rd fleet 251659014 orders = refit at Sol -> Dirmius -> Ethiuq (306, Commonwealth of Man, next to SHS Nikalor 221), stance PASSIVE for the trip (set aggressive at war). Transport Fleet 1 (201329750, 10 assault armies) -> Ethiuq now, evasive. Next ticks: read both fleets' movement_manager.path.date (ETA); watch CoM/Menjeti/Synthoid border status (expulsion risk); claim Deneb (2) when influence ~415 (now ~315); then propose federation war wg_subjugation vs SHS 33554483 (ask emperor first).",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 19:20",
+   "until": null
+  },
+  {
+   "id": 149,
+   "note": "2408.02.30 WAR DECLARED on SHS (33554483), wg_subjugation, war_id 83886081. QUVARIAN JOINED as ally (federation). 3rd fleet AGGRESSIVE -> Nikalor (221). Transports (201329750) wait at Ethiuq until a target's starbase is down. Invasion targets (all blocked by starbases now): Unity (643, Deneb), Puerto Gonzalez (6269, Deneb), Capella (2424, Annawan), Euterpe/Nueva Sonora (3009/6268, Mauthula), Knutton (5913, Errai). Play in 3-month steps during war; check list_wars each step (battles, occupation, exhaustion); if 3rd fleet badly damaged, retreat to Ethiuq. Offer peace with subjugation when war score allows.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 19:58",
+   "until": null
+  },
+  {
+   "id": 153,
+   "note": "Trade stockpile guard: monthly market buys (crystals/motes/minerals/energy) silently stop when trade runs out; 2411.09 trade fell 24k->1.8k. Rebalanced buys/sells. If below 3000, cut buys or sell more alloys/CG.",
+   "check": {
+    "check": "stockpile",
+    "resource": "trade",
+    "below": 3000
+   },
+   "added_date": null,
+   "added_at": "2026-12-02 20:39",
+   "until": null
+  },
+  {
+   "id": 154,
+   "note": "3rd Fleet strength guard",
+   "check": {
+    "check": "fleet",
+    "fleet_id": "251659014",
+    "power_below": 3500
+   },
+   "added_date": null,
+   "added_at": "2026-12-02 20:39",
+   "until": null
+  },
+  {
+   "id": 155,
+   "note": "2410.10 (3rd attempt after reloads): THEIA TAKEN ~2410.09.25 by Transport Fleet 1 landing with 3rd Fleet in orbit. Survivors re-embarked as transport 50334901 (6), passive, following 3rd Fleet (251659014, 5257) to Capella 2424 (11 def, 4125 HP) for bombardment (surrender allowed). SHS main fleet 26 ships ~4120 moving Nikalor->Shuckon; Deneb fortress 5249. Reinforcement fleet 3 (1st+2nd, 4097, passive) en route, ETA ~2415. Transports always passive, parked with the warfleet, never alone.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 21:55",
+   "until": null
+  },
+  {
+   "id": 156,
+   "note": "2411.09 War: SHS main fleet keeps merging (28 ships 4604 @Omaggus, +~200/mo) vs our 3rd Fleet 5257 -> 3rd Fleet takes Mauthula star hold now (transports parked passive at planet 3005 same system). Reinforcement fleet 3 (4097) no longer waits: -> Annawan (passive through monster systems, set aggressive in SHS space) to combine ~9.3k. Escort for the 14 new assault armies (queued 2411.06 at home, ~9 months): 2 new cruisers queued at Sol 2411.09 - transports travel ONLY with them. Market: alloy sell 200, CG sell 600 (stocks fell to 7.4k/9.2k).",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 22:24",
+   "until": null
+  },
+  {
+   "id": 157,
+   "note": "2410.01 reload #3 (war2410.sav). Proven timing: enemy 2-ship detachment crosses Jolderuun ~02.03-03.09 (Omaggus point -> Shuckon point); transports 201329750 stay PARKED PASSIVE at Jolderuun star (668) until it leaves. 3rd Fleet locked in Annawan siege until ~03.13. AFTER 2410.03.15: run_action set_escort {fleet_id:201329750, escort_fleet_id:251659014}, bring fleet to Jolderuun or transports to Annawan together, land Theia (5 def). Reinforcements fleet 3 (4097) left 2410.01. 14 assault armies + 2 escort cruisers queued 2410.01.",
+   "check": null,
+   "added_date": null,
+   "added_at": "2026-12-02 22:58",
    "until": null
   }
  ]

@@ -1215,7 +1215,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   全局开关 0x2a296d8 为真 → sub_a7f700 读 continue_game.json（解析出 title / desc / date 就置"有继续"）→ 0x9cce74 **用 title 覆盖 -quick 的待读存档路径**（0x2a29bc0）。
   我们每次 debug_dumpgamestate 游戏都把 continue_game.json 改成 save games/dump_mcp.sav.txt，所以 -quick 实际读的是最近一次导出（当时是 2412.02.24）。
   早先"-quick 读档成功"多半是导出恰好和目标同一日期（11-30 那次的核对也可能是巧合）。开关 0x2a296d8 运行中是 1，游戏命令行里没有 -continuelastsave，含义未查清
-  （注册处旁边的字符串是 "Threading.EnableTaskThreads"，不确定是不是它）。修法：load_game 启动前把 continue_game.json 指向目标存档，两条路都读它。**未实测**。
+  （注册处旁边的字符串是 "Threading.EnableTaskThreads"，不确定是不是它）。修法：load_game 启动前把 continue_game.json 指向目标存档，两条路都读它。【已验证，实投（大臣，2026-12-02 23:22）】load_game war2410 → 进局日期 2410.1.1、战争 83886081 厌战度 3.6% / 5.0%，读对了。
   另：explorer 启动用的 .bat 原来每行多一个 CR（文本模式写 \r\n），无害，已改 newline=''。
 - **batch / escorts (2026-12-02, minister: 14 army recruit orders took ~3 min because every write dumps the save before and after)**:
   `run_action batch {calls: [{name, params}], verify=true, stop_on_error=false}` runs many actions with one before/after comparison

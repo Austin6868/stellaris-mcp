@@ -26,7 +26,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
-             'planet_stability_critical'}
+             'planet_stability_critical', 'fleets_scattered'}
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
 # save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
 ALERT_COVERAGE = {
@@ -430,6 +430,14 @@ def collect(ctx, s) -> list:
         _domestic_alerts(s, add)
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'domestic alert checks failed: {type(e).__name__}: {e}', priority='LOW')
+    # Scattered fleets (emperor 2429): idle small fleets outside any plan / leash / escort and away from a main fleet
+    try:
+        for g in scattered_fleets(s):
+            add('fleets_scattered', f"{g['system']}: {len(g['fleet_ids'])} idle {g['class']} fleet(s): " + ', '.join(g['fleets'][:6])
+                + f" -> {g['hint']}", {'system_id': g['system_id'], 'class': g['class'], 'fleet_ids': sorted(g['fleet_ids'])},
+                title='Fleets scattered', priority='MEDIUM')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'scattered fleet check failed: {type(e).__name__}: {e}', priority='LOW')
     # Upgrades available / empty leader posts (emperor 2425): one line per category, reminders only
     try:
         from . import actions_advisor
@@ -864,3 +872,66 @@ def _bombardment_status(ctx) -> dict:
     return {'snapshot_date': s.date, 'policy_orbital_bombardment': pol,
             'change_with': 'set_policy {policy: orbital_bombardment, option: orbital_bombardment_<stance>} (empire policy, not per fleet)',
             'fleets': rows, 'stances': bombard_stances(), 'targets': invasion_targets(s)}
+
+
+# ---------------- Scattered fleets (emperor 2429: eight one-ship fleets sat at Barnard's Star for years, nothing alerted) ----------------
+SCATTER_SMALL_SHARE = 0.25  # a military fleet below this share of our strongest fleet's power counts as small
+
+
+def scattered_fleets(s) -> list:
+    """Idle military / transport fleets that are not part of a plan step, a pursuit leash, an escort or a pending merge-move,
+    grouped by system, where no big fleet of ours sits in the same system: [{system, system_id, class, fleets: [...], hint}].
+    Idle = no current order and no destination. 'Big' = military power >= SCATTER_SMALL_SHARE of our strongest fleet."""
+    from . import actions_fleets, actions_plans
+    from .localisation import render
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    F = s._section('fleet') or {}
+    plan_of = actions_plans.fleet_steps()
+    intentional = {str(k) for k in actions_fleets._load_leashes()} | {str(k) for k in actions_fleets._load_escorts()} | \
+        {str(v) for v in actions_fleets._load_escorts().values()}
+    for mv in actions_fleets._load_merge_moves():
+        intentional |= {str(x) for x in (mv.get('fleet_ids') or [])} if isinstance(mv, dict) else set()
+    fleets = []
+    for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        cls = f.get('ship_class')
+        if cls not in ('shipclass_military', 'shipclass_transport'):
+            continue
+        mm = f.get('movement_manager') or {}
+        sid = str((mm.get('coordinate') or {}).get('origin'))
+        fleets.append({'fid': fid, 'f': f, 'cls': cls, 'sid': sid, 'power': _f_float(f.get('military_power')),
+                       'ships': len(_as_list_any(f.get('ships'))),
+                       'idle': not f.get('current_order') and str((mm.get('target_coordinate') or {}).get('origin')) in ('4294967295', 'None')})
+    top = max((r['power'] for r in fleets if r['cls'] == 'shipclass_military'), default=0.0)
+    big_in = {r['sid'] for r in fleets if r['cls'] == 'shipclass_military' and top and r['power'] >= SCATTER_SMALL_SHARE * top}
+    groups = {}
+    for r in fleets:
+        if not r['idle'] or r['sid'] in ('4294967295', 'None') or r['fid'] in intentional or int(r['fid']) in plan_of:
+            continue
+        if r['cls'] == 'shipclass_military' and (r['sid'] in big_in or (top and r['power'] >= SCATTER_SMALL_SHARE * top)):
+            continue  # a big fleet, or small ones parked with a big fleet
+        groups.setdefault((r['sid'], r['cls']), []).append(r)
+    out = []
+    for (sid, cls), rs in groups.items():
+        if cls == 'shipclass_transport' and len(rs) < 2:
+            continue  # one idle transport fleet is a normal parking state; several small ones are the clutter
+        kind = 'military' if cls == 'shipclass_military' else 'transport'
+        ids = [int(r['fid']) for r in rs]
+        out.append({'system': s._system_name(sid), 'system_id': int(sid) if sid.isdigit() else sid, 'class': kind,
+                    'fleets': [f"{render(r['f'].get('name')) or r['fid']} ({r['fid']}, {r['ships']} ships, power {r['power']:.0f})" for r in rs],
+                    'fleet_ids': ids,
+                    'hint': (f'merge_fleets {{fleet_ids: {ids}}}' if len(ids) > 1 else 'join it to a main fleet (move_fleet, then merge_fleets)')
+                            + (' then move to the main fleet / a shipyard' if kind == 'military' else '')})
+    out.sort(key=lambda g: -len(g['fleet_ids']))
+    return out
+
+
+def scattered_text(s) -> str:
+    rows = scattered_fleets(s)
+    if not rows:
+        return ''
+    return '\n'.join(['【散落舰队（无指令、不在计划 / 拴绳 / 护航里，且同星系没有我方主力）】'] + [
+        f"  {g['system']}({g['system_id']}) {g['class']} x{len(g['fleet_ids'])}: " + ', '.join(g['fleets'][:6]) + f" -> {g['hint']}"
+        for g in rows])

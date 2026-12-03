@@ -46,6 +46,7 @@ def _check_text() -> str:
         from stellaris_mcp import actions_alerts
         parts.append(actions_alerts.war_fleets_text(snap))  # every fleet while at war (emperor 2417)
         parts.append(actions_alerts.stalled_text(snap))
+        parts.append(actions_alerts.scattered_text(snap))  # idle small fleets left behind (emperor 2429)
         from stellaris_mcp import actions_advisor
         parts.append(actions_advisor.hook_text(snap))  # upgrades / empty leader posts (emperor 2425), reminders only
     except Exception as e:  # noqa: BLE001

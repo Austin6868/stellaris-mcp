@@ -1307,3 +1307,6 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   (FLEETORDER_LAND_ARMIES_NOT_IN_ORBIT); the land command validates without it and the order then waits forever. Orbit =
   fleet movement_manager.orbit.orbitable.planet; move_fleet {system_id} parks a fleet at the system's first body (the star).
   land_armies now moves the transport into the target planet's orbit first and queues the landing (Shift-append). Untested in game.
+- **Emergency FTL (2026-12-03, static)**: command 0x255ffe0 (0x28: header + fleet ID), fleet panel button sub_13ebbf0; validator
+  sub_b53f50 -> sub_f53c60(fleet + 0x510, reason) (EMERGENCY_FTL_NOT_MOBILE / _DAYS_LEFT / _NO_ESCAPE). MCP `emergency_retreat`.
+  [verified dry-run 2416.07 after core reload] accepted for 1st / 3rd Fleet (out of combat too). Real jump untested.

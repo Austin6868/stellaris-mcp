@@ -44,7 +44,8 @@ def _check_text() -> str:
     # Stalled fleets (emperor 2417: a transport fleet sat 2.5 years with an escort set and nobody noticed) - every turn
     try:
         from stellaris_mcp import actions_alerts
-        parts.append(actions_alerts.stalled_text(snap if snap is not None else _snapshot()))
+        parts.append(actions_alerts.war_fleets_text(snap))  # every fleet while at war (emperor 2417)
+        parts.append(actions_alerts.stalled_text(snap))
     except Exception as e:  # noqa: BLE001
         parts.append(f'【舰队停滞】检查失败：{type(e).__name__}: {e}')
     text = '\n'.join(p for p in parts if p)

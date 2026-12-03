@@ -374,6 +374,11 @@ def stalled_fleets(s) -> list:
             reasons.append(f'escort {esc} is at {s._system_name(esc_sys)}')
         if fid in merging:
             reasons.append('pending merge-move')
+        mia = f.get('mia_type')
+        if mia in MIA_ALARM:
+            out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': 'MIA', 'since': p['since'], 'days': 0,
+                        'why_it_should_move': [f'MIA: {MIA_ALARM[mia]}'], 'order': next(iter(f.get('current_order') or {}), None)})
+            continue
         if not reasons:
             continue
         stuck = _days(s.date) - _days(p['since'])
@@ -393,4 +398,57 @@ def stalled_text(s) -> str:
     for r in rows:
         lines.append(f"  ⚠ {r['fleet_id']} {r['name']} 停在 {r['system']} 自 {r['since']}（{r['days']} 天），指令 {r['order']}；"
                      f"应在移动：{'; '.join(r['why_it_should_move'])}")
+    return '\n'.join(lines)
+
+
+# ---------------- Wartime fleet status (emperor 2417: "别自己修补 军舰战时都要进工具" - every military / transport fleet watched
+# automatically while at war, no per-fleet watchlist entries) ----------------
+MIA_ALARM = {'mia_emergency_ftl': 'emergency FTL', 'mia_return_home': 'returning home after a retreat'}
+
+
+def our_war_fleets(s) -> list:
+    """Status of every military / transport fleet of ours: system, destination, order, combat, MIA, hull / armor / shield %."""
+    from . import actions_combat
+    from .localisation import render
+    me = str(s.player_country_id())
+    _, mc = s.country(me)
+    F = s._section('fleet') or {}
+    rows = []
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        if not fid or f.get('ship_class') not in ('shipclass_military', 'shipclass_transport'):
+            continue
+        mm = f.get('movement_manager') or {}
+        sysid = str((mm.get('coordinate') or {}).get('origin'))
+        dest = str((mm.get('target_coordinate') or {}).get('origin'))
+        opp = [str(o.get('fleet')) for o in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(o, dict)]
+        rows.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'class': f.get('ship_class', '').replace('shipclass_', ''),
+                     'ships': len(_as_list_any(f.get('ships'))),
+                     'system': 'in transit' if sysid == '4294967295' else s._system_name(sysid),
+                     'destination': None if dest in ('4294967295', 'None', sysid) else s._system_name(dest),
+                     'arrives': (mm.get('path') or {}).get('date'), 'order': next(iter(f.get('current_order') or {}), None),
+                     'in_combat_with': opp, 'mia': f.get('mia_type'),
+                     'hp': actions_combat.hp_status(s, fid) if f.get('ship_class') == 'shipclass_military' else None})
+    return rows
+
+
+def war_fleets_text(s) -> str:
+    """Per-turn hook text while we are at war: one line per fleet + stalled / MIA alarms."""
+    from . import actions_combat, actions_fleets
+    if not actions_fleets._at_war_with(s):
+        return ''
+    lines = [f'【战时舰队】快照 {s.date}（交战中，全部军舰 / 运兵舰自动监控）']
+    for r in our_war_fleets(s):
+        bits = [f"{r['fleet_id']} {r['name']} {r['class']} x{r['ships']} @ {r['system']}"]
+        if r['destination']:
+            bits.append(f"→ {r['destination']}" + (f" ({r['arrives']})" if r['arrives'] and r['arrives'] != '0.01.01' else ''))
+        bits.append(f"order {r['order']}")
+        if r['in_combat_with']:
+            bits.append(f"IN COMBAT vs {','.join(r['in_combat_with'])}")
+        if r['mia']:
+            bits.append(f"MIA({r['mia']})")
+        if r['hp']:
+            bits.append(actions_combat.hp_text(r['hp']).strip())
+        lines.append('  ' + ' | '.join(bits))
     return '\n'.join(lines)

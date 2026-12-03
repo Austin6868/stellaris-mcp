@@ -26,7 +26,8 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
-             'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains'}
+             'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
+             'monthly_trade_not_filled'}
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
 # save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
 ALERT_COVERAGE = {
@@ -127,6 +128,16 @@ def _domestic_alerts(s, add) -> None:
                 add('monthly_sell_drains', f'{r}: monthly sell {-eff:.0f} turns net {st["net"].get(r, 0.0):+.0f} into {planned:+.0f}/month, '
                     f'stock {have_r:.0f} lasts ~{have_r / -planned:.0f} months - cut the sell (list_monthly_trades / set_monthly_trade)',
                     {'resource': r}, title='Monthly sell drains stock', priority='HIGH')
+        # Monthly orders the game did not execute last month (budget trade_balance.monthly_trades; minister 2436.11: volatile
+        # motes buy of 42 executed in 2 of 4 months - most likely not enough trade value on the 1st for the costliest order)
+        from . import actions_market
+        for f in actions_market.monthly_trade_fills(s):
+            if not f['filled_last_month']:
+                add('monthly_trade_not_filled', f"{f['resource']}: monthly order {f['ordered']:+.0f} but last month executed {f['last_month']:+.0f} "
+                    f"(this month {f['this_month']:+.0f}); trade value {st['stock'].get('trade', 0.0):.0f}. Seen 2436-37: the motes buy runs every "
+                    'other month although trade value covers it (cause unknown, TODO(RE)) - count on half the order, or buy the rest '
+                    'one-off (market)', {'resource': f['resource']},
+                    title='Monthly trade not filled', priority='HIGH')
         caps = _resource_caps(s)
         for r, cap in caps.items():
             have_r = st['stock'].get(r, 0.0)

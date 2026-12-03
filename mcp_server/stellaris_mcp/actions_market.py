@@ -58,12 +58,34 @@ def _monthly_trades(s) -> tuple:
     return rows, m.get('next_monthly_trade_item_id')
 
 
+def monthly_trade_fills(s) -> list:
+    """Our monthly orders vs what the game actually executed: budget.<month>.trade_balance.monthly_trades holds the executed
+    amounts per resource (a resource is absent in a month whose order did not execute). Minister 2436.11: the volatile motes buy
+    (42/month) executed in 2 of 4 observed months while every other order always did. Rows: {id, side, resource, ordered,
+    last_month, this_month}."""
+    _, c = s.country(None)
+    b = c.get('budget') or {}
+    done = {p: ((b.get(p) or {}).get('trade_balance') or {}).get('monthly_trades') or {} for p in ('last_month', 'current_month')}
+    trades, _ = _monthly_trades(s)
+    by_res = {}
+    for t in trades:
+        by_res.setdefault(t['resource'], []).append(t)
+    out = []
+    for r, ts in by_res.items():
+        want = sum((t['amount'] or 0) * (1 if t['side'] == 'buy' else -1) for t in ts)
+        got = {p: float(done[p].get(r, 0) or 0) for p in done}
+        out.append({'ids': [t['id'] for t in ts], 'resource': r, 'ordered': want, 'last_month': got['last_month'],
+                    'this_month': got['current_month'],
+                    'filled_last_month': abs(got['last_month']) >= 0.95 * abs(want) if want else True})
+    return out
+
+
 @action('list_monthly_trades', '每月自动市场交易（只读）：现有的每月交易（存档原样）和下一个编号',
         params={'max_age_s': '快照最大陈旧秒数，默认 30'})
 def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
     s = ctx.snapshot(max_age_s)
     trades, nxt = _monthly_trades(s)
-    return {'trades': trades, 'next_item_id': nxt,
+    return {'trades': trades, 'next_item_id': nxt, 'executed': monthly_trade_fills(s),
             'note': '加 / 改 / 删：run_action set_monthly_trade {action: add|update|remove, resource, side: buy|sell, amount, item_id?}。'
                     '编号从 0 开始按新建顺序递增（删掉不回收）；改 / 删要给现有交易的编号'}
 

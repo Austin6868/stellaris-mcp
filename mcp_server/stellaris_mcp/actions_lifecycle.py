@@ -272,7 +272,8 @@ def _load_game_locked(ctx, target, meta) -> dict:
         steps.append('continue_game.json -> ' + target['save'])
         # Leashes / escorts refer to fleets of the timeline we are leaving; stale entries would drag fleets around after the load
         for pth in (actions_fleets._leash_path(), actions_fleets._escort_path(), actions_fleets._merge_moves_path(),
-                    actions_fleets._ground_seen_path(), actions_alerts.ROSTER, actions_alerts.SEEN, actions_alerts.POSITIONS):
+                    actions_fleets._ground_seen_path(), actions_alerts.ROSTER, actions_alerts.SEEN, actions_alerts.POSITIONS,
+                    actions_alerts.SIGHTINGS):
             if pth.exists():
                 pth.write_text('{}', 'utf-8')
         steps.append('cleared pursuit leashes and escorts')

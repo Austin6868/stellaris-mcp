@@ -383,6 +383,18 @@ def stalled_fleets(s) -> list:
             continue
         stuck = _days(s.date) - _days(p['since'])
         no_order = not f.get('current_order') and esc and esc_sys != p['system']
+        if (stuck >= STALL_DAYS or no_order) and f.get('ship_class') == 'shipclass_transport' and dest not in (None, '4294967295'):
+            # Minister 2418: single transports stuck 60-112 days - their pathing refuses routes through hostile fleets
+            # (aggressive drones at Yeedixa / Suyo) although move_fleet's dry-run accepts the order and find_route says reachable
+            try:
+                from . import actions_war
+                path, _b, _o = actions_war._route(s, p['system'], str(dest))
+                hz = actions_war._enemy_warfleets(s, set(path or []))
+                if hz:
+                    reasons.append('route passes hostile fleets ' + ', '.join(f"{h['name']} at {h['system']}" for h in hz[:4]) +
+                                   ' - transports will not path through them: escort / clear first or route around')
+            except Exception:  # noqa: BLE001
+                pass
         if stuck >= STALL_DAYS or no_order:
             out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': s._system_name(p['system']),
                         'since': p['since'], 'days': stuck, 'why_it_should_move': reasons,
@@ -451,4 +463,63 @@ def war_fleets_text(s) -> str:
         if r['hp']:
             bits.append(actions_combat.hp_text(r['hp']).strip())
         lines.append('  ' + ' | '.join(bits))
+    ep = [r for r in entry_points(s) if r['sightings'] >= 2]
+    if ep:
+        lines.append('  敌舰常出现的入口（首次发现地，只算我方看到的）：' + '；'.join(
+            f"{r['country']} {r['sightings']} 次从 {r['system']}（{r['since']} 起，最近 {r['last']}，一般 {r['ships_typical']} 艘）" for r in ep))
     return '\n'.join(lines)
+
+
+# ---------------- Enemy first sightings (emperor 2418: notice patterns, e.g. SHS raiders keep coming in from Gloas) ----------------
+SIGHTINGS = ROSTER.parent / 'enemy_sightings.json'
+
+
+def track_sightings(s) -> dict:
+    """Record where each enemy (at war) warfleet was FIRST seen inside our vision: {fleet_id: {country, system, date, ships}}.
+    Only fleets we actually saw (fog-safe). A snapshot older than the stored data (a reload) restarts the record."""
+    from . import actions_combat, actions_fleets
+    try:
+        d = json.loads(SIGHTINGS.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        d = {}
+    if _days(s.date) < _days(d.get('_date')):
+        d = {}
+    d['_date'] = s.date
+    vis = actions_combat._vision(s)
+    F = s._section('fleet') or {}
+    for cid in actions_fleets._at_war_with(s):
+        _, c = s.country(cid)
+        for x in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+            fid = str(x.get('fleet')) if isinstance(x, dict) else None
+            f = F.get(fid) or {}
+            if not fid or fid in d or f.get('ship_class') not in (None, 'shipclass_military') or _f_float(f.get('military_power')) <= 0:
+                continue
+            sid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+            if sid in vis:
+                d[fid] = {'country': cid, 'system': sid, 'date': s.date, 'ships': len(_as_list_any(f.get('ships')))}
+    SIGHTINGS.parent.mkdir(parents=True, exist_ok=True)
+    SIGHTINGS.write_text(json.dumps(d), encoding='utf-8')
+    return d
+
+
+def entry_points(s, top: int = 5) -> list:
+    """Recurring first-sighting systems per enemy: [{country, system, sightings, since, last, ships_typical}]."""
+    from .localisation import render
+    d = track_sightings(s)
+    groups = {}
+    for fid, r in d.items():
+        if fid.startswith('_'):
+            continue
+        g = groups.setdefault((r['country'], r['system']), {'n': 0, 'since': r['date'], 'last': r['date'], 'ships': []})
+        g['n'] += 1
+        g['ships'].append(r['ships'])
+        if _days(r['date']) < _days(g['since']):
+            g['since'] = r['date']
+        if _days(r['date']) > _days(g['last']):
+            g['last'] = r['date']
+    rows = [{'country': render((s.country(c)[1] or {}).get('name')) or c, 'system': s._system_name(sy),
+             'system_id': int(sy) if sy.isdigit() else sy, 'sightings': g['n'], 'since': g['since'], 'last': g['last'],
+             'ships_typical': sorted(g['ships'])[len(g['ships']) // 2]}
+            for (c, sy), g in groups.items()]
+    rows.sort(key=lambda r: -r['sightings'])
+    return rows[:top]

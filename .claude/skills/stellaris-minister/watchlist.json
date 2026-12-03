@@ -318,10 +318,10 @@
   },
   {
    "id": 157,
-   "note": "2410.01 reload #3 (war2410.sav). Proven timing: enemy 2-ship detachment crosses Jolderuun ~02.03-03.09 (Omaggus point -> Shuckon point); transports 201329750 stay PARKED PASSIVE at Jolderuun star (668) until it leaves. 3rd Fleet locked in Annawan siege until ~03.13. AFTER 2410.03.15: run_action set_escort {fleet_id:201329750, escort_fleet_id:251659014}, bring fleet to Jolderuun or transports to Annawan together, land Theia (5 def). Reinforcements fleet 3 (4097) left 2410.01. 14 assault armies + 2 escort cruisers queued 2410.01.",
+   "note": "2410.01 reload #4 (war2410.sav; game loads the NEWEST .sav - touch it before load). Plan: transports 201329750 parked passive at Jolderuun star (668) until the 2-ship detachment leaves Jolderuun (~03.09). After the 3rd Fleet (251659014) finishes the Annawan star hold: FIRST move 3rd Fleet to orbit Theia (planet 6315), THEN land_armies transports on Theia - fleet must bombard during the ground battle (last run without orbit support we lost 5 armies). Reinforcements fleet 3 (24 ships 4097, passive) -> Annawan, sent 2410.01.01 (watch it actually leaves Sol). 14 assault armies + 2 cruisers queued at home.",
    "check": null,
    "added_date": null,
-   "added_at": "2026-12-02 22:58",
+   "added_at": "2026-12-02 23:25",
    "until": null
   }
  ]

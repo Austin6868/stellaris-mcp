@@ -379,6 +379,10 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    same system as the doomstack (move both with the same orders, transports evasive) and land only
    after the starbase falls with the warfleet in orbit. With "allow surrender" bombardment policy, a
    warfleet orbiting an enemy colony can also force surrender without armies (slow).
+   **In wartime watch both sides every step (emperor's order, 2411).** Step 1 month while fleets are in
+   contact and run `scripts/war_watch.py` after refresh: our fleets (power, location, ETA, MIA) and every
+   enemy warfleet in sight (our fleet/station systems, occupied systems, and their neighbours). Compare
+   powers before moving; never leave transports or weak fleets where an enemy stack can reach them.
 8. If losing, take status-quo peace early rather than bleeding systems.
 9. **Don't park fleets in frontier systems next to roaming monsters.** In 2283 the roaming amoeba swarm
    (`amoeba_borderless`, 30 ships, ~4600 power) wandered from Yanduz into Dilen. It hit our two

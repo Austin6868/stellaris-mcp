@@ -180,11 +180,15 @@ def ship_profile(s, sid: str) -> dict | None:
     if not weapons:
         weapons = [c for c in comps if c in weapon_stats()]
     ev = size_evasion().get(size, 0.0) + sum((components().get(c) or {}).get('modifier', {}).get('ship_evasion_add', 0) for c in comps)
+
+    def regen(layer):  # "Daily Regen" from components (ship_<layer>_regen_add_static), works in combat too
+        return sum((components().get(c) or {}).get('modifier', {}).get(f'ship_{layer}_regen_add_static', 0) for c in comps)
     return {'ship_id': int(sid), 'size': size, 'design_id': impl.get('design'), 'weapons': weapons,
             'hull': _f_float(sh.get('hitpoints')), 'hull_max': _f_float(sh.get('max_hitpoints')),
             'armor': _f_float(sh.get('armor_hitpoints')), 'armor_max': _f_float(sh.get('max_armor_hitpoints')),
             'shields': _f_float(sh.get('shield_hitpoints')), 'shields_max': _f_float(sh.get('max_shield_hitpoints')),
-            'evasion': min(ev, 90.0), 'speed': _f_float(sh.get('speed'))}
+            'evasion': min(ev, 90.0), 'speed': _f_float(sh.get('speed')),
+            'shield_regen': regen('shield'), 'armor_regen': regen('armor'), 'hull_regen': regen('hull')}
 
 
 def group_profile(s, ship_ids: list, label: str) -> dict:
@@ -212,6 +216,7 @@ def group_profile(s, ship_ids: list, label: str) -> dict:
             'shields': hp('shields'), 'shields_max': hp('shields_max'),
             'evasion_avg': round(sum(p['evasion'] * (p['hull'] + p['armor'] + p['shields']) for p in ships) / tot, 1) if ships else 0,
             'speed_min': round(min((p['speed'] for p in ships if p['speed']), default=0), 1),
+            'regen_per_day': {k: round(sum(p[f'{k}_regen'] for p in ships), 1) for k in ('shield', 'armor', 'hull')},
             'weapons_by_type': by_type, '_weapons': wrows}
 
 
@@ -221,6 +226,14 @@ def _layered_fight(att: dict, dfn: dict, days: int = 600) -> dict:
     def pools(g):
         return {'s': float(g['shields']), 'a': float(g['armor']), 'h': float(g['hull'])}
     P = {'A': pools(att), 'D': pools(dfn)}
+    # Daily regen from components (shield components' ship_shield_regen_add_static, 118 uses in 4.6); defines
+    # SHIELD_RECHARGE_TICKS = 20: a fully depleted shield waits ~2 days before recharging. Minister 2418: our corvettes (plasma,
+    # x0.25 vs shields) never got the Firam starhold's shields below ~49% in 5 months; the old model said "gone day 62".
+    MAX = {k: {'s': float(g.get('shields_max') or g['shields']), 'a': float(g.get('armor_max') or g['armor']),
+               'h': float(g.get('hull_max') or g['hull'])} for k, g in (('A', att), ('D', dfn))}
+    RG = {k: {'s': (g.get('regen_per_day') or {}).get('shield', 0.0), 'a': (g.get('regen_per_day') or {}).get('armor', 0.0),
+              'h': (g.get('regen_per_day') or {}).get('hull', 0.0)} for k, g in (('A', att), ('D', dfn))}
+    shield_wait = {'A': 0, 'D': 0}
     start = {k: sum(v.values()) or 1.0 for k, v in P.items()}
     ev = {'A': att['evasion_avg'], 'D': dfn['evasion_avg']}
     W = {'A': att['_weapons'], 'D': dfn['_weapons']}
@@ -255,6 +268,18 @@ def _layered_fight(att: dict, dfn: dict, days: int = 600) -> dict:
             for layer, name in (('s', 'shields_gone_day'), ('a', 'armor_gone_day'), ('h', 'destroyed_day')):
                 if p[layer] <= 0 and name not in strip[foe]:
                     strip[foe][name] = day
+        for side in ('A', 'D'):  # daily regen, capped at max
+            p = P[side]
+            if p['h'] <= 0:
+                continue
+            if p['s'] <= 0 and shield_wait[side] == 0:
+                shield_wait[side] = 2
+            if shield_wait[side] > 0:
+                shield_wait[side] -= 1
+            else:
+                p['s'] = min(MAX[side]['s'], p['s'] + RG[side]['s'])
+            p['a'] = min(MAX[side]['a'], p['a'] + RG[side]['a'])
+            p['h'] = min(MAX[side]['h'], p['h'] + RG[side]['h'])
         if P['A']['h'] <= 0 or P['D']['h'] <= 0:
             break
     left = {k: round(100 * sum(v.values()) / start[k]) for k, v in P.items()}
@@ -463,8 +488,11 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
         tot = 0.0
         for g in enemy_groups:
             merged['_weapons'] += g['_weapons']
-            for k in ('shields', 'armor', 'hull'):
-                merged[k] += g[k]
+            for k in ('shields', 'armor', 'hull', 'shields_max', 'armor_max', 'hull_max'):
+                merged[k] = merged.get(k, 0) + g.get(k, 0)
+            rg = merged.setdefault('regen_per_day', {'shield': 0.0, 'armor': 0.0, 'hull': 0.0})
+            for k in rg:
+                rg[k] += (g.get('regen_per_day') or {}).get(k, 0.0)
             w = g['shields'] + g['armor'] + g['hull']
             merged['evasion_avg'] += g['evasion_avg'] * w
             tot += w
@@ -485,7 +513,8 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
         out['matchup'] = {'simulation': sim, 'verdict': verdict, 'why': notes}
     out['unknown'] = unknown
     out['not_modelled'] = ['tech / tradition / commander / doctrine damage and fire-rate bonuses (CSV base values for both sides)',
-                           'shield regeneration', 'point defense / flak interception of missiles and strike craft',
+                           "regen RATING (percent) modifiers - only the components' Daily Regen is simulated",
+                           'point defense / flak interception of missiles and strike craft',
                            'approach / range closing and formation', 'combat timing assumes 10 ticks per day']
     return out
 

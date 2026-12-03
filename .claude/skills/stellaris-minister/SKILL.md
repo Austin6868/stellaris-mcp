@@ -373,6 +373,12 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
 7. Invasions: research army techs first, recruit assault armies on several planets in parallel (each
    colony has its own one-at-a-time army queue), `embark_armies`, land everything at once
    (`list_invasion_targets` → `land_armies`). 6 defence armies beat 11 of ours in campaign 1.
+   **Transports never travel alone (emperor's order, 2410).** In campaign 6 Transport Fleet 1 waited
+   one jump behind the warfleet at Jolderuun; a roaming enemy fleet caught it, one transport died and
+   the rest emergency-FTL'd home, MIA for 4 years, so the invasion had no armies. Keep transports in the
+   same system as the doomstack (move both with the same orders, transports evasive) and land only
+   after the starbase falls with the warfleet in orbit. With "allow surrender" bombardment policy, a
+   warfleet orbiting an enemy colony can also force surrender without armies (slow).
 8. If losing, take status-quo peace early rather than bleeding systems.
 9. **Don't park fleets in frontier systems next to roaming monsters.** In 2283 the roaming amoeba swarm
    (`amoeba_borderless`, 30 ships, ~4600 power) wandered from Yanduz into Dilen. It hit our two

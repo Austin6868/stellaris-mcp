@@ -337,10 +337,21 @@ def _fleet_owner(s, fid) -> str | None:
 
 
 def _vision(s) -> set:
+    """Approximate vision, the same rule as actions_fleets.fleets_live / war_watch: our systems + 1 jump, plus the systems our
+    fleets are in and their neighbours (minister 2438.05: Annawan next to our fleets at Jolderuun was 'not in our vision' here
+    while list_fleets_live and war_loop showed it)."""
     me = str(s.player_country_id())
     _, c = s.country(me)
+    G = s._section('galactic_object') or {}
     ours = [str(x.get('fleet')) for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)]
-    return set(_visible_systems(s, 1)) | {_combat_fleet_system(s, f) for f in ours}
+    out = set(_visible_systems(s, 1))
+    for f in ours:
+        sid = _combat_fleet_system(s, f)
+        if sid in (None, '4294967295'):
+            continue
+        out.add(sid)
+        out |= {str(h.get('to')) for h in _as_list_any((G.get(sid) or {}).get('hyperlane')) if isinstance(h, dict) and h.get('to') is not None}
+    return out
 
 
 def _can_see_details(s, owner: str) -> tuple:
@@ -431,43 +442,52 @@ def system_defenses(s, sid: str, owner_hint: str | None = None) -> dict:
         '对位：各自武器对对方防御层的倍率 / 穿透（取自游戏 weapon_components.csv）、逐日模拟谁先把谁打穿（护盾 / 装甲 / 船体哪天没）、结论和理由。'
         '敌方只给视野内的；舰船构成和武器要对该国军事情报档 >= 2，不够时只给数量和战力并说明未知项。'
         '未计入：科技 / 指挥官 / 学说的伤害和射速加成、护盾回复、点防拦截、接敌过程',
-        params={'our_fleet_id': '我方舰队 ID', 'enemy_fleet_id': '敌方舰队 ID（可选）',
+        params={'our_fleet_id': '我方舰队 ID；几支一起打就用逗号分隔或列表（"3,167775333"），按一支合并舰队算',
+                'enemy_fleet_id': '敌方舰队 ID（可选；几支同样用逗号分隔，和星系防御合在一起算）',
                 'system_id': '或：评估这个星系的防御（恒星基地 / 平台 / 星球），可和 enemy_fleet_id 同时给', 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, max_age_s: float = 60) -> dict:
     from .localisation import render
     s = ctx.snapshot(max_age_s)
     me = str(s.player_country_id())
-    ofid = str(int(our_fleet_id))
-    if _fleet_owner(s, ofid) != me:
-        raise ValueError(f'舰队 {ofid} 不是我方舰队')
-    ours = group_profile(s, _fleet_ships(s, ofid), f'our {render((s._section("fleet") or {}).get(ofid, {}).get("name")) or ofid}')
+    raw = our_fleet_id if isinstance(our_fleet_id, (list, tuple)) else str(our_fleet_id).replace(' ', '').split(',')
+    ofids = [str(int(x)) for x in raw if str(x).strip()]
+    for ofid in ofids:
+        if _fleet_owner(s, ofid) != me:
+            raise ValueError(f'舰队 {ofid} 不是我方舰队')
     F = s._section('fleet') or {}
-    out = {'snapshot_date': s.date, 'ours': {**_strip(ours), 'fleet_id': int(ofid), 'stance': F.get(ofid, {}).get('fleet_stance') or 'passive',
+    ships = [sh for ofid in ofids for sh in _fleet_ships(s, ofid)]
+    label = 'our ' + ' + '.join(render(F.get(ofid, {}).get('name')) or ofid for ofid in ofids)
+    ours = group_profile(s, ships, label)
+    ofid = ofids[0]
+    out = {'snapshot_date': s.date, 'ours': {**_strip(ours), 'fleet_ids': [int(x) for x in ofids],
+                                             'stance': {int(x): F.get(x, {}).get('fleet_stance') or 'passive' for x in ofids},
                                              'commander': _commander(s, _fleet_ships(s, ofid))}}
     vis = _vision(s)
     enemy_groups = []
     unknown = []
-    if enemy_fleet_id is not None:
-        efid = str(int(enemy_fleet_id))
+    eraw = [] if enemy_fleet_id is None else (enemy_fleet_id if isinstance(enemy_fleet_id, (list, tuple))
+                                            else str(enemy_fleet_id).replace(' ', '').split(','))
+    for efid in [str(int(x)) for x in eraw if str(x).strip()]:
         owner = _fleet_owner(s, efid)
         esys = _combat_fleet_system(s, efid)
         if esys not in vis:
-            raise ValueError(f'舰队 {efid} 不在我方视野内（近似视野：我方星系 +1 跳、我方舰队所在星系）')
+            raise ValueError(f'舰队 {efid} 不在我方视野内（视野规则同 list_fleets_live：我方星系 +1 跳、我方舰队所在星系及相邻星系）。'
+                             '这是视野问题，不是情报档；情报档不够时只会把构成标 unknown')
         ok, why = _can_see_details(s, owner) if owner else (False, 'unknown owner')
         f = F.get(efid) or {}
         base = {'fleet_id': int(efid), 'owner': owner, 'owner_name': render((s.country(owner)[1] or {}).get('name')) if owner else None,
                 'system': s._system_name(esys), 'ships': len(_fleet_ships(s, efid)), 'military_power': round(_f_float(f.get('military_power')))}
         if ok:
             g = group_profile(s, _fleet_ships(s, efid), f'enemy fleet {efid}')
-            out['enemy_fleet'] = {**base, **_strip(g), 'stance': f.get('fleet_stance') or 'passive', 'visibility': why}
+            out.setdefault('enemy_fleets', []).append({**base, **_strip(g), 'stance': f.get('fleet_stance') or 'passive', 'visibility': why})
             enemy_groups.append(g)
         else:
-            out['enemy_fleet'] = {**base, 'composition': 'unknown', 'visibility': why}
+            out.setdefault('enemy_fleets', []).append({**base, 'composition': 'unknown', 'visibility': why})
             unknown.append(f'enemy fleet {efid} composition / weapons ({why})')
     if system_id is not None:
         ssid = str(int(system_id))
         if ssid not in vis:
-            raise ValueError(f'星系 {ssid} 不在我方视野内')
+            raise ValueError(f'星系 {ssid} 不在我方视野内（视野规则同 list_fleets_live：我方星系 +1 跳、我方舰队所在星系及相邻星系）')
         d = system_defenses(s, ssid)
         owner = (d.get('starbase') or {}).get('owner')
         ok, why = _can_see_details(s, owner) if owner and owner != me else (True, 'ours')

@@ -372,6 +372,13 @@ def stalled_fleets(s) -> list:
     F = s._section('fleet') or {}
     escorts = actions_fleets._load_escorts()
     merging = {str(i) for m in actions_fleets._load_merge_moves() for i in m.get('fleet_ids') or []}
+    # Fleets named in an open plan step (fleet_ids) are intentional holds: no stall alarm (minister 2419; the wartime monitor
+    # line shows the step instead). MIA after a retreat still alarms.
+    try:
+        from . import actions_plans
+        planned = {str(k) for k in actions_plans.fleet_steps()}
+    except Exception:  # noqa: BLE001
+        planned = set()
     out = []
     for fid, p in pos.items():
         if fid.startswith('_'):
@@ -393,7 +400,7 @@ def stalled_fleets(s) -> list:
             out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': 'MIA', 'since': p['since'], 'days': 0,
                         'why_it_should_move': [f'MIA: {MIA_ALARM[mia]}'], 'order': next(iter(f.get('current_order') or {}), None)})
             continue
-        if not reasons:
+        if not reasons or fid in planned:
             continue
         stuck = _days(s.date) - _days(p['since'])
         no_order = not f.get('current_order') and esc and esc_sys != p['system']

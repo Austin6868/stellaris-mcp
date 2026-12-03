@@ -244,6 +244,20 @@ for 75 years.
 - Adopt traditions as soon as unity allows (`get_traditions` / `adopt_tradition`); pick ascension perks
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).
 - Budget detail: `query_gamestate country.0.budget.current_month.expenses`.
+- **Job caps swing both ways; do the arithmetic before you touch them (campaign 6, 2423-26; reloaded).**
+  Artisans and metallurgists turn minerals into CG and alloys (good for the score), but they outgrew mining.
+  I capped them, which caused unemployment and a stability slump. Then I lifted the caps and the minerals
+  crashed, and repeated that four times. Capped workers also move to the same converter job on another
+  planet. Before changing caps, look at `resource_jobs` and the full budget, set caps once for a target net
+  (about +50 to +100), and fix supply instead: mining zones in empty habitat mining slots (Akatsuki went from
+  6 to 12 miner jobs) and habitat mining districts, which cost alloys, not minerals. Also count big one-off
+  spends against the monthly net: one batch of upgrades took minerals from 3000 to 600.
+- **Unspent unity is waste.** In the same period 14-21k unity sat idle while food and energy ran short.
+  Subsidy edicts (farming, capacity, research) cost 10-30 unity a month.
+- **Refuse alien "medicine" (emperor, 2426).** Accepting the machine Fallen Empire's inoculation request
+  (fallen_machine_empire.11) later turned into "Incompatible Inoculations": -20% happiness and -10% growth
+  for 10 years. Together with "humiliated" (-10%) it pushed 19 planets below 40 stability, and we reloaded.
+  Fallen Empire gifts of resources are fine. Treatments applied to our pops are not.
 
 ## Growth first (campaign 4 retrospective, docs/retro_campaign4.md)
 

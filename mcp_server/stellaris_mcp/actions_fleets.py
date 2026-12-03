@@ -1095,8 +1095,8 @@ def _set_escort(ctx, fleet_id, escort_fleet_id=None, remove: bool = False) -> di
 
 
 def enforce_escorts_live(ctx, base, live=None) -> list:
-    """Live escort enforcement: if a follower is not in its escort's system (and the escort is not in transit),
-    order the follower to the escort's system and set it passive. Reads memory only, never dumps."""
+    """Live escort enforcement: a follower goes (passive) to its escort's destination while the escort moves, or to the
+    escort's system when it is stationary; one order per target change. Reads memory only, never dumps."""
     E = _load_escorts()
     if not E:
         return []
@@ -1119,38 +1119,36 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
             acts.append({'fleet_id': fid, 'status': 'fleet or escort gone'})
             continue
         es, fs = where[eid], where[fid]
-        if es is None:
-            # Escort in transit: send the follower to the escort's destination (minister 2413: 2nd Fleet went 39 jumps to
-            # Annawan while its transports waited at Sol). Destination = our own fleet's movement target in the base snapshot.
-            dest = (((F.get(eid) or {}).get('movement_manager') or {}).get('target_coordinate') or {}).get('origin')
-            if dest is None or str(dest) == str(fs) or _ESCORT_ORDERED.get(fid) == str(dest):
-                continue
-            try:
-                planet = _system_target_planet(base, dest)
-                st = pipe.request('fleet_stance', fleet_id=int(fid), stance=0)
-                r = pipe.request('fleet_move', fleet_id=int(fid), target_id=int(planet), target_type=1, append=False, dry_run=False)
-                if r.get('game_ok'):
-                    _ESCORT_ORDERED[fid] = str(dest)
-                acts.append({'fleet_id': fid, 'to': base._system_name(dest), 'escort': eid, 'ordered': bool(r.get('game_ok')),
-                             'output': r.get('output'), 'stance': st.get('output'), 'why': 'escort in transit: same destination'})
-            except Exception as e:  # noqa: BLE001
-                acts.append({'fleet_id': fid, 'error': str(e)})
+        # One target per escort state: a moving escort (between systems, or passing through one with a target elsewhere) ->
+        # its final destination; a stationary escort -> its system. Only re-order when that target changes.
+        # Minister 2415: Transport Fleet 3 sat 4+ months at Dirmius - the old code alternated between "escort's current
+        # system" and "escort's destination" every 2 game days, and every new move order restarts the FTL wind-up.
+        emm = (F.get(eid) or {}).get('movement_manager') or {}
+        dest = (emm.get('target_coordinate') or {}).get('origin')
+        moving = es is None or (dest is not None and str(dest) != str(es))
+        want = str(dest) if moving and dest is not None else (str(es) if es is not None else None)
+        if want is None:
             continue
-        if fs is not None and str(fs) == str(es):
+        if fs is not None and str(fs) == want:
             _ESCORT_ORDERED.pop(fid, None)
-            continue  # both are already in the same system
-        if eid in fighting:
+            continue  # already there
+        if not moving and eid in fighting:
             # Do not send transports into an ongoing fight with warships / a starbase; follow once it is over
             acts.append({'fleet_id': fid, 'status': 'escort in combat, waiting', 'escort': eid})
             continue
-        if fs is None:
-            continue  # follower itself is in transit; check again once it arrives
+        fmm = (F.get(fid) or {}).get('movement_manager') or {}
+        own_target = (fmm.get('target_coordinate') or {}).get('origin')
+        if _ESCORT_ORDERED.get(fid) == want or (own_target is not None and str(own_target) == want):
+            continue  # already ordered there in this run, or the follower is already heading there (e.g. after a restart)
         try:
-            planet = _system_target_planet(base, es)
+            planet = _system_target_planet(base, want)
             st = pipe.request('fleet_stance', fleet_id=int(fid), stance=0)  # stance before move (stance after a move cancels it)
             r = pipe.request('fleet_move', fleet_id=int(fid), target_id=int(planet), target_type=1, append=False, dry_run=False)
-            acts.append({'fleet_id': fid, 'to': base._system_name(es), 'escort': eid, 'ordered': bool(r.get('game_ok')),
-                         'output': r.get('output'), 'stance': st.get('output')})
+            if r.get('game_ok'):
+                _ESCORT_ORDERED[fid] = want
+            acts.append({'fleet_id': fid, 'to': base._system_name(want), 'escort': eid, 'ordered': bool(r.get('game_ok')),
+                         'output': r.get('output'), 'stance': st.get('output'),
+                         'why': 'escort moving: its destination' if moving else 'escort stationary: its system'})
         except Exception as e:  # noqa: BLE001
             acts.append({'fleet_id': fid, 'error': str(e)})
     return acts

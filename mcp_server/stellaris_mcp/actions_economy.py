@@ -288,6 +288,73 @@ def build_options(ctx, s, st, quotes, resources, validate_buildings: int = 3) ->
     return out
 
 
+# Economy-power weight per unit of gross income (= victory score economy part; verified 2217 / 2413 against the save)
+SCORE_WEIGHT = {'energy': 1, 'minerals': 1, 'food': 1, 'consumer_goods': 2, 'alloys': 4,
+                'volatile_motes': 10, 'exotic_gases': 10, 'rare_crystals': 10}
+
+
+def job_conversions(st: dict, quotes: dict) -> list:
+    """Job categories that consume resources to make others (artisans: minerals -> CG, metallurgists: minerals -> alloys ...):
+    market value in vs out and the victory-score points of the output. Minister 2415.10: artisans ate 931 minerals/month for CG
+    that sold at 0.45 trade. Inputs are valued at the buy price when we are short of them (that is what replacing them costs),
+    outputs at the sell price when we have a surplus of them, else the buy price. Score: economy power counts gross output,
+    so consumed inputs do not lower it - converting minerals to CG / alloys raises the score even when it loses market value."""
+    inc, exp = st['budget'].get('income') or {}, st['budget'].get('expenses') or {}
+    net = st['net']
+
+    def price(r, side):
+        q = quotes.get(r) or {}
+        return q.get(side) or q.get('buy') or q.get('sell') or 0.0
+    out = []
+    for cat in sorted(set(inc) & set(exp)):
+        if not cat.startswith('planet_') or cat.startswith('planet_pop'):
+            continue
+        ins = {r: _f_float(v) for r, v in (exp.get(cat) or {}).items() if r in SCORE_WEIGHT and _f_float(v) > 0}
+        outs = {r: _f_float(v) for r, v in (inc.get(cat) or {}).items() if r in SCORE_WEIGHT and _f_float(v) > 0}
+        if not ins or not outs:
+            continue
+        v_in = sum(a * price(r, 'buy' if net.get(r, 0) < 0 else 'sell') for r, a in ins.items())
+        v_out = sum(a * price(r, 'sell' if net.get(r, 0) > 0 else 'buy') for r, a in outs.items())
+        score = sum(a * SCORE_WEIGHT[r] for r, a in outs.items())
+        out.append({'jobs': cat, 'consumes': {r: round(a) for r, a in ins.items()}, 'produces': {r: round(a, 1) for r, a in outs.items()},
+                    'market_value_in': round(v_in), 'market_value_out': round(v_out), 'market_net': round(v_out - v_in),
+                    'score_points_from_output': round(score),
+                    'verdict': ('loses market value' if v_out < v_in else 'gains market value') +
+                               f'; output is worth {score:.0f} economy-power points (victory score)',
+                    'lever': 'set_job_limit {planet_id, job, jobs} per planet (list_job_limits) - cutting it frees the inputs '
+                             'but also removes those score points'})
+    out.sort(key=lambda x: x['market_net'])
+    return out
+
+
+def unfilled_jobs(s, st: dict, resources) -> list:
+    """Unfilled jobs that would produce the deficit resources (often cheaper than building districts). Minister 2415.10:
+    farmer jobs half empty (Avalon 1.67/9, Serendipity 5.18/11, Thinis 4.71/9) while food was short."""
+    from .localisation import render
+    cats_of = {r: {c for c, v in (st['budget'].get('income') or {}).items() if isinstance(v, dict) and _f_float(v.get(r)) > 0}
+               for r in resources}
+    jc = _job_categories()
+    P = (s._section('planets') or {}).get('planet') or {}
+    pname = {str(pid): render(p.get('name')) for pid, p in P.items() if isinstance(p, dict)}
+    rows = []
+    for j in (s._section('pop_jobs') or {}).values():
+        if not isinstance(j, dict):
+            continue
+        cat = jc.get(j.get('type'))
+        hit = [r for r in resources if cat in cats_of[r]]
+        if not hit or str(j.get('planet')) not in pname:
+            continue
+        filled, cap = _f_float(j.get('workforce')) / 100, _f_float(j.get('max_workforce')) / 100
+        # filled > 0: our pops can work this job (empty drone / robot jobs on Earth were listed, 0 of 21, nobody can take them)
+        if cap - filled >= 1 and filled > 0:
+            rows.append({'planet_id': int(j['planet']), 'planet': pname[str(j['planet'])], 'job': j.get('type'), 'for': hit,
+                         'filled': round(filled, 2), 'jobs': round(cap, 2), 'free': round(cap - filled, 2)})
+    me = str(s.player_country_id())
+    rows = [r for r in rows if str((P.get(str(r['planet_id'])) or {}).get('owner')) == me]
+    rows.sort(key=lambda r: -r['free'])
+    return rows
+
+
 def _trade_changes(current: list, plan: dict) -> list:
     """Orders turning the current monthly trades into the plan: [(action, params)]."""
     want = {(r, 'buy'): a for r, a in plan['buy'].items()}
@@ -339,9 +406,13 @@ def _economy_plan(ctx, months_target: float = 12, floors: dict | None = None, ap
            'current_trades_trade_per_month': {'game_budget': actual, 'estimated_from_quotes': round(est)},
            'plan': plan,
            'trade_changes': [p for _, p in _trade_changes(current, plan)],
+           'job_conversions': job_conversions(st, q),
+           'unfilled_jobs_for_deficits': unfilled_jobs(s, st, deficits)[:20] if deficits else [],
            'build_options': build_options(ctx, s, st, q, deficits, int(validate_buildings)) if deficits else [],
            'note': 'structural = budget without monthly trades. Buys only cover what the stock cannot absorb; sells are the most valuable '
-                   'surplus first and only as much as the buys need. Economy score counts gross income, so selling surplus does not cost score.'}
+                   'surplus first and only as much as the buys need. Economy score counts gross income, so selling surplus does not cost score. '
+                   'job_conversions: jobs that turn one resource into another, market value vs score points (cutting them is a trade-off). '
+                   'unfilled_jobs_for_deficits: staff these (favorite job / resettle) before building new districts.'}
     if apply:
         done = []
         for _, p in _trade_changes(current, plan):

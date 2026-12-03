@@ -7468,7 +7468,16 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
         return []
     live = live or fleets_live(ctx, base)
     where = {str(f['id']): f['system'] for f in live['fleets']}
-    fighting = {str(f['id']) for f in live['fleets'] if f.get('combat')}
+    # Only a fight against real warships blocks following. Minister 2410.03: 3rd Fleet spent three months "in combat" with enemy
+    # transports at Annawan, which kept the transports waiting forever. Opponent class comes from the base snapshot.
+    F = base._section('fleet') or {}
+    fighting = set()
+    for f in live['fleets']:
+        for opp in f.get('combat') or []:
+            cls = (F.get(str(opp)) or {}).get('ship_class')
+            if cls in (None, 'shipclass_military', 'shipclass_starbase'):
+                fighting.add(str(f['id']))
+                break
     pipe = ctx.pipe()
     acts = []
     for fid, eid in E.items():
@@ -7479,7 +7488,7 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
         if es is None or (fs is not None and str(fs) == str(es)):
             continue  # escort is in transit (wait until it arrives) or both are already in the same system
         if eid in fighting:
-            # Do not send transports into an ongoing fight (minister 2412: 3rd Fleet sieging Annawan); follow once it is over
+            # Do not send transports into an ongoing fight with warships / a starbase; follow once it is over
             acts.append({'fleet_id': fid, 'status': 'escort in combat, waiting', 'escort': eid})
             continue
         if fs is None:

@@ -1187,3 +1187,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
      服务器 Popen 的游戏也在里面；大臣用 mcpcall.py 每次起一个服务器，调用结束 → 作业关闭 → 游戏被 TerminateProcess（桥接日志没有 detached、没有崩溃转储，
      两次都在 load_game 返回后）。CREATE_BREAKAWAY_FROM_JOB 在嵌套作业里"成功"但孙进程照样被杀（实测）；现在写 .bat 交给 explorer.exe 启动（实测作业关闭后存活）。
   7. exec_console 文档写明参数是 {"lines": [...]}（server.py，要重连 MCP 才显示）。
+- **war_loop.py 改成不停顿（2026-12-02，皇帝嫌每步有 30–40 秒"死区"）**：原来每步 wait_month → 暂停 → 每个检查各起一个 mcpcall.py（每次一个 MCP 服务器）+ 两次导出。
+  现在一个常驻进程、进程内直接用库（server._ActionCtx + actions_registry，走管道），开局取消暂停后一直跑：每步只导出一次（游戏运行中导），拴绳 / war_watch.report() /
+  弹窗 / 战斗都复用这份快照；只有停下（决策弹窗、新战斗、ALERT、日期冻结 20 秒无弹窗、跑完）才暂停。通知类弹窗自动答、被弹窗暂停时自动恢复。
+  实测（暂停状态下跑组件）：导出 + 解析 1.5 秒，其余检查 4.6 秒、无额外导出。war_watch.py 拆出 report(snapshot) 供复用。

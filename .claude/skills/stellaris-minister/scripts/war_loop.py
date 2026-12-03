@@ -1,93 +1,143 @@
-"""Wartime pacing loop: advance in small steps, watch both sides, stop only when a decision is needed.
+"""Wartime pacing loop: the game keeps running; checks happen while it runs; it pauses only for a real event.
 
 Usage: python war_loop.py [steps=6] [step=1|10d]
 
-Each step: wait_month.py <step> -> refresh_state -> war_watch.py -> list_popups -> list_wars.
-- Notification-only popups (kind notification / likely_notification with one shown option) are answered
-  automatically (option 0) and the loop continues; the game is re-paused afterwards.
-- Stops on: a decision popup, a new battle in list_wars, or any ALERT line from war_watch
-  (new enemy fleet in sight, enemy fleet grew/merged, enemy fleet crossed into "within 15% of our best fleet",
-  enemy fleet arrived in / next to a system with our fleets).
-- Pursuit leashes (run_action set_pursuit_leash): after each step, a leashed fleet that left its system is ordered back.
-Owned by the tools session (2026-12-02; first version written by the minister session).
-Prints a STOP line saying why.
+One persistent process (no mcpcall.py, no MCP server per call - the library is used in-process, talking to
+the bridge pipe directly). The game is unpaused once at the start and stays running. Every step (N months or
+N days of game time):
+  - exactly one gamestate dump, taken while the game runs; every check below reuses it
+  - pursuit leashes (run_action set_pursuit_leash) are enforced: a leashed fleet that is leaving is ordered back
+  - war_watch.report() on that dump, the open popups (live, from the bridge), new battles (from the dump)
+  - notification-only popups (kind notification / likely_notification with <= 1 option) are answered
+    (option 0); if a popup had paused the game, it is unpaused again
+The game is paused only when the loop stops:
+  - a decision popup, a new battle, or any ALERT line from war_watch (new enemy fleet in sight, enemy fleet
+    grew, enemy crossed "within 15% of our best fleet", enemy arrived in / next to a system with our fleets)
+  - the game date froze for 20 s with no popup open (something paused it that the loop does not understand)
+  - all steps done
+Prints a STOP / DONE line saying why.
+Owned by the tools session (2026-12-02; first version by the minister session).
 """
-import json
 import os
-import subprocess
 import sys
+import time
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "mcp_server"))
+sys.path.insert(0, HERE)
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-PY = os.path.join(HERE, "..", "..", "..", "..", ".venv", "Scripts", "python.exe")
+from stellaris_mcp import actions_registry as A  # noqa: E402
+from stellaris_mcp import server  # noqa: E402
+import war_watch  # noqa: E402
+
 STEPS = int(sys.argv[1]) if len(sys.argv) > 1 else 6
 STEP = sys.argv[2] if len(sys.argv) > 2 else "1"
+DAYS = int(STEP[:-1]) if STEP.endswith("d") else None
+MONTHS = 0 if DAYS else int(STEP)
+REUSE = 600  # max_age_s for every read after the step's single dump
 
 
-def run(*args, timeout=900):
-    r = subprocess.run([PY, *args], cwd=HERE, capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", timeout=timeout)
-    return (r.stdout or "") + (r.stderr or "")
+def ym(d):
+    y, m, dd = ([int(x) for x in str(d).split(".")] + [1, 1])[:3]
+    return y * 360 + (m - 1) * 30 + dd if DAYS else y * 12 + m
 
 
-def mcp(tool, params):
-    out = run("mcpcall.py", tool, json.dumps(params))
-    i = out.find("{")
-    try:
-        return json.loads(out[i:]) if i >= 0 else {}
-    except Exception:
-        return {"raw": out}
-
-
-def battles():
-    w = mcp("run_action", {"name": "list_wars", "params": {"max_age_s": 0}})
-    out = []
-    for war in w.get("wars", []) if isinstance(w, dict) else []:
-        for b in war.get("last_battles", []) or []:
-            out.append((b.get("date"), b.get("system"), b.get("attacker_losses"), b.get("defender_losses")))
-    return set(out), w
+def handle_popups(ctx):
+    """Answer notification-only popups; return a stop reason if a decision popup is open, else None."""
+    pops = A._list_popups(ctx).get("popups", []) or []
+    decision = []
+    for p in pops:
+        opts = p.get("options") or []
+        if p.get("kind") in ("notification", "likely_notification") and len(opts) <= 1:
+            try:
+                A._answer_event(ctx, p["player_event_id"], 0)
+                print(f"auto-answered notification: {p.get('title')}")
+            except Exception as e:  # noqa: BLE001
+                decision.append(p)
+                print(f"could not auto-answer {p.get('title')}: {e}")
+        else:
+            decision.append(p)
+    if decision:
+        return "decision popup: " + str([(p.get("player_event_id"), p.get("title")) for p in decision])
+    return None
 
 
 def main():
-    seen_battles, _ = battles()
+    ctx = server._ActionCtx()
+    con = ctx.console
+
+    def game_date():
+        return con.exec_lines(['effect log = "war_loop_probe"']).game_date
+
+    def set_paused(p):
+        return con.set_paused(p).game_date
+
+    def battles(max_age):
+        w = A._list_wars(ctx, max_age)
+        out = set()
+        for war in w.get("wars", []) or []:
+            for b in war.get("last_battles", []) or []:
+                out.add((b.get("date"), b.get("system"), b.get("attacker_losses"), b.get("defender_losses")))
+        return out, w
+
+    def stop(why):
+        print(f"STOP ({set_paused(True)}) {why}")
+
+    ctx.snapshot(0)
+    seen_battles, _ = battles(REUSE)
+    why = handle_popups(ctx)
+    if why:
+        return stop(why)
+    cur = set_paused(False)
+    print(f"running from {cur}, {STEPS} steps of {STEP}")
     for i in range(STEPS):
-        print(run("wait_month.py", STEP).strip().splitlines()[-1])
-        mcp("refresh_state", {})
-        lr = mcp("run_action", {"name": "enforce_pursuit_leashes"})
-        for a in (lr.get("actions") or []) if isinstance(lr, dict) else []:
-            print(f"leash: fleet {a.get('fleet_id')} at {a.get('at')} heading {a.get('heading')} -> back to {a.get('leash_system')}: {a.get('output') or a.get('status') or a.get('error')}")
-        ww = run("war_watch.py")
-        print("\n".join(l for l in ww.splitlines() if "transport x1 " not in l))
-        pops = mcp("run_action", {"name": "list_popups"}).get("popups", [])
-        decision = []
-        for p in pops:
-            opts = p.get("options") or []
-            if p.get("kind") in ("notification", "likely_notification") and len(opts) <= 1:
-                mcp("run_action", {"name": "answer_event", "params": {"player_event_id": p["player_event_id"], "option": 0}})
-                print(f"auto-answered notification: {p.get('title')}")
-            else:
-                decision.append(p)
-        mcp("exec_console", {"lines": ["game_paused true"]})
-        b, w = battles()
-        for war in w.get("wars", []) if isinstance(w, dict) else []:
+        target = ym(cur) + (DAYS or MONTHS)
+        last, last_change = cur, time.time()
+        while True:
+            time.sleep(1.0)
+            d = game_date()
+            if d and ym(d) >= target:
+                cur = d
+                break
+            if d and d != last:
+                last, last_change = d, time.time()
+                continue
+            # Date not moving for a while: usually an event popup paused the game.
+            if time.time() - last_change > 5:
+                if (ctx.pipe().list_popups() or {}).get("popups"):
+                    why = handle_popups(ctx)
+                    if why:
+                        return stop(why)
+                    set_paused(False)
+                    last_change = time.time()
+                elif time.time() - last_change > 20:
+                    return stop("game date frozen for 20 s with no popup open - check the game")
+        s = ctx.snapshot(0)  # the step's only dump; taken while the game runs
+        lr = A._enforce_pursuit_leashes(ctx)
+        for a in lr.get("actions") or []:
+            print(f"leash: fleet {a.get('fleet_id')} at {a.get('at')} heading {a.get('heading')} -> back to "
+                  f"{a.get('leash_system')}: {a.get('output') or a.get('status') or a.get('error')}")
+        ww = war_watch.report(s)
+        print(f"-- step {i + 1}/{STEPS} at {s.date} --")
+        print("\n".join(l for l in ww if "transport x1 " not in l))
+        why = handle_popups(ctx)
+        if why:
+            return stop(why)
+        b, w = battles(REUSE)
+        for war in w.get("wars", []) or []:
             print("exhaustion us/them:", war.get("attacker_war_exhaustion_pct"), war.get("defender_war_exhaustion_pct"))
-        if decision:
-            print("STOP decision popup:", [(p.get("player_event_id"), p.get("title")) for p in decision])
-            return
         new = b - seen_battles
         if new:
-            print("STOP new battle:", sorted(new))
-            return
-        # war_watch only prints the "within 15%" ALERT when the ratio crosses the threshold (2026-12-02), so it is safe to stop on it
-        alerts = [l for l in ww.splitlines() if "ALERT" in l]
+            return stop(f"new battle: {sorted(new)}")
+        alerts = [l for l in ww if "ALERT" in l]
         if alerts:
-            print("STOP alerts:\n" + "\n".join(alerts))
-            return
-    print("DONE", STEPS, "steps without alerts")
+            return stop("alerts:\n" + "\n".join(alerts))
+    print(f"DONE ({set_paused(True)}) {STEPS} steps without alerts")
 
 
 if __name__ == "__main__":

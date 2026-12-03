@@ -49,7 +49,14 @@ def main():
     if "--refresh" in sys.argv:
         server.refresh_state()  # type: ignore[attr-defined]
     # fog=False only to read the raw sections; everything printed below is filtered to our vision.
-    s = Snapshot(server.dump_path(), fog=False)
+    for line in report(Snapshot(server.dump_path(), fog=False)):
+        print(line)
+
+
+def report(s) -> list:
+    """Build the report lines from a snapshot (war_loop.py passes its own, already-dumped snapshot)."""
+    out = []
+    print = out.append  # noqa: A001 - collect lines instead of printing
     countries = s._section("country")
     fleets = s._section("fleet")
     systems = s._section("galactic_object")
@@ -172,6 +179,7 @@ def main():
         pass
     if not any_:
         print("  none visible")
+    return out
 
 
 if __name__ == "__main__":

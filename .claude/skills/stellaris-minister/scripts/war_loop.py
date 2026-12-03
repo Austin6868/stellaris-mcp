@@ -193,12 +193,30 @@ def main():
     except (OSError, ValueError):
         combat_seen = {}
 
+    civ_prev = {}  # our civilian fleet id -> (system at last poll, foreign warfleets in that system then)
+
     def check_combat_live(d, live):
         me = str(base.player_country_id())
         power = {str(f["id"]): f["power"] for f in live["fleets"]}
         now, reasons = {}, []
         ours_fighting = [f for f in live["fleets"] if str(f["owner"]) == me and f.get("combat")]
         owner_of = {str(f["id"]): (f.get("owner_name") or str(f["owner"]), f.get("name")) for f in live["fleets"]}
+        # Short fights slip between 2-day polls (minister 2451: Magellan / Explorer emergency-FTLed with no combat seen).
+        # Remember which foreign warfleets shared a system with each civilian ship; if the ship is suddenly off-system
+        # (MIA / hyperlane) while such fleets were there at the last poll, name them.
+        foreign_by_sys = {}
+        for g in live["fleets"]:
+            if str(g["owner"]) != me and g.get("power", 0) > 0 and g.get("class") in ("shipclass_military", None) and g["system"]:
+                foreign_by_sys.setdefault(str(g["system"]), []).append(
+                    f"{g.get('owner_name') or g['owner']} {g.get('name') or g['id']} ({g['id']}, power {g['power']:.0f})")
+        for g in live["fleets"]:
+            if str(g["owner"]) != me or g.get("class") in ("shipclass_military", "shipclass_starbase", None):
+                continue
+            prev = civ_prev.get(str(g["id"]))
+            if prev and prev[0] and not g["system"] and prev[1]:
+                reasons.append(f"our {g.get('class')} {g.get('name') or g['id']} ({g['id']}) left system {prev[0]} abruptly (emergency "
+                               f"FTL / hyperlane) - foreign warfleets there at the last poll: " + "; ".join(prev[1]))
+            civ_prev[str(g["id"])] = (str(g["system"]) if g["system"] else None, foreign_by_sys.get(str(g["system"]), []) if g["system"] else [])
         for f in live["fleets"]:
             if str(f["owner"]) != me or not f.get("combat"):
                 continue

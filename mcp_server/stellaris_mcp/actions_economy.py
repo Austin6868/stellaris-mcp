@@ -100,16 +100,23 @@ def plan_trades(st: dict, quotes: dict, months_target: float, floors: dict) -> d
     t_have, t_floor = stock.get('trade', 0.0), _floor('trade', exp, floors)
     t_room = net.get('trade', 0.0) + max(0.0, (t_have - t_floor) / HORIZON)  # trade we may spend per month
     gap = cost - t_room
-    # surplus we could sell: structural net beyond 10% margin, plus stock above 2x floor spread over HORIZON
+    # Surplus we could sell every month: the structural net beyond a 10% margin only. A standing monthly sell must never
+    # turn a resource's planned net negative (minister 2429.04: the plan sold 353 food/month against +83 net by also
+    # spreading the 11.7k stock over HORIZON; the order outlived the plan, net fell, and by 2432.08 food was at 123,
+    # -279/month). Stock above 2x the floor is reported as a one-off market sale instead.
     pool = []
     for r in tradeable:
         sp = quotes[r].get('sell')
         if sp is None or r in buys:
             continue
         fl = _floor(r, exp, floors)
-        cap = max(0.0, 0.9 * net.get(r, 0.0)) + max(0.0, (stock.get(r, 0.0) - 2 * fl) / HORIZON)
+        cap = max(0.0, 0.9 * net.get(r, 0.0))
         if cap > 0.5:
             pool.append((sp, r, cap))
+        extra = stock.get(r, 0.0) - 2 * fl
+        if extra > 100 and net.get(r, 0.0) >= 0:
+            notes.append(f'{r}: {extra:.0f} above 2x its floor - sell once if trade is needed (market {{resource: {r}, side: sell}}), '
+                         'not as a monthly order')
     for sp, r, cap in sorted(pool, reverse=True):  # most trade per unit first
         if gap <= 0:
             break

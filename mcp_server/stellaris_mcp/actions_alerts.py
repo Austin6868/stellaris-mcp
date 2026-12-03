@@ -26,7 +26,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
-             'planet_stability_critical', 'fleets_scattered'}
+             'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains'}
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
 # save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
 ALERT_COVERAGE = {
@@ -117,6 +117,16 @@ def _domestic_alerts(s, add) -> None:
         if cost > 0 and have < cost:
             add('alert_cannot_afford_monthly_trade', f'monthly trades cost {cost:.0f} trade, we will have {have:.0f} - '
                 'list_monthly_trades / set_monthly_trade', priority='HIGH')
+        # Standing monthly sells that make a resource's planned net negative (minister 2432.08: a food sell order planned
+        # against an old surplus left food at 123, -279/month)
+        for r in ('food', 'energy', 'minerals', 'alloys', 'consumer_goods') + actions_economy.STRATEGIC:
+            eff = st['monthly_trades_effect'].get(r, 0.0)
+            planned = st['net'].get(r, 0.0) + eff
+            have_r = st['stock'].get(r, 0.0)
+            if eff < 0 and planned < 0 and have_r / -planned < 24:
+                add('monthly_sell_drains', f'{r}: monthly sell {-eff:.0f} turns net {st["net"].get(r, 0.0):+.0f} into {planned:+.0f}/month, '
+                    f'stock {have_r:.0f} lasts ~{have_r / -planned:.0f} months - cut the sell (list_monthly_trades / set_monthly_trade)',
+                    {'resource': r}, title='Monthly sell drains stock', priority='HIGH')
         caps = _resource_caps(s)
         for r, cap in caps.items():
             have_r = st['stock'].get(r, 0.0)

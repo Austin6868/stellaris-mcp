@@ -388,7 +388,8 @@ def _stability_trend(s, now: dict) -> dict:
             base = rec
         if base:
             out[cid] = {'change': round(v - base[-1][1], 1), 'from': base[-1][0],
-                        'falling_twice': len(base) >= 2 and v < base[-1][1] < base[-2][1]}
+                        # 2426.08: drifts of -0.1 marked Thinis / Unity critical; a fall must be at least 0.5 each time
+                        'falling_twice': len(base) >= 2 and v <= base[-1][1] - 0.5 and base[-1][1] <= base[-2][1] - 0.5}
         if rec and _days(s.date) - _days(rec[-1][0]) < 25:
             rec[-1] = [s.date, v]
         else:

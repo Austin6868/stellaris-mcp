@@ -1217,3 +1217,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   早先"-quick 读档成功"多半是导出恰好和目标同一日期（11-30 那次的核对也可能是巧合）。开关 0x2a296d8 运行中是 1，游戏命令行里没有 -continuelastsave，含义未查清
   （注册处旁边的字符串是 "Threading.EnableTaskThreads"，不确定是不是它）。修法：load_game 启动前把 continue_game.json 指向目标存档，两条路都读它。**未实测**。
   另：explorer 启动用的 .bat 原来每行多一个 CR（文本模式写 \r\n），无害，已改 newline=''。
+- **batch / escorts (2026-12-02, minister: 14 army recruit orders took ~3 min because every write dumps the save before and after)**:
+  `run_action batch {calls: [{name, params}], verify=true, stop_on_error=false}` runs many actions with one before/after comparison
+  (Action.raw = arg check only, no per-call confirmation); per-call ok / error; verify=false skips the dumps entirely. Test: 3 dry-run calls in 1.5 s.
+  `set_escort {fleet_id, escort_fleet_id | remove}` (local file escorts.json) + `enforce_escorts_live` in war_loop's 2-day live check:
+  a follower not in its escort's system (escort not in transit) is moved there and set passive; reads memory only. Real move path untested.

@@ -203,6 +203,10 @@ def main():
                     why = check_wars_live(d)
                     if why:
                         return stop(why)
+                    for a in A.enforce_escorts_live(ctx, base):  # transports follow their escort warfleet (set_escort)
+                        if a.get("to") or a.get("error"):
+                            print(f"escort (live {d}): fleet {a.get('fleet_id')} -> {a.get('to')} with {a.get('escort')}: "
+                                  f"{a.get('output') or a.get('error')}")
                     for a in A.enforce_leashes_live(ctx, base):  # leashed fleet outside its system -> order it back now
                         print(f"leash (live {d}): fleet {a.get('fleet_id')} at {a.get('at')} -> back to {a.get('leash_system')}: "
                               f"{a.get('output') or a.get('error')}")

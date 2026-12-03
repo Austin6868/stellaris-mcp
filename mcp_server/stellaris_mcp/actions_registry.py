@@ -20,6 +20,7 @@ class Action:
     description: str
     params: dict[str, str] = field(default_factory=dict)
     fn: Callable[..., Any] | None = None
+    raw: Callable[..., Any] | None = None  # arg check only, no before/after save comparison (used by batch)
 
 
 REGISTRY: dict[str, Action] = {}
@@ -34,7 +35,7 @@ def action(name: str, description: str, params: dict[str, str] | None = None):
         if '会改动游戏' in description and name not in ('exit_to_menu', 'new_game', 'load_game'):
             f = _with_confirmation(fn, name)
         f = _with_arg_check(fn, f, name)
-        REGISTRY[name] = Action(name, description, params or {}, f)
+        REGISTRY[name] = Action(name, description, params or {}, f, _with_arg_check(fn, fn, name))
         return fn
     return deco
 
@@ -7368,3 +7369,128 @@ def enforce_leashes_live(ctx, base, live=None) -> list:
         except Exception as e:  # noqa: BLE001
             acts.append({'fleet_id': fid, 'error': str(e)})
     return acts
+
+
+# ---------------- Batch writes (2026-12-02: recruiting 14 armies took 3 min, every write dumps the save before and after) ----------------
+@action('batch', '一次执行多个 run_action 操作，写前写后只核对一次（每个写操作单独调会各导出两次存档、10–15 秒；批量只导出两次）。'
+        '例：{calls: [{name: "recruit_army", params: {planet_id: 3, army_type: "assault_army"}}, …]}。每个调用单独报 ok / 错误，不因一个失败而停',
+        params={'calls': '[{name, params}] 列表（name 来自 list_actions）', 'verify': '写前写后对比一次（默认 true；false = 只下令，不导出）',
+                'stop_on_error': '遇到第一个失败就停，默认 false'})
+def _batch(ctx, calls, verify: bool = True, stop_on_error: bool = False) -> dict:
+    import time
+    if not isinstance(calls, list) or not calls:
+        raise ValueError('calls 要是非空列表：[{name, params}]')
+    if len(calls) > 100:
+        raise ValueError('一次最多 100 个调用')
+    for c in calls:
+        if not isinstance(c, dict) or c.get('name') not in REGISTRY:
+            raise ValueError(f'不认识的调用：{c}（name 要来自 list_actions）')
+        if c['name'] in ('batch', 'load_game', 'new_game', 'exit_to_menu'):
+            raise ValueError(f'{c["name"]} 不能放进 batch')
+    before = None
+    if verify:
+        try:
+            before = _facts(ctx.snapshot(0))
+        except Exception:  # noqa: BLE001
+            before = None
+    results = []
+    t0 = time.time()
+    for c in calls:
+        try:
+            r = REGISTRY[c['name']].raw(ctx, **(c.get('params') or {}))
+            ok = bool(r.get('ok', True)) if isinstance(r, dict) else True
+            results.append({'name': c['name'], 'params': c.get('params'), 'ok': ok,
+                            'output': (r.get('output') if isinstance(r, dict) else r)})
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            results.append({'name': c['name'], 'params': c.get('params'), 'ok': False, 'error': f'{type(e).__name__}: {e}'})
+        if stop_on_error and not ok:
+            break
+    out = {'ok': all(r['ok'] for r in results), 'done': len(results), 'of': len(calls), 'results': results,
+           'orders_s': round(time.time() - t0, 1)}
+    if verify and before is not None:
+        changes = []
+        for i in range(3):
+            if i:
+                time.sleep(0.5)
+            try:
+                changes = _diff_facts(before, _facts(ctx.snapshot(0)))
+            except Exception as e:  # noqa: BLE001
+                changes = [f'(对比失败：{type(e).__name__}: {e})']
+                break
+            if changes:
+                break
+        out['changes'] = changes
+        out['confirmed'] = bool(changes)
+        if any(r['ok'] for r in results) and not changes:
+            out['warning'] = '有调用报成功，但存档里看不到任何变化——用相关只读工具核对'
+    return out
+
+
+# ---------------- Escorts: a transport follows a given warfleet (2026-12-02: transports kept ending up a jump behind) ----------------
+def _escort_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'escorts.json'
+
+
+def _load_escorts() -> dict:
+    import json
+    try:
+        return json.loads(_escort_path().read_text('utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+@action('set_escort', '让运兵舰（或任何我方舰队）跟随一支军舰舰队：war_loop 每 2 个游戏日实时检查一次（enforce_escorts_live），'
+        '护航舰队在别的星系就把它调过去（被动姿态）；护航舰队在航道上时等它到了再跟。只记在本地文件，不改游戏',
+        params={'fleet_id': '跟随的舰队（运兵舰）', 'escort_fleet_id': '被跟随的军舰舰队', 'remove': 'true = 取消跟随（只给 fleet_id）'})
+def _set_escort(ctx, fleet_id, escort_fleet_id=None, remove: bool = False) -> dict:
+    import json
+    E = _load_escorts()
+    fid = str(int(fleet_id))
+    if remove:
+        E.pop(fid, None)
+    else:
+        if escort_fleet_id is None:
+            raise ValueError('给 escort_fleet_id')
+        E[fid] = str(int(escort_fleet_id))
+    path = _escort_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(E, ensure_ascii=False, indent=1), 'utf-8')
+    return {'ok': True, 'escorts': E, 'file': str(path)}
+
+
+def enforce_escorts_live(ctx, base, live=None) -> list:
+    """Live escort enforcement: if a follower is not in its escort's system (and the escort is not in transit),
+    order the follower to the escort's system and set it passive. Reads memory only, never dumps."""
+    E = _load_escorts()
+    if not E:
+        return []
+    live = live or fleets_live(ctx, base)
+    where = {str(f['id']): f['system'] for f in live['fleets']}
+    pipe = ctx.pipe()
+    acts = []
+    for fid, eid in E.items():
+        if fid not in where or eid not in where:
+            acts.append({'fleet_id': fid, 'status': 'fleet or escort gone'})
+            continue
+        es, fs = where[eid], where[fid]
+        if es is None or (fs is not None and str(fs) == str(es)):
+            continue  # escort is in transit (wait until it arrives) or both are already in the same system
+        if fs is None:
+            continue  # follower itself is in transit; check again once it arrives
+        try:
+            planet = _system_target_planet(base, es)
+            r = pipe.request('fleet_move', fleet_id=int(fid), target_id=int(planet), target_type=1, append=False, dry_run=False)
+            st = pipe.request('fleet_stance', fleet_id=int(fid), stance=0)
+            acts.append({'fleet_id': fid, 'to': base._system_name(es), 'escort': eid, 'ordered': bool(r.get('game_ok')),
+                         'output': r.get('output'), 'stance': st.get('output')})
+        except Exception as e:  # noqa: BLE001
+            acts.append({'fleet_id': fid, 'error': str(e)})
+    return acts
+
+
+@action('enforce_escorts', '【会改动游戏】立刻检查一次所有护航（set_escort）：跟随舰队不在护航舰队所在星系就调过去（被动）。war_loop 每 2 个游戏日自动调',
+        params={})
+def _enforce_escorts(ctx) -> dict:
+    return {'ok': True, 'actions': enforce_escorts_live(ctx, ctx.snapshot(None))}

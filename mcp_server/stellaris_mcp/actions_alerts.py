@@ -399,6 +399,13 @@ def collect(ctx, s) -> list:
         add('alert_army_combat', f'ground combat at {g["planet"]}: our {g["our_health"]:.0f} hp vs their {g["their_health"]:.0f} hp',
             {'planet_id': g['planet_id']})
     # colonies: unemployment, low stability
+    # Minister 2445: caps set on purpose while minerals are short made the same unemployment alert stop war_loop again and
+    # again. With minerals scarce (stock < 1000 or net < +100), unemployment caused by our own caps is a LOW listing.
+    try:
+        _st0 = actions_economy.economy_state(s)
+        minerals_tight = _st0['stock'].get('minerals', 0.0) < 1000 or             _st0['net'].get('minerals', 0.0) + _st0['monthly_trades_effect'].get('minerals', 0.0) < 100
+    except Exception:  # noqa: BLE001
+        minerals_tight = False
     P = (s._section('planets') or {}).get('planet') or {}
     COL = s._section('colony') or s._section('colonies') or {}
     for pid, p in P.items():
@@ -418,8 +425,13 @@ def collect(ctx, s) -> list:
             except Exception:  # noqa: BLE001
                 pass
             extra = f'; jobs capped by us here: {", ".join(capped)} (set_job_limit back up?)' if capped else ''
-            add('planet_unemployment', f'{render(p.get("name"))}: {civ:.0f} unemployed (civilians) of {pops:.0f} pops{extra}',
-                {'planet_id': int(pid)}, title='Unemployment')
+            if capped and minerals_tight:
+                add('planet_unemployment_capped', f'{render(p.get("name"))}: {civ:.0f} unemployed of {pops:.0f} pops from our caps '
+                    f'({", ".join(capped)}); minerals are tight, so this is listed only', {'planet_id': int(pid)},
+                    title='Unemployment (our caps)', priority='LOW')
+            else:
+                add('planet_unemployment', f'{render(p.get("name"))}: {civ:.0f} unemployed (civilians) of {pops:.0f} pops{extra}',
+                    {'planet_id': int(pid)}, title='Unemployment')
     # economy: deficits that run out (negative income) / run out within a month (shortage)
     st = actions_economy.economy_state(s)
     for r in actions_economy.BASIC + actions_economy.STRATEGIC + ('trade', 'influence', 'unity'):

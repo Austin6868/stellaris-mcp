@@ -423,10 +423,19 @@ def resource_jobs(s, st: dict, resource: str = 'minerals') -> dict:
         rows.append({'planet_id': pid, 'planet': render(p.get('name')), 'unemployed': round(civ), 'pops': round(_f_float(col.get('num_pops'))),
                      'producers': prod, 'consumers': cons, 'hints': hints})
     rows.sort(key=lambda r: (-sum(max(0.0, x['jobs'] - x['filled']) for x in r['producers']), -r['unemployed']))
-    summary = {cat: {'filled': round(f, 1), 'jobs': round(c, 1), 'fill': round(f / c, 2) if c else None,
-                     f'{resource}_per_filled_job': round(rate[cat], 2) if rate.get(cat) else None,
-                     'side': 'produces' if cat in prod_cats else 'consumes'}
-               for cat, (f, c) in per_cat.items()}
+    # per filled job (budget category amount / filled jobs; 1 job = 100 workforce, the unit set_job_limit uses). For consumers
+    # also what one job produces, so a cap can be weighed (minister 2445 had guessed 22 minerals per foundry job; the budget
+    # says ~7.3)
+    summary = {}
+    for cat, (f, c) in per_cat.items():
+        row = {'filled': round(f, 1), 'jobs': round(c, 1), 'fill': round(f / c, 2) if c else None,
+               f'{resource}_per_filled_job': round(rate[cat], 2) if rate.get(cat) else None,
+               'side': 'produces' if cat in prod_cats else 'consumes'}
+        if cat in cons_cats and f:
+            outs = {r: round(_f_float(v) / f, 2) for r, v in (inc.get(cat) or {}).items() if _f_float(v) > 0}
+            row['produces_per_filled_job'] = outs
+            row['score_points_per_filled_job'] = round(sum(v * SCORE_WEIGHT.get(r, 0) for r, v in outs.items()), 1)
+        summary[cat] = row
     return {'resource': resource, 'empire': summary, 'planets': rows}
 
 

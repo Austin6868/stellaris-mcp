@@ -153,7 +153,17 @@ def collect(ctx, s) -> list:
                         {'plan_id': pl['id'], 'step': st['n']}, title='Plan step due')
     except Exception:  # noqa: BLE001
         pass
+    # Confirm stalls against live memory first: the dump can be days old and the fleet may have just left (minister 2420:
+    # "2nd Fleet stuck at Fenni" while it was already at Dirmius heading home)
+    try:
+        live_sys = {str(f['id']): str(f['system']) for f in ctx.pipe().request('fleets_live', systems='').get('fleets') or []}
+    except Exception:  # noqa: BLE001
+        live_sys = {}
     for r in stalled_fleets(s):
+        pos = (json.loads(POSITIONS.read_text(encoding='utf-8')) if POSITIONS.exists() else {}).get(str(r['fleet_id'])) or {}
+        now = live_sys.get(str(r['fleet_id']))
+        if r['system'] != 'MIA' and now is not None and pos.get('system') and now != pos['system']:
+            continue  # moved since the dump
         add('fleet_stalled', f"{r['name']} ({r['fleet_id']}) stuck at {r['system']} since {r['since']} ({r['days']} days), "
             f"order {r['order']}; should move: {'; '.join(r['why_it_should_move'])}", {'fleet_id': r['fleet_id']}, title='Fleet stalled')
     for d in leader_changes(s):

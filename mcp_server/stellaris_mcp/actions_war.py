@@ -431,6 +431,16 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
         if not ours:
             warnings.append(f'目标星系 {s._system_name(sysid)} 有敌方舰队 {[(h["name"], h.get("power")) for h in hz]}，'
                             '而我方没有军舰在那里：运兵舰会在轨道上被打（先让舰队清场 / 设护航）')
+    # Strength check (minister 2413.12: 8 assault armies, 1567 HP, landed on Nueva Sonora against 5 defenders with 1875 HP and
+    # lost all 8). Totals as in combat_assessment's colony view: armies standing on the colony, owned by the planet's owner.
+    ours_hp = sum(_f_float(a.get('health')) for a in (s._section('army') or {}).values()
+                  if isinstance(a, dict) and str(a.get('ship')) in {str(x) for x in _as_list_any(((s._section('fleet') or {}).get(str(int(fleet_id))) or {}).get('ships'))})
+    theirs = [a for a in (s._section('army') or {}).values()
+              if isinstance(a, dict) and str(a.get('colony')) == str(pl['colony']) and str(a.get('owner')) == str(pl.get('owner'))]
+    theirs_hp = sum(_f_float(a.get('health')) for a in theirs)
+    if theirs_hp and ours_hp < 1.5 * theirs_hp:
+        warnings.append(f'兵力不够稳：我方这支运兵舰队陆军 {ours_hp:.0f} HP，对方守军 {len(theirs)} 支 {theirs_hp:.0f} HP（低于 1.5 倍；'
+                        '守军还有要塞 / 防御加成，2413 年 1567 对 1875 全军覆没）——先轰炸或多带陆军')
     # Armies only land on the world the transport ORBITS (FLEETORDER_LAND_ARMIES_NOT_IN_ORBIT / "land armies on the orbited
     # world"); the command validates without it and the order then waits forever. Minister 2413.10: Transport Fleet 1 sat 10+
     # days in Mauthula orbiting the star (move_fleet to a system targets its first body), landing on Nueva Sonora never happened.

@@ -13,7 +13,9 @@ N days of game time):
   - notification-only popups (kind notification / likely_notification with <= 1 option) are answered
     (option 0); if a popup had paused the game, it is unpaused again
 The game is paused only when the loop stops:
-  - a decision popup, a new battle, or any ALERT line from war_watch (new enemy fleet in sight, enemy fleet
+  - a decision popup, a battle that matters (we lost ships / armies, we lost the battle, our exhaustion +0.5% or more,
+    or an enemy warfleet - not just a starbase / outpost - is in that system; minor skirmishes are printed only),
+    or any ALERT line from war_watch (new enemy fleet in sight, enemy fleet
     grew, enemy crossed "within 15% of our best fleet", enemy arrived in / next to a system with our fleets)
   - the game date froze for 20 s with no popup open (something paused it that the loop does not understand)
   - all steps done
@@ -81,12 +83,47 @@ def main():
         return con.set_paused(p).game_date
 
     def battles(max_age):
+        """{key: info} for every battle in wars we are in (from the dump's war section)."""
         w = A._list_wars(ctx, max_age)
-        out = set()
-        for war in w.get("wars", []) or []:
-            for b in war.get("last_battles", []) or []:
-                out.add((b.get("date"), b.get("system"), b.get("attacker_losses"), b.get("defender_losses")))
+        snap = ctx.snapshot(max_age)
+        me = str(snap.player_country_id())
+        out = {}
+        for war in (snap._section("war") or {}).values():
+            if not isinstance(war, dict):
+                continue
+            for b in A._as_list_any(war.get("battles")):
+                if not isinstance(b, dict):
+                    continue
+                att = [str(x) for x in A._as_list_any(b.get("attackers"))]
+                dfn = [str(x) for x in A._as_list_any(b.get("defenders"))]
+                if me not in att and me not in dfn:
+                    continue
+                we_att = me in att
+                key = (b.get("date"), b.get("system"), b.get("colony"), b.get("type"), b.get("attacker_losses"), b.get("defender_losses"))
+                f = lambda k: float(b.get(k) or 0)  # noqa: E731
+                out[key] = {"date": b.get("date"), "type": b.get("type"), "system": b.get("system"), "colony": b.get("colony"),
+                            "our_losses": int(f("attacker_losses" if we_att else "defender_losses")),
+                            "their_losses": int(f("defender_losses" if we_att else "attacker_losses")),
+                            "our_exhaustion": f("attacker_war_exhaustion" if we_att else "defender_war_exhaustion"),
+                            "we_won": (b.get("attacker_victory") == "yes") == we_att}
         return out, w
+
+    def battle_matters(bi):
+        """Stop only for battles that need attention (minister 2412: every 0/0 skirmish with a starbase stopped the loop)."""
+        if bi["our_losses"] > 0:
+            return f"we lost {bi['our_losses']} {bi['type']}"
+        if bi["our_exhaustion"] >= 0.005:
+            return f"our war exhaustion +{bi['our_exhaustion'] * 100:.1f}%"
+        if not bi["we_won"]:
+            return "we lost the battle"
+        if bi["type"] == "ships" and bi["system"] not in (None, "4294967295"):
+            live = A.fleets_live(ctx, base)
+            enemies = A._LIVE_CACHE.get("at_war") or set()
+            war_fleets = [f for f in live["fleets"] if str(f["system"]) == str(bi["system"]) and str(f["owner"]) in enemies
+                          and f.get("class") in ("shipclass_military", None) and f["power"] > 0]
+            if war_fleets:
+                return f"enemy warfleet in the system: {[(f['id'], round(f['power'])) for f in war_fleets]}"
+        return None
 
     def stop(why):
         print(f"STOP ({set_paused(True)}) {why}")
@@ -146,9 +183,18 @@ def main():
         b, w = battles(REUSE)
         for war in w.get("wars", []) or []:
             print("exhaustion us/them:", war.get("attacker_war_exhaustion_pct"), war.get("defender_war_exhaustion_pct"))
-        new = b - seen_battles
-        if new:
-            return stop(f"new battle: {sorted(new)}")
+        important = []
+        for k in sorted(set(b) - set(seen_battles), key=lambda x: str(x[0])):
+            bi = b[k]
+            why = battle_matters(bi)
+            line = (f"battle {bi['date']} {bi['type']} at system {bi['system'] if bi['type'] == 'ships' else 'colony ' + str(bi['colony'])}: "
+                    f"our losses {bi['our_losses']}, theirs {bi['their_losses']}, {'won' if bi['we_won'] else 'LOST'}")
+            print(line + (f"  <- {why}" if why else "  (minor, continuing)"))
+            if why:
+                important.append(line + f" ({why})")
+        seen_battles = b
+        if important:
+            return stop("battle needs attention:\n" + "\n".join(important))
         alerts = [l for l in ww if "ALERT" in l]
         if alerts:
             return stop("alerts:\n" + "\n".join(alerts))

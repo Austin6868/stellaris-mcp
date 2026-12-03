@@ -1197,3 +1197,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   我方舰队现在所在及相邻），类别 / 名字取自上一份快照，视野按快照缓存（首次 2.3 秒，之后每次 ~15 ms）。2412.02 全部舰队与存档对比 0 处不一致。
   MCP `list_fleets_live`；`war_watch.report_live(ctx, base)`（同样的 ALERT 规则）；war_loop 每 2 个游戏日实时查一次（不导出），每步末才导出一次（战斗、拴绳、刷新视野）。
   战争厌战度 / 战斗列表仍来自导出（没做实时读）。
+- **war_loop 战斗过滤（2026-12-02，大臣首跑反馈：围攻时每次 0/0、0/1 的小冲突都停）**：存档 war.battles 每条有 attackers / defenders（国家）、
+  attacker_losses / defender_losses、attacker_war_exhaustion / defender_war_exhaustion（本战增加的厌战度）、attacker_victory、type（ships / armies）、system / colony。
+  现在只在：我方有损失、我方输了、我方厌战度 +0.5% 以上、或实时读到该星系有敌方军舰（不只是恒星基地 / 前哨）时停；其余打一行"minor, continuing"继续跑。
+  大臣首跑（2412.05）：一个进程、游戏一直跑、STOP 时已暂停、无报错。

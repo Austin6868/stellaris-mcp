@@ -128,12 +128,26 @@ def report(s) -> list:
     for sid in my_sys:
         near |= neighbours(sid)
 
+    # Hull / armor / shield % (minister 2416: military_power does not drop with damage - the Deneb fortress showed 4421 for
+    # three months while at hull 1 / 40000; a siege needs the HP to show progress)
+    from stellaris_mcp import actions_registry as A
+    our_fighting = {str(x[0]) for x in mine if x[7]}
     print("== our fleets ==")
     for fid, cls, n, p, sid, mia, eta, icw, nm in sorted(mine, key=lambda x: -x[3]):
         tag = f" MIA({mia})" if mia else ""
         fight = f" IN COMBAT with {icw}" if icw else ""
         arr = f" arrives {eta}" if eta and eta != "0.01.01" else ""
-        print(f"  {fid} {nm} {cls.replace('shipclass_', '')} x{n} power {p:.0f} at {sysname(sid)}({sid}){tag}{fight}{arr}")
+        hp = A.actions_combat.hp_text(A.actions_combat.hp_status(s, fid)) if cls == "shipclass_military" else ""
+        print(f"  {fid} {nm} {cls.replace('shipclass_', '')} x{n} power {p:.0f}{hp} at {sysname(sid)}({sid}){tag}{fight}{arr}")
+    sb_seen = set()
+    for _fid, _cls, _n, _p, _sid, _mia, _eta, icw, _nm in mine:
+        for opp in (icw or []):
+            of = fleets.get(str(opp)) or {}
+            if of.get("ship_class") == "shipclass_starbase" and str(opp) not in sb_seen:
+                sb_seen.add(str(opp))
+                h = A.actions_combat.hp_status(s, opp)
+                state = " - KNOCKED OUT (hull ~0)" if h and h.get("hull_pct") == 0 else ""
+                print(f"  enemy starbase {opp} {render(of.get('name'))} fighting us{A.actions_combat.hp_text(h)}{state}")
     print(f"== hostile fleets in sight (enemies: {', '.join(names.get(e, e) for e in sorted(enemies)) or 'none'}) ==")
 
     hist_path = os.path.join(tempfile.gettempdir(), "war_watch_hist.json")
@@ -161,7 +175,8 @@ def report(s) -> list:
         seen_now[fid] = {"ships": n_ships, "power": power, "close": close, "where": where, "sys": sid}
         ratio = f" (our best {my_best / power:.2f}x)" if power > 0 and my_best else ""
         icw = combat(f)
-        print(f"  {fid} {names.get(own, own)} {render(f.get('name'))} x{n_ships} power {power:.0f}"
+        hp = A.actions_combat.hp_text(A.actions_combat.hp_status(s, fid)) if A.actions_combat.hp_visible(s, fid, our_fighting) else ""
+        print(f"  {fid} {names.get(own, own)} {render(f.get('name'))} x{n_ships} power {power:.0f}{hp}"
               f" at {sysname(sid)}({sid}) [{where}]{ratio}{' IN COMBAT' if icw else ''}")
         old = hist.get(fid)
         if old is None:

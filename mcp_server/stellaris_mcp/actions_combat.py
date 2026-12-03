@@ -533,3 +533,89 @@ def _ship_design_details(ctx, design_id=None, ship_size=None) -> dict:
                     'sample_ship': {k: p[k] for k in ('hull_max', 'armor_max', 'shields_max', 'evasion', 'speed')} if p else None})
     return {'snapshot_date': s.date, 'designs': out,
             'note': 'weapon numbers are base values from weapon_components.csv (tech bonuses not included); sample_ship = an actual ship of that design'}
+
+
+# ---------------- Siege progress / combat log (2026-12-02, minister 2416: Deneb fortress showed power 4421 for 3 months while
+# its armor and shields were at 0 - military_power does not drop with damage; and 8 ships were lost without knowing to what) ----
+def hp_status(s, fid) -> dict | None:
+    """Current / max hull, armor, shields of a fleet (sum over its ships) and the percentages. From the save."""
+    ships = _fleet_ships(s, fid)
+    if not ships:
+        return None
+    g = group_profile(s, ships, str(fid))
+
+    def pct(cur, mx):
+        return round(100 * cur / mx) if mx else None
+    return {'ships': g['ships'], 'hull_pct': pct(g['hull'], g['hull_max']), 'armor_pct': pct(g['armor'], g['armor_max']),
+            'shields_pct': pct(g['shields'], g['shields_max']), 'hull': g['hull'], 'hull_max': g['hull_max'],
+            'armor': g['armor'], 'armor_max': g['armor_max'], 'shields': g['shields'], 'shields_max': g['shields_max']}
+
+
+def hp_text(h: dict | None) -> str:
+    if not h:
+        return ''
+    parts = [f"{k[0].upper()} {h[k + '_pct']}%" for k in ('hull', 'armor', 'shields') if h.get(k + '_pct') is not None]
+    return ' [' + ' '.join(parts) + ']' if parts else ''
+
+
+def hp_visible(s, fid, our_fighting: set) -> bool:
+    """Our fleets always; another empire's fleet / starbase only while it fights one of ours (the battle shows its health
+    bars) or with military intel tier >= 2; non-empire hostiles when in sight."""
+    owner = _fleet_owner(s, fid)
+    me = str(s.player_country_id())
+    if owner == me:
+        return True
+    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    opp = {str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict)}
+    if opp & our_fighting or str(fid) in {o for o in our_fighting}:
+        return True
+    ok, _ = _can_see_details(s, owner) if owner else (False, '')
+    return ok and _combat_fleet_system(s, fid) in _vision(s)
+
+
+@action('combat_log', '我方舰队的战斗记录（只读，游戏自己记的最近一场战斗，等同舰队界面的战斗统计）：对手（舰队名、船型、数量）、'
+        '谁打了我们多少（按对手和武器分：船体 / 装甲 / 护盾伤害）、我们打出去多少、命中率；外加我方和对手当前的船体 / 装甲 / 护盾百分比'
+        '（对手只在正和我方交战、或军事情报 >= 2 时给）。围攻时看进度、看是谁在掉我们的船',
+        params={'fleet_id': '我方舰队 ID', 'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _combat_log(ctx, fleet_id, max_age_s: float = 30) -> dict:
+    s = ctx.snapshot(max_age_s)
+    fid = str(int(fleet_id))
+    if _fleet_owner(s, fid) != str(s.player_country_id()):
+        raise ValueError(f'舰队 {fid} 不是我方舰队')
+    f = (s._section('fleet') or {}).get(fid) or {}
+    cs = (f.get('fleet_stats') or {}).get('combat_stats') or {}
+    enemies = [{'index': i, 'fleet_id': e.get('fleet'), 'name': e.get('fleet_name'), 'country': e.get('country_name'),
+                'ship_sizes': dict(zip(_as_list_any(e.get('ship_size_key')), [int(x) for x in _as_list_any(e.get('ship_size_count'))])),
+                'lost': dict(zip(_as_list_any(e.get('ship_size_key')), [int(x) for x in _as_list_any(e.get('ship_size_count_lost'))]))}
+               for i, e in enumerate(_as_list_any(cs.get('enemy'))) if isinstance(e, dict)]
+
+    def dmg(rows):
+        out = {}
+        for r in _as_list_any(rows):
+            if not isinstance(r, dict):
+                continue
+            k = (int(r.get('fleet_index') or 0), r.get('template'))
+            d = out.setdefault(k, {'hull': 0.0, 'armor': 0.0, 'shields': 0.0})
+            d['hull'] += _f_float(r.get('damage_hitpoints'))
+            d['armor'] += _f_float(r.get('damage_armor'))
+            d['shields'] += _f_float(r.get('damage_shields'))
+        rows = [{'enemy_index': k[0], 'weapon': k[1], 'type': damage_type(k[1] or ''), **{x: round(v) for x, v in d.items()}}
+                for k, d in out.items()]
+        rows.sort(key=lambda r: -(r['hull'] + r['armor'] + r['shields']))
+        return rows
+    inc = dmg(cs.get('damage_incoming'))
+    by_enemy = {}
+    for r in inc:
+        by_enemy[r['enemy_index']] = by_enemy.get(r['enemy_index'], 0) + r['hull'] + r['armor'] + r['shields']
+    our_fighting = {fid}
+    opp_hp = {}
+    for e in enemies:
+        if e['fleet_id'] and hp_visible(s, e['fleet_id'], our_fighting | {str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict)}):
+            opp_hp[str(e['fleet_id'])] = hp_status(s, e['fleet_id'])
+    me = hp_status(s, fid)
+    return {'snapshot_date': s.date, 'fleet_id': int(fid), 'last_combat_date': cs.get('date'), 'our_now': me, 'enemies': enemies,
+            'damage_taken_by_enemy': [{**e, 'total_damage_to_us': round(by_enemy.get(e['index'], 0))} for e in enemies if by_enemy.get(e['index'])],
+            'damage_taken_by_weapon': inc[:15], 'damage_dealt_by_weapon': dmg(cs.get('damage_outgoing'))[:15],
+            'enemy_hp_now': opp_hp,
+            'note': 'the game keeps the latest combat of this fleet; enemy_index ties weapons to the enemies list. '
+                    'military_power does not drop with damage - watch hull / armor / shield %'}

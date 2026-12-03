@@ -177,7 +177,7 @@ def leader_vacancies(s) -> dict:
     _, c = s.country(me)
     gov = c.get('government') or {}
     mine, pool = _leader_pool(s)
-    founder = str(c.get('founder_species_ref'))
+    same = _same_kind_as_founder(s)
     CP = s._section('council_positions') or {}
     CP = CP.get('council_positions', CP)
     seated, on_ship, on_planet = {}, {}, set()
@@ -228,11 +228,24 @@ def leader_vacancies(s) -> dict:
         return 50 * n * n + 25 * n + 100
     cands = sorted(({'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level'),
                      'species': render(((s._section('species_db') or {}).get(str(l.get('species'))) or {}).get('name')),
-                     'founder_species': str(l.get('species')) == founder, 'unity_cost': cost(l.get('level'))}
+                     'founder_species': same(l.get('species')), 'unity_cost': cost(l.get('level'))}
                     for lid, l in pool.items()), key=lambda x: (not x['founder_species'], x['class'] or '', -_f_float(x['level'])))
     if cands and out:
         out['pool'] = cands[:8]
     return out
+
+
+def _same_kind_as_founder(s):
+    """Predicate species_id -> bool: same species name as the founder species. Pool leaders are often of a sub-species with
+    another ID (2425: pool officials 'Human' had species 704643074, founder_species_ref differs)."""
+    from .localisation import render
+    sdb = s._section('species_db') or {}
+    founder = str(s.country(None)[1].get('founder_species_ref'))
+    fname = render((sdb.get(founder) or {}).get('name'))
+
+    def ok(sp) -> bool:
+        return str(sp) == founder or (fname is not None and render((sdb.get(str(sp)) or {}).get('name')) == fname)
+    return ok
 
 
 def upgrade_lines(summary: dict) -> list:
@@ -281,13 +294,17 @@ def hook_text(s) -> str:
         lines += [' ' + x for x in vacancy_lines(leader_vacancies(s))]
     except Exception as e:  # noqa: BLE001
         lines.append(f' leader check failed: {type(e).__name__}: {e}')
-    if not lines:
-        return ''
     head = []
     if up:
         head = ['【可以升级的（只提醒，自己权衡；WATCH = 会吃掉亏损资源的库存）】'] + lines[:up]
     if lines[up:]:
         head += ['【领袖空缺（只提醒）】'] + lines[up:]
+    try:
+        sl = stability_lines(stability_rows(s))
+        if sl:
+            head += ['【稳定度（低于 40，!! = 跌破 25 或连续下滑）】'] + [' ' + x for x in sl]
+    except Exception as e:  # noqa: BLE001
+        head.append(f' stability check failed: {type(e).__name__}: {e}')
     return '\n'.join(head)
 
 
@@ -310,3 +327,167 @@ def _leader_vacancies(ctx, max_age_s: float = 120) -> dict:
     s = ctx.snapshot(max_age_s)
     v = leader_vacancies(s)
     return {'snapshot_date': s.date, **v, 'lines': vacancy_lines(v)}
+
+
+# ---------------- Stability (emperor 2425: "有些星球不大稳定，有没有提醒工具") ----------------
+STABILITY_HISTORY = ROSTER.parent / 'stability_history.json'
+STABILITY_LIST_BELOW = 40.0
+STABILITY_CRITICAL = 25.0
+_STAB_BUILDINGS: set = set()
+
+
+def _stability_buildings() -> set:
+    """Building keys that help stability: everything in 07_amenity_buildings.txt (entertainers / amenities / housing), the precinct
+    house (enforcers vs crime), and government buildings carrying planet_stability_add. Other files only add stability inside
+    conditional triggered_planet_modifier blocks (robot assembly plant with synth_safe_updates), so they are left out."""
+    if _STAB_BUILDINGS:
+        return _STAB_BUILDINGS
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'buildings').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(building_\w+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            if 'amenity' in f.name or m.group(1) == 'building_precinct_house' or ('government' in f.name and 'planet_stability_add' in body):
+                _STAB_BUILDINGS.add(m.group(1))
+    return _STAB_BUILDINGS
+
+
+def _empire_happiness_modifiers(s) -> list:
+    """Country timed modifiers that change pop happiness / stability, from common/static_modifiers: ['humiliated: pop_happiness
+    -0.1 (2586 days left)']."""
+    idx = actions_reports._modifier_index()
+    by_key = {}
+    for mod in ('pop_happiness', 'planet_stability_add'):
+        for cat, key, val in idx.get(mod, []):
+            if cat == 'static_modifiers':
+                by_key.setdefault(key, []).append(f'{mod} {val}')
+    _, c = s.country(None)
+    out = []
+    for it in _as_list_any((c.get('timed_modifier') or {}).get('items')):
+        if isinstance(it, dict) and it.get('modifier') in by_key:
+            out.append(f"{it['modifier']}: {', '.join(by_key[it['modifier']])} ({it.get('days')} days left)")
+    return out
+
+
+def _stability_trend(s, now: dict) -> dict:
+    """Keep stability per colony over time (stability_history.json, last 6 records >= 25 days apart; a reload restarts it).
+    Returns {colony_id: {'change': since the previous record, 'from': date, 'falling_twice': bool}}."""
+    try:
+        h = json.loads(STABILITY_HISTORY.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        h = {}
+    if _days(s.date) < _days(h.get('_date')):
+        h = {}
+    out = {}
+    for cid, v in now.items():
+        rec = h.setdefault(cid, [])
+        if rec and _days(s.date) - _days(rec[-1][0]) < 25:
+            base = rec[:-1]  # same month: compare with the record before
+        else:
+            base = rec
+        if base:
+            out[cid] = {'change': round(v - base[-1][1], 1), 'from': base[-1][0],
+                        'falling_twice': len(base) >= 2 and v < base[-1][1] < base[-2][1]}
+        if rec and _days(s.date) - _days(rec[-1][0]) < 25:
+            rec[-1] = [s.date, v]
+        else:
+            rec.append([s.date, v])
+        del rec[:-6]
+    h['_date'] = s.date
+    STABILITY_HISTORY.parent.mkdir(parents=True, exist_ok=True)
+    STABILITY_HISTORY.write_text(json.dumps(h), encoding='utf-8')
+    return out
+
+
+def stability_rows(s) -> dict:
+    """Colonies below STABILITY_LIST_BELOW, lowest first, with causes the save shows. No game calls (fast; used by the hook)."""
+    from .localisation import render
+    mine, pool = _leader_pool(s)
+    governors = {}
+    for lid, l in mine.items():
+        loc = l.get('location') if isinstance(l.get('location'), dict) else {}
+        if loc.get('type') == 'planet':
+            governors[str(loc.get('id'))] = s._leader_name(lid)
+    revolts = {}
+    for v in ((s._section('situations') or {}).get('situations') or {}).values():
+        tgt = v.get('target') if isinstance(v, dict) else None
+        if isinstance(tgt, dict) and tgt.get('type') == 'planet' and str(v.get('country')) == str(s.player_country_id()):
+            revolts[str(tgt.get('id'))] = f"{v.get('type')} progress {_f_float(v.get('progress')):.0f} (+{_f_float(v.get('last_month_progress')):.1f}/month, approach {v.get('approach')})"
+    cols = list(actions_economy._plan_colonies(s))
+    trend = _stability_trend(s, {cid: round(_f_float(col.get('stability')), 1) for _pid, _p, cid, col in cols})
+    rows = []
+    for pid, p, cid, col in cols:
+        stab = _f_float(col.get('stability'))
+        if stab >= STABILITY_LIST_BELOW:
+            continue
+        causes = []
+        am = _f_float(col.get('free_amenities'))
+        if am < 0:
+            causes.append(f"amenities short {-am:.0f} ({_f_float(col.get('amenities')):.0f} vs {_f_float(col.get('amenities_usage')):.0f} used)")
+        civ = _f_float(col.get('civilian'))
+        if civ >= 100:
+            causes.append(f'{civ:.0f} unemployed')
+        fh = _f_float(col.get('free_housing'))
+        if fh < 0:
+            causes.append(f'housing short {-fh:.0f}')
+        crime = _f_float(col.get('crime'))
+        if crime >= 20:
+            causes.append(f'crime {crime:.0f}')
+        if str(pid) not in governors:
+            causes.append('no governor')
+        if str(pid) in revolts:
+            causes.append('situation: ' + revolts[str(pid)])
+        t = trend.get(cid) or {}
+        rows.append({'planet_id': pid, 'planet': render(p.get('name')), 'stability': round(stab, 1), 'pops': round(_f_float(col.get('num_pops'))),
+                     'change': t.get('change'), 'since': t.get('from'), 'falling_twice': t.get('falling_twice', False),
+                     'critical': stab < STABILITY_CRITICAL or bool(t.get('falling_twice')), 'causes': causes,
+                     'governor': governors.get(str(pid))})
+    rows.sort(key=lambda r: r['stability'])
+    same = _same_kind_as_founder(s)
+    officials = [{'leader_id': int(lid), 'name': s._leader_name(lid), 'level': l.get('level')}
+                 for lid, l in pool.items() if l.get('class') == 'official' and same(l.get('species'))]
+    return {'date': s.date, 'planets': rows, 'empire_modifiers': _empire_happiness_modifiers(s), 'human_officials_in_pool': officials}
+
+
+def stability_lines(d: dict) -> list:
+    out = []
+    if d.get('empire_modifiers'):
+        out.append('empire-wide: ' + '; '.join(d['empire_modifiers']))
+    for r in d.get('planets') or []:
+        ch = f" ({r['change']:+.1f} since {r['since']})" if r.get('change') is not None else ''
+        mark = '!! ' if r['critical'] else ''
+        out.append(f"{mark}{r['planet']}({r['planet_id']}) {r['stability']:.0f}{ch}: " + ('; '.join(r['causes']) or 'no cause visible in the save'))
+    if d.get('planets') and d.get('human_officials_in_pool'):
+        out.append('human officials in the pool (governor candidates): ' +
+                   ', '.join(f"{o['name']} L{o['level']}" for o in d['human_officials_in_pool'][:4]) + ' [recruit_leader + assign_leader {planet_id}]')
+    if d.get('planets'):
+        out.append('fixes per planet (buildings, cost, affordable now): run_action stability_report')
+    return out
+
+
+@action('stability_report', '稳定度（只读）：稳定度低于 40 的星球从低到高，带上次以来的变化、看得到的原因（宜居度缺口、失业、住房、犯罪、'
+        '有无总督、叛乱局势）、全国性的幸福度修正（受辱等），以及每颗能建的稳定度建筑（治安所、全息剧院 / 娱乐类……游戏逐个校验，带花费、付不付得起）'
+        '和领袖池里的人类官员（补总督）。跌破 25 或连续两次下滑标 critical。历史存在 stability_history.json（只记在本地文件）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120', 'fixes_for': '给最低的几颗星查建筑选项（每颗约 1.6 秒），默认 6'})
+def _stability_report(ctx, max_age_s: float = 120, fixes_for: int = 6) -> dict:
+    s = ctx.snapshot(max_age_s)
+    d = stability_rows(s)
+    keys = _stability_buildings()
+    for r in d['planets'][:max(0, int(fixes_for))]:
+        try:
+            bo = actions_planets._list_build_options(ctx, planet_id=r['planet_id']).get('buildings') or []
+        except Exception as e:  # noqa: BLE001
+            r['fixes'] = f'(check failed: {e})'
+            continue
+        seen = {}
+        for b in bo:
+            if b.get('building') in keys and b['building'] not in seen:
+                seen[b['building']] = {'building': b['building'], 'zone_id': b.get('zone_id'), 'status': b.get('status'),
+                                       'cost': _costs(b.get('detail')), 'affordable_now': b.get('status') == 'ok'}
+        r['fixes'] = list(seen.values())
+    d['lines'] = stability_lines(d)
+    d['note'] = ('build: run_action build {kind: building, planet_id, zone_id, type}; governor: recruit_leader then assign_leader '
+                 '{leader_id, planet_id}; other levers: edicts / policies / council agenda (list_edicts, list_agendas), resettle_pops for '
+                 'unemployed, set_job_limit back up where we capped jobs')
+    return d

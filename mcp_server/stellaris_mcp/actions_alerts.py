@@ -25,7 +25,8 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
-             'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation'}
+             'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
+             'planet_stability_critical'}
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
 # save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
 ALERT_COVERAGE = {
@@ -361,10 +362,6 @@ def collect(ctx, s) -> list:
             extra = f'; jobs capped by us here: {", ".join(capped)} (set_job_limit back up?)' if capped else ''
             add('planet_unemployment', f'{render(p.get("name"))}: {civ:.0f} unemployed (civilians) of {pops:.0f} pops{extra}',
                 {'planet_id': int(pid)}, title='Unemployment')
-        stab = col.get('stability')
-        if stab is not None and _f_float(stab) < 30:
-            add('alert_low_stability', f'{render(p.get("name"))}: stability {_f_float(stab):.0f}', {'planet_id': int(pid)},
-                priority='MEDIUM')
     # economy: deficits that run out (negative income) / run out within a month (shortage)
     st = actions_economy.economy_state(s)
     for r in actions_economy.BASIC + actions_economy.STRATEGIC + ('trade', 'influence', 'unity'):
@@ -435,6 +432,13 @@ def collect(ctx, s) -> list:
         from . import actions_advisor
         for line in actions_advisor.upgrade_lines(actions_advisor.cached_upgrade_summary(s)):
             add('upgrades_available', line, {'category': line.split(':', 1)[0]}, title='Upgrades available', priority='LOW')
+        # Stability (emperor 2425): below 40 listed; < 25 or falling twice in a row = important (war_loop stops once per planet)
+        for r in actions_advisor.stability_rows(s)['planets']:
+            add('planet_stability_critical' if r['critical'] else 'alert_low_stability',
+                f"{r['planet']}: stability {r['stability']:.0f}" + (f" ({r['change']:+.1f} since {r['since']})" if r.get('change') is not None else '')
+                + ': ' + ('; '.join(r['causes']) or 'no cause visible') + ' - stability_report for fixes',
+                {'planet_id': r['planet_id']}, title='Stability critical' if r['critical'] else None,
+                priority='HIGH' if r['critical'] else 'MEDIUM')
         for line in actions_advisor.vacancy_lines(actions_advisor.leader_vacancies(s)):
             add('leader_vacancy', line, {'what': line.split(':', 1)[0]}, title='Leader posts empty', priority='MEDIUM')
     except Exception as e:  # noqa: BLE001

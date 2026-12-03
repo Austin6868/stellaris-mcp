@@ -383,8 +383,11 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    contact and run `scripts/war_watch.py` after refresh: our fleets (power, location, ETA, MIA) and every
    enemy warfleet in sight (our fleet/station systems, occupied systems, and their neighbours). Compare
    powers before moving; never leave transports or weak fleets where an enemy stack can reach them.
-   **No idle warships in wartime (emperor's order, 2411).** Every warfleet not escorting transports goes
-   to the front and actively hunts enemy fleets (`attack_fleet` follow-and-attack works) and starbases.
+   **Be proactive, after weighing win/loss (emperor's order, 2411).** Every step, compare powers and give
+   each warfleet a purposeful order: destroy (`attack_fleet` follow-and-attack works), intercept, or
+   evade. Never just sit. Hit what you can beat (2411: skipped Deneb star fortress 5249 vs our 5169
+   with a 2.8k enemy fleet at large; took star holds ~2k instead). Group escorts so the escort beats
+   the strongest enemy fleet at large (1st+2nd fleets together with the transports, not the 2nd alone).
    Cross monster-held systems on passive stance (aggressive fleets attack Placid Leviathans / tiyanki
    stacks and lose), then switch back to aggressive at the front.
 8. If losing, take status-quo peace early rather than bleeding systems.

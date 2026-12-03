@@ -188,7 +188,7 @@ def _domestic_alerts(s, add) -> None:
         if isinstance(sp, dict) and sp.get('days_left') is not None:
             what = sp.get('special_project') or ('debris analysis (debris ' + str(sp.get('debris')) + ')' if sp.get('debris') else 'project')
             add('alert_timed_project', f"special project {sp.get('id')} {what}: {sp.get('days_left')} days left - a science ship "
-                'must research it before it expires (no debris tool yet)', {'project_id': sp.get('id')}, priority='MEDIUM')
+                'must research it before it expires: list_special_projects / research_project {fleet_id, project_id}', {'project_id': sp.get('id')}, priority='MEDIUM')
     # situations close to their next stage
     for sid, v in ((s._section('situations') or {}).get('situations') or {}).items():
         if not isinstance(v, dict) or str(v.get('country')) != me:
@@ -627,7 +627,10 @@ def stalled_fleets(s) -> list:
         if fid in merging:
             reasons.append('pending merge-move')
         mia = f.get('mia_type')
-        if mia in MIA_ALARM:
+        # mia_type stays in the save after the fleet is back (2444.04: 3rd Fleet orbiting Deneb, mia_emergency_ftl from
+        # 2442.05): only a fleet that is not in any system is really missing
+        in_system = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')) not in ('4294967295', 'None')
+        if mia in MIA_ALARM and not in_system:
             out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': 'MIA', 'since': p['since'], 'days': 0,
                         'why_it_should_move': [f'MIA: {MIA_ALARM[mia]}'], 'order': next(iter(f.get('current_order') or {}), None)})
             continue
@@ -692,7 +695,8 @@ def our_war_fleets(s) -> list:
                      'system': 'in transit' if sysid == '4294967295' else s._system_name(sysid),
                      'destination': None if dest in ('4294967295', 'None', sysid) else s._system_name(dest),
                      'arrives': (mm.get('path') or {}).get('date'), 'order': next(iter(f.get('current_order') or {}), None),
-                     'in_combat_with': opp, 'mia': f.get('mia_type'),
+                     'in_combat_with': opp,
+                     'mia': f.get('mia_type') if str((mm.get('coordinate') or {}).get('origin')) in ('4294967295', 'None') else None,
                      'hp': actions_combat.hp_status(s, fid) if f.get('ship_class') == 'shipclass_military' else None})
     return rows
 

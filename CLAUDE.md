@@ -1310,3 +1310,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **Emergency FTL (2026-12-03, static)**: command 0x255ffe0 (0x28: header + fleet ID), fleet panel button sub_13ebbf0; validator
   sub_b53f50 -> sub_f53c60(fleet + 0x510, reason) (EMERGENCY_FTL_NOT_MOBILE / _DAYS_LEFT / _NO_ESCAPE). MCP `emergency_retreat`.
   [verified dry-run 2416.07 after core reload] accepted for 1st / 3rd Fleet (out of combat too). Real jump untested.
+- **Stalled fleets (emperor 2417, hard rule)**: actions_alerts.track_positions keeps each military / transport fleet's system and
+  the first snapshot date it was seen there (fleet_positions.json; transit restarts the clock; load_game clears it). A fleet with a
+  destination elsewhere (target_coordinate.origin, 4294967295 = none), an escort elsewhere, or a pending merge-move that has not
+  changed system for >= 60 game days -> `fleet_stalled` (important: game_alerts, war_loop STOP) and a line in the per-turn
+  watchlist hook; watchlist `fleet` checks report "stalled since". The save has no arrival date, so tracking starts when first seen.

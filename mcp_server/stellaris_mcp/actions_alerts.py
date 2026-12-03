@@ -24,7 +24,7 @@ from .actions_core import _as_list_any, _f_float, action
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
-IMPORTANT = {'leader_lost', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
+IMPORTANT = {'leader_lost', 'fleet_stalled', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion'}
 NOT_COVERED = ['alert_ai_preparing_war', 'alert_capped_resources', 'alert_declining_pops', 'alert_election', 'alert_council_election',
                'alert_available_council_agenda', 'alert_council_agenda_ready_for_activation', 'alert_unspent_leader_trait_points',
@@ -139,6 +139,9 @@ def collect(ctx, s) -> list:
         out.append({'key': key, 'title': title or _title(key), 'important': key in IMPORTANT,
                     'priority': priority or ('HIGH' if key in IMPORTANT else 'LOW'), 'objects': objects or {}, 'detail': detail})
 
+    for r in stalled_fleets(s):
+        add('fleet_stalled', f"{r['name']} ({r['fleet_id']}) stuck at {r['system']} since {r['since']} ({r['days']} days), "
+            f"order {r['order']}; should move: {'; '.join(r['why_it_should_move'])}", {'fleet_id': r['fleet_id']}, title='Fleet stalled')
     for d in leader_changes(s):
         add('leader_lost', f'{d["class"]} {d["name"]} (lvl {d["level"]}) is gone; post was: {d["post"]}',
             {'leader_id': d['leader_id']}, title='Leader lost')
@@ -301,3 +304,93 @@ def new_alerts(ctx, s) -> tuple:
     SEEN.parent.mkdir(parents=True, exist_ok=True)
     SEEN.write_text(json.dumps(sorted(ids)), encoding='utf-8')  # alerts that cleared are forgotten (re-reported if they return)
     return new, cur
+
+
+# ---------------- Stalled fleets (emperor 2417, hard rule: Transport Fleet 3 sat at Sol / Dirmius for 2.5 years with an escort
+# and a move intent; war_loop printed "at Sol" every step and nothing alerted) ----------------
+POSITIONS = ROSTER.parent / 'fleet_positions.json'
+STALL_DAYS = 60
+
+
+def _days(d) -> int:
+    try:
+        y, m, dd = (int(x) for x in str(d).split('.'))
+        return y * 360 + (m - 1) * 30 + (dd - 1)
+    except (TypeError, ValueError):
+        return 0
+
+
+def track_positions(s) -> dict:
+    """Update and return {fleet_id: {system, since}} for our military / transport fleets from snapshot s (persisted).
+    'since' = the first snapshot date the fleet was seen in its current system. A snapshot older than the stored data
+    (a reload) restarts the tracking."""
+    try:
+        old = json.loads(POSITIONS.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        old = {}
+    if _days(s.date) < _days(old.get('_date')):
+        old = {}
+    me = str(s.player_country_id())
+    _, mc = s.country(me)
+    F = s._section('fleet') or {}
+    now = {'_date': s.date}
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        if not fid or f.get('ship_class') not in ('shipclass_military', 'shipclass_transport'):
+            continue
+        sysid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+        prev = old.get(fid) or {}
+        moving = sysid in ('4294967295', 'None')  # between systems = travelling: restart the clock
+        now[fid] = {'system': sysid, 'since': prev['since'] if prev.get('system') == sysid and not moving else s.date}
+    POSITIONS.parent.mkdir(parents=True, exist_ok=True)
+    POSITIONS.write_text(json.dumps(now), encoding='utf-8')
+    return now
+
+
+def stalled_fleets(s) -> list:
+    """Our fleets that should be moving but have not changed system for >= STALL_DAYS game days: a destination elsewhere,
+    an escort set (follower away from its escort), or a pending merge-move; plus followers with no order at all while away
+    from their escort. Snapshot + local files only (cheap enough for the per-turn hook)."""
+    from . import actions_fleets
+    from .localisation import render
+    pos = track_positions(s)
+    F = s._section('fleet') or {}
+    escorts = actions_fleets._load_escorts()
+    merging = {str(i) for m in actions_fleets._load_merge_moves() for i in m.get('fleet_ids') or []}
+    out = []
+    for fid, p in pos.items():
+        if fid.startswith('_'):
+            continue
+        f = F.get(fid) or {}
+        mm = f.get('movement_manager') or {}
+        dest = (mm.get('target_coordinate') or {}).get('origin')
+        reasons = []
+        if dest is not None and str(dest) not in ('4294967295', p['system']):  # 4294967295 = no destination
+            reasons.append(f'destination {s._system_name(dest)}({dest})')
+        esc = escorts.get(fid)
+        esc_sys = str(((F.get(str(esc)) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')) if esc else None
+        if esc and esc_sys != p['system']:
+            reasons.append(f'escort {esc} is at {s._system_name(esc_sys)}')
+        if fid in merging:
+            reasons.append('pending merge-move')
+        if not reasons:
+            continue
+        stuck = _days(s.date) - _days(p['since'])
+        no_order = not f.get('current_order') and esc and esc_sys != p['system']
+        if stuck >= STALL_DAYS or no_order:
+            out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': s._system_name(p['system']),
+                        'since': p['since'], 'days': stuck, 'why_it_should_move': reasons,
+                        'order': next(iter(f.get('current_order') or {}), None)})
+    return out
+
+
+def stalled_text(s) -> str:
+    rows = stalled_fleets(s)
+    if not rows:
+        return ''
+    lines = [f'【舰队停滞】快照 {s.date}：{len(rows)} 支该动没动的舰队（>= {STALL_DAYS} 天没换星系，或有护航却没有指令）']
+    for r in rows:
+        lines.append(f"  ⚠ {r['fleet_id']} {r['name']} 停在 {r['system']} 自 {r['since']}（{r['days']} 天），指令 {r['order']}；"
+                     f"应在移动：{'; '.join(r['why_it_should_move'])}")
+    return '\n'.join(lines)

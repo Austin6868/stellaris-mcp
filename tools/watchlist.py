@@ -35,12 +35,18 @@ def _check_text() -> str:
     except (FileNotFoundError, ValueError):
         pass
     # Watchlist + campaign plans (actions_plans): both injected into every minister turn
-    snap = _snapshot() if (watchlist.load() or actions_plans.load()['plans']) else None
+    snap = _snapshot()
     parts = []
     if watchlist.load():
         parts.append(watchlist.render(watchlist.check_all(snap)))
     if snap is not None:
         parts.append(actions_plans.render(snap))
+    # Stalled fleets (emperor 2417: a transport fleet sat 2.5 years with an escort set and nobody noticed) - every turn
+    try:
+        from stellaris_mcp import actions_alerts
+        parts.append(actions_alerts.stalled_text(snap if snap is not None else _snapshot()))
+    except Exception as e:  # noqa: BLE001
+        parts.append(f'【舰队停滞】检查失败：{type(e).__name__}: {e}')
     text = '\n'.join(p for p in parts if p)
     cache.write_text(json.dumps({'key': key, 'text': text}, ensure_ascii=False), encoding='utf-8')
     return text

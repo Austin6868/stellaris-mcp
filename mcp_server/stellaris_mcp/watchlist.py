@@ -125,6 +125,17 @@ def evaluate(s, item: dict) -> dict:
                 if es is not None and loc != str(int(es)):
                     trig = True
                 msgs.append(f'舰队 {fid} 战力 {power:.0f} 在 {s._system_name(loc)}({loc})')
+                # Stall report (emperor 2417): since when the fleet has been in this system (actions_alerts position tracker)
+                try:
+                    from . import actions_alerts
+                    p = actions_alerts.track_positions(s).get(fid) or {}
+                    days = actions_alerts._days(s.date) - actions_alerts._days(p.get('since'))
+                    if p.get('since') and days >= actions_alerts.STALL_DAYS:
+                        msgs.append(f'自 {p["since"]} 起停在这里（{days} 天没换星系）')
+                        if c.get('alert_when_stalled', True):
+                            trig = True
+                except Exception:  # noqa: BLE001
+                    pass
         elif k == 'pact':
             cid, kind = str(int(c['country_id'])), str(c.get('pact'))
             r = next((r for r in s._relations(me) if str(r.get('country')) == cid), {})

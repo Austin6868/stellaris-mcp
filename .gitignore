@@ -26,3 +26,4 @@ native/build/
 .claude/skills/stellaris-minister/leader_roster.json
 .claude/skills/stellaris-minister/alerts_seen.json
 .claude/skills/stellaris-minister/score_history.json
+.claude/skills/stellaris-minister/fleet_positions.json

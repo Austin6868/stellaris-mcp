@@ -967,10 +967,15 @@ def ground_combat_status(s) -> list:
         ours = [a for a in armies if str(a.get('owner')) == me]
         if not ours or owner == me:
             continue
-        theirs = [a for a in armies if str(a.get('owner')) == owner]
+        theirs = [a for a in armies if str(a.get('owner')) != me]
+        # Occupied planet (controller = us) with no other armies on it = our garrison, not a fight. Minister 2411: Theia
+        # (owner SHS until peace, controller us, our 3 armies vs 0) stopped war_loop every run.
+        if str(p.get('controller')) == me and not theirs:
+            continue
         hp = lambda xs: round(sum(_f_float(a.get('health')) for a in xs), 1)  # noqa: E731
         mx = lambda xs: round(sum(_f_float(a.get('max_health')) for a in xs), 1)  # noqa: E731
         out.append({'planet_id': int(pid) if pid else None, 'planet': render(p.get('name')), 'owner': owner,
+                    'controller': str(p.get('controller')),
                     'our_armies': len(ours), 'our_health': hp(ours), 'our_max': mx(ours),
                     'their_armies': len(theirs), 'their_health': hp(theirs), 'their_max': mx(theirs)})
     return out

@@ -949,6 +949,12 @@ def _merge_moves_path():
     return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'merge_moves.json'
 
 
+def _ground_seen_path():
+    """war_loop's "ground combat already reported" set, kept across runs (each restart used to re-stop for the same planet)."""
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'ground_seen.json'
+
+
 def _load_merge_moves() -> list:
     import json
     try:

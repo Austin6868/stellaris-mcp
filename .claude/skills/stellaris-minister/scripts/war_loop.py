@@ -27,6 +27,7 @@ Owned by the tools session (2026-12-02; first version by the minister session).
 """
 import os
 import sys
+import json
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -131,7 +132,19 @@ def main():
 
     war_state = {}
     transports = {}   # our transport fleet id -> last live system (a vanished transport = its armies landed)
-    ground_seen = set()  # planets where ground combat was already reported
+    # planets where ground combat was already reported; kept in a file so a restart does not re-stop for the same fight
+    # (load_game clears it)
+    seen_path = A.actions_fleets._ground_seen_path()
+    try:
+        ground_seen = set(json.loads(seen_path.read_text("utf-8")))
+    except (OSError, ValueError):
+        ground_seen = set()
+
+    def save_ground_seen():
+        try:
+            seen_path.write_text(json.dumps(sorted(ground_seen)), "utf-8")
+        except OSError:
+            pass
 
     def ground_report(snap, why_prefix):
         """Print ground combat lines; return a stop reason when combat newly started or we are losing it."""
@@ -142,12 +155,14 @@ def main():
                   f" vs their {g['their_armies']} armies {g['their_health']:.0f}/{g['their_max']:.0f} hp")
             if g['planet_id'] not in ground_seen:
                 ground_seen.add(g['planet_id'])
+                save_ground_seen()
                 reasons.append(f"{why_prefix}ground combat started at {g['planet']}")
             elif g['their_health'] and g['our_health'] < 0.6 * g['their_health']:
                 reasons.append(f"{why_prefix}losing the ground battle at {g['planet']} ({g['our_health']:.0f} vs {g['their_health']:.0f} hp)")
         for pid in list(ground_seen):
             if pid not in {g['planet_id'] for g in rows}:
                 ground_seen.discard(pid)
+                save_ground_seen()
                 print(f"ground combat at planet {pid} is over")
         return "; ".join(reasons) or None
 

@@ -22,3 +22,4 @@ native/build/
 .claude/skills/stellaris-minister/leashes.json
 .claude/skills/stellaris-minister/escorts.json
 .claude/skills/stellaris-minister/merge_moves.json
+.claude/skills/stellaris-minister/ground_seen.json

@@ -7442,7 +7442,7 @@ def _load_escorts() -> dict:
 
 
 @action('set_escort', '让运兵舰（或任何我方舰队）跟随一支军舰舰队：war_loop 每 2 个游戏日实时检查一次（enforce_escorts_live），'
-        '护航舰队在别的星系就把它调过去（被动姿态）；护航舰队在航道上时等它到了再跟。只记在本地文件，不改游戏',
+        '护航舰队在别的星系就把它调过去（被动姿态）；护航舰队在航道上或正在交战时先不动，等它到了 / 打完再跟。只记在本地文件，不改游戏',
         params={'fleet_id': '跟随的舰队（运兵舰）', 'escort_fleet_id': '被跟随的军舰舰队', 'remove': 'true = 取消跟随（只给 fleet_id）'})
 def _set_escort(ctx, fleet_id, escort_fleet_id=None, remove: bool = False) -> dict:
     import json
@@ -7468,6 +7468,7 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
         return []
     live = live or fleets_live(ctx, base)
     where = {str(f['id']): f['system'] for f in live['fleets']}
+    fighting = {str(f['id']) for f in live['fleets'] if f.get('combat')}
     pipe = ctx.pipe()
     acts = []
     for fid, eid in E.items():
@@ -7477,6 +7478,10 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
         es, fs = where[eid], where[fid]
         if es is None or (fs is not None and str(fs) == str(es)):
             continue  # escort is in transit (wait until it arrives) or both are already in the same system
+        if eid in fighting:
+            # Do not send transports into an ongoing fight (minister 2412: 3rd Fleet sieging Annawan); follow once it is over
+            acts.append({'fleet_id': fid, 'status': 'escort in combat, waiting', 'escort': eid})
+            continue
         if fs is None:
             continue  # follower itself is in transit; check again once it arrives
         try:

@@ -419,6 +419,14 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    evade; an idle warfleet should have a reason to be idle. Hit what you can beat (2411: skipped Deneb star fortress 5249 vs our 5169
    with a 2.8k enemy fleet at large; took star holds ~2k instead). Group escorts so the escort beats
    the strongest enemy fleet at large (1st+2nd fleets together with the transports, not the 2nd alone).
+   **Look before you chase (campaign 6, 2416; cost a reload).** `attack_fleet` follows its target
+   anywhere. 1st Fleet chased a 2-corvette remnant into Firam, an unscouted system with a starhold:
+   kinetic mass drivers shredded our shields while our corvette plasma did x0.25 against its shields;
+   18 -> 10 ships, and a fleet locked in combat with a starbase cannot move away (only
+   `emergency_retreat` gets it out). Before attacking or chasing, run `combat_assessment
+   {our_fleet_id, system_id}` on the destination: starbase level, platforms (Deneb's two platforms did
+   most of the damage there), and each side's multipliers vs shields / armor. `military_power` does not
+   drop with damage; read hull / armor / shield %. An unseen system is a reason to wait, not to go.
    Cross monster-held systems on passive stance (aggressive fleets attack Placid Leviathans / tiyanki
    stacks and lose), then switch back to aggressive at the front.
 8. If losing, take status-quo peace early rather than bleeding systems.

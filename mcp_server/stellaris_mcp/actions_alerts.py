@@ -78,14 +78,34 @@ def _resource_caps(s) -> dict:
         if re.search(r'(fixed|special)_max_amount\s*=\s*yes', body):
             fixed.add(m.group(1))
     techs = actions_government._CountryTriggers(s).techs
-    add = 0.0
-    for cat, key, val in actions_reports._modifier_index().get('country_resource_max_add', []):
-        if cat == 'technology' and key in techs:
-            try:
-                add += float(val)
-            except ValueError:
-                pass
-    return {r: v + (0.0 if r in fixed else add) for r, v in base.items()}
+    # what we own that can carry a cap modifier: techs, colony buildings (silos ...), starbase buildings (resource silo ...)
+    # (2449.01: energy sat at 40000 while the tech-only estimate said 25000)
+    from . import actions_economy, actions_fleets
+    owned = {('technology', t): 1 for t in techs}
+    B = s._section('buildings') or {}
+    for _pid, _p, _cid, col in actions_economy._plan_colonies(s):
+        for bid in _as_list_any(col.get('buildings_cache')):
+            k = ('buildings', (B.get(str(bid)) or {}).get('type'))
+            owned[k] = owned.get(k, 0) + 1
+    for sb in actions_fleets._our_starbases(s).values():
+        bl = (sb['entry'] or {}).get('buildings') or {}
+        for v in (bl.values() if isinstance(bl, dict) else _as_list_any(bl)):
+            k = ('starbase_buildings', str(v))
+            owned[k] = owned.get(k, 0) + 1
+    idx = actions_reports._modifier_index()
+
+    def extra(mod) -> float:
+        tot = 0.0
+        for cat, key, val in idx.get(mod, []):
+            n = owned.get((cat, key), 0)
+            if n:
+                try:
+                    tot += float(val) * n
+                except ValueError:
+                    pass
+        return tot
+    common = extra('country_resource_max_add')
+    return {r: v + (0.0 if r in fixed else common + extra(f'country_resource_max_{r}_add')) for r, v in base.items()}
 
 
 def _domestic_alerts(s, add) -> None:
@@ -160,7 +180,8 @@ def _domestic_alerts(s, add) -> None:
         for r, cap in caps.items():
             have_r = st['stock'].get(r, 0.0)
             if cap > 0 and have_r >= 0.95 * cap and st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0) > 0:
-                add('alert_capped_resources', f'{r}: {have_r:.0f} of ~{cap:.0f} (estimated cap) and still growing - income is wasted; '
+                capnote = f'~{cap:.0f} (estimated cap)' if have_r <= cap * 1.01 else                     f'more than the estimated {cap:.0f} - some cap source is not modelled; a round stock usually means it is at the cap'
+                add('alert_capped_resources', f'{r}: {have_r:.0f} of {capnote}, and still growing - income is wasted; '
                     'sell (market / set_monthly_trade) or spend', {'resource': r}, priority='MEDIUM')
     except Exception:  # noqa: BLE001
         pass

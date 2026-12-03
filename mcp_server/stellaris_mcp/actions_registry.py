@@ -7499,3 +7499,40 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
         params={})
 def _enforce_escorts(ctx) -> dict:
     return {'ok': True, 'actions': enforce_escorts_live(ctx, ctx.snapshot(None))}
+
+
+# ---------------- Megastructure builds beyond habitats (2026-12-02) ----------------
+# Same command as build_habitat (0x259a2e8 via pipe op build_megastructure, entity built with the megastructure type at a planet/star).
+# Guard here instead of trusting the game: block types whose required tech we lack or whose DLC is not installed
+# (list_megastructures.new_builds carries needs_tech / missing_tech / dlc_ok). Only the habitat path has been exercised in game.
+@action('build_megastructure', '【dry_run=false 时会改动游戏】让建造船在某星球 / 恒星处开工一种巨构（戴森球、环世界、哨站阵列、科学枢纽…，'
+        '和界面"建造巨构"同一条命令，游戏校验位置 / 花费）。先查本工具的科技 / DLC 门槛：缺科技或缺 DLC 直接拒。栖息地用 build_habitat',
+        params={'fleet_id': '建造船舰队 ID', 'planet_id': '星球 / 恒星的星球 ID', 'type': '巨构键（list_megastructures.new_builds 的 type，如 dyson_sphere_0）',
+                'dry_run': '只校验，默认 false'})
+def _build_megastructure(ctx, fleet_id, planet_id, type, dry_run: bool = False) -> dict:  # noqa: A002
+    info = _list_megastructures(ctx)
+    nb = {x['type']: x for x in info.get('new_builds') or []}
+    t = str(type)
+    if t.startswith('habitat_'):
+        raise ValueError('栖息地用 build_habitat')
+    if t not in nb:
+        raise ValueError(f'{t} 不是可新建的巨构；可选：{sorted(nb)}')
+    x = nb[t]
+    if not x.get('dlc_ok', True):
+        return {'ok': False, 'refused_by_tool': True, 'output': f'{t} 需要 DLC {x.get("requires_dlc")}（本机没装）'}
+    if x.get('missing_tech'):
+        return {'ok': False, 'refused_by_tool': True, 'output': f'{t} 还缺科技 {x["missing_tech"]}'}
+    r = ctx.pipe().request('build_megastructure', fleet_id=int(fleet_id), planet_id=int(planet_id), type=t, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'cost': x.get('cost'),
+            'build_days': x.get('build_days')}
+
+
+# ---------------- Elections (2026-12-02, static; not exercised in game yet) ----------------
+@action('support_candidate', '【会改动游戏】在选举中支持某位候选人（花凝聚力）——和选举界面点候选人旁的支持按钮一样（游戏校验：候选人有效、凝聚力够、在选举期）。'
+        '民主制才有选举；存档 country.next_election 是下次选举日期',
+        params={'leader_id': '候选人（领袖 ID）', 'dry_run': '只校验，默认 false'})
+def _support_candidate(ctx, leader_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    _, c = s.country(None)
+    r = ctx.pipe().request('support_candidate', leader_id=int(leader_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'next_election': c.get('next_election'), 'dry_run': bool(dry_run)}

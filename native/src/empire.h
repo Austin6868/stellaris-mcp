@@ -51,6 +51,8 @@ bool set_job_limit(uint32_t job_id, int64_t limit_fixed, uint32_t player, bool d
 bool toggle_favorite_job(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry_run, std::string& out);
 // 地形改造：link_id = terraform_link 按文件名顺序的序号
 bool terraform(uint32_t planet_id, uint32_t link_id, uint32_t player, bool dry_run, std::string& out);
+// Election: support a leader as candidate (costs unity; game validates)
+bool support_candidate(uint32_t leader_id, uint32_t player, bool dry_run, std::string& out);
 // 物种公民身份（物种权利界面）：只换公民身份一格，其余权利照旧。游戏校验不查 allow，调用方先查
 bool set_citizenship(uint32_t species_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 // 银河议会：what = vote_support / vote_oppose / vote_abstain（表决中的决议）、support / oppose / abstain（提案队列表态），都要 resolution_id；

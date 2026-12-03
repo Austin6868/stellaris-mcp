@@ -1103,4 +1103,13 @@ inline constexpr const char* kWarTable =
     "48 8B 1D ?? ?? ?? ?? 48 85 FF 74 ?? 41 8B 13 8B C2 25 FF FF FF 00 3B 47 20 73 ?? 8B C8 48 8B 47 18 48 03 C9 4C 8B 4C C8 08 4D 85 C9 74 ?? 41 39 51 20";
 inline constexpr int kWtGlobal = 0x21;
 
+// ---------------- Election: support a candidate (2026-12-02, static) ----------------
+// UI handler sub_13cfe60 posts command 0x2572528 (0x28 bytes): +0x20 country (player), +0x24 leader id (leader table 0x33410c8, id at +0x20).
+// Validation sub_78b010(cmd, reasons) uses SELECT_LEADER / NOT_ENOUGH_UNITY / election_cost; execute sub_78ae70; clone slot 0x60 = sub_79b330.
+// Not exercised in game yet (next election 2416.11.11 at the time).
+inline constexpr const char* kElectionSupport =
+    "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? C7 45 E0 FF FF FF FF 45 33 E4 44 89 65 E4 C7 45 E8 00 00 FF FF 66 44 89 65 EC 44 88 65 EE "
+    "44 89 65 F0 48 8D 0D ?? ?? ?? ?? 48 89 4D D8 BF FF FF FF FF 48 85 C0 75 ?? 44 8B F7 89 7D F8 EB ?? 44 8B 70 20 44 89 75 F8 48 85 DB 74 ?? 8B 7B 20";
+inline constexpr int kEsVtbl = 0x31;
+
 }  // namespace bridge::sig

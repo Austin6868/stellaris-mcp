@@ -613,6 +613,16 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::set_planet_automation(C, on, scope, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "support_candidate") {
+        bool hl = false;
+        double li = num(req, "leader_id", -1, &hl);
+        if (!hl || li < 0) return error_response(id, "support_candidate needs leader_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t L = static_cast<uint32_t>(li);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::support_candidate(L, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "terraform") {
         bool hp = false, hl = false;
         double pl = num(req, "planet_id", -1, &hp), li = num(req, "link_id", -1, &hl);

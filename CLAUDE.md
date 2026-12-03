@@ -1222,3 +1222,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   (Action.raw = arg check only, no per-call confirmation); per-call ok / error; verify=false skips the dumps entirely. Test: 3 dry-run calls in 1.5 s.
   `set_escort {fleet_id, escort_fleet_id | remove}` (local file escorts.json) + `enforce_escorts_live` in war_loop's 2-day live check:
   a follower not in its escort's system (escort not in transit) is moved there and set passive; reads memory only. Real move path untested.
+- **build_megastructure / support_candidate (2026-12-02)**: `build_megastructure {fleet_id, planet_id, type}` uses the same command as build_habitat,
+  guarded by list_megastructures (missing tech / missing DLC -> refused by the tool; verified dry-run: dyson_sphere_0 missing tech, cosmogenesis_world_0 needs
+  Machine Age). Non-habitat game path untested (no megastructure tech yet). Election support: command 0x2572528 (0x28: +0x20 country, +0x24 leader),
+  UI sub_13cfe60, validation sub_78b010 (SELECT_LEADER / NOT_ENOUGH_UNITY / election_cost); pipe op `support_candidate`, MCP `support_candidate {leader_id}`.
+  Built; not yet hot-reloaded / tested (minister's war_loop was running). Next election 2416.11.11.

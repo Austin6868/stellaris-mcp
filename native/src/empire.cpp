@@ -119,6 +119,7 @@ struct {
     const void* job_limit_vtbl = nullptr;
     const void* fav_job_vtbl = nullptr;
     const void* terraform_vtbl = nullptr;
+    const void* election_vtbl = nullptr;
     void** job_tbl = nullptr;
     const void* reinforce_b_vtbl = nullptr;
     const void* mt_edit_vtbl = nullptr;
@@ -1284,6 +1285,24 @@ int terraform_raw(uint32_t planet_id, uint32_t link_id, uint32_t player, bool dr
     }
 }
 
+int election_raw(uint32_t leader_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.election_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = leader_id;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected supporting leader %u: %s", leader_id, why_or("(no reason text)"));
+        else snprintf(msg, cap, "%s supporting leader %u in the election%s%s", dry ? "game accepts" : "posted", leader_id,
+                      g_why[0] ? " | " : "", g_why);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the election command");
+        return -1;
+    }
+}
+
 bool posted(uint64_t before, const void* vtbl) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == vtbl;
 }
@@ -1457,6 +1476,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("ReinforceA", kReinforceA, &hits); p && hits == 1) G.reinforce_a_vtbl = scan::rel32(p + kRfaVtbl);
     if (uint8_t* p = find_first("JobLimit", kJobLimit, &hits); p && hits == 1) G.job_limit_vtbl = scan::rel32(p + kJlVtbl);
     if (uint8_t* p = find_first("Terraform", kTerraform, &hits); p && hits == 1) G.terraform_vtbl = scan::rel32(p + kTfVtbl);
+    if (uint8_t* p = find_first("ElectionSupport", kElectionSupport, &hits); p && hits == 1) G.election_vtbl = scan::rel32(p + kEsVtbl);
     if (uint8_t* p = find_first("FavoriteJob", kFavoriteJob, &hits); p && hits == 1) {
         G.fav_job_vtbl = scan::rel32(p + kFjVtbl);
         G.job_tbl = reinterpret_cast<void**>(scan::rel32(p + kFjJobTbl));
@@ -2188,6 +2208,18 @@ bool terraform(uint32_t planet_id, uint32_t link_id, uint32_t player, bool dry, 
     int rc = terraform_raw(planet_id, link_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.terraform_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("terraform planet %u link %u -> rc=%d %s", planet_id, link_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+
+bool support_candidate(uint32_t leader_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.election_vtbl)) { out = "election support not available (signature missing)"; return false; }
+    char msg[1700];
+    uint64_t before = commands::enqueue_count();
+    int rc = election_raw(leader_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.election_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("election support leader %u -> rc=%d %s", leader_id, rc, msg);
     out = msg;
     return rc == 1;
 }

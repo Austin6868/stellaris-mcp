@@ -481,7 +481,10 @@ def _score_history(s, mine: dict) -> dict:
         hist = []
     row = {'date': s.date, 'score': mine.get('score'), 'federation': mine.get('federation_points'), **mine['points'],
            **{f'econ_{k}': v for k, v in ((mine.get('economy_breakdown') or {}).get('points') or {}).items()}}
-    hist = [h for h in hist if h.get('date') != s.date] + [row]
+    # A reload goes back in time: entries dated after this snapshot belong to the abandoned timeline (2419 patrol: deltas were
+    # computed against an entry from before a reload). Drop them.
+    key = lambda d: tuple(int(x) for x in str(d).split('.'))  # noqa: E731
+    hist = [h for h in hist if h.get('date') != s.date and key(h['date']) < key(s.date)] + [row]
     hist.sort(key=lambda h: tuple(int(x) for x in str(h['date']).split('.')))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(hist[-200:], ensure_ascii=False), encoding='utf-8')

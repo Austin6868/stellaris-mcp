@@ -1237,3 +1237,6 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   sides' hp and stops if ours < 60% of theirs (minister: the Theia invasion ran unnoticed until 5 armies were lost). Not yet seen in a real invasion.
   Minister also saw a move order cancelled by a stance change issued after it in the same pause: park_fleet / escorts now set stance first, then move;
   set_fleet_stance description warns about it.
+- **Fleet "never moves" = stale pursuit leash (2026-12-02, minister 2411.03)**: leashes.json had fleet 3 -> Sirius, so war_loop's live leash enforcement
+  ordered it back within 2 game days after every move_fleet. Now an explicit move_fleet to another system removes that fleet's leash (with a warning),
+  and load_game clears leashes.json / escorts.json (they refer to fleets of the timeline being left).

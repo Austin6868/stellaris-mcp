@@ -1117,6 +1117,13 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
                     'output': f'没有可走的航道：{s._system_name(src)} → {s._system_name(dst)} 被关闭的边境挡住（{"、".join(map(str, who))}）。'
                               '游戏会接下命令但寻路失败后悄悄取消，所以没有下令。查路线用 find_route；确实要试用 force=true'}
     warnings = []
+    # An explicit move to another system drops the fleet's pursuit leash: otherwise war_loop's live leash enforcement keeps
+    # ordering it back (minister 2411: fleet 3 leashed to Sirius never left, every move_fleet was undone within 2 game days)
+    if not dry_run:
+        L = _load_leashes()
+        if str(int(fleet_id)) in L and dst is not None and str(L[str(int(fleet_id))]) != str(dst):
+            _set_pursuit_leash(ctx, int(fleet_id), remove=True)
+            warnings.append(f'这支舰队原来拴在 {s._system_name(L[str(int(fleet_id))])}（追击拴绳），已自动解除，否则 war_loop 会把它拉回去')
     # 交战中的舰队：移动命令会被接下但打完之前不执行（大臣 2411 报：打恒星基地时移动命令"悄悄不动"）
     icw = [str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict) and x.get('fleet')]
     if icw:
@@ -3367,6 +3374,11 @@ def _load_game_locked(ctx, target, meta) -> dict:
         cg.write_text(_json.dumps({'title': 'save games/' + target['save'], 'desc': meta.get('name') or '', 'date': meta.get('date') or ''},
                                   ensure_ascii=False, indent='	'), 'utf-8')
         steps.append('continue_game.json -> ' + target['save'])
+        # Leashes / escorts refer to fleets of the timeline we are leaving; stale entries would drag fleets around after the load
+        for pth in (_leash_path(), _escort_path()):
+            if pth.exists():
+                pth.write_text('{}', 'utf-8')
+        steps.append('cleared pursuit leashes and escorts')
     except Exception as e:  # noqa: BLE001
         steps.append(f'could not rewrite continue_game.json: {e}')
     steps.append(_launch_detached([str(exe), '-gdpr-compliant', '-quick=' + target['save']], str(config.GAME_DIR)))

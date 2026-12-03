@@ -24,7 +24,9 @@ def _snapshot():
 
 def _check_text() -> str:
     dump = config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt'
-    key = f'{dump.stat().st_mtime_ns if dump.exists() else 0}-{watchlist.STORE.stat().st_mtime_ns if watchlist.STORE.exists() else 0}'
+    from stellaris_mcp import actions_plans
+    stamp = [p.stat().st_mtime_ns if p.exists() else 0 for p in (dump, watchlist.STORE, actions_plans.STORE)]
+    key = '-'.join(map(str, stamp))
     cache = Path(tempfile.gettempdir()) / 'stellaris_watchlist_cache.json'
     try:
         c = json.loads(cache.read_text(encoding='utf-8'))
@@ -32,10 +34,14 @@ def _check_text() -> str:
             return c['text']
     except (FileNotFoundError, ValueError):
         pass
-    if not watchlist.load():
-        text = ''
-    else:
-        text = watchlist.render(watchlist.check_all(_snapshot()))
+    # Watchlist + campaign plans (actions_plans): both injected into every minister turn
+    snap = _snapshot() if (watchlist.load() or actions_plans.load()['plans']) else None
+    parts = []
+    if watchlist.load():
+        parts.append(watchlist.render(watchlist.check_all(snap)))
+    if snap is not None:
+        parts.append(actions_plans.render(snap))
+    text = '\n'.join(p for p in parts if p)
     cache.write_text(json.dumps({'key': key, 'text': text}, ensure_ascii=False), encoding='utf-8')
     return text
 

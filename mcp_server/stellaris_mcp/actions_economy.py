@@ -1,0 +1,331 @@
+"""Economy: the yearly economic review (structural balance, monthly trade plan, build options ranked by payback).
+
+Minister 2026-12-02 (emperor: "why is there no economic plan, only patching?"): one call that reads the budget, stockpiles,
+current monthly trades and live market prices and returns a plan, instead of re-deriving it by hand every year.
+
+Data (checked on the 2410.01 save):
+- country.budget.current_month.income / expenses {category: {resource: amount}} do NOT contain monthly market trades;
+  those are in budget.current_month.trade_income / trade_expenses['monthly_trades'] (the game's own monthly trade cost).
+- stockpiles: country.modules.standard_economy_module.resources.
+- market prices: the market action's dry-run quote for one lot (includes the 30% market fee; prices move with volume).
+- districts: section districts {type, level}; colony.districts lists a colony's districts; jobs: pop_jobs {type, workforce,
+  planet}, 100 workforce = 1 job; job -> category (planet_metallurgists ...) from common/pop_jobs.
+- strategic resource buildings (common/buildings/04_manufacturing_buildings.txt): crystal plant / chemical plant /
+  refinery give +0.1 resource per industrial job (metallurgists + artisans) on the planet and cost 3 energy plus
+  0.5 minerals per industrial job in upkeep - not a fixed output.
+"""
+from __future__ import annotations
+
+from . import actions_market
+from .actions_core import _f_float, action
+
+BASIC = ('energy', 'minerals', 'food', 'consumer_goods', 'alloys')
+STRATEGIC = ('rare_crystals', 'volatile_motes', 'exotic_gases')
+HORIZON = 24  # months the plan must hold for
+DEFAULT_FLOORS = {'alloys': 3000, 'consumer_goods': 3000, 'trade': 3000}
+FLOOR_MONTHS = 3  # default floor for other resources: this many months of gross expenses (at least 300)
+
+# District type -> (resource, budget income category of its jobs)
+DISTRICT_YIELD = {'energy': (('district_generator', 'district_hab_energy'), 'planet_technician'),
+                  'minerals': (('district_mining', 'district_hab_mining'), 'planet_miners'),
+                  'food': (('district_farming',), 'planet_farmers')}
+STRATEGIC_BUILDING = {'rare_crystals': 'building_crystal_plant', 'volatile_motes': 'building_chemical_plant',
+                      'exotic_gases': 'building_refinery'}
+INDUSTRIAL_CATEGORIES = ('planet_metallurgists', 'planet_artisans')
+
+
+def _sum_budget(block) -> dict:
+    out = {}
+    for cat in (block or {}).values():
+        if isinstance(cat, dict):
+            for r, v in cat.items():
+                out[r] = out.get(r, 0.0) + _f_float(v)
+    return out
+
+
+def economy_state(s) -> dict:
+    """Structural monthly income / expenses (no monthly trades), the monthly trades' effect, stockpiles."""
+    _, c = s.country(str(s.player_country_id()))
+    b = (c.get('budget') or {}).get('current_month') or {}
+    inc, exp = _sum_budget(b.get('income')), _sum_budget(b.get('expenses'))
+    trades = {r: _f_float(v) for r, v in ((b.get('trade_balance') or {}).get('monthly_trades') or {}).items()}
+    stock = {r: _f_float(v) for r, v in (((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources') or {}).items()}
+    res = sorted(set(inc) | set(exp) | set(stock) | set(trades))
+    return {'income': inc, 'expenses': exp, 'net': {r: inc.get(r, 0.0) - exp.get(r, 0.0) for r in res},
+            'monthly_trades_effect': trades, 'stock': stock, 'budget': b}
+
+
+def _quotes(ctx, resources) -> dict:
+    """{resource: {'buy': trade per unit, 'sell': trade per unit}} from one-lot market dry-runs (None when refused)."""
+    out = {}
+    for r in resources:
+        q = {}
+        for side in ('buy', 'sell'):
+            try:
+                m = actions_market._market(ctx, r, 1, side=side, dry_run=True)
+                q[side] = m.get('trade_per_unit') if m.get('ok') else None
+            except Exception:  # noqa: BLE001
+                q[side] = None
+        out[r] = q
+    return out
+
+
+def _floor(r, exp, floors) -> float:
+    if r in floors:
+        return float(floors[r])
+    if r in DEFAULT_FLOORS:
+        return float(DEFAULT_FLOORS[r])
+    return max(300.0, FLOOR_MONTHS * exp.get(r, 0.0))
+
+
+def plan_trades(st: dict, quotes: dict, months_target: float, floors: dict) -> dict:
+    """Monthly trade set: buy what structural deficits need beyond the allowed drawdown, finance it by selling the most
+    valuable true surplus first, keep trade value above its floor over HORIZON months. Pure function (testable)."""
+    net, stock, exp = st['net'], st['stock'], st['expenses']
+    buys, sells, notes = {}, {}, []
+    tradeable = [r for r in BASIC + STRATEGIC if quotes.get(r)]
+    for r in tradeable:
+        n, have, fl = net.get(r, 0.0), stock.get(r, 0.0), _floor(r, exp, floors)
+        if n >= 0:
+            continue
+        # allowed monthly drawdown: stay above the floor for HORIZON months and keep >= months_target of runway
+        allowed = max(0.0, min((have - fl) / HORIZON, have / months_target if months_target else 1e18))
+        need = -n - allowed + max(0.0, (fl - have) / 12)  # below the floor already: also refill it within a year
+        if need > 0.5:
+            if quotes[r].get('buy') is None:
+                notes.append(f'{r}: deficit {n:.1f}/month but the market refuses to sell it to us - build production')
+            else:
+                buys[r] = need
+    cost = sum(a * quotes[r]['buy'] for r, a in buys.items())
+    t_have, t_floor = stock.get('trade', 0.0), _floor('trade', exp, floors)
+    t_room = net.get('trade', 0.0) + max(0.0, (t_have - t_floor) / HORIZON)  # trade we may spend per month
+    gap = cost - t_room
+    # surplus we could sell: structural net beyond 10% margin, plus stock above 2x floor spread over HORIZON
+    pool = []
+    for r in tradeable:
+        sp = quotes[r].get('sell')
+        if sp is None or r in buys:
+            continue
+        fl = _floor(r, exp, floors)
+        cap = max(0.0, 0.9 * net.get(r, 0.0)) + max(0.0, (stock.get(r, 0.0) - 2 * fl) / HORIZON)
+        if cap > 0.5:
+            pool.append((sp, r, cap))
+    for sp, r, cap in sorted(pool, reverse=True):  # most trade per unit first
+        if gap <= 0:
+            break
+        amt = min(cap, gap / sp)
+        sells[r] = amt
+        gap -= amt * sp
+    if gap > 0:
+        notes.append(f'cannot finance all buys: short {gap:.0f} trade/month even after selling the surplus - '
+                     'cut the least important buys or fix the deficits with buildings (build_options)')
+    unused = {r: round(cap - sells.get(r, 0.0), 1) for _, r, cap in pool if cap - sells.get(r, 0.0) > 1}
+    if unused:
+        notes.append('surplus not needed for financing (kept, not dumped): ' +
+                     ', '.join(f'{r} {a}/month' for r, a in unused.items()))
+    flows = dict(net)
+    for r, a in buys.items():
+        flows[r] = flows.get(r, 0.0) + a
+    for r, a in sells.items():
+        flows[r] = flows.get(r, 0.0) - a
+    flows['trade'] = net.get('trade', 0.0) - cost + sum(a * quotes[r]['sell'] for r, a in sells.items())
+    proj = {}
+    for r in sorted(set(tradeable) | {'trade'}):
+        have, f = stock.get(r, 0.0), flows.get(r, 0.0)
+        runway = None if f >= 0 else round(have / -f, 1)
+        proj[r] = {'stock': round(have), 'structural_net': round(net.get(r, 0.0), 1), 'planned_net': round(f, 1),
+                   'in_12_months': round(have + 12 * f), 'in_24_months': round(have + 24 * f),
+                   'floor': round(_floor(r, exp, floors)), 'runway_months': runway,
+                   'ok': have + HORIZON * f >= _floor(r, exp, floors) - 1 and (runway is None or runway >= months_target)}
+    return {'buy': {r: round(a) for r, a in buys.items() if round(a) > 0},
+            'sell': {r: round(a) for r, a in sells.items() if round(a) > 0},
+            'trade_cost_per_month': round(cost), 'projection': proj, 'notes': notes}
+
+
+def _job_categories() -> dict:
+    """job type -> budget category (planet_artisans ...): the job's own resources = { category = ... } block.
+    (A job file has other nested category keys, e.g. artisan's requisitioned variant; only the direct one counts.)"""
+    from . import config
+    from .clausewitz import parse_bytes
+    out = {}
+    for f in sorted((config.GAME_DIR / 'common' / 'pop_jobs').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for job, body in (d.items() if isinstance(d, dict) else ()):
+            if not isinstance(body, dict):
+                continue
+            res = body.get('resources')
+            if isinstance(res, list):  # repeated resources blocks: the first one that names a category
+                res = next((x for x in res if isinstance(x, dict) and isinstance(x.get('category'), str)), None)
+            cat = res.get('category') if isinstance(res, dict) else None
+            if isinstance(cat, str):
+                out[job] = cat
+    return out
+
+
+def _plan_colonies(s):
+    me = str(s.player_country_id())
+    P = (s._section('planets') or {}).get('planet') or {}
+    C = s._section('colony') or s._section('colonies') or {}
+    for pid, p in P.items():
+        if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None:
+            col = C.get(str(p['colony'])) or {}
+            if not col.get('colonizing_species'):
+                yield int(pid), p, str(p['colony']), col
+
+
+def build_options(ctx, s, st, quotes, resources, validate_buildings: int = 3) -> list:
+    """Build options that add production of `resources`, with estimated monthly yield and payback (months)."""
+    from .localisation import render
+    D = s._section('districts') or {}
+    inc_cat = (st['budget'].get('income') or {})
+    exp_cat = (st['budget'].get('expenses') or {})
+    mval = (quotes.get('minerals') or {}).get('buy') or 4.0  # value of a mineral spent on construction
+    out = []
+    pipe = ctx.pipe()
+    cols = list(_plan_colonies(s))
+    for r in resources:
+        if r in DISTRICT_YIELD:
+            types, job_cat = DISTRICT_YIELD[r]
+            levels = sum(_f_float(d.get('level')) or 1 for d in D.values() if isinstance(d, dict) and d.get('type') in types)
+            prod = _f_float((inc_cat.get(job_cat) or {}).get(r))
+            upkeep = sum(sum(_f_float(v) for v in (exp_cat.get(f'planet_districts_{t[9:]}') or {}).values()) for t in types)
+            if not levels or not prod:
+                continue
+            # staffed yield = output per filled job x jobs per district level (the plain empire average would also
+            # count unstaffed jobs); the fill rate says how likely a new district gets staffed
+            cats = _job_categories()
+            filled = cap = 0.0
+            for j in (s._section('pop_jobs') or {}).values():
+                if isinstance(j, dict) and cats.get(j.get('type')) == job_cat:
+                    filled += max(0.0, _f_float(j.get('workforce'))) / 100.0
+                    cap += max(0.0, _f_float(j.get('max_workforce'))) / 100.0
+            per = prod / filled * cap / levels if filled and cap else prod / levels
+            fill = round(filled / cap, 2) if cap else None
+            up = upkeep / levels
+            val = (quotes.get(r) or {}).get('buy') or 1.0
+            for pid, p, _cid, _col in cols:
+                res = pipe.build_dry_batch('district', list(types), planet_id=pid).get('results') or {}
+                for t, rr in res.items():
+                    msg = rr.get('msg') or ''
+                    if not msg.startswith('game accepts'):
+                        continue
+                    import re
+                    m = re.search(r'minerals ([0-9.]+)', msg)
+                    cost = float(m.group(1)) if m else None
+                    gain = per * val - up  # trade-equivalent per month (district upkeep in energy ~ 1:1)
+                    out.append({'resource': r, 'planet_id': pid, 'planet': render(p.get('name')), 'kind': 'district', 'type': t,
+                                'cost_minerals': cost, 'est_yield_per_month': round(per, 1), 'est_upkeep_energy': round(up, 1),
+                                'payback_months': round(cost * mval / gain, 1) if cost and gain > 0 else None,
+                                'order': {'name': 'build', 'params': {'kind': 'district', 'planet_id': pid, 'type': t}},
+                                'jobs_filled_empire_wide': fill,
+                                'basis': f'{job_cat}: {prod:.0f} {r} from {filled:.0f} filled of {cap:.0f} jobs over {levels:.0f} district levels; '
+                                         'yield assumes the new jobs get staffed (see jobs_filled_empire_wide / unemployed civilians)'})
+                    break  # one district type per planet is enough
+        elif r in STRATEGIC_BUILDING:
+            cats = _job_categories()
+            J = s._section('pop_jobs') or {}
+            ind = {}
+            for j in J.values():
+                if isinstance(j, dict) and cats.get(j.get('type')) in INDUSTRIAL_CATEGORIES and _f_float(j.get('workforce')) > 0:
+                    ind[str(j.get('planet'))] = ind.get(str(j.get('planet')), 0.0) + _f_float(j['workforce']) / 100.0
+            rv = (quotes.get(r) or {}).get('buy') or 0.0
+            ev = (quotes.get('energy') or {}).get('buy') or 1.0
+            cands = []
+            for pid, p, cid, _col in cols:
+                jobs = ind.get(str(pid)) or ind.get(cid) or 0.0
+                if jobs < 1:
+                    continue
+                gain = 0.1 * jobs * rv - 0.5 * jobs * mval - 3 * ev
+                cands.append((gain, pid, p, jobs))
+            cands.sort(key=lambda x: x[0], reverse=True)
+            for gain, pid, p, jobs in cands[:max(validate_buildings, 0) or 3]:
+                row = {'resource': r, 'planet_id': pid, 'planet': render(p.get('name')), 'kind': 'building', 'type': STRATEGIC_BUILDING[r],
+                       'industrial_jobs': round(jobs, 1), 'est_yield_per_month': round(0.1 * jobs, 2),
+                       'est_upkeep': {'energy': 3, 'minerals': round(0.5 * jobs, 1)},
+                       'net_trade_value_per_month': round(gain, 1),
+                       'verdict': 'worth it' if gain > 0 else 'buying is cheaper than producing (upkeep minerals cost more than the output)',
+                       'basis': '+0.1 per industrial job on the planet, 3 energy + 0.5 minerals per industrial job upkeep (building file)'}
+                if validate_buildings:
+                    try:
+                        from . import actions_planets
+                        lbo = actions_planets._list_build_options(ctx, planet_id=pid)
+                        hit = next((b for b in lbo.get('buildings') or [] if b.get('building') == STRATEGIC_BUILDING[r]), None)
+                        row['game_check'] = hit.get('detail') if hit else 'not in the build list (no slot / tech / already built)'
+                        if hit and hit.get('status') == 'ok':
+                            row['order'] = {'name': 'build', 'params': {'kind': 'building', 'planet_id': pid, 'zone_id': hit['zone_id'],
+                                                                         'type': STRATEGIC_BUILDING[r]}}
+                    except Exception as e:  # noqa: BLE001
+                        row['game_check'] = f'(check failed: {e})'
+                out.append(row)
+    out.sort(key=lambda x: (x.get('payback_months') is None, x.get('payback_months') or 0, -(x.get('net_trade_value_per_month') or 0)))
+    return out
+
+
+def _trade_changes(current: list, plan: dict) -> list:
+    """Orders turning the current monthly trades into the plan: [(action, params)]."""
+    want = {(r, 'buy'): a for r, a in plan['buy'].items()}
+    want.update({(r, 'sell'): a for r, a in plan['sell'].items()})
+    changes, seen = [], set()
+    for t in current:
+        key = (t['resource'], t['side'])
+        if key in seen:  # duplicates of the same resource / side: drop the extras
+            changes.append(('remove', {'action': 'remove', 'item_id': t['id']}))
+            continue
+        seen.add(key)
+        a = want.get(key)
+        if not a:
+            changes.append(('remove', {'action': 'remove', 'item_id': t['id']}))
+        elif abs(a - (t['amount'] or 0)) >= max(1, 0.05 * a):
+            changes.append(('update', {'action': 'update', 'item_id': t['id'], 'amount': int(a), 'side': t['side']}))
+    for (r, side), a in want.items():
+        if (r, side) not in seen:
+            changes.append(('add', {'action': 'add', 'resource': r, 'side': side, 'amount': int(a)}))
+    return changes
+
+
+@action('economy_plan', '年度经济规划（只读；apply=true 时会改动游戏：按规划改每月市场交易）。读预算各资源结构性收支（不含每月交易）、库存、现有每月交易、'
+        '实时市场单价（一手 dry-run，含 30% 手续费），给出：(a) 每种资源结构性盈亏；(b) 推荐的每月交易：只买缺口里超出"允许消耗"的部分'
+        '（库存 24 个月内不低于下限、跑道 >= months_target），用最值钱的真盈余卖出来付钱，贸易值也不低于下限，附 12 / 24 个月预测库存；'
+        '(c) 消除缺口的建造选项（区划 / 战略资源建筑，带估算产量、花费、回本月数，战略资源建筑会算"自己产还是直接买"划算）。'
+        '价格随成交量浮动，预测是估算；每年复查一次',
+        params={'months_target': '每种资源至少撑多少个月（默认 12）',
+                'floors': '库存下限覆盖，如 {"alloys": 5000}（默认 合金 / 消费品 / 贸易值 3000，其余 = 3 个月支出且至少 300）',
+                'apply': 'true = 按推荐增删改每月交易（会改动游戏）', 'validate_buildings': '战略资源建筑用游戏校验前几颗星球（默认 3，0 = 不校验，较快）'},
+        skip_verify_if=lambda ctx, *a, **k: not k.get('apply'))
+def _economy_plan(ctx, months_target: float = 12, floors: dict | None = None, apply: bool = False, validate_buildings: int = 3) -> dict:
+    s = ctx.snapshot(60)
+    st = economy_state(s)
+    q = _quotes(ctx, BASIC + STRATEGIC)
+    plan = plan_trades(st, q, float(months_target), floors or {})
+    current, _ = actions_market._monthly_trades(s)
+    # calibration: what our quotes say the current trades cost vs what the game's budget says they cost
+    est = sum((t['amount'] or 0) * ((q.get(t['resource']) or {}).get('buy' if t['side'] == 'buy' else 'sell') or 0) *
+              (-1 if t['side'] == 'buy' else 1) for t in current)
+    actual = st['monthly_trades_effect'].get('trade')
+    deficits = [r for r, v in st['net'].items() if v < -0.5 and r in BASIC + STRATEGIC]
+    out = {'snapshot_date': s.date,
+           'structural': {r: {'income': round(st['income'].get(r, 0.0), 1), 'expenses': round(st['expenses'].get(r, 0.0), 1),
+                              'net': round(st['net'].get(r, 0.0), 1), 'stock': round(st['stock'].get(r, 0.0))}
+                          for r in BASIC + STRATEGIC + ('trade',)},
+           'prices_trade_per_unit': q,
+           'current_monthly_trades': current,
+           'current_trades_trade_per_month': {'game_budget': actual, 'estimated_from_quotes': round(est)},
+           'plan': plan,
+           'trade_changes': [p for _, p in _trade_changes(current, plan)],
+           'build_options': build_options(ctx, s, st, q, deficits, int(validate_buildings)) if deficits else [],
+           'note': 'structural = budget without monthly trades. Buys only cover what the stock cannot absorb; sells are the most valuable '
+                   'surplus first and only as much as the buys need. Economy score counts gross income, so selling surplus does not cost score.'}
+    if apply:
+        done = []
+        for _, p in _trade_changes(current, plan):
+            try:
+                r = actions_market._set_monthly_trade(ctx, **p)
+                done.append({'params': p, 'ok': r.get('ok'), 'output': r.get('output')})
+            except Exception as e:  # noqa: BLE001
+                done.append({'params': p, 'ok': False, 'error': str(e)})
+        out['applied'] = done
+        out['ok'] = all(d.get('ok') for d in done)
+    return out

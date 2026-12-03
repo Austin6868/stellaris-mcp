@@ -224,6 +224,12 @@ def main():
 
     def stop(why):
         print(f"STOP ({set_paused(True)}) {why}")
+        try:  # campaign plans (actions_plans): due steps / next steps, so the plan survives the minister's context compaction
+            txt = A.actions_plans.render(ctx.snapshot(REUSE))
+            if txt:
+                print(txt)
+        except Exception as e:  # noqa: BLE001
+            print(f"(plans not shown: {e})")
 
     def days(d):
         y, m, dd = ([int(x) for x in str(d).split(".")] + [1, 1])[:3]

@@ -2,26 +2,39 @@
 military fleet in systems we can currently see.
 
 Vision (approximate, fog-fair): systems where we have a fleet or station, systems
-we control (occupied), and their hyperlane neighbours.  Reads the latest dump
-(run refresh first, e.g. mcpcall.py refresh_state '{}').
+we control (occupied), and their hyperlane neighbours.  Only fleets inside that
+vision are reported, and only what the map shows (owner, size, power, location,
+whether it is fighting) - not where an enemy fleet is heading.
+Reads the latest dump (run refresh first, e.g. mcpcall.py refresh_state '{}').
 
+ALERT lines (war_loop.py stops on them):
+  - new enemy fleet in sight / enemy fleet grew (merge, reinforcement)
+  - an enemy fleet's power crossed 85% of our best fleet (ratio threshold, reported once per crossing)
+  - an enemy fleet entered a system where we have a fleet, or a neighbouring system (once per arrival)
+Plain "info" lines: fleets in combat, enemy fleets that left sight.
+
+Owned by the tools session (2026-12-02; first version written by the minister session).
 Usage: python war_watch.py [--refresh]
 """
+import json
 import os
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "mcp_server"))
 try:
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
 from stellaris_mcp import server  # noqa: E402
 from stellaris_mcp.gamestate import Snapshot  # noqa: E402
+from stellaris_mcp.localisation import render  # noqa: E402
 
 ME = "0"
+CLOSE_RATIO = 1.15  # our best / enemy below this = the enemy is within ~15% of our best fleet
 
 
 def _ids(v):
@@ -35,30 +48,25 @@ def _ids(v):
 def main():
     if "--refresh" in sys.argv:
         server.refresh_state()  # type: ignore[attr-defined]
+    # fog=False only to read the raw sections; everything printed below is filtered to our vision.
     s = Snapshot(server.dump_path(), fog=False)
     countries = s._section("country")
     fleets = s._section("fleet")
     systems = s._section("galactic_object")
 
-    owner_of = {}
-    names = {}
+    owner_of, names = {}, {}
     for cid, c in countries.items():
         if not isinstance(c, dict):
             continue
-        n = c.get("name")
-        names[cid] = n.get("key") if isinstance(n, dict) else str(n)
-        fm = c.get("fleets_manager") or {}
-        of = fm.get("owned_fleets") or []
-        if isinstance(of, dict):
-            of = [of]
-        for e in of:
+        names[cid] = render(c.get("name"))  # 2411: raw keys like %ADJ% / NAME_Deneb were printed before
+        of = (c.get("fleets_manager") or {}).get("owned_fleets") or []
+        for e in (of if isinstance(of, list) else [of]):
             fid = e.get("fleet") if isinstance(e, dict) else e
             if fid is not None:
                 owner_of[str(fid)] = cid
 
     enemies = set()
-    wars = s._section("war") or {}
-    for w in wars.values():
+    for w in (s._section("war") or {}).values():
         if not isinstance(w, dict):
             continue
         att = [str(a.get("country")) for a in (w.get("attackers") or []) if isinstance(a, dict)]
@@ -70,16 +78,21 @@ def main():
 
     def sysname(sid):
         o = systems.get(str(sid))
-        if not isinstance(o, dict):
-            return str(sid)
-        n = o.get("name")
-        return n.get("key") if isinstance(n, dict) else str(n)
+        return render(o.get("name")) if isinstance(o, dict) else str(sid)
 
     def loc(f):
-        co = (f.get("movement_manager") or {}).get("coordinate") or {}
-        return str(co.get("origin"))
+        return str(((f.get("movement_manager") or {}).get("coordinate") or {}).get("origin"))
 
-    mine, seen = [], set()
+    def neighbours(sid):
+        o = systems.get(str(sid))
+        hl = (o or {}).get("hyperlane") or []
+        return {str(h["to"]) for h in (hl if isinstance(hl, list) else [hl]) if isinstance(h, dict) and h.get("to") is not None}
+
+    def combat(f):
+        icw = ((f.get("combat") or {}).get("in_combat_with")) or []
+        return [str(x.get("fleet")) for x in (icw if isinstance(icw, list) else [icw]) if isinstance(x, dict) and x.get("fleet")]
+
+    mine, seen, my_sys = [], set(), set()
     for fid, f in fleets.items():
         if not isinstance(f, dict) or owner_of.get(fid) != ME:
             continue
@@ -87,35 +100,35 @@ def main():
         seen.add(sid)
         cls = f.get("ship_class", "")
         if cls in ("shipclass_military", "shipclass_transport"):
+            my_sys.add(sid)
             mm = f.get("movement_manager") or {}
-            mine.append((fid, cls, len(_ids(f.get("ships"))), f.get("military_power"),
-                         sid, f.get("mia_type"), (mm.get("path") or {}).get("date")))
+            mine.append((fid, cls, len(_ids(f.get("ships"))), float(f.get("military_power") or 0), sid,
+                         f.get("mia_type"), (mm.get("path") or {}).get("date"), combat(f), render(f.get("name"))))
     for sid, o in systems.items():
         if isinstance(o, dict) and str(o.get("controller", "")) == ME:
             seen.add(sid)
     vis = set(seen)
     for sid in list(seen):
-        o = systems.get(sid)
-        if isinstance(o, dict):
-            for h in o.get("hyperlane") or []:
-                if isinstance(h, dict) and h.get("to") is not None:
-                    vis.add(str(h["to"]))
+        vis |= neighbours(sid)
+    near = set(my_sys)
+    for sid in my_sys:
+        near |= neighbours(sid)
 
     print("== our fleets ==")
-    for fid, cls, n, p, sid, mia, eta in sorted(mine, key=lambda x: -float(x[3] or 0)):
+    for fid, cls, n, p, sid, mia, eta, icw, nm in sorted(mine, key=lambda x: -x[3]):
         tag = f" MIA({mia})" if mia else ""
-        print(f"  {fid} {cls.replace('shipclass_', '')} x{n} power {float(p or 0):.0f} at {sysname(sid)}({sid}){tag} eta {eta}")
+        fight = f" IN COMBAT with {icw}" if icw else ""
+        arr = f" arrives {eta}" if eta and eta != "0.01.01" else ""
+        print(f"  {fid} {nm} {cls.replace('shipclass_', '')} x{n} power {p:.0f} at {sysname(sid)}({sid}){tag}{fight}{arr}")
     print(f"== hostile fleets in sight (enemies: {', '.join(names.get(e, e) for e in sorted(enemies)) or 'none'}) ==")
-    # History of enemy military fleets (all enemy fleets, not only visible ones, are NOT used:
-    # only fleets seen in sight are compared, so merges/growth show up as ALERT lines).
-    import json, tempfile
+
     hist_path = os.path.join(tempfile.gettempdir(), "war_watch_hist.json")
     try:
         hist = json.load(open(hist_path, encoding="utf-8"))
     except Exception:
         hist = {}
     seen_now = {}
-    my_best = max([float(x[3] or 0) for x in mine if x[1] == "shipclass_military" and not x[5]] or [0])
+    my_best = max([x[3] for x in mine if x[1] == "shipclass_military" and not x[5]] or [0])
     any_ = False
     for fid, f in fleets.items():
         if not isinstance(f, dict):
@@ -127,23 +140,32 @@ def main():
         if sid not in vis:
             continue
         any_ = True
-        tgt = ((f.get("movement_manager") or {}).get("target") or {}).get("coordinate") or {}
-        n_ships = len(_ids(f.get('ships')))
-        power = float(f.get('military_power') or 0)
-        seen_now[fid] = {"ships": n_ships, "power": power}
+        n_ships = len(_ids(f.get("ships")))
+        power = float(f.get("military_power") or 0)
+        close = bool(power and my_best and my_best / power < CLOSE_RATIO)
+        where = "our system" if sid in my_sys else ("next to our fleets" if sid in near else "in sight")
+        seen_now[fid] = {"ships": n_ships, "power": power, "close": close, "where": where, "sys": sid}
         ratio = f" (our best {my_best / power:.2f}x)" if power > 0 and my_best else ""
-        print(f"  {fid} {names.get(own, own)} x{n_ships} power {power:.0f}"
-              f" at {sysname(sid)}({sid}) heading {sysname(tgt.get('origin'))}{ratio}")
+        icw = combat(f)
+        print(f"  {fid} {names.get(own, own)} {render(f.get('name'))} x{n_ships} power {power:.0f}"
+              f" at {sysname(sid)}({sid}) [{where}]{ratio}{' IN COMBAT' if icw else ''}")
         old = hist.get(fid)
         if old is None:
-            print(f"  ALERT new enemy fleet in sight: {fid} x{n_ships} power {power:.0f}")
-        elif n_ships > old["ships"] or power > old["power"] * 1.1:
-            print(f"  ALERT enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f} (merge/reinforce)")
-        if power and my_best and my_best / power < 1.15:
-            print(f"  ALERT enemy fleet {fid} within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
+            print(f"  ALERT new enemy fleet in sight: {fid} x{n_ships} power {power:.0f} at {sysname(sid)}")
+        else:
+            if n_ships > old["ships"] or power > old["power"] * 1.1:
+                print(f"  ALERT enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f} (merge/reinforce)")
+            if close and not old.get("close"):
+                print(f"  ALERT enemy fleet {fid} is now within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
+            elif old.get("close") and not close:
+                print(f"  info: enemy fleet {fid} no longer close to our best fleet ({power:.0f} vs {my_best:.0f})")
+            if where != "in sight" and (old.get("where") != where or old.get("sys") != sid):
+                print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {where}: {sysname(sid)}")
+        if old is None and close:
+            print(f"  ALERT enemy fleet {fid} is within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
     for fid, old in hist.items():
         if fid not in seen_now:
-            print(f"  note: enemy fleet {fid} (x{old['ships']}, {old['power']:.0f}) no longer in sight")
+            print(f"  info: enemy fleet {fid} (x{old['ships']}, {old['power']:.0f}) no longer in sight")
     try:
         json.dump(seen_now, open(hist_path, "w", encoding="utf-8"))
     except Exception:

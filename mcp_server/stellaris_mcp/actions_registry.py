@@ -1115,10 +1115,60 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
             return {'ok': False, 'dry_run': bool(dry_run), 'target_planet_id': int(planet_id),
                     'output': f'没有可走的航道：{s._system_name(src)} → {s._system_name(dst)} 被关闭的边境挡住（{"、".join(map(str, who))}）。'
                               '游戏会接下命令但寻路失败后悄悄取消，所以没有下令。查路线用 find_route；确实要试用 force=true'}
+    warnings = []
+    # 交战中的舰队：移动命令会被接下但打完之前不执行（大臣 2411 报：打恒星基地时移动命令"悄悄不动"）
+    icw = [str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict) and x.get('fleet')]
+    if icw:
+        warnings.append(f'这支舰队正在交战（对手舰队 {icw}）：移动命令要等战斗结束 / 脱离后才执行')
+    # 运兵舰：路上有交战国的星系 / 敌对舰队，或目的地没有我方军舰护航
+    if f.get('ship_class') == 'shipclass_transport' and src is not None and dst is not None:
+        path, _, owners = _route(s, src, dst)
+        if path:
+            at_war = _at_war_with(s)
+            hostile_sys = [s._system_name(x) for x in path[1:] if str(owners.get(x)) in at_war]
+            if hostile_sys:
+                warnings.append(f'运兵舰路线经过交战国星系：{hostile_sys}（敌方恒星基地 / 舰队会打运兵舰）')
+            hz = _hostile_presence(s, {str(x) for x in path})
+            if hz:
+                warnings.append(f'运兵舰路线上有敌对舰队：{[(h["name"], h["system"]) for h in hz]}')
+        me = str(s.player_country_id())
+        escort = [x for x in s.fleets_of(me, _skip_fog=True) if x.get('class') == 'shipclass_military'
+                  and str(((s._section('fleet').get(str(x['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')) == str(dst)]
+        if not escort and str(_system_owners(s).get(str(dst))) != me:
+            warnings.append('目的地不是我方星系、现在也没有我方军舰：运兵舰会独自在那里（入侵前先让舰队清场；停靠用 park_fleet）')
     r = ctx.pipe().request('fleet_move', fleet_id=int(fleet_id), target_id=int(planet_id), target_type=1,
                            append=bool(append), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'target_planet_id': int(planet_id),
-            'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'target_planet_id': int(planet_id), 'dry_run': bool(dry_run)}
+    if warnings:
+        out['warnings'] = warnings
+    return out
+
+
+def _at_war_with(s) -> set:
+    """和我方交战的国家 ID（存档 war 段：我方在攻方则守方全部，反之亦然）。"""
+    me = str(s.player_country_id())
+    out = set()
+    for w in (s._section('war') or {}).values():
+        if not isinstance(w, dict):
+            continue
+        att = [str(a.get('country')) for a in _as_list_any(w.get('attackers')) if isinstance(a, dict)]
+        dfn = [str(a.get('country')) for a in _as_list_any(w.get('defenders')) if isinstance(a, dict)]
+        if me in att:
+            out.update(dfn)
+        elif me in dfn:
+            out.update(att)
+    return out
+
+
+@action('park_fleet', '【会改动游戏】把舰队（多用于运兵舰）停到某颗星球轨道并设为被动姿态——不追敌、不逃跑（躲避姿态的运兵舰会往敌方出口跳点跑，大臣 2411 报）',
+        params={'fleet_id': '我方舰队 ID', 'planet_id': '停靠的星球 ID（最好是有我方恒星基地 / 舰队的星系）', 'dry_run': '只校验，默认 false'})
+def _park_fleet(ctx, fleet_id, planet_id, dry_run: bool = False) -> dict:
+    mv = _move_fleet(ctx, fleet_id, planet_id=planet_id, dry_run=dry_run)
+    st = None
+    if mv.get('ok') and not dry_run:
+        st = ctx.pipe().request('fleet_stance', fleet_id=int(fleet_id), stance=0)
+    return {'ok': bool(mv.get('ok')) and (dry_run or bool((st or {}).get('game_ok'))), 'move': mv,
+            'stance': (st or {}).get('output') if st else ('dry run' if dry_run else None), 'dry_run': bool(dry_run)}
 
 
 def _id_list(v) -> list[int]:
@@ -3222,6 +3272,24 @@ def _load_game(ctx, save: str, confirm: bool = False) -> dict:
             pass
 
 
+def _launch_detached(argv: list, cwd: str) -> str:
+    """在我们的进程树 / 作业对象之外启动游戏。
+    【根因，2026-12-02】大臣 2410–2411 两次 load_game 后游戏 1–2 分钟内消失（桥接日志没有 detached、没有崩溃转储 = 被 TerminateProcess）：
+    mcp Python SDK（mcp/os/win32/utilities.py）把 stdio 服务器放进 KILL_ON_JOB_CLOSE、不许脱离的作业对象，服务器 Popen 出来的游戏也在里面；
+    大臣用 mcpcall.py 一次一个服务器，调用结束 → 作业关闭 → 游戏被一起杀掉（时间点正好是 load_game 返回后）。
+    办法：写个 .bat 交给 explorer.exe 打开（真正启动发生在资源管理器外壳进程里，不在我们的作业里）。"""
+    import os
+    import subprocess
+    import tempfile
+    # 【实测 2026-12-02】CREATE_BREAKAWAY_FROM_JOB 在嵌套作业里"成功"但孙进程照样被杀，所以直接走 explorer（实测作业关闭后存活）
+    bat = os.path.join(tempfile.gettempdir(), 'stellaris_mcp_launch.bat')
+    quoted = ' '.join(f'"{a}"' if ' ' in a else a for a in argv[1:])
+    with open(bat, 'w', encoding='ascii', errors='replace') as fh:
+        fh.write('@echo off' + chr(13) + chr(10) + f'cd /d "{cwd}"' + chr(13) + chr(10) + f'start "" "{argv[0]}" {quoted}' + chr(13) + chr(10))
+    subprocess.Popen(['explorer.exe', bat], close_fds=True)
+    return 'launched via explorer.exe (outside our job object)'
+
+
 def _game_processes() -> int:
     import subprocess
     out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq stellaris.exe', '/NH'], capture_output=True, text=True).stdout
@@ -3263,7 +3331,7 @@ def _load_game_locked(ctx, target, meta) -> dict:
     # 启动参数 -quick=<存档目录下的相对路径>：命令行解析 sub_166920 把它写进"待读存档"全局（0x2a29bc0），前端每帧更新 sub_9cc410 读到后直接读档。
     # （-continuelastsave 读 continue_game.json，那个文件平时被 debug_dumpgamestate 改成 dump_mcp.sav.txt，实测不读档。）
     exe = config.GAME_DIR / 'stellaris.exe'
-    subprocess.Popen([str(exe), '-gdpr-compliant', '-quick=' + target['save']], cwd=str(config.GAME_DIR))
+    steps.append(_launch_detached([str(exe), '-gdpr-compliant', '-quick=' + target['save']], str(config.GAME_DIR)))
     steps.append('launched with -quick=' + target['save'])
     t0 = _t.time()
     state = None
@@ -7015,3 +7083,180 @@ def _terraform(ctx, planet_id, to, dry_run: bool = False) -> dict:
             return {'ok': bool(r2.get('game_ok')), 'output': r2.get('output'), 'link_id': i, 'cost_energy': links[i]['energy'],
                     'years': round((links[i]['days'] or 0) / 360, 1), 'dry_run': False}
     return {'ok': False, 'output': (last or {}).get('output'), 'tried_links': cands, 'dry_run': bool(dry_run)}
+
+
+# ---------------- 星系内位置 / 距离（2026-12-02，大臣 2411 战争：要坐标、跳点、距离，原来只能 fog=False 读原始存档） ----------------
+def _jump_points(s) -> dict:
+    """{(星系, 去向星系): (x, y)}：从所有舰队路径的节点推出跳点位置（节点 i 在 A、节点 i+1 在 B → A 里通往 B 的跳点 ≈ 节点 i 坐标）。
+    跳点是地图几何，不是舰队情报；只对看得见的星系输出。"""
+    out = {}
+    for f in (s._section('fleet') or {}).values():
+        if not isinstance(f, dict):
+            continue
+        nodes = _as_list_any(((f.get('movement_manager') or {}).get('path') or {}).get('node'))
+        for a, b in zip(nodes, nodes[1:]):
+            ca, cb = (a or {}).get('coordinate') or {}, (b or {}).get('coordinate') or {}
+            oa, ob = str(ca.get('origin')), str(cb.get('origin'))
+            if oa != ob and (oa, ob) not in out:
+                out[(oa, ob)] = (round(_f_float(ca.get('x')), 1), round(_f_float(ca.get('y')), 1))
+    return out
+
+
+@action('fleet_positions', '星系内位置（只读，按近似视野——我方星系 +1 跳 + 我方舰队所在星系，看不见的敌舰不列）：每个有我方军舰 / 运兵舰的星系里，'
+        '我方舰队和看得见的他国舰队的星系内坐标、战力、是否在交战；同星系我方 ↔ 他方的距离和粗估到达天数；'
+        '每条航道的跳点坐标（从舰队航线推出，没观测到时给方位角）',
+        params={'system_id': '只看这个星系（可选；默认所有有我方军舰 / 运兵舰的星系）', 'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
+    import math
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    F = s._section('fleet') or {}
+    SH = s._section('ships') or {}
+    GO = s._section('galactic_object') or {}
+    vis = {str(k) for k in _visible_systems(s, 1)}
+    owner = {}
+    for cid, c in s.countries().items():
+        if isinstance(c, dict):
+            for ref in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+                owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = str(cid)
+    known = {str(x) for x in s.known_country_ids()}
+    at_war = _at_war_with(s)
+    sysowner = _system_owners(s)
+
+    def pos(f):
+        co = (f.get('movement_manager') or {}).get('coordinate') or {}
+        return str(co.get('origin')), _f_float(co.get('x')), _f_float(co.get('y'))
+
+    def speed(f):
+        sp = [_f_float((SH.get(str(x)) or {}).get('speed')) for x in _as_list_any(f.get('ships'))]
+        sp = [v for v in sp if v > 0]
+        return min(sp) if sp else None
+
+    by_sys = {}
+    for fid, f in F.items():
+        if not isinstance(f, dict):
+            continue
+        sid, x, y = pos(f)
+        by_sys.setdefault(sid, []).append((fid, f, x, y))
+    for fid, f, _, _ in [t for v in by_sys.values() for t in v]:
+        if owner.get(fid) == me:
+            vis.add(pos(f)[0])
+    if system_id is not None:
+        targets = [str(int(system_id))]
+    else:
+        targets = sorted({pos(f)[0] for fid, f in F.items() if isinstance(f, dict) and owner.get(fid) == me
+                          and f.get('ship_class') in ('shipclass_military', 'shipclass_transport')})
+    jp = _jump_points(s)
+    out = []
+    for sid in targets:
+        if sid not in vis:
+            out.append({'system_id': int(sid), 'visible': False})
+            continue
+        ours, others = [], []
+        for fid, f, x, y in by_sys.get(sid, []):
+            icw = [str(z.get('fleet')) for z in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(z, dict)]
+            row = {'fleet_id': int(fid), 'name': render(f.get('name')), 'class': f.get('ship_class'), 'x': round(x, 1), 'y': round(y, 1),
+                   'military_power': round(_f_float(f.get('military_power')), 1), 'in_combat_with': icw or None}
+            o = owner.get(fid)
+            if o == me:
+                if f.get('ship_class') in ('shipclass_mining_station', 'shipclass_research_station', 'shipclass_observation_station'):
+                    continue
+                row['speed'] = speed(f)
+                ours.append(row)
+            elif f.get('ship_class') not in ('shipclass_mining_station', 'shipclass_research_station', 'shipclass_observation_station'):
+                row['owner'] = render((s.countries().get(o) or {}).get('name')) if o in known else '未知势力'
+                row['at_war'] = o in at_war
+                others.append(row)
+        pairs = []
+        for a in ours:
+            for b in others:
+                if not (b['at_war'] or b['class'] == 'shipclass_military'):
+                    continue
+                d = math.hypot(a['x'] - b['x'], a['y'] - b['y'])
+                pairs.append({'ours': a['fleet_id'], 'other': b['fleet_id'], 'distance': round(d, 1),
+                              'eta_days_est': round(d / a['speed'], 1) if a.get('speed') else None})
+        go = GO.get(sid) or {}
+        cx, cy = _f_float((go.get('coordinate') or {}).get('x')), _f_float((go.get('coordinate') or {}).get('y'))
+        lanes = []
+        for h in _as_list_any(go.get('hyperlane')):
+            to = str((h or {}).get('to'))
+            t = (GO.get(to) or {}).get('coordinate') or {}
+            bearing = round(math.degrees(math.atan2(_f_float(t.get('y')) - cy, _f_float(t.get('x')) - cx)), 0)
+            lanes.append({'to': int(to), 'to_system': s._system_name(to), 'to_owner': sysowner.get(to),
+                          'enemy_held': str(sysowner.get(to)) in at_war, 'jump_point': jp.get((sid, to)), 'bearing_deg_galaxy': bearing})
+        out.append({'system_id': int(sid), 'system': s._system_name(sid), 'owner': sysowner.get(sid), 'ours': ours, 'others': others,
+                    'distances': sorted(pairs, key=lambda r: r['distance']), 'lanes': lanes, 'radius': _f_float(go.get('outer_radius'))})
+    return {'snapshot_date': s.date, 'systems': out,
+            'note': ('坐标是星系内坐标（星系中心 0,0）。eta_days_est = 距离 / 我方最慢船的 speed（存档 ships.speed，单位按"每天"估，未实测）。'
+                     '跳点坐标从当前各舰队航线推出，没观测到时只有银河方位角（跳点大致在那个方向的星系边缘）。'
+                     '视野近似：我方星系 +1 跳 + 我方舰队所在星系；看不见的星系 visible=false')}
+
+
+# ---------------- 追击拴绳（2026-12-02，大臣 2411 报：attack_fleet 的跟随把舰队拖进敌方要塞星系） ----------------
+def _leash_path():
+    from . import config
+    return config.PROJECT_ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'leashes.json' if hasattr(config, 'PROJECT_ROOT') else \
+        __import__('pathlib').Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leashes.json'
+
+
+def _load_leashes() -> dict:
+    import json
+    try:
+        return json.loads(_leash_path().read_text('utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+@action('set_pursuit_leash', '给舰队拴上星系"拴绳"：之后每次 enforce_pursuit_leashes（war_loop.py 每步自动调）发现它往别的星系走或已离开，就命令它回到这个星系。'
+        '用法：attack_fleet 追敌前先拴在当前星系，敌人逃进要塞星系时不跟进去。只记在本地文件，不改游戏',
+        params={'fleet_id': '我方舰队 ID', 'system_id': '拴在哪个星系（默认舰队当前所在星系）', 'remove': 'true = 解除拴绳'})
+def _set_pursuit_leash(ctx, fleet_id, system_id=None, remove: bool = False) -> dict:
+    import json
+    L = _load_leashes()
+    fid = str(int(fleet_id))
+    if remove:
+        L.pop(fid, None)
+    else:
+        if system_id is None:
+            f = (ctx.snapshot(60)._section('fleet') or {}).get(fid) or {}
+            system_id = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+            if system_id is None:
+                raise ValueError(f'找不到舰队 {fid}')
+        L[fid] = str(int(system_id))
+    path = _leash_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(L, ensure_ascii=False, indent=1), 'utf-8')
+    return {'ok': True, 'leashes': L, 'file': str(path)}
+
+
+@action('enforce_pursuit_leashes', '【会改动游戏】检查所有拴绳：拴住的舰队正往别的星系走（目的地在拴绳星系外）或已经离开，就下令回到拴绳星系（替换当前指令，'
+        '包括跟随攻击）。war_loop.py 每步自动调用',
+        params={'dry_run': '只报告不下令，默认 false'})
+def _enforce_pursuit_leashes(ctx, dry_run: bool = False) -> dict:
+    L = _load_leashes()
+    if not L:
+        return {'ok': True, 'checked': 0, 'actions': []}
+    s = ctx.snapshot(30)
+    F = s._section('fleet') or {}
+    acts = []
+    for fid, sid in L.items():
+        f = F.get(fid)
+        if not isinstance(f, dict):
+            acts.append({'fleet_id': fid, 'status': 'fleet gone'})
+            continue
+        mm = f.get('movement_manager') or {}
+        here = str((mm.get('coordinate') or {}).get('origin'))
+        dest = str(((mm.get('target') or {}).get('coordinate') or {}).get('origin'))
+        leaving = here != sid or (dest not in ('None', '4294967295', sid) and mm.get('state') != 'move_idle')
+        if not leaving:
+            continue
+        row = {'fleet_id': fid, 'leash_system': s._system_name(sid), 'at': s._system_name(here), 'heading': s._system_name(dest)}
+        try:
+            r = _move_fleet(ctx, int(fid), system_id=int(sid), dry_run=dry_run)
+            row['ordered_back'] = r.get('ok')
+            row['output'] = r.get('output')
+        except Exception as e:  # noqa: BLE001
+            row['error'] = str(e)
+        acts.append(row)
+    return {'ok': True, 'checked': len(L), 'actions': acts, 'dry_run': bool(dry_run)}

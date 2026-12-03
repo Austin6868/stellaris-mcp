@@ -6,7 +6,10 @@ Each step: wait_month.py <step> -> refresh_state -> war_watch.py -> list_popups 
 - Notification-only popups (kind notification / likely_notification with one shown option) are answered
   automatically (option 0) and the loop continues; the game is re-paused afterwards.
 - Stops on: a decision popup, a new battle in list_wars, or any ALERT line from war_watch
-  (new enemy fleet in sight, enemy fleet grew/merged, enemy fleet within 15% of our best fleet).
+  (new enemy fleet in sight, enemy fleet grew/merged, enemy fleet crossed into "within 15% of our best fleet",
+  enemy fleet arrived in / next to a system with our fleets).
+- Pursuit leashes (run_action set_pursuit_leash): after each step, a leashed fleet that left its system is ordered back.
+Owned by the tools session (2026-12-02; first version written by the minister session).
 Prints a STOP line saying why.
 """
 import json
@@ -54,6 +57,9 @@ def main():
     for i in range(STEPS):
         print(run("wait_month.py", STEP).strip().splitlines()[-1])
         mcp("refresh_state", {})
+        lr = mcp("run_action", {"name": "enforce_pursuit_leashes"})
+        for a in (lr.get("actions") or []) if isinstance(lr, dict) else []:
+            print(f"leash: fleet {a.get('fleet_id')} at {a.get('at')} heading {a.get('heading')} -> back to {a.get('leash_system')}: {a.get('output') or a.get('status') or a.get('error')}")
         ww = run("war_watch.py")
         print("\n".join(l for l in ww.splitlines() if "transport x1 " not in l))
         pops = mcp("run_action", {"name": "list_popups"}).get("popups", [])
@@ -76,6 +82,7 @@ def main():
         if new:
             print("STOP new battle:", sorted(new))
             return
+        # war_watch only prints the "within 15%" ALERT when the ratio crosses the threshold (2026-12-02), so it is safe to stop on it
         alerts = [l for l in ww.splitlines() if "ALERT" in l]
         if alerts:
             print("STOP alerts:\n" + "\n".join(alerts))

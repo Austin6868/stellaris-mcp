@@ -333,7 +333,9 @@ class Snapshot:
                 so = order[order_name].get('sub_order')
                 sub = next(iter(so), None) if isinstance(so, dict) and so else None
             dest = ((mm.get('target') or {}).get('coordinate') or {}).get('origin')
-            out.append({'fleet_id': fid, 'name': render(f.get('name')), 'class': cls,
+            # 【已核对 2411.10】正在交战的舰队存档里有 combat.in_combat_with = [{fleet: 对方舰队}]（交战结束就没有；combat.start_date 是上次交战，不能用）
+            icw = [str(x.get('fleet')) for x in _as_list((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict) and x.get('fleet')]
+            out.append({'fleet_id': fid, 'name': render(f.get('name')), 'class': cls, 'in_combat_with': icw or None,
                         'ships': len(_as_list(f.get('ships'))),
                         'military_power': _f(f.get('military_power')),
                         'system': self._system_name(loc),

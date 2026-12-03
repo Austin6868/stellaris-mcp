@@ -1172,3 +1172,18 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **外交行动名再补 2 个（2026-12-02，大臣 2285 报 vtbl 0x2594db0 未知）**：有的行动类名字函数是动态的（槽 0x70 不是 lea+ret），名字扫描漏掉。
   改按基类构造 sub_a48c70 前的 "mov edx, 行动编号" 反查注册表 sub_185940（10308 个名字）：145 处调用里 40 个能配对，与表一致，新增
   0x2594db0 = action_invite_to_federation（构造 sub_ad1c20，编号 0x2ebd）、0x2593ce8 = action_offer_trade_deal。表共 70 个。
+- **战时工具一批（2026-12-02，大臣 2410–2411 对 SHS 战争报的 7 项缺口）**：
+  1. `war_watch.py` / `war_loop.py` / `wait_month.py "Nd"`（大臣写的第一版，现由工具方维护）：war_watch 名字用 render（原来印 %ADJ% / NAME_Deneb）；
+     **不再印敌舰去向**（界面看不到，原来读 movement_manager.target）；"距我方最强舰队 15% 以内"只在跨过阈值时报；新增"敌舰进入 / 来到我方舰队所在或相邻星系"报警；
+     标出交战中的舰队。war_loop 每步先调 enforce_pursuit_leashes，ALERT 全部停（不再过滤 15%）。视野仍是近似（我方 / 占领星系 + 相邻）。
+  2. 追击拴绳：`set_pursuit_leash {fleet_id, system_id?, remove?}`（本地文件 .claude/skills/stellaris-minister/leashes.json）+
+     `enforce_pursuit_leashes`（拴住的舰队往外走或已离开 → move_fleet 回去，替换跟随攻击）。
+  3. `fleet_positions {system_id?}`（只读，近似视野）：星系内坐标、战力、交战、同星系我方 ↔ 他方距离 + 粗估到达天数（距离 / 最慢船 ships.speed，单位未实测）、
+     每条航道的跳点（从各舰队航线节点推出：节点 i 在 A、i+1 在 B → A 里通往 B 的跳点）或银河方位角、是否交战国星系。
+  4. `park_fleet {fleet_id, planet_id}`（移到星球轨道 + 被动姿态）；`move_fleet` 对运兵舰警告：路线经过交战国星系 / 有敌对舰队、目的地不是我方星系且没有我方军舰。
+  5. **交战状态**：存档 fleet.combat.in_combat_with = [{fleet}] 只在正在交战时存在（combat.start_date 是上次交战，不能用）。fleets_of / list_fleets 带 in_combat_with；
+     move_fleet 对交战中的舰队警告"打完才执行"。
+  6. **load_game 后游戏 1–2 分钟消失（根因）**：mcp Python SDK（mcp/os/win32/utilities.py）把 stdio 服务器放进 KILL_ON_JOB_CLOSE、不许脱离的作业对象，
+     服务器 Popen 的游戏也在里面；大臣用 mcpcall.py 每次起一个服务器，调用结束 → 作业关闭 → 游戏被 TerminateProcess（桥接日志没有 detached、没有崩溃转储，
+     两次都在 load_game 返回后）。CREATE_BREAKAWAY_FROM_JOB 在嵌套作业里"成功"但孙进程照样被杀（实测）；现在写 .bat 交给 explorer.exe 启动（实测作业关闭后存活）。
+  7. exec_console 文档写明参数是 {"lines": [...]}（server.py，要重连 MCP 才显示）。

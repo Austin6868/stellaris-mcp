@@ -190,7 +190,8 @@ def _guard(fn):
 @mcp.tool()
 @_guard
 def exec_console(lines: list[str]) -> dict:
-    """在游戏控制台里按顺序执行若干条原始命令（同一帧内执行完）。
+    """在游戏控制台里按顺序执行若干条原始命令（同一帧内执行完）。参数是列表：{"lines": ["game_paused true"]}
+    （不是 line / command；公平模式下只放行 game_paused / speed / help / debug_dumpgamestate / 纯 effect log）。
     返回 ok / game_date / errors（error.log 新增行）/ logs（log 效果的输出）。
     控制台本身的文字回显（如 trigger 的结果）M0 拿不到。play / observe 必须单独一次调用。"""
     is_switch = bool(lines) and lines[0].split()[:1] and lines[0].split()[0].lower() in ('play', 'observe')

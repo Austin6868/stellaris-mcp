@@ -1085,3 +1085,147 @@ def _wars_live(ctx) -> dict:
                     'our_exhaustion_pct': (a if side == 'attacker' else d) if side else None,
                     'their_exhaustion_pct': (d if side == 'attacker' else a) if side else None, 'battles': w['battles']})
     return {'ok': True, 'wars': out}
+
+
+# ---------------- Campaign calculator (emperor 2418: "远洋作战这些东西必须要算清楚" - long-range campaigns calculated before launch) ----
+def _date_days(d) -> int:
+    try:
+        y, m, dd = (int(x) for x in str(d).split('.'))
+        return y * 360 + (m - 1) * 30 + (dd - 1)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _fleet_route(s, fid) -> dict:
+    """The game's own path for a fleet: current system, target, ETA (movement_manager.path.date), systems on the path."""
+    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    mm = f.get('movement_manager') or {}
+    nodes = [n for n in _as_list_any((mm.get('path') or {}).get('node')) if isinstance(n, dict)]
+    systems = []
+    for n in nodes:
+        o = str((n.get('coordinate') or {}).get('origin'))
+        if o not in systems and o != '4294967295':
+            systems.append(o)
+    return {'at': str((mm.get('coordinate') or {}).get('origin')), 'target': str((mm.get('target_coordinate') or {}).get('origin')),
+            'eta': (mm.get('path') or {}).get('date'), 'path_systems': systems}
+
+
+@action('campaign_plan', '远征计算（只读，守战争迷雾）：对一个目标星系，一次算清：(1) 每支舰队 / 运兵舰按游戏自己的路径和到达日期（movement_manager.path.date）'
+        '什么时候到，最晚到达 = 能开打的日子；没往目标走的标出来；(2) 每艘运兵舰上的陆军血量 vs 目标每个殖民地的守军血量，比值，'
+        '要到 1.5 倍 / 2 倍还差几支突击陆军（每支血量取我方现有突击陆军、花费 / 工期取游戏定义）；(3) 主力舰队打目标星堡的 combat_assessment'
+        '（含护盾回复，shields_gone_day）；(4) 各舰队路上我方视野内的敌方军舰，以及护航舰队战力够不够；(5) 按目前的厌战度增速，估算最晚到达时的厌战度。'
+        '看不见的目标给 unknown',
+        params={'target_system_id': '目标星系 ID', 'fleet_ids': '军舰舰队 ID 列表（第一个当主力）', 'transport_fleet_ids': '运兵舰队 ID 列表',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _campaign_plan(ctx, target_system_id, fleet_ids=None, transport_fleet_ids=None, max_age_s: float = 60) -> dict:
+    import math
+    from . import actions_combat
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    tgt = str(int(target_system_id))
+    ids = lambda v: [str(int(x)) for x in (v.split(',') if isinstance(v, str) else (v or []))]  # noqa: E731
+    fleets, transports = ids(fleet_ids), ids(transport_fleet_ids)
+    me = str(s.player_country_id())
+    F = s._section('fleet') or {}
+    vis = actions_combat._vision(s)
+    out = {'snapshot_date': s.date, 'target': s._system_name(tgt), 'target_visible': tgt in vis}
+
+    # (1) arrival dates from the game's own paths
+    arrivals = []
+    for fid in fleets + transports:
+        if actions_combat._fleet_owner(s, fid) != me:
+            arrivals.append({'fleet_id': int(fid), 'error': 'not our fleet'})
+            continue
+        r = _fleet_route(s, fid)
+        f = F.get(fid) or {}
+        row = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'role': 'warfleet' if fid in fleets else 'transport',
+               'at': s._system_name(r['at']) if r['at'] != '4294967295' else 'in transit'}
+        if r['at'] == tgt:
+            row.update(status='already there', eta=s.date)
+        elif r['target'] == tgt and r['eta']:
+            row.update(status='heading there', eta=r['eta'], path_systems_known=len(r['path_systems']))  # the game may compute the path in chunks
+        else:
+            row.update(status='NOT ordered to the target', current_target=s._system_name(r['target']) if r['target'] != '4294967295' else None)
+        row['_path'] = r['path_systems']
+        arrivals.append(row)
+    etas = [a['eta'] for a in arrivals if a.get('eta')]
+    latest = max(etas, key=_date_days) if etas else None
+    out['arrivals'] = [{k: v for k, v in a.items() if not k.startswith('_')} for a in arrivals]
+    out['assault_can_start'] = latest
+    out['not_heading_there'] = [a['fleet_id'] for a in arrivals if a.get('status') == 'NOT ordered to the target']
+
+    # (2) armies aboard vs defenders
+    A = s._section('army') or {}
+    ship_of = {}
+    for fid in transports:
+        for sh in _as_list_any((F.get(fid) or {}).get('ships')):
+            ship_of[str(sh)] = fid
+    aboard = {}
+    for a in A.values():
+        if isinstance(a, dict) and str(a.get('owner')) == me and str(a.get('ship')) in ship_of:
+            d = aboard.setdefault(ship_of[str(a['ship'])], {'armies': 0, 'hp': 0.0})
+            d['armies'] += 1
+            d['hp'] += _f_float(a.get('health'))
+    ours_hp = sum(d['hp'] for d in aboard.values())
+    assault = [a for a in A.values() if isinstance(a, dict) and str(a.get('owner')) == me and a.get('type') == 'assault_army']
+    per_army = (sum(_f_float(a.get('max_health')) for a in assault) / len(assault)) if assault else None
+    out['our_armies'] = {'per_transport': {k: {'armies': v['armies'], 'hp': round(v['hp'])} for k, v in aboard.items()},
+                         'total_armies': sum(v['armies'] for v in aboard.values()), 'total_hp': round(ours_hp),
+                         'assault_army': {'hp_each': round(per_army) if per_army else None, 'cost': {'minerals': 100}, 'build_days': 90}}
+    if tgt in vis:
+        d = actions_combat.system_defenses(s, tgt)
+        cols = []
+        for c in d.get('colonies') or []:
+            if str(c.get('owner')) == me or str(c.get('controller')) == me:
+                continue
+            row = {'planet_id': c['planet_id'], 'planet': c['planet'], 'defender_armies': c['armies'], 'defender_hp': c['army_health'],
+                   'fortification_buildings': c['fortification_buildings']}
+            if c['army_health']:
+                row['ratio_ours_to_theirs'] = round(ours_hp / c['army_health'], 2)
+                for k in (1.5, 2.0):
+                    need = max(0.0, k * c['army_health'] - ours_hp)
+                    row[f'armies_missing_for_{k}x'] = math.ceil(need / per_army) if per_army else None
+            cols.append(row)
+        out['target_colonies'] = cols
+        out['defense_note'] = 'fortification buildings add a defense bonus that is not quantified here - aim above 1.5x'
+    else:
+        out['target_colonies'] = 'unknown (target system outside our vision)'
+
+    # (3) main fleet vs the target's starbase (with regen)
+    if fleets:
+        try:
+            ca = actions_combat._combat_assessment(ctx, fleets[0], system_id=int(tgt), max_age_s=max_age_s)
+            m = ca.get('matchup') or {}
+            out['siege'] = {'verdict': m.get('verdict'), 'simulation': m.get('simulation'), 'unknown': ca.get('unknown'),
+                            'starbase': (ca.get('system_defenses') or {}).get('starbase')}
+        except ValueError as e:
+            out['siege'] = f'unknown ({e})'
+
+    # (4) enemy warfleets along each fleet's path (our vision only) vs the escort
+    escort_power = sum(_f_float((F.get(f) or {}).get('military_power')) for f in fleets)
+    route = []
+    for a in arrivals:
+        hz = _enemy_warfleets(s, set(a.get('_path') or []))
+        if hz:
+            route.append({'fleet_id': a['fleet_id'], 'enemies_on_path': hz,
+                          'enemy_power': round(sum(h.get('power') or 0 for h in hz)), 'our_warfleets_power': round(escort_power)})
+    out['route_threats'] = route or 'none visible on the paths'
+
+    # (5) war exhaustion at the latest arrival, extrapolated from the average rate so far
+    try:
+        wl = _wars_live(ctx).get('wars') or []
+        ex = []
+        for w in wl:
+            war = (s._section('war') or {}).get(str(w['war_id'])) or {}
+            start = war.get('start_date') if isinstance(war, dict) else None
+            months = max(1.0, (_date_days(s.date) - _date_days(start)) / 30) if start else None
+            ours = w.get('our_exhaustion_pct')
+            rate = ours / months if months and ours is not None else None
+            ahead = (_date_days(latest) - _date_days(s.date)) / 30 if latest else None
+            ex.append({'war_id': w['war_id'], 'our_exhaustion_now_pct': ours, 'their_exhaustion_now_pct': w.get('their_exhaustion_pct'),
+                       'avg_rate_pct_per_month': round(rate, 2) if rate is not None else None,
+                       'estimated_at_assault_pct': round(ours + rate * ahead, 1) if rate is not None and ahead is not None else None})
+        out['war_exhaustion'] = ex
+    except Exception as e:  # noqa: BLE001
+        out['war_exhaustion'] = f'unknown ({e})'
+    return out

@@ -371,7 +371,12 @@ def list_outpost_targets(max_jumps: int = 2, max_age_s: float | None = None) -> 
 def build_outpost(fleet_id: str, system_id: str, dry_run: bool = False) -> dict:
     """命令建造船去目标星系修前哨（和在界面上点"建恒星基地"再选星系完全一样，正常扣合金和影响力）。
     fleet_id 是建造船所在舰队（list_fleets 里 class=shipclass_constructor），system_id 来自 list_outpost_targets。
-    dry_run=true 只让游戏校验（含能否到达），不下令。"""
+    dry_run=true 只让游戏校验（含能否到达），不下令。挨着会要求清边境的堕落帝国的星系一律拒绝（要修请用 run_action outpost 并带
+    accept_fallen_empire_risk=true）。"""
+    s = _snapshot(_default_age(None))
+    fe = s.fallen_empire_border(str(system_id))
+    if any(x['demands_clear_borders'] for x in fe) and not dry_run:
+        raise ToolError(s.fallen_empire_text(str(system_id)) + ' - refused; run_action outpost {..., accept_fallen_empire_risk: true} to override')
     return _player_cmd('build_outpost', fleet_id=int(fleet_id), system_id=int(system_id), dry_run=bool(dry_run))
 
 

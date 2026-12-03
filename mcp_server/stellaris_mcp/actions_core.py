@@ -215,6 +215,10 @@ def _with_confirmation(fn, name, skip_verify_if=None):
         res = fn(ctx, *args, **kwargs)
         if not isinstance(res, dict) or before is None:
             return res
+        if res.get('refused_by_tool'):
+            # The tool refused before sending any command (2423.07: outpost next to a fallen empire); comparing saves of a
+            # running game would only show the game ticking and flag a false "it probably succeeded"
+            return res
         import time
         changes = []
         for i in range(3):  # 命令在下一帧执行；【已验证 2026-12-01】暂停时也执行（舰队姿态改了、日期没动）
@@ -332,6 +336,8 @@ def _leader_pool(s) -> tuple[dict, dict]:
 
 def _system_owners(s) -> dict:
     """星系 → 所有者国家 ID（按星系里恒星基地的所有者：恒星基地 station 船 → 舰队 → 国家 fleets_manager）。"""
+    if hasattr(s, 'system_owner_map'):
+        return s.system_owner_map()
     fleet_owner = {}
     for cid, c in s.countries().items():
         if isinstance(c, dict):

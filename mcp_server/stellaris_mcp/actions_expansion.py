@@ -22,8 +22,15 @@ def _check_outpost(ctx, fleet_id: str, system_id: str) -> dict:
 @action('outpost', '【dry_run=false 时会改动游戏】修前哨（同 MCP 工具 build_outpost，但带 dry_run，且未知参数直接报错）。'
         'append=true = 按住 Shift 追加到这艘船的指令队列（一艘建造船连排几个前哨；影响力在轮到那一单时才扣）',
         params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID', 'append': '追加到指令队列（Shift），默认 false = 替换当前指令',
-                'dry_run': '只让游戏校验，默认 false'})
-def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False) -> dict:
+                'dry_run': '只让游戏校验，默认 false',
+                'accept_fallen_empire_risk': '目标挨着会要求清边境的堕落帝国时，默认拒绝下令；true = 明知风险仍修'})
+def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False, accept_fallen_empire_risk: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    fe = s.fallen_empire_border(str(system_id))
+    fe_text = s.fallen_empire_text(str(system_id))
+    if any(x['demands_clear_borders'] for x in fe) and not dry_run and not accept_fallen_empire_risk:
+        return {'ok': False, 'refused_by_tool': True, 'output': fe_text, 'dry_run': False,
+                'hint': 'pick another system, or pass accept_fallen_empire_risk=true if the emperor accepts the risk'}
     if append:
         # 同一条前哨命令（0x259add0），走通用的 fleet_target_order：目标 {3, -1, 星系}、种类 0x0a、+0x3d 追加
         # 【已验证 dry-run 2212】和 build_outpost 对同样的目标给出逐字相同的游戏原因（"already performing"、"not fully surveyed. Lacking …"）
@@ -31,7 +38,10 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
                                system_id=int(system_id), kind=0x0a, append=True, dry_run=bool(dry_run))
     else:
         r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
+    if fe_text:
+        out['warning'] = fe_text
+    return out
 
 
 # ---------------- 殖民（扩张规划界面同款命令；游戏校验 + 界面把关的三项检查） ----------------
@@ -182,6 +192,11 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
                              'jumps_from_our_systems': dist.get(sysid), 'habitability_guess': g})
     need_outpost.sort(key=lambda x: (0 if x['habitability_guess'].startswith(('理想', '盖亚')) else 1, x['jumps_from_our_systems'],
                                      -int(x['size'] or 0)))
+    # Fallen-empire border (minister 2423.06, fallen_empires.7): mark targets whose system touches a fallen empire's system
+    for row in out + need_outpost:
+        fe = s.fallen_empire_text(str(row.get('system_id')))
+        if fe:
+            row['fallen_empire_border'] = fe
     return {'species_checked': [{'species_id': int(sp), 'species': render((sdb.get(sp) or {}).get('name')),
                                  'pops_internal': ours.get(sp)} for sp in sp_ids],
             'colony_ship_design': designs[0], 'targets': out,
@@ -211,7 +226,12 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=0, species_id=N
         species_id = int(c.get('founder_species_ref') or 0)
     r = ctx.pipe().colonize(int(planet_id), int(species_id), int(design_id), int(starbase_id), str(designation or ''),
                             dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
+    fe = s.fallen_empire_text(str((p.get('coordinate') or {}).get('origin')))
+    if fe:
+        out['warning'] = fe + ' - a colony here would be destroyed if we accept such a demand'
+    return out
 
 
 # ---------------- 采矿站 / 研究站、手动勘测（命令层，和地图右键"建空间站" / "勘测"一样） ----------------
@@ -296,17 +316,9 @@ def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool
 # 公平性：只用界面星图上看得到的东西——我方探索过的星系（galactic_object.<id>.discovery 含我方）的主人和航道；
 # 没探索过的邻居只给"有一条航道通向它"（星图上也画得出来），不给主人、不从它再往外走。
 def _known_systems(s) -> set:
-    """Systems on our map: owned, `discovery` contains us, or in our country's `visited_objects` (minister 2422.12: Firam 569 /
-    Sheliak 487 have discovery = [12] only, yet our ships were there and claim_system accepted them)."""
-    me = str(s.player_country_id())
-    G = s._section('galactic_object')
-    out = set(s.owned_system_ids())
-    _, c = s.country(me)
-    out |= {str(x) for x in _as_list_any((c or {}).get('visited_objects'))}
-    for sid, g in G.items():
-        if isinstance(g, dict) and me in [str(x) for x in _as_list_any(g.get('discovery'))]:
-            out.add(str(sid))
-    return out
+    """Systems on our map (Snapshot.known_system_ids): owned, `discovery` contains us, or in our `visited_objects` (minister
+    2422.12: Firam 569 / Sheliak 487 have discovery = [12] only, yet our ships were there and claim_system accepted them)."""
+    return s.known_system_ids()
 
 
 def _science_fleet_ids(s) -> list:

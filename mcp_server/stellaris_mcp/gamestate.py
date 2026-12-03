@@ -345,6 +345,99 @@ class Snapshot:
         return out
 
     # ---------------- 领土 / 前哨目标 ----------------
+    def system_owner_map(self) -> dict:
+        """System -> owner country ID (owner of the system's starbase: station ship -> fleet -> country fleets_manager). Cached."""
+        if getattr(self, '_sys_owner_cache', None) is not None:
+            return self._sys_owner_cache
+        fleet_owner = {}
+        for cid, c in self.countries().items():
+            if isinstance(c, dict):
+                for ref in (c.get('fleets_manager') or {}).get('owned_fleets') or []:
+                    fleet_owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = str(cid)
+        ships = self._section('ships') or {}
+        sm = (self._section('starbase_mgr') or {}).get('starbases') or {}
+        out = {}
+        for sysid, g in (self._section('galactic_object') or {}).items():
+            if not isinstance(g, dict):
+                continue
+            for sb in _as_list(g.get('starbases')):
+                st = (sm.get(str(sb)) or {}).get('station')
+                o = fleet_owner.get(str((ships.get(str(st)) or {}).get('fleet')))
+                if o is not None:
+                    out[str(sysid)] = o
+                    break
+        self._sys_owner_cache = out
+        return out
+
+    def known_system_ids(self) -> set:
+        """Systems on our map: owned, discovery contains us, or visited by our ships (country visited_objects)."""
+        me = self.player_country_id()
+        _, c = self.country(me)
+        out = set(self.owned_system_ids()) | {str(x) for x in _as_list((c or {}).get('visited_objects'))}
+        for sid, g in (self._section('galactic_object') or {}).items():
+            if isinstance(g, dict) and me in [str(x) for x in _as_list(g.get('discovery'))]:
+                out.add(str(sid))
+        return out
+
+    def fallen_empire_border(self, system_id) -> list:
+        """Fallen / awakened empires owning a known system one hyperlane away from `system_id`: [{country_id, name, type,
+        personality, demands_clear_borders, opinion_of_us, fe_system_id, fe_system}].
+
+        Minister 2423.06: an outpost at Kazon 537 (next to Hiffnar Vestige's Iflore 191) brought fallen_empires.7. The rule
+        (events/fallen_empire_events.txt fallen_empires.3 -> .7): a fallen empire whose personality has demands_clear_borders
+        (fallen_empire_xenophobe) and whose opinion of us is < -99 demands that we abandon every system with a hyperlane to
+        its own systems; accepting runs fallen_empire_cleanse_border_worlds_effect (destroys our non-capital colonies and our
+        starbases in those systems, subjects too) + fallen_empire_humiliate_effect (10 years humiliated); refusing angers it."""
+        import re
+        from . import config
+        if getattr(self, '_fe_clear_cache', None) is None:
+            clear = set()
+            for f in (config.GAME_DIR / 'common' / 'personalities').glob('*.txt'):
+                txt = f.read_text(encoding='utf-8-sig', errors='replace')
+                heads = list(re.finditer(r'^(\w+)\s*=\s*\{', txt, re.M))
+                for i, m in enumerate(heads):
+                    body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+                    if re.search(r'demands_clear_borders\s*=\s*yes', body):
+                        clear.add(m.group(1))
+            self._fe_clear_cache = clear
+        me = self.player_country_id()
+        go = self._section('galactic_object') or {}
+        owners = self.system_owner_map()
+        known = self.known_system_ids()
+        out = []
+        for h in _as_list((go.get(str(system_id)) or {}).get('hyperlane')):
+            t = str(h.get('to')) if isinstance(h, dict) else None
+            if not t or t not in known:
+                continue
+            o = owners.get(t)
+            _, c = self.country(o) if o is not None else (None, None)
+            if not isinstance(c, dict) or c.get('type') not in ('fallen_empire', 'awakened_fallen_empire'):
+                continue
+            op = None
+            for r in _as_list((c.get('relations_manager') or {}).get('relation')):
+                if isinstance(r, dict) and str(r.get('country')) == me:
+                    op = r.get('relation_current')
+            out.append({'country_id': o, 'name': render(c.get('name')), 'type': c.get('type'), 'personality': c.get('personality'),
+                        'demands_clear_borders': c.get('personality') in self._fe_clear_cache,
+                        'opinion_of_us': float(op) if op is not None else None, 'fe_system_id': t, 'fe_system': self._system_name(t)})
+        return out
+
+    def fallen_empire_text(self, system_id) -> str | None:
+        """One-line warning for tools, or None."""
+        fe = self.fallen_empire_border(system_id)
+        if not fe:
+            return None
+        parts = []
+        for x in fe:
+            if x['demands_clear_borders']:
+                parts.append(f"borders {x['name']}'s {x['fe_system']} ({x['personality']}, opinion of us {x['opinion_of_us']}): it demands "
+                             "that we abandon such systems (fallen_empires.7, sent when its opinion of us < -99) - accepting destroys our "
+                             "non-capital colonies and starbases in every system adjacent to it + 10 years humiliated; refusing angers it")
+            else:
+                parts.append(f"borders {x['name']}'s {x['fe_system']} ({x['type']}, {x['personality']}, opinion of us {x['opinion_of_us']}) - "
+                             'no clear-borders demand for this personality, but a fallen empire next door')
+        return 'FALLEN EMPIRE: ' + '; '.join(parts)
+
     def owned_system_ids(self) -> set[str]:
         """我方拥有的星系 = 我方恒星基地舰队所在的星系（避开 starbase_mgr 结构未核实的问题）。"""
         pid = self.player_country_id()
@@ -387,9 +480,13 @@ class Snapshot:
             if starbases:
                 continue
             done, total = self.survey_progress(sid)
-            out.append({'system_id': sid, 'name': render(g.get('name')), 'jumps': d,
-                        'planets': total, 'surveyed_planets': done, 'fully_surveyed': total > 0 and done == total,
-                        'star_class': g.get('star_class')})
+            row = {'system_id': sid, 'name': render(g.get('name')), 'jumps': d,
+                   'planets': total, 'surveyed_planets': done, 'fully_surveyed': total > 0 and done == total,
+                   'star_class': g.get('star_class')}
+            fe = self.fallen_empire_text(sid)
+            if fe:
+                row['fallen_empire_border'] = fe
+            out.append(row)
         return out
 
     def planet_surveyed_hint(self, p: dict) -> bool:
@@ -424,6 +521,11 @@ class Snapshot:
         else:
             if [x for x in _as_list(g.get('starbases')) if x not in (None, '4294967295')]:
                 blockers.append(f"{render(g.get('name'))} 已经有恒星基地（被占了）")
+            fe = self.fallen_empire_border(str(system_id))
+            if any(x['demands_clear_borders'] for x in fe):
+                blockers.append(self.fallen_empire_text(str(system_id)) + ' (outpost tool refuses unless accept_fallen_empire_risk=true)')
+            elif fe:
+                warnings.append(self.fallen_empire_text(str(system_id)))
             done, total = self.survey_progress(str(system_id))
             if total and done < total:
                 warnings.append(f"{render(g.get('name'))} may not be fully surveyed ({done}/{total} planets by the save) - the game "

@@ -9,8 +9,8 @@ jobs:
     # Static checks + offline tests (source-only; no game, no bridge needed)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install lint / test tools
@@ -24,8 +24,13 @@ jobs:
     # Build the injected DLLs (loader + core) so C++ compile errors are caught before a hot reload
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Configure (VS 2022, x64)
-        run: cmake -S native -B native/build -G "Visual Studio 17 2022" -A x64
-      - name: Build (Release)
-        run: cmake --build native/build --config Release
+      - uses: actions/checkout@v5
+      # Whatever Visual Studio the runner image has (windows-latest dropped VS 2022): x64 developer environment + Ninja,
+      # same generator as native/build.cmd
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Configure (Ninja, Release, x64)
+        run: cmake -S native -B native/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build native/build

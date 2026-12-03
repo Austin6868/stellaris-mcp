@@ -389,6 +389,9 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    parked PASSIVE at the star ~185 units off its path. So: park transports passive away from the lanes the
    enemy uses, let the warfleet finish its fight, then bring them together. Check positions with
    `fleet.<id>.movement_manager.coordinate` (jump point to system B lies on the edge toward B).
+   **Answering a popup by hand resumes the game.** In 2410 a manual answer_event un-paused it and it ran
+   8 months unattended while I queued builds. Always send `game_paused true` right after a manual
+   answer_event (war_loop does this itself).
    **In wartime watch both sides every step (emperor's order, 2411).** Step 1 month while fleets are in
    contact and run `scripts/war_watch.py` after refresh: our fleets (power, location, ETA, MIA) and every
    enemy warfleet in sight (our fleet/station systems, occupied systems, and their neighbours). Compare

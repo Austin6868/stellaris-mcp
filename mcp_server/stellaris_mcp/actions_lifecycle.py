@@ -161,10 +161,18 @@ def _load_game(ctx, save: str, confirm: bool = False) -> dict:
         os.write(fd, str(os.getpid()).encode())
         os.close(fd)
     except FileExistsError:
-        if _t.time() - os.path.getmtime(lock) < 600:
-            return {'ok': False, 'error': '另一个 load_game 正在进行（10 分钟内的锁）；等它结束'}
+        # Stale lock: its owner process is gone (minister 2417: the game crashed during a load, the caller was killed, the lock
+        # stayed and every retry was refused for 10 minutes). Take it over when the owner pid is dead and no game is running.
+        try:
+            owner = int(open(lock, encoding='utf-8').read().strip() or 0)
+        except (OSError, ValueError):
+            owner = 0
+        if _pid_alive(owner) and _t.time() - os.path.getmtime(lock) < 600:
+            return {'ok': False, 'error': f'另一个 load_game 正在进行（进程 {owner}，最多 4 分钟；游戏崩溃时它会马上返回）；等它结束'}
         os.remove(lock)
-        return {'ok': False, 'error': '清掉了过期的 load_game 锁，请重试'}
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
     try:
         return _load_game_locked(ctx, target, meta)
     finally:
@@ -172,6 +180,22 @@ def _load_game(ctx, save: str, confirm: bool = False) -> dict:
             os.remove(lock)
         except OSError:
             pass
+
+
+def _pid_alive(pid: int) -> bool:
+    """Is a process with this pid still running (Windows: OpenProcess + GetExitCodeProcess == STILL_ACTIVE)?"""
+    if not pid:
+        return False
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259
+    finally:
+        k32.CloseHandle(h)
 
 
 def _launch_detached(argv: list, cwd: str) -> str:
@@ -269,6 +293,13 @@ def _load_game_locked(ctx, target, meta) -> dict:
     state = None
     while _t.time() - t0 < 240:
         _t.sleep(3)
+        # The game can crash while loading (minister 2417: divide by zero ~45 s after launch). Without this check the call
+        # waited the full 4 minutes holding the load lock, and retries were refused meanwhile.
+        if _t.time() - t0 > 20 and not _game_processes():
+            from pathlib import Path as _P
+            crashes = sorted((_P.home() / 'Documents' / 'Paradox Interactive' / 'Stellaris' / 'crashes').glob('stellaris_*'))
+            return {'ok': False, 'steps': steps, 'error': '游戏进程在读档过程中退出了（多半崩溃），可以直接重试 load_game',
+                    'crash_dump': crashes[-1].name if crashes else None}
         try:
             state = _lifecycle(pipe).get('state')
             if state == 'in_game':

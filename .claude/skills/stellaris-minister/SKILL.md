@@ -382,6 +382,13 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    same system as the doomstack (move both with the same orders, transports evasive) and land only
    after the starbase falls with the warfleet in orbit. With "allow surrender" bombardment policy, a
    warfleet orbiting an enemy colony can also force surrender without armies (slow).
+   Replaying the loss twice (2410, reloads) showed the mechanics: (a) a fleet in combat with a starbase
+   cannot move until the fight ends, so it cannot rescue anyone; (b) EVASIVE transports flee toward a
+   jump point when a hostile enters, which can be the enemy's own exit point, where they get caught while
+   charging the jump; (c) an enemy fleet passing through only to reach another system ignored transports
+   parked PASSIVE at the star ~185 units off its path. So: park transports passive away from the lanes the
+   enemy uses, let the warfleet finish its fight, then bring them together. Check positions with
+   `fleet.<id>.movement_manager.coordinate` (jump point to system B lies on the edge toward B).
    **In wartime watch both sides every step (emperor's order, 2411).** Step 1 month while fleets are in
    contact and run `scripts/war_watch.py` after refresh: our fleets (power, location, ETA, MIA) and every
    enemy warfleet in sight (our fleet/station systems, occupied systems, and their neighbours). Compare

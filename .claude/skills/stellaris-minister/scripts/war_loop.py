@@ -86,8 +86,8 @@ def main():
         return con.set_paused(p).game_date
 
     def battles(max_age):
-        """{key: info} for every battle in wars we are in (from the dump's war section)."""
-        w = A._list_wars(ctx, max_age)
+        """{key: info} for every battle in wars we are in (from the dump's war section).
+        No list_wars here: it costs ~4 s (occupation analysis) and only the exhaustion numbers were used (now wars_live)."""
         snap = ctx.snapshot(max_age)
         me = str(snap.player_country_id())
         out = {}
@@ -110,7 +110,7 @@ def main():
                 out[key] = {"date": b.get("date"), "type": b.get("type"), "system": b.get("system"), "colony": b.get("colony"),
                             "our_losses": ob["our_losses"], "their_losses": ob["their_losses"],
                             "our_exhaustion": ob["our_exhaustion_added_pct"] / 100, "we_won": ob["we_won"]}
-        return out, w
+        return out, None
 
     def battle_matters(bi):
         """Stop only for battles that need attention (minister 2412: every 0/0 skirmish with a starbase stopped the loop)."""
@@ -210,17 +210,18 @@ def main():
     def stop(why):
         print(f"STOP ({set_paused(True)}) {why}")
 
-    base = ctx.snapshot(0)
-    seen_battles, _ = battles(REUSE)
-
     def days(d):
         y, m, dd = ([int(x) for x in str(d).split(".")] + [1, 1])[:3]
         return y * 360 + (m - 1) * 30 + dd
+    # Unpause first, dump after (2026-12-02, user: shorten "minister's last token -> game running"): the popup check is a
+    # memory read (~0 s); the baseline dump (~1.6 s) and battle baseline are taken while the game already runs.
     why = handle_popups(ctx)
     if why:
         return stop(why)
     cur = set_paused(False)
     print(f"running from {cur}, {STEPS} steps of {STEP}")
+    base = ctx.snapshot(0)
+    seen_battles, _ = battles(REUSE)
     for i in range(STEPS):
         target = ym(cur) + (DAYS or MONTHS)
         last, last_change = cur, time.time()
@@ -275,9 +276,10 @@ def main():
         why = handle_popups(ctx)
         if why:
             return stop(why)
-        b, w = battles(REUSE)
-        for war in w.get("wars", []) or []:
-            print("exhaustion us/them:", war.get("attacker_war_exhaustion_pct"), war.get("defender_war_exhaustion_pct"))
+        b, _ = battles(REUSE)
+        for war in ctx.pipe().request("wars_live").get("wars") or []:  # memory read, ~2 ms (list_wars took ~4 s)
+            print(f"war {war['id']} exhaustion attacker/defender: {war['attacker_exhaustion'] * 100:.1f}% / "
+                  f"{war['defender_exhaustion'] * 100:.1f}%")
         why = ground_report(s, "")
         if why:
             return stop(why)

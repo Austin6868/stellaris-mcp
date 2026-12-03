@@ -48,7 +48,9 @@ def _popup_view(p: dict) -> dict:
         d = events_db.get(p['key']) if p.get('key') else None
     except Exception:  # noqa: BLE001
         d = None
-    texts = [o.get('text') for o in d['options']] if d and len(d.get('options', [])) == p['n_options'] else []
+    aligned = d and len(d.get('options', [])) == p['n_options']
+    texts = [o.get('text') for o in d['options']] if aligned else []
+    dangers = [o.get('danger') or [] for o in d['options']] if aligned else []
     shown = p.get('shown_options')
     prefix = f"{p['key']}.option."
     opts = []
@@ -56,6 +58,8 @@ def _popup_view(p: dict) -> dict:
         opts.append({'index': i, 'key': k[len(prefix):] if k.startswith(prefix) else k,
                      'text': texts[i] if i < len(texts) else None,
                      'shown': (i in shown) if isinstance(shown, list) else None})
+        if i < len(dangers) and dangers[i]:
+            opts[-1]['DANGER'] = dangers[i]
     return {'player_event_id': p['player_event_id'], 'event': p['key'],
             'title': d.get('title') if d else None, 'kind': d.get('kind') if d else None,
             'shown_known': isinstance(shown, list),
@@ -76,8 +80,9 @@ def _list_popups(ctx) -> dict:
         '须先由皇帝确认界面上显示的是哪个选项，再传 force=true。',
         params={'player_event_id': 'list_popups 返回的 player_event_id',
                 'option': '选项 index（整数），或选项内部名 / 文本里的一段（必须唯一匹配）',
-                'force': '跳过"界面是否显示"检查（游戏自己的校验照样生效），默认 false'})
-def _answer_event(ctx, player_event_id: int, option, force: bool = False) -> dict:
+                'force': '跳过"界面是否显示"检查（游戏自己的校验照样生效），默认 false',
+                'accept_danger': '选项带 DANGER（如接受机械堕落帝国的接种）时工具默认拒绝；true = 皇帝明确要选它'})
+def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept_danger: bool = False) -> dict:
     pipe = ctx.pipe()
     pops = {p['player_event_id']: p for p in pipe.list_popups().get('popups', [])}
     pid = int(player_event_id)
@@ -95,6 +100,12 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False) -> dic
         if len(hits) != 1:
             raise ValueError(f'选项 "{option}" 匹配到 {len(hits)} 个：{[(o["index"], o["key"]) for o in hits]}；请用 index')
         idx = hits[0]['index']
+    pick = next((o for o in all_opts if o['index'] == idx), None)
+    if pick and pick.get('DANGER') and not accept_danger:
+        # force only skips the "shown in the UI" check; a dangerous option needs its own explicit flag
+        return {'ok': False, 'refused_by_tool': True, 'event': view['event'], 'option': pick,
+                'output': 'refused: ' + '; '.join(pick['DANGER']),
+                'hint': 'pick another option (e.g. refuse), or accept_danger=true if the emperor explicitly wants this one'}
     was_paused = _is_paused(pipe)
     r = pipe.answer_event(pid, idx, force=bool(force))
     chosen = next((o for o in all_opts if o['index'] == idx), None)

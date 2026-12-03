@@ -90,6 +90,38 @@ def _classify(options: list[dict], hide_window: bool) -> tuple[str, str]:
     return 'maybe_decision', '有带条件的选项，实际显示几个取决于条件，以游戏内为准'
 
 
+# Event options that add one of these modifiers are dangerous: answer_event refuses them unless accept_danger=true.
+# Emperor 2426 ("别要外星人的药"): accepting the machine fallen empire's inoculations (fallen_machine_empire.11 option a) adds
+# machine_empire_inoculations; ~10 years later fallen_machine_empire.12 may replace it with machine_empire_mutations
+# ("Incompatible Inoculations": pop happiness -20%, logistic growth -10%, leader lifespan -10 for 3600 days) - 19 planets fell
+# below 40 stability in the 2426 timeline. The good outcome (.13) is a coin flip the emperor does not want.
+DANGEROUS_MODIFIERS = {
+    'machine_empire_inoculations': 'machine fallen empire inoculations: can turn into "Incompatible Inoculations" (fallen_machine_empire.12): '
+                                   'pop happiness -20%, growth -10%, leader lifespan -10 for 10 years - empire-wide stability collapse (2426)',
+    'machine_empire_inoculations_xenophobe': 'machine fallen empire inoculations (xenophobe variant): same risk as machine_empire_inoculations',
+}
+
+
+def _option_dangers(option: dict) -> list[str]:
+    """Reasons an option is dangerous: add_modifier of a DANGEROUS_MODIFIERS key anywhere in its effects (explicit stack, no recursion)."""
+    out, stack = [], [option]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        for k, v in node.items():
+            if k == 'add_modifier':
+                for am in (v if isinstance(v, list) else [v]):
+                    m = am.get('modifier') if isinstance(am, dict) else None
+                    if m in DANGEROUS_MODIFIERS and DANGEROUS_MODIFIERS[m] not in out:
+                        out.append(DANGEROUS_MODIFIERS[m])
+            stack.append(v)
+    return out
+
+
 @lru_cache(maxsize=512)
 def get(event_id: str) -> dict | None:
     hit = _index().get(event_id)
@@ -115,7 +147,8 @@ def get(event_id: str) -> dict | None:
         name = o.get('name')
         key = name if isinstance(name, str) else (name.get('text') if isinstance(name, dict) else None)
         options.append({'key': key, 'text': _loc(key),
-                        'conditional': any(k in o for k in ('trigger', 'allow', 'exclusive_trigger'))})
+                        'conditional': any(k in o for k in ('trigger', 'allow', 'exclusive_trigger')),
+                        'danger': _option_dangers(o)})
     title = d.get('title')
     title_key = title if isinstance(title, str) else None
     kind, why = _classify(options, d.get('hide_window') == 'yes')

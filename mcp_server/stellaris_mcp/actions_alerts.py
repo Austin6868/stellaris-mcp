@@ -430,6 +430,15 @@ def collect(ctx, s) -> list:
         _domestic_alerts(s, add)
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'domestic alert checks failed: {type(e).__name__}: {e}', priority='LOW')
+    # Upgrades available / empty leader posts (emperor 2425): one line per category, reminders only
+    try:
+        from . import actions_advisor
+        for line in actions_advisor.upgrade_lines(actions_advisor.cached_upgrade_summary(s)):
+            add('upgrades_available', line, {'category': line.split(':', 1)[0]}, title='Upgrades available', priority='LOW')
+        for line in actions_advisor.vacancy_lines(actions_advisor.leader_vacancies(s)):
+            add('leader_vacancy', line, {'what': line.split(':', 1)[0]}, title='Leader posts empty', priority='MEDIUM')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'upgrade / leader checks failed: {type(e).__name__}: {e}', priority='LOW')
     order = {'HIGH': 0, 'MEDIUM': 1, 'LOW': 2}
     out.sort(key=lambda a: (not a['important'], order.get(a['priority'], 3)))
     return out

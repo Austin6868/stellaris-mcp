@@ -427,6 +427,11 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    each), `combat_assessment` with regen for every starbase on the way, hostile fleets on the route,
    and what the peace terms would actually give (status quo keeps only claimed + occupied systems).
    If the numbers don't close, pick a nearer target.
+   **Bombard, then land (emperor, 2419).** A warfleet in orbit grinds defenders down steadily
+   (Unity 12 armies / 4500 HP -> 10 / 3441 in two years). Park the fleet over the target colony as soon
+   as the starbase is down and keep it there until the transports arrive; land when our army HP is
+   comfortably above what is left. Also: transports path like civilians and will not route through
+   hostile non-empire fleets (drones, sometimes leviathans); clear the route or escort them.
    **Look before you chase (campaign 6, 2416; cost a reload).** `attack_fleet` follows its target
    anywhere. 1st Fleet chased a 2-corvette remnant into Firam, an unscouted system with a starhold:
    kinetic mass drivers shredded our shields while our corvette plasma did x0.25 against its shields;

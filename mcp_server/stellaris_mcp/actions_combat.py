@@ -531,6 +531,17 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
         else:
             verdict = f"no decision in {sim['days_simulated']} days: we keep ~{a['left_pct']}%, the enemy ~{d['left_pct']}% (retreat / disengage likely)"
         out['matchup'] = {'simulation': sim, 'verdict': verdict, 'why': notes}
+        # Cross-check with the game's own military power (it includes tech / tradition / crisis modifiers the simulation
+        # leaves out). 2453.02: the sim said we beat a 72k Contingency fleet with 25k power and keep 97%.
+        our_pw = sum(_f_float(F.get(x, {}).get('military_power')) for x in ofids)
+        en_pw = sum(_f_float(e.get('military_power')) for e in out.get('enemy_fleets') or [])
+        if our_pw and en_pw:
+            ratio = en_pw / our_pw
+            check = {'our_military_power': round(our_pw), 'enemy_military_power': round(en_pw), 'enemy_to_us': round(ratio, 2)}
+            if (ratio >= 1.5 and verdict.startswith('we win')) or (ratio <= 0.67 and verdict.startswith('we lose')):
+                check['WARNING'] = ('the simulation disagrees with the game military power, which includes damage / fire-rate / '
+                                    'crisis modifiers the simulation ignores - trust the power ratio over the simulated verdict')
+            out['matchup']['power_check'] = check
     out['unknown'] = unknown
     out['not_modelled'] = ['tech / tradition / commander / doctrine damage and fire-rate bonuses (CSV base values for both sides)',
                            "regen RATING (percent) modifiers - only the components' Daily Regen is simulated",

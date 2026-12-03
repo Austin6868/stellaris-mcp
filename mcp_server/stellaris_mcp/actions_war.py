@@ -987,3 +987,29 @@ def ground_combat_status(s) -> list:
 def _ground_combat(ctx, max_age_s: float = 30) -> dict:
     s = ctx.snapshot(max_age_s)
     return {'snapshot_date': s.date, 'battles': ground_combat_status(s)}
+
+
+# ---------------- Live war numbers (2026-12-02, minister: wanted the pipe op as an action) ----------------
+@action('wars_live', '我方参与的战争实时数字（只读，读游戏内存，约 2 毫秒，不导出）：每场战争的攻 / 守方厌战度（%）、战斗次数、我方是哪一方。'
+        '盯厌战度、判断有没有新战斗用它；战争目标 / 占领 / 最近战斗详情用 list_wars',
+        params={})
+def _wars_live(ctx) -> dict:
+    r = ctx.pipe().request('wars_live')
+    sides = {}
+    try:  # our side per war from the cached snapshot (no dump); live numbers come from memory
+        s = ctx.snapshot(None)
+        me = str(s.player_country_id())
+        for wid, w in (s._section('war') or {}).items():
+            if isinstance(w, dict):
+                att = {str(x.get('country')) for x in _as_list_any(w.get('attackers')) if isinstance(x, dict)}
+                sides[str(wid)] = 'attacker' if me in att else 'defender'
+    except Exception:  # noqa: BLE001
+        pass
+    out = []
+    for w in r.get('wars') or []:
+        side = sides.get(str(w['id']))
+        a, d = round(w['attacker_exhaustion'] * 100, 2), round(w['defender_exhaustion'] * 100, 2)
+        out.append({'war_id': w['id'], 'our_side': side, 'attacker_exhaustion_pct': a, 'defender_exhaustion_pct': d,
+                    'our_exhaustion_pct': (a if side == 'attacker' else d) if side else None,
+                    'their_exhaustion_pct': (d if side == 'attacker' else a) if side else None, 'battles': w['battles']})
+    return {'ok': True, 'wars': out}

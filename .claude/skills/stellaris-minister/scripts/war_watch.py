@@ -106,6 +106,16 @@ def main():
         tag = f" MIA({mia})" if mia else ""
         print(f"  {fid} {cls.replace('shipclass_', '')} x{n} power {float(p or 0):.0f} at {sysname(sid)}({sid}){tag} eta {eta}")
     print(f"== hostile fleets in sight (enemies: {', '.join(names.get(e, e) for e in sorted(enemies)) or 'none'}) ==")
+    # History of enemy military fleets (all enemy fleets, not only visible ones, are NOT used:
+    # only fleets seen in sight are compared, so merges/growth show up as ALERT lines).
+    import json, tempfile
+    hist_path = os.path.join(tempfile.gettempdir(), "war_watch_hist.json")
+    try:
+        hist = json.load(open(hist_path, encoding="utf-8"))
+    except Exception:
+        hist = {}
+    seen_now = {}
+    my_best = max([float(x[3] or 0) for x in mine if x[1] == "shipclass_military" and not x[5]] or [0])
     any_ = False
     for fid, f in fleets.items():
         if not isinstance(f, dict):
@@ -118,8 +128,26 @@ def main():
             continue
         any_ = True
         tgt = ((f.get("movement_manager") or {}).get("target") or {}).get("coordinate") or {}
-        print(f"  {fid} {names.get(own, own)} x{len(_ids(f.get('ships')))} power {float(f.get('military_power') or 0):.0f}"
-              f" at {sysname(sid)}({sid}) heading {sysname(tgt.get('origin'))}")
+        n_ships = len(_ids(f.get('ships')))
+        power = float(f.get('military_power') or 0)
+        seen_now[fid] = {"ships": n_ships, "power": power}
+        ratio = f" (our best {my_best / power:.2f}x)" if power > 0 and my_best else ""
+        print(f"  {fid} {names.get(own, own)} x{n_ships} power {power:.0f}"
+              f" at {sysname(sid)}({sid}) heading {sysname(tgt.get('origin'))}{ratio}")
+        old = hist.get(fid)
+        if old is None:
+            print(f"  ALERT new enemy fleet in sight: {fid} x{n_ships} power {power:.0f}")
+        elif n_ships > old["ships"] or power > old["power"] * 1.1:
+            print(f"  ALERT enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f} (merge/reinforce)")
+        if power and my_best and my_best / power < 1.15:
+            print(f"  ALERT enemy fleet {fid} within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
+    for fid, old in hist.items():
+        if fid not in seen_now:
+            print(f"  note: enemy fleet {fid} (x{old['ships']}, {old['power']:.0f}) no longer in sight")
+    try:
+        json.dump(seen_now, open(hist_path, "w", encoding="utf-8"))
+    except Exception:
+        pass
     if not any_:
         print("  none visible")
 

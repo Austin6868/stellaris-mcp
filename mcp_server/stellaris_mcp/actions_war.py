@@ -419,10 +419,25 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
     pl = s._section('planets')['planet'].get(str(int(planet_id)))
     if not isinstance(pl, dict) or pl.get('colony') is None:
         raise ValueError(f'星球 {planet_id} 不存在或没有殖民地（只能登陆有殖民地的星球）')
+    # Danger check (emperor: hard rules go into tools): a visible enemy warfleet in the target system and none of our warships
+    warnings = []
+    sysid = str((pl.get('coordinate') or {}).get('origin'))
+    hz = _enemy_warfleets(s, {sysid})
+    if hz:
+        me = str(s.player_country_id())
+        F = s._section('fleet') or {}
+        ours = [x for x in s.fleets_of(me, _skip_fog=True) if x.get('class') == 'shipclass_military'
+                and str(((F.get(str(x['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')) == sysid]
+        if not ours:
+            warnings.append(f'目标星系 {s._system_name(sysid)} 有敌方舰队 {[(h["name"], h.get("power")) for h in hz]}，'
+                            '而我方没有军舰在那里：运兵舰会在轨道上被打（先让舰队清场 / 设护航）')
     # 【已验证 dry-run】命令目标是殖民地 ID（星球 ID 会被当成别的殖民地）
     r = ctx.pipe().request('fleet_land', fleet_id=int(fleet_id), target_id=int(pl['colony']), append=bool(append), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f"on {pl['colony']}", f'on planet {planet_id}'),
-            'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f"on {pl['colony']}", f'on planet {planet_id}'),
+           'dry_run': bool(dry_run)}
+    if warnings:
+        out['warnings'] = warnings
+    return out
 
 
 def _decision_keys(game_dir) -> list[str]:
@@ -708,6 +723,32 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
     if hz:
         out['hostile_fleets_on_path'] = hz
         out['warning'] = '路上有非帝国的军用舰队：军舰能走，民用船的建造 / 勘测指令很可能报"没路"（游戏寻路避开敌对舰队）'
+    return out
+
+
+def _enemy_warfleets(s, systems: set) -> list:
+    """Visible hostile warfleets in these systems: fleets of countries at war with us plus non-empire hostiles
+    (_hostile_presence), only in systems inside our approximate vision (fog of war)."""
+    from . import actions_combat
+    from .localisation import render
+    vis = actions_combat._vision(s)
+    sys_in = {str(x) for x in systems} & vis
+    out = []
+    F = s._section('fleet') or {}
+    for cid in actions_fleets._at_war_with(s):
+        _, c = s.country(cid)
+        for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+            fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+            f = F.get(fid) or {}
+            sid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+            if fid and sid in sys_in and f.get('ship_class') in (None, 'shipclass_military') and _f_float(f.get('military_power')) > 0:
+                out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'country': render((c or {}).get('name')),
+                            'system': s._system_name(sid), 'power': round(_f_float(f.get('military_power')))})
+    from . import actions_alerts
+    hostile_types = actions_alerts._hostile_country_types()  # placid Tiyanki etc. are not hostile (country_types faction.hostile)
+    for h in _hostile_presence(s, sys_in):
+        if h.get('owner_type') in hostile_types:
+            out.append({**h, 'power': round(_f_float(h.get('military_power')))})
     return out
 
 

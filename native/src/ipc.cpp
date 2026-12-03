@@ -991,6 +991,29 @@ std::string handle(const std::string& line) {
             [ids, dry](std::string& out) { return fleet::merge(ids, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_split") {
+        // {fleet_id, ship_ids: "1,2,3", dry_run}
+        auto f = req.find("fleet_id");
+        auto ks = req.find("ship_ids");
+        if (f == req.end() || f->second.kind != json::Value::Number || ks == req.end() || ks->second.kind != json::Value::String)
+            return error_response(id, "fleet_split needs fleet_id and ship_ids (csv)");
+        uint32_t src = static_cast<uint32_t>(f->second.num);
+        std::vector<uint32_t> ids;
+        const std::string& csv = ks->second.str;
+        size_t pos = 0;
+        while (pos < csv.size() && ids.size() < 201) {
+            size_t c = csv.find(',', pos);
+            std::string one = csv.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
+            if (!one.empty()) ids.push_back(static_cast<uint32_t>(strtoul(one.c_str(), nullptr, 10)));
+            if (c == std::string::npos) break;
+            pos = c + 1;
+        }
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [src, ids, dry](std::string& out) { return fleet::split(src, ids, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "build_ship") {
         bool has_s = false, has_d = false;
         double sid = num(req, "starbase_id", -1, &has_s);

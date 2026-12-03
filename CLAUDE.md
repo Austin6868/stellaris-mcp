@@ -1295,3 +1295,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   (armor_hitpoints absent = 0). Evasion = ship size ship_evasion_add (@vars) + utilities. `combat_assessment` simulates the
   exchange layer by layer; fog: enemy in our vision, composition needs military intel tier >= 2 (non-empires visible in sight).
   Tech / commander damage bonuses, shield regen and PD interception are not modelled (listed in the output).
+- **Split fleet (2026-12-02, static)**: command 0x2560150 (0x78), fleet view sub_13a0040: +0x20 country, +0x28 CVector<u32> ship IDs
+  (same vector / assign as merge), +0x40 source fleet, +0x58 std::string name (empty). Pipe op `fleet_split`; MCP `split_fleet`
+  (ship_ids | count [+ ship_size]) returns the new fleet ID from the next dump. Built; first real use pending a core reload.
+- Hard rules in tools (emperor 2026-12-02: "the skill must not hold rigid rules; real hard rules go to tools"): answer_event re-pauses
+  a game that was paused before the call (paused state read by toggling `game_paused` twice); move_fleet / land_armies warn when a
+  transport's path / target system has a visible enemy warfleet (at-war empires + country types with faction.hostile) and no
+  warship of ours; escorts follow a moving escort to its destination (movement_manager.target_coordinate.origin).

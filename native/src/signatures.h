@@ -807,6 +807,16 @@ inline constexpr int kFgVtbl = 0x25;
 inline constexpr int kFgVecVtbl = 0x46;
 inline constexpr int kFgVecAssign = 0x60;
 
+// Fleet split / "new fleet from ships" (2026-12-02, static): command vtable 0x2560150, 0x78 bytes, built by the fleet view
+// sub_13a0040 (FLEET_IN_FTL / NOT_ALLOWED_TO_LEAVE_FLEET in its validator sub_b55370): +0x20 country; +0x28 CVector<u32> of
+// ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 source fleet ID; +0x44 / +0x50 zero;
+// +0x58 std::string new fleet name (empty: SSO, size +0x68 = 0, capacity +0x70 = 15). Validate = vtable slot 0x40, then post.
+// Unique match at 0x13a00e9 (v4.6.0).
+inline constexpr const char* kFleetSplitCmd =
+    "C7 47 08 FF FF FF FF 33 ED 89 6F 0C C7 47 10 00 00 FF FF 66 89 6F 14 40 88 6F 16 89 6F 18 48 8D 0D ?? ?? ?? ?? 48 89 0F 89 47 20 "
+    "48 8D 4F 28 48 8D 05 ?? ?? ?? ?? 48 89 01 48 89 69 08 48 89 69 10 45 8B CD 4D 8B C4 33 D2 E8 ?? ?? ?? ??";
+inline constexpr int kFsVtbl = 0x21;
+
 // 舰队姿态（2026-11-30，静态 + 读内存）：命令虚表 0x259a0c0（0x30）：+0x20 舰队 ID、+0x24 姿态。界面 sub_115a070 在可选姿态里轮换（当前值 = 舰队 +0x460）。
 //   【已验证，读内存对照存档】0 = passive（被动，存档里不写 fleet_stance）、1 = aggressive、2 = evasive。被动舰队不会主动打敌方恒星基地
 //   （游牧事件送的巡洋舰默认被动，大臣的舰队在敌方星系停了 8 个月没开打）。另：0x259a178 切换舰队 +0x464（双态，应是太空生物成长姿态）。

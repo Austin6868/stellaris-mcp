@@ -96,9 +96,9 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
             hostile_sys = [s._system_name(x) for x in path[1:] if str(owners.get(x)) in at_war]
             if hostile_sys:
                 warnings.append(f'运兵舰路线经过交战国星系：{hostile_sys}（敌方恒星基地 / 舰队会打运兵舰）')
-            hz = actions_war._hostile_presence(s, {str(x) for x in path})
+            hz = actions_war._enemy_warfleets(s, {str(x) for x in path})  # at-war empires' warfleets + monsters, within our vision
             if hz:
-                warnings.append(f'运兵舰路线上有敌对舰队：{[(h["name"], h["system"]) for h in hz]}')
+                warnings.append(f'运兵舰路线上 / 目的地有可见的敌方舰队：{[(h["name"], h["system"], h.get("power")) for h in hz]}')
         me = str(s.player_country_id())
         escort = [x for x in s.fleets_of(me, _skip_fog=True) if x.get('class') == 'shipclass_military'
                   and str(((s._section('fleet').get(str(x['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')) == str(dst)]
@@ -999,10 +999,70 @@ def _enforce_merge_moves(ctx) -> dict:
     return {'ok': all(a.get('ok', True) and not a.get('error') for a in acts), 'actions': acts, 'pending': len(_load_merge_moves())}
 
 
+# ---------------- Split ships off a fleet (2026-12-02, minister: detach a small escort from the main stack) ----------------
+def _ship_size_of(s, ship_id) -> str | None:
+    sh = (s._section('ships') or {}).get(str(ship_id)) or {}
+    d = (s._section('ship_design') or {}).get(str((sh.get('ship_design_implementation') or {}).get('design'))) or {}
+    st = _as_list_any(d.get('growth_stages'))
+    return (st[0] if st and isinstance(st[0], dict) else d).get('ship_size')
+
+
+@action('split_fleet', '【会改动游戏】从舰队里拆出几艘船组成新舰队——和舰队界面选中船点"新舰队"一样（命令 0x2560150，游戏校验：跃迁中 / 不允许离队的船会被拒）。'
+        '三选一：ship_ids（指定船）/ count（任意 N 艘）/ ship_size + count（N 艘某尺寸，如 destroyer）。返回新舰队 ID（读内存等拆分落地）',
+        params={'fleet_id': '原舰队 ID', 'ship_ids': '要拆出的船 ID 列表（可选）', 'count': '拆出几艘（可选）',
+                'ship_size': '只拆这个尺寸的船（可选，配合 count）', 'dry_run': '只校验，默认 false'})
+def _split_fleet(ctx, fleet_id, ship_ids=None, count=None, ship_size=None, dry_run: bool = False) -> dict:
+    import time
+    s = ctx.snapshot(60)
+    fid = str(int(fleet_id))
+    me = str(s.player_country_id())
+    _, mc = s.country(me)
+    if fid not in {str(x.get('fleet')) for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)}:
+        raise ValueError(f'舰队 {fid} 不是我方舰队')
+    ships = [str(x) for x in _as_list_any(((s._section('fleet') or {}).get(fid) or {}).get('ships'))]
+    if ship_ids is not None:
+        want = [str(int(x)) for x in (ship_ids.split(',') if isinstance(ship_ids, str) else ship_ids)]
+        bad = [x for x in want if x not in ships]
+        if bad:
+            raise ValueError(f'这些船不在舰队 {fid} 里：{bad}')
+    else:
+        if count is None:
+            raise ValueError('要给 ship_ids，或 count（可加 ship_size）')
+        pool = [x for x in ships if ship_size is None or _ship_size_of(s, x) == ship_size]
+        if len(pool) < int(count):
+            raise ValueError(f'舰队 {fid} 里{ship_size or ""}船只有 {len(pool)} 艘，不够 {count}')
+        want = pool[:int(count)]
+    if len(want) >= len(ships):
+        raise ValueError('要拆出全部船等于没拆：至少留一艘在原舰队（整支调动用 move_fleet）')
+    pipe = ctx.pipe()
+    r = pipe.request('fleet_split', fleet_id=int(fid), ship_ids=','.join(want), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'ship_ids': [int(x) for x in want]}
+    if dry_run or not out['ok']:
+        return out
+    # The new fleet appears once the command executes: poll the live fleet table, then confirm with a dump
+    before = {str(f['id']) for f in pipe.request('fleets_live', systems='').get('fleets') or []}
+    for _ in range(20):
+        time.sleep(0.3)
+        now = {str(f['id']): f for f in pipe.request('fleets_live', systems='').get('fleets') or []}
+        new = [k for k in now if k not in before and str(now[k].get('owner')) == me]
+        if new:
+            break
+    s2 = ctx.snapshot(0)
+    F2 = s2._section('fleet') or {}
+    holder = next((k for k, f in F2.items() if isinstance(f, dict) and want[0] in {str(x) for x in _as_list_any(f.get('ships'))}), None)
+    out['new_fleet_id'] = int(holder) if holder and holder != fid else None
+    if out['new_fleet_id'] is None:
+        out['warning'] = '没在存档里看到新舰队（游戏暂停时命令要到下一帧 / 下一天才执行？）——用 list_fleets 核对'
+    return out
+
+
 # ---------------- Escorts: a transport follows a given warfleet (2026-12-02: transports kept ending up a jump behind) ----------------
 def _escort_path():
     from pathlib import Path
     return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'escorts.json'
+
+
+_ESCORT_ORDERED: dict = {}  # follower -> destination system already ordered (war_loop process memory; avoids re-ordering)
 
 
 def _load_escorts() -> dict:
@@ -1057,8 +1117,26 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
             acts.append({'fleet_id': fid, 'status': 'fleet or escort gone'})
             continue
         es, fs = where[eid], where[fid]
-        if es is None or (fs is not None and str(fs) == str(es)):
-            continue  # escort is in transit (wait until it arrives) or both are already in the same system
+        if es is None:
+            # Escort in transit: send the follower to the escort's destination (minister 2413: 2nd Fleet went 39 jumps to
+            # Annawan while its transports waited at Sol). Destination = our own fleet's movement target in the base snapshot.
+            dest = (((F.get(eid) or {}).get('movement_manager') or {}).get('target_coordinate') or {}).get('origin')
+            if dest is None or str(dest) == str(fs) or _ESCORT_ORDERED.get(fid) == str(dest):
+                continue
+            try:
+                planet = _system_target_planet(base, dest)
+                st = pipe.request('fleet_stance', fleet_id=int(fid), stance=0)
+                r = pipe.request('fleet_move', fleet_id=int(fid), target_id=int(planet), target_type=1, append=False, dry_run=False)
+                if r.get('game_ok'):
+                    _ESCORT_ORDERED[fid] = str(dest)
+                acts.append({'fleet_id': fid, 'to': base._system_name(dest), 'escort': eid, 'ordered': bool(r.get('game_ok')),
+                             'output': r.get('output'), 'stance': st.get('output'), 'why': 'escort in transit: same destination'})
+            except Exception as e:  # noqa: BLE001
+                acts.append({'fleet_id': fid, 'error': str(e)})
+            continue
+        if fs is not None and str(fs) == str(es):
+            _ESCORT_ORDERED.pop(fid, None)
+            continue  # both are already in the same system
         if eid in fighting:
             # Do not send transports into an ongoing fight with warships / a starbase; follow once it is over
             acts.append({'fleet_id': fid, 'status': 'escort in combat, waiting', 'escort': eid})

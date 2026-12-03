@@ -14,6 +14,8 @@ bool move(uint32_t fleet_id, uint32_t target_id, uint8_t target_type, bool appen
 
 // 合并舰队（列表里的舰队合成一支；须同属本国、在同一位置由游戏判断）
 bool merge(const std::vector<uint32_t>& fleet_ids, uint32_t player, bool dry_run, std::string& out);
+// Move ship_ids out of fleet src into a new fleet (the fleet view's "new fleet" button)
+bool split(uint32_t src, const std::vector<uint32_t>& ship_ids, uint32_t player, bool dry_run, std::string& out);
 // 建造船在星球处建巨构（key = common/megastructures 的键，如 habitat_central_complex）。游戏校验位置 / 花费
 bool build_megastructure(uint32_t fleet_id, uint32_t planet_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 

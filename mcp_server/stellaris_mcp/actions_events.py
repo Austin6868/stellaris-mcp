@@ -95,6 +95,30 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False) -> dic
         if len(hits) != 1:
             raise ValueError(f'选项 "{option}" 匹配到 {len(hits)} 个：{[(o["index"], o["key"]) for o in hits]}；请用 index')
         idx = hits[0]['index']
+    was_paused = _is_paused(pipe)
     r = pipe.answer_event(pid, idx, force=bool(force))
     chosen = next((o for o in all_opts if o['index'] == idx), None)
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'event': view['event'], 'option': chosen}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'event': view['event'], 'option': chosen}
+    # Keep a paused game paused (emperor: hard rule in the tool; 2410 an answer unpaused the game for 8 months). The answer runs
+    # on a later frame, so re-check a few times.
+    if was_paused:
+        import time
+        for _ in range(3):
+            time.sleep(0.3)
+            if _is_paused(pipe) is False:
+                pipe.exec_console('game_paused true')
+                out['repaused'] = True
+    out['was_paused'] = was_paused
+    return out
+
+
+def _is_paused(pipe) -> bool | None:
+    """Paused state via the console's toggle (no read-only command exists): toggle, read the reported state, toggle back.
+    The two toggles run back to back on the main thread, so at most a frame passes in the other state."""
+    a = (pipe.exec_console('game_paused').get('output') or '').lower()
+    pipe.exec_console('game_paused')
+    if 'to true' in a:
+        return False  # it was running: the toggle paused it
+    if 'to false' in a:
+        return True
+    return None

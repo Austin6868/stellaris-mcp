@@ -42,6 +42,7 @@ struct {
     const void* upgrade_vtbl = nullptr;
     const void* land_vtbl = nullptr;
     const void* stance_vtbl = nullptr;
+    const void* split_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -195,6 +196,34 @@ int merge_raw(const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, 
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the merge command");
+        return -1;
+    }
+}
+
+int split_raw(uint32_t src, const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(src, player, msg, cap)) return 0;
+        auto* c = static_cast<uint8_t*>(G.alloc(0x78));
+        memset(c, 0, 0x78);
+        fill_header(c, G.split_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<const void**>(c + 0x28) = G.vec_vtbl;
+        G.vec_assign(c + 0x28, 0, ids, n);
+        *reinterpret_cast<uint32_t*>(c + 0x40) = src;
+        *reinterpret_cast<uint64_t*>(c + 0x70) = 15;  // empty std::string name (SSO, size 0 already zeroed)
+        char why[300];
+        bool ok = validate_with_reason(c, why, sizeof why);
+        if (!ok || dry) {
+            reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
+            if (!ok) snprintf(msg, cap, "game rejected the split: %s", why[0] ? why : "(no reason text)");
+            else snprintf(msg, cap, "game accepts moving %d ship(s) out of fleet %u into a new fleet", n, src);
+            return ok ? 1 : 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "splitting %d ship(s) out of fleet %u", n, src);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the split command");
         return -1;
     }
 }
@@ -417,6 +446,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* fu = find_first("FleetUpgradeCmd", kFleetUpgradeCmd)) G.upgrade_vtbl = scan::rel32(fu + kFleetUpgradeVtbl);
     if (uint8_t* fl = find_first("LandArmiesCmd", kLandArmiesCmd)) G.land_vtbl = scan::rel32(fl + kLandArmiesVtbl);
     if (uint8_t* fs = find_first("FleetStanceCmd", kFleetStanceCmd)) G.stance_vtbl = scan::rel32(fs + kFleetStanceVtbl);
+    if (uint8_t* sp = find_first("FleetSplitCmd", kFleetSplitCmd)) G.split_vtbl = scan::rel32(sp + kFsVtbl);
     bool ok = G.alloc && G.post && G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.merge_vtbl && G.vec_vtbl &&
               G.vec_assign;
     bridge::log::write("fleet commands ready: %d", ok);
@@ -462,6 +492,21 @@ bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::str
     int rc = merge_raw(ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.merge_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet merge %zu fleets (first %u) rc=%d %s", ids.size(), ids[0], rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool split(uint32_t src, const std::vector<uint32_t>& ship_ids, uint32_t player, bool dry, std::string& out) {
+    if (!(G.split_vtbl && G.vec_vtbl && G.vec_assign && G.fleet_tbl && G.alloc && G.post)) {
+        out = "fleet split not available (signature missing)";
+        return false;
+    }
+    if (ship_ids.empty() || ship_ids.size() > 200) { out = "need 1..200 ship ids"; return false; }
+    char msg[512];
+    uint64_t before = commands::enqueue_count();
+    int rc = split_raw(src, ship_ids.data(), static_cast<int>(ship_ids.size()), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.split_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet split %zu ships from %u rc=%d %s", ship_ids.size(), src, rc, msg);
     out = msg;
     return rc == 1;
 }

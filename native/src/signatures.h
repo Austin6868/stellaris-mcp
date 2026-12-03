@@ -430,7 +430,10 @@ inline constexpr int kUpgradeBuildableVtbl = 10;
 //   只能放进城市区划的槽；4.x 的工厂类建筑要建在这些区域里（往没有对应区域的区划下建筑单 → 游戏校验通过但之后作废，大臣实测丢过两单）。
 inline constexpr const char* kZoneBuildable = "F2 0F 11 40 10 89 48 18 48 8D 0D ?? ?? ?? ?? 48 89 08 48 8D 0D ?? ?? ?? ?? 49 89 0E";
 inline constexpr int kZoneBuildableVtbl = 11;
-inline constexpr const char* kZoneDb = "48 8B 1D ?? ?? ?? ?? 48 85 DB 74 4C 48 81 C3 B0 00 00 00 48 8D 05 B0 1B";
+// Zone DB global: the 4.6.0 pattern ended in rel32 bytes of a lea ("B0 1B") and had 0 hits on 4.6.1. The relaxed pattern is the
+// shared DB-teardown template (6 hits on 4.6.1: buildings, zones, script values, ...), so every hit is a candidate and
+// planet_build.cpp picks the one whose first entry name starts with "zone_" (same approach as the building DB).
+inline constexpr const char* kZoneDb = "48 8B 1D ?? ?? ?? ?? 48 85 DB 74 ?? 48 81 C3 B0 00 00 00 48 8D 05 ?? ?? ?? ??";
 inline constexpr int kZoneDbGlobal = 3;
 // 招募陆军（2026-11-30，录制界面招募 + 读界面陆军页处理函数 sub_1347050）：也是 CAddBuildableToQueueCommand（虚表 0x25a2038）。
 // 可建造项 0x28 字节，界面自己 new 出来：+0 虚表 0x254b888、+0x08 陆军类型（陆军类型库项，界面 +0xc0）、+0x10 u32 物种 ID

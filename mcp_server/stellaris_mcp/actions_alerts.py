@@ -25,12 +25,150 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
-             'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion'}
-NOT_COVERED = ['alert_ai_preparing_war', 'alert_capped_resources', 'alert_declining_pops', 'alert_election', 'alert_council_election',
-               'alert_available_council_agenda', 'alert_council_agenda_ready_for_activation', 'alert_unspent_leader_trait_points',
-               'alert_can_upgrade_government', 'alert_inactive_civics', 'alert_cannot_afford_monthly_trade', 'alert_intel_negative',
-               'alert_spynetwork_lacking_power', 'alert_mia', 'alert_timed_project', 'alert_imminent_situation', 'alert_in_breach',
-               'alert_federation_losing_xp', 'alert_federation_losing_level', 'alert_federation_low_cohesion']
+             'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation'}
+# Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
+# save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
+ALERT_COVERAGE = {
+    'alert_election': ('derived', 'next_election within a year -> support_candidate {leader_id}'),
+    'alert_council_election': ('derived', 'same as alert_election (council elections follow the empire election)'),
+    'alert_available_council_agenda': ('derived', 'no agenda set -> list_agendas / set_agenda'),
+    'alert_council_agenda_ready_for_activation': ('not_derived', 'progress is in the save, the launch cost formula is not modelled; '
+                                                  'list_agendas shows progress. Launch tool not opened (it may bypass the early-launch cost)'),
+    'alert_can_upgrade_government': ('derived', 'free civic points -> list_civics / add_civic'),
+    'alert_inactive_civics': ('not_derived', 'a civic whose potential no longer holds; list_civics flags civics it cannot evaluate'),
+    'alert_cannot_afford_monthly_trade': ('derived', 'monthly market trades cost more trade value than we have -> list_monthly_trades / set_monthly_trade'),
+    'alert_capped_resources': ('derived', 'estimated cap (common/strategic_resources max + country_resource_max_add from our techs); '
+                               'sell with market / set_monthly_trade, or spend (economy_plan)'),
+    'alert_declining_pops': ('derived', "a colony's last-month growth is negative -> growth_report / growth_levers"),
+    'alert_mia': ('derived', 'reported as fleet_stalled (MIA after emergency FTL / returning home)'),
+    'alert_timed_project': ('derived', 'special project with a deadline (days_left) -> get_events / survey with a science ship'),
+    'alert_imminent_situation': ('derived', 'our situation reaches its next stage within 12 months -> list_situations / set_situation_approach'),
+    'alert_federation_low_cohesion': ('derived', 'federation cohesion < 0 (it drains federation experience); no federation tool yet - TODO'),
+    'alert_federation_losing_xp': ('derived', 'reported with alert_federation_low_cohesion (negative cohesion = losing experience)'),
+    'alert_federation_losing_level': ('derived', 'reported with alert_federation_low_cohesion'),
+    'alert_unspent_leader_trait_points': ('not_derived', 'the save has no pending-trait field; picking leader traits has no tool yet (TODO(RE))'),
+    'alert_intel_negative': ('not_derived', 'intel_report {country_id} shows current intel per country'),
+    'alert_spynetwork_lacking_power': ('not_derived', 'needed power per operation not modelled; intel_report / start_operation {list:true}'),
+    'alert_ai_preparing_war': ('not_derived', 'AI war preparation is engine state, not in the save (TODO(RE)); list_diplomatic_standing shows threat / CBs'),
+    'alert_in_breach': ('not_derived', 'subject agreement breaches; we have no subjects / overlord'),
+}
+NOT_COVERED = [k for k, (st, _) in ALERT_COVERAGE.items() if st == 'not_derived']
+
+
+def _days_between(a, b) -> int:
+    return _days(b) - _days(a)
+
+
+def _resource_caps(s) -> dict:
+    """Estimated stockpile caps: common/strategic_resources `max` (fixed_max_amount = no extra) + country_resource_max_add from
+    techs we own (00_megastructures +20000 ...). Other sources (perks, civics) are not added - an estimate, not the game value."""
+    import re
+    from . import actions_government, actions_reports, config
+    txt = (config.GAME_DIR / 'common' / 'strategic_resources' / '00_strategic_resources.txt').read_text(encoding='utf-8-sig', errors='replace')
+    heads = list(re.finditer(r'^(\w+)\s*=\s*\{', txt, re.M))
+    base, fixed = {}, set()
+    for i, m in enumerate(heads):
+        body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+        mm = re.search(r'^\s*max\s*=\s*(\d+)', body, re.M)
+        if mm:
+            base[m.group(1)] = float(mm.group(1))
+        if re.search(r'(fixed|special)_max_amount\s*=\s*yes', body):
+            fixed.add(m.group(1))
+    techs = actions_government._CountryTriggers(s).techs
+    add = 0.0
+    for cat, key, val in actions_reports._modifier_index().get('country_resource_max_add', []):
+        if cat == 'technology' and key in techs:
+            try:
+                add += float(val)
+            except ValueError:
+                pass
+    return {r: v + (0.0 if r in fixed else add) for r, v in base.items()}
+
+
+def _domestic_alerts(s, add) -> None:
+    """Bar alerts about domestic affairs re-derived from the save (see ALERT_COVERAGE)."""
+    from .localisation import render
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    gov = c.get('government') or {}
+    # election
+    ne = c.get('next_election')
+    if ne and 0 <= _days_between(s.date, ne) <= 360:
+        add('alert_election', f'election on {ne} ({_days_between(s.date, ne)} days) - support_candidate to back a candidate',
+            {'date': ne}, priority='MEDIUM')
+    # council agenda
+    if not gov.get('council_agenda'):
+        add('alert_available_council_agenda', 'no council agenda set - list_agendas / set_agenda', priority='MEDIUM')
+    # civic points
+    try:
+        from . import actions_government
+        cp = actions_government._civic_points(s)
+        if cp['free'] > 0:
+            add('alert_can_upgrade_government', f"{cp['free']} free civic point(s) ({cp['used']}/{cp['total']}) - list_civics / add_civic",
+                priority='MEDIUM')
+    except Exception:  # noqa: BLE001
+        pass
+    # monthly trades vs trade value, capped resources
+    try:
+        st = actions_economy.economy_state(s)
+        cost = -st['monthly_trades_effect'].get('trade', 0.0)
+        have = st['stock'].get('trade', 0.0) + st['net'].get('trade', 0.0)
+        if cost > 0 and have < cost:
+            add('alert_cannot_afford_monthly_trade', f'monthly trades cost {cost:.0f} trade, we will have {have:.0f} - '
+                'list_monthly_trades / set_monthly_trade', priority='HIGH')
+        caps = _resource_caps(s)
+        for r, cap in caps.items():
+            have_r = st['stock'].get(r, 0.0)
+            if cap > 0 and have_r >= 0.95 * cap and st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0) > 0:
+                add('alert_capped_resources', f'{r}: {have_r:.0f} of ~{cap:.0f} (estimated cap) and still growing - income is wasted; '
+                    'sell (market / set_monthly_trade) or spend', {'resource': r}, priority='MEDIUM')
+    except Exception:  # noqa: BLE001
+        pass
+    # declining pops: one alert listing every colony that shrank last month (colony.last_month_growth_data, pop units)
+    P = (s._section('planets') or {}).get('planet') or {}
+    COL = s._section('colony') or {}
+    shrinking = []
+    for pid, p in P.items():
+        if not (isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None):
+            continue
+        g = ((COL.get(str(p['colony'])) or {}).get('last_month_growth_data') or {}).get('growth_and_size') or {}
+        if _f_float(g.get('growth')) < 0:
+            shrinking.append((_f_float(g.get('growth')), f"{render(p.get('name'))}({pid}) {_f_float(g.get('growth')):+.0f} of "
+                              f"{_f_float(g.get('month_start_size')):.0f}"))
+    if shrinking:
+        shrinking.sort()
+        add('alert_declining_pops', f"{len(shrinking)} colonies lost pops last month (total {sum(x for x, _ in shrinking):+.0f}): "
+            + ', '.join(t for _, t in shrinking[:10]) + ' - growth_report / growth_levers (emigration, purge, starvation?)',
+            {'planets': len(shrinking)}, priority='MEDIUM')
+    # special projects with a deadline (days_left): debris research etc.
+    for sp in _as_list_any((c.get('events') or {}).get('special_project')):
+        if isinstance(sp, dict) and sp.get('days_left') is not None:
+            what = sp.get('special_project') or ('debris analysis (debris ' + str(sp.get('debris')) + ')' if sp.get('debris') else 'project')
+            add('alert_timed_project', f"special project {sp.get('id')} {what}: {sp.get('days_left')} days left - a science ship "
+                'must research it before it expires (no debris tool yet)', {'project_id': sp.get('id')}, priority='MEDIUM')
+    # situations close to their next stage
+    for sid, v in ((s._section('situations') or {}).get('situations') or {}).items():
+        if not isinstance(v, dict) or str(v.get('country')) != me:
+            continue
+        prog, rate = _f_float(v.get('progress')), _f_float(v.get('last_month_progress'))
+        nxt = next((_f_float(d.get('end')) for d in _as_list_any(v.get('stage_durations'))
+                    if isinstance(d, dict) and _f_float(d.get('start')) <= prog < _f_float(d.get('end'))), None)
+        if nxt is not None and rate > 0 and (nxt - prog) / rate <= 12:
+            tgt = v.get('target') or {}
+            where = f" on planet {tgt.get('id')}" if tgt.get('type') == 'planet' else ''
+            add('alert_imminent_situation', f"{v.get('type')}{where}: progress {prog:.0f}, +{rate:.1f}/month, next stage at {nxt:.0f} in "
+                f"~{(nxt - prog) / rate:.0f} months (stage {v.get('stage')}, approach {v.get('approach')}) - list_situations / "
+                'set_situation_approach', {'situation_id': sid}, priority='HIGH' if 'revolt' in str(v.get('type')) else 'MEDIUM')
+    # federation cohesion
+    fid = c.get('federation')
+    fed = (s._section('federation') or {}).get(str(fid)) if fid is not None else None
+    if isinstance(fed, dict):
+        fp = fed.get('federation_progression') or {}
+        coh = _f_float(fp.get('cohesion'))
+        if coh < 0:
+            add('alert_federation_low_cohesion', f"federation cohesion {coh:.0f} (experience {fp.get('experience')}, level "
+                f"{fp.get('levels')}) - negative cohesion drains experience / level; no federation tool yet",
+                {'federation_id': str(fid)}, priority='MEDIUM')
 
 
 def _hostile_country_types() -> set:
@@ -288,6 +426,10 @@ def collect(ctx, s) -> list:
                 title='Event pending', priority='MEDIUM')
     except Exception:  # noqa: BLE001
         pass
+    try:
+        _domestic_alerts(s, add)
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'domestic alert checks failed: {type(e).__name__}: {e}', priority='LOW')
     order = {'HIGH': 0, 'MEDIUM': 1, 'LOW': 2}
     out.sort(key=lambda a: (not a['important'], order.get(a['priority'], 3)))
     return out
@@ -300,14 +442,14 @@ def alert_id(a: dict) -> str:
 
 @action('game_alerts', '游戏顶栏提醒（只读）：按存档 / 实时内存重建的提醒，每条带 key（alerts.txt 的键或自定义）、标题、对象 ID、说明，重要的在前：'
         '领袖消失（死亡，带原岗位，好补人）、我方星系里有敌对舰队、舰队 / 地面交战、失业、低稳定、资源将耗尽 / 短缺、研究空转、厌战度高、'
-        '防守没设战争目标、闲置建造 / 科学船、闲置领袖、议会空席、可采传统 / 天赋、待处理弹窗。not_covered = 顶栏上还重建不了的提醒。'
+        '防守没设战争目标、闲置建造 / 科学船、闲置领袖、议会空席、可采传统 / 天赋、待处理弹窗；内政：选举临近、没设议程、公民性空位、月度交易付不起、资源近上限（估算）、人口下降、限时特殊项目、局势临近下一阶段、联邦凝聚力为负。not_covered = 顶栏上还重建不了的提醒及该看的工具。'
         '第一次调用会建立领袖名册（leader_roster.json，只记在本地文件），之后谁不见了就报',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _game_alerts(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     alerts = collect(ctx, s)
     return {'snapshot_date': s.date, 'count': len(alerts), 'important': sum(a['important'] for a in alerts), 'alerts': alerts,
-            'not_covered': NOT_COVERED,
+            'not_covered': {k: ALERT_COVERAGE[k][1] for k in NOT_COVERED},
             'note': 'reconstructed from the save + live reads, not read from the alert bar itself (TODO(RE)); thresholds: '
                     'unemployment >= max(100, 2% of pops), stability < 30, negative income < 12 months of stock, shortage < 1 month'}
 

@@ -108,6 +108,8 @@ bool g_ready_district = false, g_ready_building = false, g_ready_ship = false;
 void** g_district_candidate = nullptr;
 void** g_building_candidates[16] = {};
 int g_n_building_candidates = 0;
+void** g_zone_candidates[16] = {};
+int g_n_zone_candidates = 0;
 
 bool db_first_name_starts(void** global, const char* prefix);
 
@@ -117,6 +119,8 @@ void ensure_dbs() {
         G.district_db = g_district_candidate;
     for (int i = 0; !G.building_db && i < g_n_building_candidates; ++i)
         if (db_first_name_starts(g_building_candidates[i], "building_")) G.building_db = g_building_candidates[i];
+    for (int i = 0; !G.zone_db && i < g_n_zone_candidates; ++i)
+        if (db_first_name_starts(g_zone_candidates[i], "zone_")) G.zone_db = g_zone_candidates[i];
 }
 
 uint8_t* find_one(const char* name, const char* pat, int* hits_out = nullptr) {
@@ -999,7 +1003,21 @@ bool init(void* alloc, void* post) {
     if (uint8_t* ub = find_one("UpgradeBuildable", kUpgradeBuildable, &hits); ub && hits == 1)
         G.upgrade_buildable_vtbl = scan::rel32(ub + kUpgradeBuildableVtbl);
     if (uint8_t* zb = find_one("ZoneBuildable", kZoneBuildable, &hits); zb && hits == 1) G.zone_buildable_vtbl = scan::rel32(zb + kZoneBuildableVtbl);
-    if (uint8_t* zd = find_one("ZoneDb", kZoneDb, &hits); zd && hits == 1) G.zone_db = reinterpret_cast<void**>(scan::rel32(zd + kZoneDbGlobal));
+    {
+        // Collect every hit of the relaxed zone-DB pattern; ensure_dbs() keeps the one whose first entry is "zone_..."
+        scan::Range text = scan::main_text();
+        uint8_t* end = text.begin + text.size;
+        uint8_t* p = text.begin;
+        while (p && p < end && g_n_zone_candidates < 16) {
+            int h = 0;
+            scan::Range r{p, static_cast<size_t>(end - p)};
+            uint8_t* m = scan::find(r, kZoneDb, &h);
+            if (!m) break;
+            g_zone_candidates[g_n_zone_candidates++] = reinterpret_cast<void**>(scan::rel32(m + kZoneDbGlobal));
+            p = m + 1;
+        }
+        bridge::log::write("zone db: %d candidate global(s)", g_n_zone_candidates);
+    }
     if (uint8_t* ab = find_one("ArmyBuildable", kArmyBuildable, &hits); ab && hits == 1)
         G.army_buildable_vtbl = scan::rel32(ab + kArmyBuildableVtbl);
     if (uint8_t* adb = find_one("ArmyDb", kArmyDb, &hits); adb && hits == 1) G.army_db = reinterpret_cast<void**>(scan::rel32(adb + kAdGlobal));
@@ -1186,6 +1204,7 @@ bool build_army(uint32_t planet_id, const std::string& key, uint32_t species_id,
 
 bool build_zone(uint32_t planet_id, uint32_t district_id, uint32_t slot_id, const std::string& key, uint32_t player, bool dry,
                 std::string& out) {
+    ensure_dbs();
     if (!(G.zone_buildable_vtbl && G.zone_db && G.planet_tbl && G.cmd_vtbl && G.validate && G.copy && G.alloc && G.post)) {
         out = "zones not available (signature missing)";
         return false;

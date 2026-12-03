@@ -392,13 +392,18 @@ class Snapshot:
                         'star_class': g.get('star_class')})
         return out
 
+    def planet_surveyed_hint(self, p: dict) -> bool:
+        """Save-based guess whether a planet counts as surveyed for us. The save's `surveyed_by` holds ONE country (the first
+        surveyor; 2422.12: 5872 planets with one value, none with more), and the game answers "Already surveyed!" for planets
+        another empire surveyed first (survey dry-run over every system, 2422.12). So: surveyed by anyone, or ours.
+        The authoritative answer is the game's survey check (actions_expansion._game_survey_status)."""
+        return bool(_as_list(p.get('surveyed_by'))) or str(p.get('owner')) == self.player_country_id()
+
     def survey_progress(self, system_id: str) -> tuple[int, int]:
-        """我方已勘测的星球数 / 星系星球总数（按星球的 surveyed_by 字段）。
-        【注意】母星系的 surveyed_by 记录不全（开局即视为已勘测），只适合判断外部星系。"""
-        pid = self.player_country_id()
+        """Planets that count as surveyed (planet_surveyed_hint) / planets in the system."""
         planets = self._section('planets').get('planet') or {}
         ids = _as_list((self._section('galactic_object').get(str(system_id)) or {}).get('planet'))
-        done = sum(1 for p in ids if pid in [str(x) for x in _as_list((planets.get(str(p)) or {}).get('surveyed_by'))])
+        done = sum(1 for p in ids if self.planet_surveyed_hint(planets.get(str(p)) or {}))
         return done, len(ids)
 
     def outpost_precheck(self, fleet_id: str, system_id: str) -> dict:
@@ -421,7 +426,8 @@ class Snapshot:
                 blockers.append(f"{render(g.get('name'))} 已经有恒星基地（被占了）")
             done, total = self.survey_progress(str(system_id))
             if total and done < total:
-                blockers.append(f"{render(g.get('name'))} 还没勘测完（{done}/{total} 颗星球）——游戏规则要求先勘测完（已实测会被拒）")
+                warnings.append(f"{render(g.get('name'))} may not be fully surveyed ({done}/{total} planets by the save) - the game "
+                                "refuses outposts in unsurveyed systems; game_check decides")
         stock = self.empire_summary(pid).get('stockpile', {})
         if stock.get('alloys', 0) < 90:
             warnings.append(f"合金 {stock.get('alloys')}，修前哨通常要约 90（实际按距离等浮动）")

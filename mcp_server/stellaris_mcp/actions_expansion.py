@@ -158,7 +158,6 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
                                                     -int(x['size'] or 0)))
     # 先修前哨才能殖民的好星球（2026-12-02，第 6 局 2210：游戏全拒、targets 为 0，但扩张规划界面里 Sirius III 大陆 90% 就在无主星系——
     # 殖民要先拥有星系）。条件：我方勘测过、可居住气候、无主星系、在视野距离内；宜居度按创始物种粗估，"不同气候"不列。
-    me = str(s.player_country_id())
     owners = _system_owners(s)
     cl = _planet_climates()
     fsp = sdb.get(founder) or {}
@@ -170,7 +169,7 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
         pcl = p.get('planet_class')
         if not cl.get(pcl) or cl.get(pcl) == 'artificial':
             continue
-        if me not in [str(x) for x in _as_list_any(p.get('surveyed_by'))]:
+        if not s.planet_surveyed_hint(p):
             continue
         sysid = str((p.get('coordinate') or {}).get('origin'))
         if owners.get(sysid) is not None or not isinstance(dist.get(sysid), int):
@@ -297,12 +296,37 @@ def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool
 # 公平性：只用界面星图上看得到的东西——我方探索过的星系（galactic_object.<id>.discovery 含我方）的主人和航道；
 # 没探索过的邻居只给"有一条航道通向它"（星图上也画得出来），不给主人、不从它再往外走。
 def _known_systems(s) -> set:
+    """Systems on our map: owned, `discovery` contains us, or in our country's `visited_objects` (minister 2422.12: Firam 569 /
+    Sheliak 487 have discovery = [12] only, yet our ships were there and claim_system accepted them)."""
     me = str(s.player_country_id())
     G = s._section('galactic_object')
     out = set(s.owned_system_ids())
+    _, c = s.country(me)
+    out |= {str(x) for x in _as_list_any((c or {}).get('visited_objects'))}
     for sid, g in G.items():
         if isinstance(g, dict) and me in [str(x) for x in _as_list_any(g.get('discovery'))]:
             out.add(str(sid))
+    return out
+
+
+def _science_fleet_ids(s) -> list:
+    return [f['fleet_id'] for f in s.fleets_of(str(s.player_country_id())) if 'science' in str(f.get('class'))]
+
+
+def _game_survey_status(ctx, s, sids) -> dict:
+    """{system_id: True (game: "Already surveyed!") / False (game would accept a survey) / None (cannot tell)} via a survey
+    dry-run with one of our science ships. The save's planet `surveyed_by` holds ONE country (5872 planets with 1 value,
+    0 with more, 2422.12), so it cannot say whether we surveyed a planet another empire surveyed first; the game's own check can."""
+    sci = _science_fleet_ids(s)
+    out = {str(x): None for x in sids}
+    if not sci:
+        return out
+    pipe = ctx.pipe()
+    for sid in out:
+        r = pipe.request('fleet_target_order', order='survey', fleet_id=int(sci[0]), target_type=3, target_id=-1,
+                         system_id=int(sid), kind=0, append=False, dry_run=True)
+        txt = str(r.get('output') or '')
+        out[sid] = True if 'Already surveyed' in txt else (False if r.get('game_ok') else None)
     return out
 
 
@@ -433,7 +457,7 @@ def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
             mo = x.get('moon_of')
             if mo is not None and not str((pl.get(str(mo)) or {}).get('planet_class', '')).endswith('_star'):
                 continue  # 卫星（绕恒星的伴星行星不算）
-            if me not in [str(v) for v in _as_list_any(x.get('surveyed_by'))] and x.get('owner') != me:
+            if not s.planet_surveyed_hint(x):
                 continue
             ok.append({'planet_id': int(p), 'name': render(x.get('name')), 'class': cls,
                        'colonized': x.get('owner') is not None})
@@ -488,8 +512,9 @@ def _deposit_defs() -> dict:
     return _DEPOSIT_DEFS
 
 
-def _system_intel(s, sid: str, species: dict | None = None) -> dict:
-    """单个星系的勘测情报（只含我方已勘测的星球）。species = 用来估宜居度的物种（默认建国物种）。"""
+def _system_intel(s, sid: str, species: dict | None = None, game_surveyed: bool | None = None) -> dict:
+    """单个星系的勘测情报（只含我方已勘测的星球）。species = 用来估宜居度的物种（默认建国物种）。
+    game_surveyed = _game_survey_status for this system: True -> every planet counts as surveyed (the game says so)."""
     from .localisation import render, table
     me = str(s.player_country_id())
     G = s._section('galactic_object')
@@ -505,7 +530,7 @@ def _system_intel(s, sid: str, species: dict | None = None) -> dict:
     planets, yields, score = [], {}, 0.0
     for pid in [str(x) for x in _as_list_any(g.get('planet'))]:
         p = pl.get(pid) or {}
-        surveyed = me in [str(v) for v in _as_list_any(p.get('surveyed_by'))] or p.get('owner') == me
+        surveyed = game_surveyed if game_surveyed is not None else s.planet_surveyed_hint(p)
         if not surveyed:
             planets.append({'planet_id': int(pid), 'name': render(p.get('name')), 'surveyed': False})
             continue
@@ -545,6 +570,7 @@ def _system_intel(s, sid: str, species: dict | None = None) -> dict:
     return {'system_id': int(sid), 'system': s._system_name(sid), 'discovered': True,
             'owner': ('us' if o == me else names.get(o)) if o else 'unclaimed', 'star_class': g.get('star_class'),
             'hyperlanes': len(nbr), 'neighbours': nbr, 'planets': planets,
+            'surveyed_per_game': game_surveyed,
             'station_yield_per_month': {k: round(v, 2) for k, v in yields.items()}, 'value_score': round(score, 1)}
 
 
@@ -558,7 +584,8 @@ def _founder_species_obj(s) -> dict:
         params={'system_id': '星系 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
-    out = _system_intel(s, str(int(system_id)), _founder_species_obj(s))
+    sid = str(int(system_id))
+    out = _system_intel(s, sid, _founder_species_obj(s), _game_survey_status(ctx, s, [sid])[sid])
     out['note'] = ('value_score = 站点每月产出加权（能量 / 矿物 / 食物 1、科研 2、合金 3、稀有资源 4）+ 可殖民理想星球 5 / 同气候 2；'
                    '宜居度是按物种偏好的粗估，产出不含科技 / 修正')
     return out
@@ -575,8 +602,10 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
         cons = _constructors(s)
         fleet_id = cons[0]['fleet_id'] if cons else None
     rows = []
-    for t in s.outpost_targets(max(1, min(int(max_jumps), 5))):
-        sv = _system_intel(s, str(t['system_id']), sp)
+    targets = s.outpost_targets(max(1, min(int(max_jumps), 5)))
+    gs = _game_survey_status(ctx, s, [str(t['system_id']) for t in targets])
+    for t in targets:
+        sv = _system_intel(s, str(t['system_id']), sp, gs.get(str(t['system_id'])))
         if not sv.get('discovered'):
             continue
         unsurveyed = sum(1 for p in sv['planets'] if p.get('surveyed') is False)

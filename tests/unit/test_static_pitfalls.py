@@ -342,3 +342,15 @@ def test_local_state_writers_are_marked():
     bad = [name for name, desc, _p, fn in _actions()
            if _writes_local_state(fn) and WRITE_MARK not in desc and LOCAL_MARK not in desc]
     assert not bad, f'actions writing local files without {WRITE_MARK!r} / {LOCAL_MARK!r} in the description: {bad}'
+
+
+def test_surveyed_by_read_only_in_hint():
+    """2422.12 (minister): system_survey / border_map called surveyed planets unsurveyed. The save's planet `surveyed_by` holds
+    ONE country (the first surveyor), not the set of everyone who surveyed it; membership tests like `me in surveyed_by` are
+    wrong. Read it only through Snapshot.planet_surveyed_hint (or ask the game: actions_expansion._game_survey_status)."""
+    bad = []
+    for f in _py_sources():
+        for i, line in enumerate(f.read_text(encoding='utf-8').splitlines(), 1):
+            if "get('surveyed_by')" in line and not (f.name == 'gamestate.py' and 'return bool(_as_list(' in line):
+                bad.append(f'{f.relative_to(ROOT).as_posix()}:{i}')
+    assert not bad, f'read surveyed_by via Snapshot.planet_surveyed_hint: {bad}'

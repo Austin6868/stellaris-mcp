@@ -231,6 +231,7 @@ def build_options(ctx, s, st, quotes, resources, validate_buildings: int = 3) ->
             up = upkeep / levels
             val = (quotes.get(r) or {}).get('buy') or 1.0
             for pid, p, _cid, _col in cols:
+                civ = _f_float(_col.get('civilian'))  # unemployed, pop units (100 = one job)
                 res = pipe.build_dry_batch('district', list(types), planet_id=pid).get('results') or {}
                 for t, rr in res.items():
                     msg = rr.get('msg') or ''
@@ -244,7 +245,8 @@ def build_options(ctx, s, st, quotes, resources, validate_buildings: int = 3) ->
                                 'cost_minerals': cost, 'est_yield_per_month': round(per, 1), 'est_upkeep_energy': round(up, 1),
                                 'payback_months': round(cost * mval / gain, 1) if cost and gain > 0 else None,
                                 'order': {'name': 'build', 'params': {'kind': 'district', 'planet_id': pid, 'type': t}},
-                                'jobs_filled_empire_wide': fill,
+                                'jobs_filled_empire_wide': fill, 'planet_unemployed': round(civ),
+                                'likely_staffed': civ >= 100,
                                 'basis': f'{job_cat}: {prod:.0f} {r} from {filled:.0f} filled of {cap:.0f} jobs over {levels:.0f} district levels; '
                                          'yield assumes the new jobs get staffed (see jobs_filled_empire_wide / unemployed civilians)'})
                     break  # one district type per planet is enough
@@ -284,7 +286,10 @@ def build_options(ctx, s, st, quotes, resources, validate_buildings: int = 3) ->
                     except Exception as e:  # noqa: BLE001
                         row['game_check'] = f'(check failed: {e})'
                 out.append(row)
-    out.sort(key=lambda x: (x.get('payback_months') is None, x.get('payback_months') or 0, -(x.get('net_trade_value_per_month') or 0)))
+    # Minister 2422.12: mining districts were suggested on planets whose miners were full and nobody was unemployed - the new
+    # jobs would only pull workers off other jobs. Planets with unemployed pops first.
+    out.sort(key=lambda x: (x.get('likely_staffed') is False, x.get('payback_months') is None, x.get('payback_months') or 0,
+                            -(x.get('net_trade_value_per_month') or 0)))
     return out
 
 
@@ -334,25 +339,88 @@ def unfilled_jobs(s, st: dict, resources) -> list:
     cats_of = {r: {c for c, v in (st['budget'].get('income') or {}).items() if isinstance(v, dict) and _f_float(v.get(r)) > 0}
                for r in resources}
     jc = _job_categories()
-    P = (s._section('planets') or {}).get('planet') or {}
-    pname = {str(pid): render(p.get('name')) for pid, p in P.items() if isinstance(p, dict)}
+    # pop_jobs.planet is the COLONY id (2422.12: it was compared with planet ids, so no mineral vacancy was ever reported)
+    ours = {cid: (pid, render(p.get('name'))) for pid, p, cid, _col in _plan_colonies(s)}
     rows = []
     for j in (s._section('pop_jobs') or {}).values():
         if not isinstance(j, dict):
             continue
         cat = jc.get(j.get('type'))
         hit = [r for r in resources if cat in cats_of[r]]
-        if not hit or str(j.get('planet')) not in pname:
+        if not hit or str(j.get('planet')) not in ours:
             continue
         filled, cap = _f_float(j.get('workforce')) / 100, _f_float(j.get('max_workforce')) / 100
         # filled > 0: our pops can work this job (empty drone / robot jobs on Earth were listed, 0 of 21, nobody can take them)
         if cap - filled >= 1 and filled > 0:
-            rows.append({'planet_id': int(j['planet']), 'planet': pname[str(j['planet'])], 'job': j.get('type'), 'for': hit,
+            pid, name = ours[str(j['planet'])]
+            rows.append({'planet_id': pid, 'planet': name, 'job': j.get('type'), 'for': hit,
                          'filled': round(filled, 2), 'jobs': round(cap, 2), 'free': round(cap - filled, 2)})
-    me = str(s.player_country_id())
-    rows = [r for r in rows if str((P.get(str(r['planet_id'])) or {}).get('owner')) == me]
     rows.sort(key=lambda r: -r['free'])
     return rows
+
+
+def resource_jobs(s, st: dict, resource: str = 'minerals') -> dict:
+    """Per colony: jobs that produce `resource` and jobs that consume it (budget categories with income / expense of it), filled /
+    total / our cap, plus unemployed civilians. Minister 2422.12: minerals -213/month, artisans 1059 + metallurgists 731, mining
+    jobs 87% filled empire-wide, and economy_plan suggested mining districts on planets whose miners were already full."""
+    inc, exp = st['budget'].get('income') or {}, st['budget'].get('expenses') or {}
+    prod_cats = {c for c, v in inc.items() if c.startswith('planet_') and isinstance(v, dict) and _f_float(v.get(resource)) > 0}
+    cons_cats = {c for c, v in exp.items() if c.startswith('planet_') and isinstance(v, dict) and _f_float(v.get(resource)) > 0
+                 and not c.startswith('planet_districts') and not c.startswith('planet_buildings')}
+    jc = _job_categories()
+    ours = {cid: (pid, p, col) for pid, p, cid, col in _plan_colonies(s)}
+    per_cat = {}
+    by_col = {}
+    for jid, j in (s._section('pop_jobs') or {}).items():
+        if not isinstance(j, dict) or str(j.get('planet')) not in ours:
+            continue
+        cat = jc.get(j.get('type'))
+        if cat not in prod_cats and cat not in cons_cats:
+            continue
+        filled, cap = _f_float(j.get('workforce')) / 100, _f_float(j.get('max_workforce')) / 100
+        lim = _f_float(j.get('workforce_limit')) / 100 if j.get('workforce_limit') is not None else cap
+        if cap <= 0:
+            continue
+        a = per_cat.setdefault(cat, [0.0, 0.0])
+        a[0] += filled
+        a[1] += cap
+        by_col.setdefault(str(j['planet']), []).append({'job': j.get('type'), 'job_id': int(jid), 'side': 'produces' if cat in prod_cats else 'consumes',
+                                                       'filled': round(filled, 2), 'jobs': round(cap, 2), 'our_cap': round(lim, 2)})
+    rate = {}
+    for cat, (filled, _cap) in per_cat.items():
+        amt = _f_float((inc if cat in prod_cats else exp).get(cat, {}).get(resource))
+        rate[cat] = amt / filled if filled else None
+    rows = []
+    from .localisation import render
+    for cid, jobs in by_col.items():
+        pid, p, col = ours[cid]
+        civ = _f_float(col.get('civilian'))
+        prod = [x for x in jobs if x['side'] == 'produces']
+        cons = [x for x in jobs if x['side'] == 'consumes']
+        free_prod = sum(max(0.0, min(x['jobs'], x['our_cap']) - x['filled']) for x in prod)
+        hints = []
+        if free_prod >= 1 and civ >= 100:
+            hints.append(f'{free_prod:.1f} producer jobs free and {civ:.0f} unemployed - they should fill; if not, the free jobs may need '
+                         'another species / stratum')
+        elif free_prod >= 1:
+            hints.append(f'{free_prod:.1f} producer jobs free, unemployed {civ:.0f} (< 1 job = 100): set_favorite_job {{planet_id, job}} on the producer, or cap a '
+                         'consumer job here (set_job_limit) so its workers move over')
+        elif prod and civ >= 100:
+            hints.append(f'producers full and {civ:.0f} unemployed: a new producer district / building here would be staffed')
+        elif prod:
+            hints.append(f'producers full, unemployed {civ:.0f} (< 1 job = 100): new producer districts here would stay empty unless pops move in or other jobs are capped')
+        for x in cons:
+            r = rate.get(jc.get(x['job']))
+            if r and x['filled'] >= 1:
+                x[f'{resource}_per_month'] = round(r * x['filled'], 1)
+        rows.append({'planet_id': pid, 'planet': render(p.get('name')), 'unemployed': round(civ), 'pops': round(_f_float(col.get('num_pops'))),
+                     'producers': prod, 'consumers': cons, 'hints': hints})
+    rows.sort(key=lambda r: (-sum(max(0.0, x['jobs'] - x['filled']) for x in r['producers']), -r['unemployed']))
+    summary = {cat: {'filled': round(f, 1), 'jobs': round(c, 1), 'fill': round(f / c, 2) if c else None,
+                     f'{resource}_per_filled_job': round(rate[cat], 2) if rate.get(cat) else None,
+                     'side': 'produces' if cat in prod_cats else 'consumes'}
+               for cat, (f, c) in per_cat.items()}
+    return {'resource': resource, 'empire': summary, 'planets': rows}
 
 
 def _trade_changes(current: list, plan: dict) -> list:
@@ -423,4 +491,19 @@ def _economy_plan(ctx, months_target: float = 12, floors: dict | None = None, ap
                 done.append({'params': p, 'ok': False, 'error': str(e)})
         out['applied'] = done
         out['ok'] = all(d.get('ok') for d in done)
+    return out
+
+
+@action('resource_jobs', '资源岗位报告（只读）：按星球列出产出某资源的岗位（矿工等）和消耗它的岗位（工匠 / 冶金等）——已填 / 总数 / 我方上限、'
+        '每月消耗估算、失业人数，并说每颗星该怎么调（空岗位 + 失业 = 应该会填；空岗位无失业 = 收藏岗位或给消耗岗位封顶；'
+        '岗位满 + 有失业 = 在这里新建产出区划会有人干；岗位满无失业 = 新建区划没人干）。全国汇总带每个已填岗位的产 / 耗量',
+        params={'resource': '资源，默认 minerals', 'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _resource_jobs(ctx, resource: str = 'minerals', max_age_s: float = 120) -> dict:
+    s = ctx.snapshot(max_age_s)
+    st = economy_state(s)
+    out = resource_jobs(s, st, str(resource))
+    out.update(snapshot_date=s.date, net_per_month=round(st['net'].get(str(resource), 0.0), 1),
+               monthly_trades=round(st['monthly_trades_effect'].get(str(resource), 0.0), 1), stock=round(st['stock'].get(str(resource), 0.0)),
+               note='unemployed = colony civilians in pop units (100 = one job). Levers: set_job_limit / set_favorite_job / build '
+                    '{kind: district} where producers are full and unemployed >= 100 / resettle_pops toward free producer jobs')
     return out

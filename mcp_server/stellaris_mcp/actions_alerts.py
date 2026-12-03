@@ -468,6 +468,9 @@ def war_fleets_text(s) -> str:
         if ps:
             bits.append(f'plan #{ps[0]} step {ps[2]}: {ps[3][:80]}')
         lines.append('  ' + ' | '.join(bits))
+    it = invasion_text(s)
+    if it:
+        lines.append(it)
     ep = [r for r in entry_points(s) if r['sightings'] >= 2]
     if ep:
         lines.append('  敌舰常出现的入口（首次发现地，只算我方看到的）：' + '；'.join(
@@ -528,3 +531,143 @@ def entry_points(s, top: int = 5) -> list:
             for (c, sy), g in groups.items()]
     rows.sort(key=lambda r: -r['sightings'])
     return rows[:top]
+
+
+# ---------------- Invasion targets: defenders over time (emperor 2418: "轨道轰炸可以有效削弱守军 盯一下守军人数") ----------------
+DEFENDERS = ROSTER.parent / 'defenders.json'
+
+
+def bombard_stances() -> dict:
+    """Bombardment stances from common/bombardment_stances: {key: {army_damage, planet_damage, default}} (triggers not evaluated)."""
+    from . import config
+    from .clausewitz import parse_bytes
+    out = {}
+    for f in sorted((config.GAME_DIR / 'common' / 'bombardment_stances').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else ()):
+            if isinstance(v, dict) and not k.startswith('#'):
+                out[k] = {'army_damage': _f_float(v.get('army_damage', 1.0)), 'planet_damage': _f_float(v.get('planet_damage', 1.0)),
+                          'default': v.get('default') == 'yes'}
+    return out
+
+
+def invasion_targets(s) -> list:
+    """Enemy colonies in our vision that we bombard (a warfleet of ours orbits the planet) or that our transports are heading
+    to: defenders now, change since the last record, trend per year, projected HP at our transports' latest ETA vs our
+    armies aboard. History kept in defenders.json (only what we saw; a reload restarts it)."""
+    from . import actions_combat, actions_fleets
+    from .localisation import render
+    me = str(s.player_country_id())
+    enemies = actions_fleets._at_war_with(s)
+    if not enemies:
+        return []
+    vis = actions_combat._vision(s)
+    F = s._section('fleet') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    A = s._section('army') or {}
+    _, mc = s.country(me)
+    bombarded, heading = {}, {}
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        mm = f.get('movement_manager') or {}
+        if f.get('ship_class') == 'shipclass_military':
+            orb = mm.get('orbit') or {}
+            pid = str((orb.get('orbitable') or {}).get('planet')) if isinstance(orb, dict) else None
+            if pid:
+                bombarded.setdefault(pid, []).append(fid)
+        elif f.get('ship_class') == 'shipclass_transport':
+            dest = str((mm.get('target_coordinate') or {}).get('origin'))
+            ships = {str(sh) for sh in _as_list_any(f.get('ships'))}
+            hp = sum(_f_float(a.get('health')) for a in A.values() if isinstance(a, dict) and str(a.get('ship')) in ships)
+            if dest not in ('4294967295', 'None'):
+                h = heading.setdefault(dest, {'hp': 0.0, 'eta': None, 'fleets': []})
+                h['hp'] += hp
+                h['fleets'].append(fid)
+                eta = (mm.get('path') or {}).get('date')
+                if eta and (h['eta'] is None or _days(eta) > _days(h['eta'])):
+                    h['eta'] = eta
+    try:
+        hist = json.loads(DEFENDERS.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        hist = {}
+    if _days(s.date) < _days(hist.get('_date')):
+        hist = {}
+    hist['_date'] = s.date
+    out = []
+    for pid, p in P.items():
+        if not isinstance(p, dict) or str(p.get('owner')) not in enemies or p.get('colony') is None:
+            continue
+        sysid = str((p.get('coordinate') or {}).get('origin'))
+        if sysid not in vis or (pid not in bombarded and sysid not in heading):
+            continue
+        defs = [a for a in A.values() if isinstance(a, dict) and str(a.get('colony')) == str(p['colony']) and str(a.get('owner')) == str(p.get('owner'))]
+        n, hp = len(defs), sum(_f_float(a.get('health')) for a in defs)
+        rec = hist.setdefault(pid, [])
+        if not rec or rec[-1][0] != s.date:
+            rec.append([s.date, n, round(hp)])
+        prev = rec[-2] if len(rec) >= 2 else None
+        first = rec[0]
+        years = (_days(s.date) - _days(first[0])) / 360
+        slope = (hp - first[2]) / years if years >= 0.25 else None
+        row = {'planet_id': int(pid), 'planet': render(p.get('name')), 'system': s._system_name(sysid), 'defenders': n, 'hp': round(hp),
+               'bombarded_by': [int(x) for x in bombarded.get(pid, [])],
+               'change_since_last': {'from': prev[0], 'armies': n - prev[1], 'hp': round(hp - prev[2])} if prev else None,
+               'trend_hp_per_year': round(slope) if slope is not None else None, 'history_since': first[0]}
+        h = heading.get(sysid)
+        if h:
+            ahead = (_days(h['eta']) - _days(s.date)) / 360 if h['eta'] else None
+            proj = max(0.0, hp + slope * ahead) if slope is not None and ahead is not None else hp
+            row.update(our_transports=[int(x) for x in h['fleets']], our_army_hp=round(h['hp']), latest_eta=h['eta'],
+                       projected_hp_at_eta=round(proj), ratio_at_eta=round(h['hp'] / proj, 2) if proj else None)
+        out.append(row)
+    DEFENDERS.parent.mkdir(parents=True, exist_ok=True)
+    DEFENDERS.write_text(json.dumps(hist), encoding='utf-8')
+    return out
+
+
+def invasion_text(s) -> str:
+    rows = invasion_targets(s)
+    if not rows:
+        return ''
+    lines = ['  入侵目标守军（只算视野内；轰炸 = 我方军舰在其轨道）：']
+    for r in rows:
+        bits = [f"{r['planet']}({r['planet_id']}) 守军 {r['defenders']} 支 {r['hp']} HP"]
+        if r['bombarded_by']:
+            bits.append('被我方轰炸中')
+        c = r['change_since_last']
+        if c and (c['armies'] or c['hp']):
+            bits.append(f"较 {c['from']} {c['armies']:+d} 支 {c['hp']:+d} HP")
+        if r['trend_hp_per_year'] is not None:
+            bits.append(f"趋势 {r['trend_hp_per_year']:+d} HP/年（自 {r['history_since']}）")
+        if r.get('latest_eta'):
+            bits.append(f"我方运兵 {r['our_army_hp']} HP 最晚 {r['latest_eta']} 到，届时守军约 {r['projected_hp_at_eta']} HP，比 {r['ratio_at_eta']}")
+        lines.append('    ' + '，'.join(bits))
+    return '\n'.join(lines)
+
+
+@action('bombardment_status', '轨道轰炸（只读）：我方每支军舰当前的轰炸姿态（存档 fleet.ground_support_stance）、正在轨道上的星球，'
+        '以及各姿态对陆军 / 星球的伤害倍率（common/bombardment_stances；可用条件看理念 / 政策，这里不判断）。'
+        '入侵目标守军的变化趋势见【战时舰队】段或 invasion_targets。改姿态的命令还没逆向（TODO(RE)）',
+        params={})
+def _bombardment_status(ctx) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    _, mc = s.country(me)
+    F = s._section('fleet') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    rows = []
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        if f.get('ship_class') != 'shipclass_military':
+            continue
+        orb = (f.get('movement_manager') or {}).get('orbit') or {}
+        pid = str((orb.get('orbitable') or {}).get('planet')) if isinstance(orb, dict) else None
+        rows.append({'fleet_id': int(fid), 'name': render(f.get('name')), 'stance': f.get('ground_support_stance') or 'selective',
+                     'orbiting': render((P.get(pid) or {}).get('name')) if pid else None})
+    return {'snapshot_date': s.date, 'fleets': rows, 'stances': bombard_stances(), 'targets': invasion_targets(s)}

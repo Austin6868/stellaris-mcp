@@ -1315,3 +1315,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   destination elsewhere (target_coordinate.origin, 4294967295 = none), an escort elsewhere, or a pending merge-move that has not
   changed system for >= 60 game days -> `fleet_stalled` (important: game_alerts, war_loop STOP) and a line in the per-turn
   watchlist hook; watchlist `fleet` checks report "stalled since". The save has no arrival date, so tracking starts when first seen.
+- **Invasion targets / bombardment (2026-12-03)**: actions_alerts.invasion_targets: enemy colonies in vision that a warfleet of ours
+  orbits (= bombards) or that our transports head to: defenders now, change, trend (HP / year from defenders.json history), projected
+  HP at the transports' latest ETA vs our armies aboard; shown in the wartime hook. Bombardment stance = fleet.ground_support_stance
+  (selective default; army_damage 1.0 / indiscriminate 1.5 / armageddon 2.0 per common/bombardment_stances). `bombardment_status`
+  reads it. Setting it: command not found statically (candidates near the fleet stance vtable 0x259a0c0 did not match) - TODO(RE),
+  record one UI click.

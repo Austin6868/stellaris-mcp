@@ -419,6 +419,14 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    evade; an idle warfleet should have a reason to be idle. Hit what you can beat (2411: skipped Deneb star fortress 5249 vs our 5169
    with a 2.8k enemy fleet at large; took star holds ~2k instead). Group escorts so the escort beats
    the strongest enemy fleet at large (1st+2nd fleets together with the transports, not the 2nd alone).
+   **Do the arithmetic before a long-range campaign (emperor, 2418).** Campaign 6's SHS war ran 9
+   years for nothing: the front was 39 jumps from home, transports took 5-7 years, armies landed
+   without enough HP, and the fortress could not be cracked. Before declaring or sending a force far
+   away, write down: arrival dates of fleets and transports (`campaign_plan` if available, else the
+   war_loop "arrives" dates), our army HP vs each target colony (aim 1.5-2x; assault armies were ~270 HP
+   each), `combat_assessment` with regen for every starbase on the way, hostile fleets on the route,
+   and what the peace terms would actually give (status quo keeps only claimed + occupied systems).
+   If the numbers don't close, pick a nearer target.
    **Look before you chase (campaign 6, 2416; cost a reload).** `attack_fleet` follows its target
    anywhere. 1st Fleet chased a 2-corvette remnant into Firam, an unscouted system with a starhold:
    kinetic mass drivers shredded our shields while our corvette plasma did x0.25 against its shields;

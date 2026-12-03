@@ -1318,6 +1318,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - **Invasion targets / bombardment (2026-12-03)**: actions_alerts.invasion_targets: enemy colonies in vision that a warfleet of ours
   orbits (= bombards) or that our transports head to: defenders now, change, trend (HP / year from defenders.json history), projected
   HP at the transports' latest ETA vs our armies aboard; shown in the wartime hook. Bombardment stance = fleet.ground_support_stance
-  (selective default; army_damage 1.0 / indiscriminate 1.5 / armageddon 2.0 per common/bombardment_stances). `bombardment_status`
-  reads it. Setting it: command not found statically (candidates near the fleet stance vtable 0x259a0c0 did not match) - TODO(RE),
-  record one UI click.
+  (selective default; army_damage 1.0 / indiscriminate 1.5 / armageddon 2.0 per common/bombardment_stances). **In 4.x the stance is
+  the empire policy `orbital_bombardment`** (common/policies/00_policies.txt), set with set_policy - not a fleet button (two UI
+  recording attempts searched the fleet panel for it; a grep of common/ for "bombard" would have found the policy first).
+  `bombardment_status` reads the policy and the stances.

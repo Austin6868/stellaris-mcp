@@ -670,9 +670,9 @@ def invasion_text(s) -> str:
     return '\n'.join(lines)
 
 
-@action('bombardment_status', '轨道轰炸（只读）：我方每支军舰当前的轰炸姿态（存档 fleet.ground_support_stance）、正在轨道上的星球，'
-        '以及各姿态对陆军 / 星球的伤害倍率（common/bombardment_stances；可用条件看理念 / 政策，这里不判断）。'
-        '入侵目标守军的变化趋势见【战时舰队】段或 invasion_targets。改姿态的命令还没逆向（TODO(RE)）',
+@action('bombardment_status', '轨道轰炸（只读）：4.x 的轰炸姿态是帝国政策 orbital_bombardment（selective / indiscriminate / …），'
+        '不是舰队按钮——改用 set_policy {policy: "orbital_bombardment", option: "orbital_bombardment_indiscriminate"}（list_policies 看能选哪些）。'
+        '这里给：当前政策选项、各姿态对陆军 / 星球的伤害倍率（common/bombardment_stances）、我方每支军舰正在环绕的星球、入侵目标守军趋势',
         params={})
 def _bombardment_status(ctx) -> dict:
     from .localisation import render
@@ -691,4 +691,8 @@ def _bombardment_status(ctx) -> dict:
         pid = str((orb.get('orbitable') or {}).get('planet')) if isinstance(orb, dict) else None
         rows.append({'fleet_id': int(fid), 'name': render(f.get('name')), 'stance': f.get('ground_support_stance') or 'selective',
                      'orbiting': render((P.get(pid) or {}).get('name')) if pid else None})
-    return {'snapshot_date': s.date, 'fleets': rows, 'stances': bombard_stances(), 'targets': invasion_targets(s)}
+    pol = next((x.get('selected') for x in _as_list_any(mc.get('active_policies'))
+                if isinstance(x, dict) and x.get('policy') == 'orbital_bombardment'), None)
+    return {'snapshot_date': s.date, 'policy_orbital_bombardment': pol,
+            'change_with': 'set_policy {policy: orbital_bombardment, option: orbital_bombardment_<stance>} (empire policy, not per fleet)',
+            'fleets': rows, 'stances': bombard_stances(), 'targets': invasion_targets(s)}

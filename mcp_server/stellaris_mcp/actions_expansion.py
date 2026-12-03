@@ -256,6 +256,22 @@ def _constructors(s) -> list[dict]:
     return [f for f in s.fleets_of(s.player_country_id()) if f['class'] == 'shipclass_constructor']
 
 
+def _nearest_constructor(s, system_id, max_hops: int = 12):
+    """(fleet_id, jumps) of our construction ship closest to system_id by hyperlanes, or (None, None). Minister 2429.12:
+    rank_outpost_targets tested Deneb's neighbours with the home constructor (fleet 2) and got "no route" while UNS Africa sat at
+    Deneb (an exclave)."""
+    from . import actions_map
+    F = s._section('fleet') or {}
+    dist = actions_map.hops_from(s, str(system_id), max_hops)
+    best = (None, None)
+    for f in _constructors(s):
+        sid = actions_map._fleet_sys_id(F.get(str(f['fleet_id'])) or {})
+        d = dist.get(sid) if sid else None
+        if d is not None and (best[1] is None or d < best[1]):
+            best = (f['fleet_id'], d)
+    return best
+
+
 @action('list_station_targets', '我方星系里还能修采矿站 / 研究站的星球（只读，游戏校验）：带资源点类型、站种、离哪艘建造船最近不算，'
         '用第一艘建造船 dry-run',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
@@ -605,14 +621,11 @@ def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
 
 @action('rank_outpost_targets', '前哨候选按价值排序（只读）：list_outpost_targets 的星系逐个算 system_survey 的价值分、站点产出、邻居归属；'
         '再用一艘建造船让游戏 dry-run 一次（game_check：能否到达等，不下令）',
-        params={'max_jumps': '离我方星系几跳以内，默认 3', 'top': '列前几个，默认 15', 'fleet_id': '用哪艘建造船做 game_check，默认第一艘',
+        params={'max_jumps': '离我方星系几跳以内，默认 3', 'top': '列前几个，默认 15', 'fleet_id': '用哪艘建造船做 game_check，默认每个目标用离它最近的那艘',
                 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     sp = _founder_species_obj(s)
-    if fleet_id is None:
-        cons = _constructors(s)
-        fleet_id = cons[0]['fleet_id'] if cons else None
     rows = []
     targets = s.outpost_targets(max(1, min(int(max_jumps), 5)))
     gs = _game_survey_status(ctx, s, [str(t['system_id']) for t in targets])
@@ -628,15 +641,22 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
                      'bordering': sorted({n['owner'] for n in sv['neighbours'] if n['owner'] not in ('us', 'unclaimed', 'unknown (unexplored)')})})
     rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
     rows = rows[:max(1, int(top))]
-    if fleet_id is not None:
-        pipe = ctx.pipe()
-        for r in rows:
-            g = pipe.build_outpost(int(fleet_id), int(r['system_id']), dry_run=True)
-            r['game_check'] = g.get('output')
-            r['reachable'] = 'no route' not in str(g.get('output', '')).lower()
-    return {'snapshot_date': s.date, 'checked_with_fleet': fleet_id, 'targets': rows,
+    pipe = ctx.pipe()
+    for r in rows:
+        # fleet_id given: check with it; otherwise with the construction ship nearest to each target
+        fid, jumps = (fleet_id, None) if fleet_id is not None else _nearest_constructor(s, r['system_id'])
+        if fid is None:
+            continue
+        g = pipe.build_outpost(int(fid), int(r['system_id']), dry_run=True)
+        r['checked_with_fleet'] = int(fid)
+        if jumps is not None:
+            r['constructor_jumps'] = jumps
+        r['game_check'] = g.get('output')
+        r['reachable'] = 'no route' not in str(g.get('output', '')).lower()
+    return {'snapshot_date': s.date, 'targets': rows,
             'note': '价值分见 system_survey 说明；unsurveyed_planets > 0 的分数偏低（没勘测的不计）。'
-                    'game_check 是用 checked_with_fleet 让游戏 dry-run 的结果（"This Ship is already performing this order" = 这艘船正在修）'}
+                    'game_check = 用 checked_with_fleet（默认离该星系最近的建造船，constructor_jumps 跳）让游戏 dry-run 的结果'
+                    '（"This Ship is already performing this order" = 这艘船正在修）'}
 
 
 def _planet_buildings(s, planet_id) -> list:

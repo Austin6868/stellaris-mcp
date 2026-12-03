@@ -28,6 +28,7 @@ native/build/
 .claude/skills/stellaris-minister/score_history.json
 .claude/skills/stellaris-minister/upgrades_cache.json
 .claude/skills/stellaris-minister/stability_history.json
+.claude/skills/stellaris-minister/maps/
 .claude/skills/stellaris-minister/fleet_positions.json
 .claude/skills/stellaris-minister/enemy_sightings.json
 .claude/skills/stellaris-minister/defenders.json

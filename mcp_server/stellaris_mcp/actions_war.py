@@ -431,10 +431,31 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
         if not ours:
             warnings.append(f'目标星系 {s._system_name(sysid)} 有敌方舰队 {[(h["name"], h.get("power")) for h in hz]}，'
                             '而我方没有军舰在那里：运兵舰会在轨道上被打（先让舰队清场 / 设护航）')
+    # Armies only land on the world the transport ORBITS (FLEETORDER_LAND_ARMIES_NOT_IN_ORBIT / "land armies on the orbited
+    # world"); the command validates without it and the order then waits forever. Minister 2413.10: Transport Fleet 1 sat 10+
+    # days in Mauthula orbiting the star (move_fleet to a system targets its first body), landing on Nueva Sonora never happened.
+    # So: not orbiting the target -> move into the planet's orbit first, then queue the landing behind it (Shift append).
+    fl = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    orb = ((fl.get('movement_manager') or {}).get('orbit') or {})
+    orbiting = str(((orb.get('orbitable') or {}).get('planet')) if isinstance(orb, dict) else None)
+    pipe = ctx.pipe()
+    moved = None
+    if orbiting != str(int(planet_id)):
+        if dry_run:
+            warnings.append(f'运兵舰现在不在这颗星球轨道上（在绕 {orbiting}）：实投时会先下令进入 {planet_id} 轨道，再排队登陆')
+        else:
+            mv = pipe.request('fleet_move', fleet_id=int(fleet_id), target_id=int(planet_id), target_type=1, append=bool(append), dry_run=False)
+            moved = {'ok': bool(mv.get('game_ok')), 'output': mv.get('output')}
+            if not moved['ok']:
+                return {'ok': False, 'output': f'进入星球 {planet_id} 轨道的移动令被拒：{mv.get("output")}', 'dry_run': False, 'warnings': warnings}
+            append = True  # land after arriving
     # 【已验证 dry-run】命令目标是殖民地 ID（星球 ID 会被当成别的殖民地）
-    r = ctx.pipe().request('fleet_land', fleet_id=int(fleet_id), target_id=int(pl['colony']), append=bool(append), dry_run=bool(dry_run))
+    r = pipe.request('fleet_land', fleet_id=int(fleet_id), target_id=int(pl['colony']), append=bool(append), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f"on {pl['colony']}", f'on planet {planet_id}'),
-           'dry_run': bool(dry_run)}
+           'dry_run': bool(dry_run), 'orbiting_before': orbiting}
+    if moved:
+        out['moved_into_orbit_first'] = moved
+        out['note'] = 'landing queued behind the move into orbit (Shift-append); check ground_combat once the fleet arrives'
     if warnings:
         out['warnings'] = warnings
     return out

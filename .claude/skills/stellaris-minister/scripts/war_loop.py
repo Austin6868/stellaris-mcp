@@ -237,6 +237,25 @@ def main():
             pass
         return chr(10).join(reasons) or None
 
+    def frozen_cause(d):
+        """Why the date stopped without a player_event popup: pending diplomatic proposals, plus today's game messages."""
+        out = []
+        try:
+            pend = A._list_diplomatic_proposals(ctx).get("pending") or []
+            if pend:
+                out.append("pending diplomatic proposal(s): " + "; ".join(
+                    f"{p.get('action')} from {p.get('party_a_name') or p.get('party_a')} (key {p.get('key')})" for p in pend))
+        except Exception as e:  # noqa: BLE001
+            print(f"diplo_pending failed: {e}")
+        try:
+            snap = ctx.snapshot(0)
+            msgs = [m for m in (snap.events() or {}).get("messages") or [] if m.get("date") == snap.date]
+            if msgs:
+                print(f"messages on {snap.date}: " + "; ".join(f"{m.get('type')}: {(m.get('text') or '')[:80]}" for m in msgs))
+        except Exception as e:  # noqa: BLE001
+            print(f"message read failed: {e}")
+        return "; ".join(out) or None
+
     def check_wars_live(d):
         nonlocal base, seen_battles
         try:
@@ -304,6 +323,7 @@ def main():
     for i in range(STEPS):
         target = ym(cur) + (DAYS or MONTHS)
         last, last_change = cur, time.time()
+        resumed_once = False
         last_poll = days(cur)
         while True:
             time.sleep(1.0)
@@ -313,6 +333,7 @@ def main():
                 break
             if d and d != last:
                 last, last_change = d, time.time()
+                resumed_once = False
                 if days(d) - last_poll >= POLL_DAYS:
                     last_poll = days(d)
                     live = war_watch.report_live(ctx, base)  # memory read, no dump
@@ -343,7 +364,16 @@ def main():
                     set_paused(False)
                     last_change = time.time()
                 elif time.time() - last_change > 20:
-                    return stop("game date frozen for 20 s with no popup open - check the game")
+                    # Minister 2451: three "frozen, no popup" stops. Name the cause instead: a pending diplomatic proposal
+                    # (2449.01), or something that paused the game without a player_event (an autopause message) - then
+                    # resume once and print today's messages; stop only if the date still does not move.
+                    why = frozen_cause(d or last)
+                    if why or resumed_once:
+                        return stop("game date frozen for 20 s with no popup open: " + (why or "still frozen after one resume"))
+                    print(f"date frozen at {d or last} without a popup or proposal - resuming once")
+                    set_paused(False)
+                    resumed_once = True
+                    last_change = time.time()
         s = base = ctx.snapshot(0)  # the step's only dump; taken while the game runs (battles, leashes, vision refresh)
         lr = A._enforce_pursuit_leashes(ctx)
         for a in lr.get("actions") or []:

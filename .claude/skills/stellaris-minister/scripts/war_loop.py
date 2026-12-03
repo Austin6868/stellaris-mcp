@@ -186,6 +186,46 @@ def main():
         att = [str(a.get("country")) for a in A._as_list_any(w.get("attackers")) if isinstance(a, dict)]
         return "attacker" if me in att else "defender"
 
+    # Fleet engagements in progress (minister 2437.06: 1st Fleet fought for months at Jolderuun, 8207 -> 4466 power vs 4869, and
+    # nothing stopped - war.battles only records a battle once it is over). Live: our military fleets with combat opponents.
+    try:
+        combat_seen = json.loads(A.actions_alerts.COMBAT_SEEN.read_text("utf-8"))
+    except (OSError, ValueError):
+        combat_seen = {}
+
+    def check_combat_live(d, live):
+        me = str(base.player_country_id())
+        power = {str(f["id"]): f["power"] for f in live["fleets"]}
+        now, reasons = {}, []
+        ours_fighting = [f for f in live["fleets"] if str(f["owner"]) == me and f.get("combat")]
+        for f in live["fleets"]:
+            if str(f["owner"]) != me or not f.get("combat") or f.get("class") not in ("shipclass_military", None):
+                continue
+            key = f"{f['id']}:" + ",".join(str(x) for x in sorted(f["combat"]))
+            theirs = sum(power.get(str(x), 0.0) for x in f["combat"])
+            # all our fleets fighting any of the same opponents count together (2437: 1st + 3rd Fleet vs one enemy fleet)
+            ours = sum(g["power"] for g in ours_fighting if set(g["combat"]) & set(f["combat"]))
+            rec = combat_seen.get(key) or {"start": ours, "danger": False, "halved": False}
+            now[key] = rec
+            line = (f"combat (live {d}): our fleet {f.get('name') or f['id']} ({f['id']}), our side power {ours:.0f} (start {rec['start']:.0f}) "
+                    f"vs {theirs:.0f} ({', '.join(str(x) for x in f['combat'])})")
+            print(line)
+            if key not in combat_seen:
+                reasons.append("fleet combat started: " + line)
+            if theirs > 0 and ours < 1.2 * theirs and not rec["danger"]:
+                rec["danger"] = True
+                reasons.append("DANGER, our power below 1.2x theirs: " + line)
+            if ours < 0.6 * rec["start"] and not rec["halved"]:
+                rec["halved"] = True
+                reasons.append("our fleet lost over 40% of its power in this fight: " + line)
+        combat_seen.clear()
+        combat_seen.update(now)  # engagements that ended are forgotten
+        try:
+            A.actions_alerts.COMBAT_SEEN.write_text(json.dumps(combat_seen), "utf-8")
+        except OSError:
+            pass
+        return chr(10).join(reasons) or None
+
     def check_wars_live(d):
         nonlocal base, seen_battles
         try:
@@ -266,7 +306,7 @@ def main():
                     last_poll = days(d)
                     live = war_watch.report_live(ctx, base)  # memory read, no dump
                     # live war read (a few ms): a new battle -> one dump right away to classify it; our exhaustion jump -> stop
-                    why = check_wars_live(d) or check_transports_live(d)
+                    why = check_combat_live(d, A.fleets_live(ctx, base)) or check_wars_live(d) or check_transports_live(d)
                     if why:
                         return stop(why)
                     for a in A.enforce_escorts_live(ctx, base):  # transports follow their escort warfleet (set_escort)

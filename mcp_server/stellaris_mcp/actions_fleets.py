@@ -68,6 +68,11 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
     f = s._section('fleet').get(str(int(fleet_id))) or {}
     src = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
     dst = ((s._section('planets')['planet'].get(str(int(planet_id))) or {}).get('coordinate') or {}).get('origin')
+    in_transit = str(src) == '4294967295'
+    if in_transit:
+        # On a hyperlane between systems (origin 4294967295): no start system to route from. The check used to report
+        # "closed borders, no route" for such fleets (minister 2437.06); skip it - the game routes from where the fleet is.
+        src = None
     if src is not None and dst is not None and str(src) != str(dst) and not (append and not force):
         path, blocked, _ = actions_war._route(s, src, dst)
         if path is None and not force:
@@ -76,7 +81,7 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
             return {'ok': False, 'dry_run': bool(dry_run), 'target_planet_id': int(planet_id),
                     'output': f'没有可走的航道：{s._system_name(src)} → {s._system_name(dst)} 被关闭的边境挡住（{"、".join(map(str, who))}）。'
                               '游戏会接下命令但寻路失败后悄悄取消，所以没有下令。查路线用 find_route；确实要试用 force=true'}
-    warnings = []
+    warnings = ['fleet is on a hyperlane: route not pre-checked (find_route once it arrives)'] if in_transit else []
     # An explicit move to another system drops the fleet's pursuit leash: otherwise war_loop's live leash enforcement keeps
     # ordering it back (minister 2411: fleet 3 leashed to Sirius never left, every move_fleet was undone within 2 game days)
     if not dry_run:

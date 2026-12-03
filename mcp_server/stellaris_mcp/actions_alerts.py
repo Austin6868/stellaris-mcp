@@ -27,7 +27,8 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled'}
+             'monthly_trade_not_filled', 'fleet_in_combat'}
+COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
 # save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
 ALERT_COVERAGE = {
@@ -355,12 +356,28 @@ def collect(ctx, s) -> list:
                     {'fleet_id': int(fid), 'system_id': int(sid), 'country_id': cid})
     # our fleets fighting
     _, mc = s.country(me)
+    fighting = {}  # our fleet id -> set of opponent ids
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
         f = F.get(fid) or {}
         opp = _as_list_any((f.get('combat') or {}).get('in_combat_with'))
-        if opp:
-            add('alert_fleet_combat', f'{render(f.get("name")) or fid} in combat', {'fleet_id': int(fid)}, priority='HIGH')
+        if opp and f.get('ship_class') in (None, 'shipclass_military'):
+            fighting[fid] = {str(o.get('fleet') if isinstance(o, dict) else o) for o in opp}
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        opp = _as_list_any((f.get('combat') or {}).get('in_combat_with'))
+        if opp and f.get('ship_class') in (None, 'shipclass_military'):
+            # Minister 2437.06: 1st Fleet fought at Jolderuun for months (8207 -> 4466 power vs 4869) and nothing stopped:
+            # war.battles only records finished battles. Opponents in combat with us are visible, so their power is fair.
+            ids = [str(o.get('fleet') if isinstance(o, dict) else o) for o in opp]
+            theirs = sum(_f_float((F.get(i) or {}).get('military_power')) for i in ids)
+            # all our fleets fighting any of the same opponents count together
+            ours = sum(_f_float((F.get(k) or {}).get('military_power')) for k, v in fighting.items() if v & set(ids))
+            danger = theirs > 0 and ours < 1.2 * theirs
+            add('fleet_in_combat', f'{render(f.get("name")) or fid} in combat with {", ".join(ids)}: our side {ours:.0f} vs {theirs:.0f}'
+                + (' - DANGER: less than 1.2x theirs (emergency_retreat / reinforce?)' if danger else ''),
+                {'fleet_id': int(fid), 'against': sorted(ids)}, title='Fleet in combat', priority='HIGH')
     for g in actions_war.ground_combat_status(s):
         add('alert_army_combat', f'ground combat at {g["planet"]}: our {g["our_health"]:.0f} hp vs their {g["their_health"]:.0f} hp',
             {'planet_id': g['planet_id']})

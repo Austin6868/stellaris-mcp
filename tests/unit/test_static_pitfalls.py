@@ -16,6 +16,7 @@ IPC_SRC = ROOT / 'native' / 'src' / 'ipc.cpp'
 SIG_SRC = ROOT / 'native' / 'src' / 'signatures.h'
 SCRIPTS = ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'scripts'
 WRITE_MARK = '会改动游戏'
+LOCAL_MARK = '只记在本地文件'  # actions that only change local state files the minister's scripts act on
 
 
 def _py_sources():
@@ -313,3 +314,31 @@ def test_python_no_recursion():
         for cyc in _py_recursion(f):
             found.append(f'{f.relative_to(ROOT).as_posix()}: {cyc}')
     assert not found, 'recursive call cycles in Python:\n' + '\n'.join(found)
+
+
+# ---- 9. actions that write local state must say so ----
+_FILE_WRITE_ATTRS = {'write_text', 'write_bytes', 'unlink', 'dump'}
+
+
+def _writes_local_state(fn) -> bool:
+    for c in ast.walk(fn):
+        if not isinstance(c, ast.Call):
+            continue
+        f = c.func
+        if isinstance(f, ast.Attribute) and f.attr in _FILE_WRITE_ATTRS:
+            return True
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == 'watchlist' and f.attr in ('add', 'remove'):
+            return True
+        if isinstance(f, ast.Name) and f.id == 'open' and any(isinstance(a, ast.Constant) and isinstance(a.value, str)
+                                                              and set(a.value) & set('wax') for a in c.args[1:2]):
+            return True
+    return False
+
+
+def test_local_state_writers_are_marked():
+    """2026-12-02: set_pursuit_leash only writes leashes.json, so it carried no write marker; the read-only smoke test called it
+    with sample params, leashed fleet 3 to Sol, and war_loop kept ordering the fleet home. Every action that writes a file must
+    carry WRITE_MARK or LOCAL_MARK so the smoke test (and readers) know it is not a pure read."""
+    bad = [name for name, desc, _p, fn in _actions()
+           if _writes_local_state(fn) and WRITE_MARK not in desc and LOCAL_MARK not in desc]
+    assert not bad, f'actions writing local files without {WRITE_MARK!r} / {LOCAL_MARK!r} in the description: {bad}'

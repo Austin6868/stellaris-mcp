@@ -21,6 +21,9 @@ from stellaris_mcp import server  # noqa: E402
 # Read-only but slow, interactive or lifecycle-related: skip
 SKIP = {'list_saves', 'ping_bridge', 'list_actions', 'batch'}
 WRITE_MARK = '会改动游戏'
+# Actions that only change local state files (leashes / escorts / watchlist): not game writes, but calling them with sample
+# params changes what war_loop does. 2026-12-02: this test leashed fleet 3 to Sol and war_loop kept ordering it home.
+LOCAL_MARK = '只记在本地文件'
 SAMPLES: dict = {}  # filled in main() from the current game (our capital, Sol, 1st Fleet, a known country, our ruler)
 
 
@@ -40,7 +43,7 @@ def main():
     for name, a in sorted(A.REGISTRY.items()):
         if only and name not in only:
             continue
-        if WRITE_MARK in a.description or name in SKIP:
+        if WRITE_MARK in a.description or LOCAL_MARK in a.description or name in SKIP:
             skipped.append(name)
             continue
         sig = inspect.signature(inspect.unwrap(a.raw or a.fn))

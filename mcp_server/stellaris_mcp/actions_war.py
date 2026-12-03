@@ -21,6 +21,28 @@ def _diplo_keys() -> list[str]:
     return [k for k in _game_keys('diplomatic_actions', 'action_') if k not in _DIPLO_BLOCK]
 
 
+def battle_from_our_side(b: dict, war_side: str) -> dict:
+    """One war.battles record seen from our side. war_side = our side in the WAR ('attacker' / 'defender').
+
+    The record's attacker_* / defender_* stats (losses, war exhaustion, attacker_victory) follow the WAR's sides, not the
+    battle's own attackers / defenders lists (those name who initiated the fight). Verified 2026-12-02 on war 83886081
+    (we are the war attacker): battle 2410.03.14 at system 199 lists attackers=[enemy], defenders=[us],
+    attacker_losses=1, defender_losses=21, attacker_victory=yes, and our military ship count went 31 -> 31 with the
+    3rd Fleet 7 -> 6 ships (one new ship built meanwhile): we lost 1 and won. war_loop had used the battle lists and
+    reported "our losses 21, LOST"."""
+    we, they = ('attacker', 'defender') if war_side == 'attacker' else ('defender', 'attacker')
+
+    def num(k):
+        try:
+            return float(b.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    return {'our_losses': int(num(f'{we}_losses')), 'their_losses': int(num(f'{they}_losses')),
+            'our_exhaustion_added_pct': round(num(f'{we}_war_exhaustion') * 100, 2),
+            'their_exhaustion_added_pct': round(num(f'{they}_war_exhaustion') * 100, 2),
+            'we_won': (b.get('attacker_victory') == 'yes') == (war_side == 'attacker')}
+
+
 @action('list_wars', '我方参与的战争（只读）：交战双方、我方阵营、战争目标、双方厌战度（0–100%）、最近的战斗。被宣战后先看这里。'
         '求和：run_action propose_diplomacy {action:"action_offer_peace", country_id: 对方主战国}',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
@@ -68,8 +90,7 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
             'force_peace': {k: w.get(k) for k in ('attacker_force_peace', 'attacker_force_peace_date',
                                                    'defender_force_peace', 'defender_force_peace_date') if w.get(k) is not None} or None,
             'battles': len(battles),
-            'last_battles': [{k: b.get(k) for k in ('date', 'type', 'system', 'attacker_victory', 'attacker_losses', 'defender_losses')}
-                             for b in battles[-3:]],
+            'last_battles': [{**{k: b.get(k) for k in ('date', 'type', 'system')}, **battle_from_our_side(b, side)} for b in battles[-3:]],
             'occupation': _war_occupation(s, me, enemies, occ),
         })
     return {'snapshot_date': s.date, 'wars': out,

@@ -1272,3 +1272,10 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   merge happens on the next game day - inferred), so the 7 s poll saw nothing and no move was issued; `batch` also dropped every result key
   except `output`, hiding the warning. Now the move is registered in merge_moves.json and issued by `enforce_merge_moves_live` (war_loop's
   2-day live check, or `run_action enforce_merge_moves`) once only one of the fleets is left; batch rows keep all keys the action returned.
+- **Battle sides (2026-12-02, minister)**: war.battles stats (attacker_/defender_ losses, war exhaustion, attacker_victory) follow the
+  WAR's sides; the battle's own attackers / defenders lists only name who initiated. Verified by ship count (31 -> 31, 3rd Fleet 7 -> 6)
+  for 2410.03.14 at system 199, which war_loop had reported as "our losses 21, LOST". `actions_war.battle_from_our_side`; list_wars
+  last_battles now reads our_losses / their_losses / we_won.
+- **Smoke test leashed fleet 3 (2026-12-02, my bug)**: set_pursuit_leash only writes leashes.json, had no write marker, so
+  tests/smoke_readonly_actions.py called it with the sample fleet 3 -> leash to its current system Sol; war_loop then kept ordering
+  fleet 3 home. Local-state writers now carry "只记在本地文件"; the smoke test skips them; a static check requires the marker.

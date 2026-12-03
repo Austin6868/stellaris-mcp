@@ -14,7 +14,7 @@ from .actions_core import _as_list_any, _f_float, _f_int, _system_owners, action
         '{check: fleet, fleet_id, power_below?, expect_system?} / {check: pact, country_id, pact: defensive_pact|research_agreement|commercial_pact|embassy…} / '
         '{check: situation, situation_id|type, progress_above?, alert_when_gone?} / {check: war, war_id, side: ours|theirs, exhaustion_above} / '
         '{check: queued, build_kind: building|district|ship, planet_id?|starbase_id?, type?} / {check: peace, country_id, acceptance_above}'
-        '（求和 AI 接受度，读实时游戏）；不给 check = 每轮都列出的纯提醒',
+        '（求和 AI 接受度，读实时游戏）；不给 check = 每轮都列出的纯提醒。只记在本地文件 watchlist.json，不改游戏',
         params={'note': '这一条要盯什么（中文可）', 'check': '检查条件（dict，kind 见说明），可省略', 'until': '到这个游戏日期提醒（"2295.01.01"），可省略'})
 def _watchlist_add(ctx, note: str, check: dict | None = None, until: str | None = None) -> dict:
     from . import watchlist
@@ -23,7 +23,7 @@ def _watchlist_add(ctx, note: str, check: dict | None = None, until: str | None 
     return {'added': item, 'now': watchlist.evaluate(s, item)}
 
 
-@action('watchlist_rm', '盯办清单删一条（不盯了）', params={'id': '条目 id'})
+@action('watchlist_rm', '盯办清单删一条（不盯了）。只记在本地文件 watchlist.json，不改游戏', params={'id': '条目 id'})
 def _watchlist_rm(ctx, id) -> dict:  # noqa: A002
     from . import watchlist
     return {'removed': watchlist.remove(int(id)), 'remaining': len(watchlist.load())}

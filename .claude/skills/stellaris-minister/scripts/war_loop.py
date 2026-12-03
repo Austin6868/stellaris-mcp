@@ -94,21 +94,22 @@ def main():
         for war in (snap._section("war") or {}).values():
             if not isinstance(war, dict):
                 continue
+            # Our side comes from the WAR's attacker / defender lists: the battle's stats follow war sides, its own
+            # attackers / defenders lists only say who initiated (see actions_war.battle_from_our_side; 2410.03.14 was
+            # reported as "our losses 21, LOST" when we lost 1 ship and won)
+            w_att = {str(x.get("country")) for x in A._as_list_any(war.get("attackers")) if isinstance(x, dict)}
+            w_dfn = {str(x.get("country")) for x in A._as_list_any(war.get("defenders")) if isinstance(x, dict)}
+            if me not in w_att and me not in w_dfn:
+                continue
+            side = "attacker" if me in w_att else "defender"
             for b in A._as_list_any(war.get("battles")):
                 if not isinstance(b, dict):
                     continue
-                att = [str(x) for x in A._as_list_any(b.get("attackers"))]
-                dfn = [str(x) for x in A._as_list_any(b.get("defenders"))]
-                if me not in att and me not in dfn:
-                    continue
-                we_att = me in att
                 key = (b.get("date"), b.get("system"), b.get("colony"), b.get("type"), b.get("attacker_losses"), b.get("defender_losses"))
-                f = lambda k, b=b: float(b.get(k) or 0)  # noqa: E731
+                ob = A.battle_from_our_side(b, side)
                 out[key] = {"date": b.get("date"), "type": b.get("type"), "system": b.get("system"), "colony": b.get("colony"),
-                            "our_losses": int(f("attacker_losses" if we_att else "defender_losses")),
-                            "their_losses": int(f("defender_losses" if we_att else "attacker_losses")),
-                            "our_exhaustion": f("attacker_war_exhaustion" if we_att else "defender_war_exhaustion"),
-                            "we_won": (b.get("attacker_victory") == "yes") == we_att}
+                            "our_losses": ob["our_losses"], "their_losses": ob["their_losses"],
+                            "our_exhaustion": ob["our_exhaustion_added_pct"] / 100, "we_won": ob["we_won"]}
         return out, w
 
     def battle_matters(bi):

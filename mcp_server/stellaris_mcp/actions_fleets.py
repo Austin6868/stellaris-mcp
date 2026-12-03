@@ -1,0 +1,1019 @@
+"""Fleets: orders, move / merge, starbases, templates, command limit, positions, pursuit leashes, live memory reads, escorts.
+
+Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
+from __future__ import annotations
+
+from . import actions_reports, actions_war
+from .actions_core import _as_list_any, _designs_of, _f_float, _system_owners, _visible_systems, action
+
+
+@action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令；带领袖。科学船没有科学家时标 warning（不会勘测 / 自动化不动）',
+        params={'include_stations': '是否包含空间站，默认 false'})
+def _fleet_orders(ctx, include_stations: bool = False) -> dict:
+    s = ctx.snapshot()
+    me = s.player_country_id()
+    fleets_sec = s._section('fleet')
+    # 领袖岗位：location {type: ship, id: 船 ID}（指挥官挂旗舰、科学家挂科学船）
+    by_ship = {}
+    for lid, l in (s._section('leaders') or {}).items():
+        loc = l.get('location') if isinstance(l, dict) else None
+        if isinstance(loc, dict) and loc.get('type') == 'ship' and str(l.get('country')) == str(me):
+            by_ship[str(loc.get('id'))] = (int(lid), l.get('class'))
+    out = []
+    for f in s.fleets_of(me, include_stations=bool(include_stations)):
+        row = {k: f[k] for k in ('fleet_id', 'name', 'class', 'order', 'sub_order', 'heading_to')}
+        ships = (fleets_sec.get(str(f['fleet_id'])) or {}).get('ships') or []
+        ships = ships if isinstance(ships, (list, tuple)) else [ships]
+        lead = next((by_ship[str(x)] for x in ships if str(x) in by_ship), None)
+        row['leader_id'] = lead[0] if lead else None
+        if f['class'] == 'shipclass_science_ship' and not lead:
+            row['warning'] = '没有科学家：不会勘测，自动化也不动。list_leaders 找科学家 → assign_leader'
+        elif f['class'] == 'shipclass_military' and not lead:
+            row['warning'] = '没有指挥官（不影响行动，只是少了加成）'
+        out.append(row)
+    return {'snapshot_date': s.date, 'fleets': out}
+
+
+# ---------------- 舰队：移动 / 合并（命令层，和界面右键 / 合并按钮一样） + 周边舰队情报（只读） ----------------
+
+def _system_target_planet(s, system_id) -> int:
+    """星系 → 用来当移动目标的星球：轨道 0 的那颗（恒星 / 黑洞等），没有就取第一颗。"""
+    g = s._section('galactic_object').get(str(system_id))
+    if not isinstance(g, dict):
+        raise ValueError(f'没有星系 {system_id}')
+    ids = g.get('planet')
+    ids = list(ids) if isinstance(ids, (list, tuple)) else ([ids] if ids is not None else [])
+    if not ids:
+        raise ValueError(f'星系 {system_id} 里没有可作目标的天体')
+    pl = s._section('planets').get('planet') or {}
+    for p in ids:
+        if str((pl.get(str(p)) or {}).get('orbit')) == '0':
+            return int(p)
+    return int(ids[0])
+
+
+@action('move_fleet', '【会改动游戏】移动舰队——和地图上右键移动一样（游戏校验）。给 system_id（去该星系）或 planet_id（去该星球轨道）其一。'
+        '攻击：军舰在"进攻姿态"下进入有敌人的星系会自动交战。append=true 追加到指令队列末尾（相当于按住 Shift）',
+        params={'fleet_id': '我方舰队 ID', 'system_id': '目标星系 ID', 'planet_id': '目标星球 ID',
+                'append': '追加到队列，默认 false（替换当前指令）', 'dry_run': '只校验，默认 false',
+                'force': '路线检查说没路也照样下令，默认 false'})
+def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = False, dry_run: bool = False,
+                force: bool = False) -> dict:
+    if (system_id is None) == (planet_id is None):
+        raise ValueError('system_id 和 planet_id 必须给且只给一个')
+    s = ctx.snapshot(120)
+    if planet_id is None:
+        planet_id = _system_target_planet(s, system_id)
+    # 游戏的移动校验不查目标、也不查路线：没路时命令被接下、寻路失败后悄悄取消（2264 年大臣 4 支舰队去 Iflore 全停在 Sol）。先按航道 + 边境查一遍
+    f = s._section('fleet').get(str(int(fleet_id))) or {}
+    src = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+    dst = ((s._section('planets')['planet'].get(str(int(planet_id))) or {}).get('coordinate') or {}).get('origin')
+    if src is not None and dst is not None and str(src) != str(dst) and not (append and not force):
+        path, blocked, _ = actions_war._route(s, src, dst)
+        if path is None and not force:
+            from .localisation import render
+            who = [render((s.countries().get(str(o)) or {}).get('name')) for o in blocked]
+            return {'ok': False, 'dry_run': bool(dry_run), 'target_planet_id': int(planet_id),
+                    'output': f'没有可走的航道：{s._system_name(src)} → {s._system_name(dst)} 被关闭的边境挡住（{"、".join(map(str, who))}）。'
+                              '游戏会接下命令但寻路失败后悄悄取消，所以没有下令。查路线用 find_route；确实要试用 force=true'}
+    warnings = []
+    # An explicit move to another system drops the fleet's pursuit leash: otherwise war_loop's live leash enforcement keeps
+    # ordering it back (minister 2411: fleet 3 leashed to Sirius never left, every move_fleet was undone within 2 game days)
+    if not dry_run:
+        L = _load_leashes()
+        if str(int(fleet_id)) in L and dst is not None and str(L[str(int(fleet_id))]) != str(dst):
+            _set_pursuit_leash(ctx, int(fleet_id), remove=True)
+            warnings.append(f'这支舰队原来拴在 {s._system_name(L[str(int(fleet_id))])}（追击拴绳），已自动解除，否则 war_loop 会把它拉回去')
+    # 交战中的舰队：移动命令会被接下但打完之前不执行（大臣 2411 报：打恒星基地时移动命令"悄悄不动"）
+    icw = [str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict) and x.get('fleet')]
+    if icw:
+        warnings.append(f'这支舰队正在交战（对手舰队 {icw}）：移动命令要等战斗结束 / 脱离后才执行')
+    # 运兵舰：路上有交战国的星系 / 敌对舰队，或目的地没有我方军舰护航
+    if f.get('ship_class') == 'shipclass_transport' and src is not None and dst is not None:
+        path, _, owners = actions_war._route(s, src, dst)
+        if path:
+            at_war = _at_war_with(s)
+            hostile_sys = [s._system_name(x) for x in path[1:] if str(owners.get(x)) in at_war]
+            if hostile_sys:
+                warnings.append(f'运兵舰路线经过交战国星系：{hostile_sys}（敌方恒星基地 / 舰队会打运兵舰）')
+            hz = actions_war._hostile_presence(s, {str(x) for x in path})
+            if hz:
+                warnings.append(f'运兵舰路线上有敌对舰队：{[(h["name"], h["system"]) for h in hz]}')
+        me = str(s.player_country_id())
+        escort = [x for x in s.fleets_of(me, _skip_fog=True) if x.get('class') == 'shipclass_military'
+                  and str(((s._section('fleet').get(str(x['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')) == str(dst)]
+        if not escort and str(_system_owners(s).get(str(dst))) != me:
+            warnings.append('目的地不是我方星系、现在也没有我方军舰：运兵舰会独自在那里（入侵前先让舰队清场；停靠用 park_fleet）')
+    r = ctx.pipe().request('fleet_move', fleet_id=int(fleet_id), target_id=int(planet_id), target_type=1,
+                           append=bool(append), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'target_planet_id': int(planet_id), 'dry_run': bool(dry_run)}
+    if warnings:
+        out['warnings'] = warnings
+    return out
+
+
+def _at_war_with(s) -> set:
+    """和我方交战的国家 ID（存档 war 段：我方在攻方则守方全部，反之亦然）。"""
+    me = str(s.player_country_id())
+    out = set()
+    for w in (s._section('war') or {}).values():
+        if not isinstance(w, dict):
+            continue
+        att = [str(a.get('country')) for a in _as_list_any(w.get('attackers')) if isinstance(a, dict)]
+        dfn = [str(a.get('country')) for a in _as_list_any(w.get('defenders')) if isinstance(a, dict)]
+        if me in att:
+            out.update(dfn)
+        elif me in dfn:
+            out.update(att)
+    return out
+
+
+@action('park_fleet', '【会改动游戏】把舰队（多用于运兵舰）停到某颗星球轨道并设为被动姿态——不追敌、不逃跑（躲避姿态的运兵舰会往敌方出口跳点跑，大臣 2411 报）',
+        params={'fleet_id': '我方舰队 ID', 'planet_id': '停靠的星球 ID（最好是有我方恒星基地 / 舰队的星系）', 'dry_run': '只校验，默认 false'})
+def _park_fleet(ctx, fleet_id, planet_id, dry_run: bool = False) -> dict:
+    # Stance first, then move: a stance change issued after a move in the same pause cancelled the move (minister 2410.06)
+    st = None if dry_run else ctx.pipe().request('fleet_stance', fleet_id=int(fleet_id), stance=0)
+    mv = _move_fleet(ctx, fleet_id, planet_id=planet_id, dry_run=dry_run)
+    return {'ok': bool(mv.get('ok')) and (dry_run or bool((st or {}).get('game_ok'))), 'move': mv,
+            'stance': (st or {}).get('output') if st else ('dry run' if dry_run else None), 'dry_run': bool(dry_run)}
+
+
+def _id_list(v) -> list[int]:
+    return [int(x) for x in (str(v).split(',') if not isinstance(v, (list, tuple)) else v)]
+
+
+_STANCES = {'passive': 0, 'aggressive': 1, 'evasive': 2}
+
+
+@action('set_fleet_stance', '【会改动游戏】设置舰队姿态——和舰队界面姿态按钮一样（游戏校验）。【坑】同一暂停里先 move_fleet 再改姿态，移动令会被取消（大臣 2410.06）——先改姿态再移动。aggressive = 主动攻击敌舰和敌方恒星基地；'
+        'passive = 不主动交战（存档里不写 fleet_stance 就是它；游牧事件送的舰队默认被动）；evasive = 躲避战斗。'
+        '舰队在敌方星系不开打时先检查这个',
+        params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'stance': 'aggressive / passive / evasive', 'dry_run': '只校验，默认 false'})
+def _set_fleet_stance(ctx, fleet_ids, stance: str, dry_run: bool = False) -> dict:
+    if stance not in _STANCES:
+        raise ValueError('stance 只能是 aggressive / passive / evasive')
+    s = ctx.snapshot(120)
+    F = s._section('fleet')
+    pipe = ctx.pipe()
+    out = []
+    for fid in _id_list(fleet_ids):
+        before = (F.get(str(fid)) or {}).get('fleet_stance') or 'passive'
+        r = pipe.request('fleet_stance', fleet_id=int(fid), stance=_STANCES[stance], dry_run=bool(dry_run))
+        out.append({'fleet_id': fid, 'was': before, 'ok': bool(r.get('game_ok')), 'output': r.get('output'),
+                    'already': before == stance})
+    res = {'results': out, 'dry_run': bool(dry_run)}
+    if all(o['already'] for o in out):
+        res['already_in_state'] = True  # 本来就是这个姿态：存档不会有变化，核对层别报"没变化"
+    return res
+
+
+@action('disband_fleet', '【会改动游戏，不可逆】解散我方舰队（整支舰队的船全部拆掉）——和舰队界面"解散"一样（游戏校验）。'
+        '用来把海军容量压回上限、省维护费。拆单艘船用 disband_ship',
+        params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'dry_run': '只校验，默认 false'})
+def _disband_fleet(ctx, fleet_ids, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
+    ids = _id_list(fleet_ids)
+    for i in ids:
+        f = own.get(str(i))
+        if not f:
+            raise ValueError(f'舰队 {i} 不是我方舰队')
+        if f.get('class') in s._STATION_CLASSES:
+            raise ValueError(f'舰队 {i} 是 {f.get("class")}（恒星基地 / 平台），不解散')
+    r = ctx.pipe().request('disband', what='fleets', ids=','.join(map(str, ids)), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('disband_ship', '【会改动游戏，不可逆】拆掉我方的单艘船——和舰船界面"解散"一样（游戏校验）。船 ID 在存档 fleet.ships 里（fleet_orders / query_gamestate 可查）',
+        params={'ship_ids': '船 ID（一个或 "a,b"）', 'dry_run': '只校验，默认 false'})
+def _disband_ship(ctx, ship_ids, dry_run: bool = False) -> dict:
+    ids = _id_list(ship_ids)
+    r = ctx.pipe().request('disband', what='ships', ids=','.join(map(str, ids)), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('merge_fleets', '【会改动游戏】合并舰队——和舰队界面"合并"一样（须同属我方、在同一处，由游戏判断）。'
+        '【坑】合并在下一帧执行、会清掉同一暂停里给这几支舰队下的移动令（大臣 2410：合并后再 move_fleet，舰队在天狼星停了 5 个月）——'
+        '要合并后移动就用 then_move_to：工具等合并落地（读内存），再给留下的那支下移动令',
+        params={'fleet_ids': '舰队 ID 列表（≥2），如 [3, 386] 或 "3,386"', 'dry_run': '只校验，默认 false',
+                'then_move_to_system': '合并落地后移动到这个星系（可选）', 'then_move_to_planet': '或：移动到这颗星球（可选）'})
+def _merge_fleets(ctx, fleet_ids, dry_run: bool = False, then_move_to_system=None, then_move_to_planet=None) -> dict:
+    import time
+    ids = [int(x) for x in (fleet_ids.split(',') if isinstance(fleet_ids, str) else fleet_ids)]
+    if len(ids) < 2:
+        raise ValueError('至少两支舰队')
+    pipe = ctx.pipe()
+    r = pipe.request('fleet_merge', fleet_ids=','.join(map(str, ids)), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if dry_run or not out['ok'] or (then_move_to_system is None and then_move_to_planet is None):
+        return out
+    # Commands run on the next frame even while paused: poll the live fleet table until only one of the merged fleets
+    # is left, then give the move order to that survivor (a move issued before the merge lands is wiped by it).
+    survivor = None
+    for _ in range(30):
+        time.sleep(0.25)
+        mine = {int(f['id']) for f in (pipe.request('fleets_live', systems='').get('fleets') or [])}
+        left = [i for i in ids if i in mine]
+        if len(left) == 1:
+            survivor = left[0]
+            break
+    out['merged_into'] = survivor
+    if survivor is None:
+        out['warning'] = '7 秒内没看到合并落地（几支舰队都还在）：没有下移动令，合并后自己 move_fleet'
+        return out
+    mv = _move_fleet(ctx, survivor, system_id=then_move_to_system, planet_id=then_move_to_planet)
+    out['move'] = mv
+    return out
+
+
+_MONSTER_TYPES = {'tiyanki', 'amoeba', 'crystal', 'drone', 'vluur', 'shroud', 'global_event', 'tiyanki_garrison',
+                  'amoeba_garrison', 'crystal_garrison', 'drone_garrison'}
+
+
+@action('nearby_fleets', '周边舰队情报（只读，近似战争迷雾）：我方星系、离我方星系 sensor_jumps 跳以内、我方舰队所在星系里，'
+        '别国 / 怪物 / 海盗的舰队和战力。未接触的国家只标"未知势力"。空间站默认不列',
+        params={'sensor_jumps': '我方星系外多少跳算"看得见"，默认 1（近似恒星基地传感器）', 'include_stations': '默认 false',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = s.player_country_id()
+    fleets = s._section('fleet')
+    seen = _visible_systems(s, sensor_jumps)
+    _, mine = s.country(me)
+    my_power = 0.0
+    for ref in (mine.get('fleets_manager') or {}).get('owned_fleets') or []:
+        fid = ref.get('fleet') if isinstance(ref, dict) else ref
+        f = fleets.get(str(fid))
+        if isinstance(f, dict):
+            loc = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+            if loc is not None and str(loc) not in seen:
+                seen[str(loc)] = 'fleet'
+            if f.get('ship_class') == 'shipclass_military':
+                my_power = max(my_power, float(f.get('military_power') or 0))
+    countries = s.countries()
+    owner = {}
+    for cid, c in countries.items():
+        if isinstance(c, dict):
+            for ref in (c.get('fleets_manager') or {}).get('owned_fleets') or []:
+                owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = cid
+    known = s.known_country_ids()
+    out = []
+    for fid, f in fleets.items():
+        if not isinstance(f, dict):
+            continue
+        o = owner.get(fid)
+        if o == me:
+            continue
+        cls = f.get('ship_class')
+        if cls in s._STATION_CLASSES and not include_stations:
+            continue
+        loc = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+        if loc is None or str(loc) not in seen:
+            continue
+        c = countries.get(o) if o else None
+        ctype = c.get('type') if isinstance(c, dict) else None
+        is_empire = ctype in ('default', 'fallen_empire')
+        if is_empire:
+            who = render(c.get('name')) if o in known else '未知势力（未接触）'
+            kind = '帝国' if ctype == 'default' else '堕落帝国'
+        elif ctype == 'pirate':
+            who, kind = '海盗', '海盗'
+        elif ctype in _MONSTER_TYPES:
+            who, kind = ctype, '太空生物 / 怪物'
+        else:
+            who = kind = ctype or '未知'
+        ships = f.get('ships')
+        power = float(f.get('military_power') or 0)
+        where = seen[str(loc)]
+        out.append({'fleet_id': fid, 'owner': who, 'owner_id': o if (not is_empire or o in known) else None,
+                    'kind': kind, 'class': cls, 'ships': len(ships) if isinstance(ships, (list, tuple)) else 1,
+                    'military_power': round(power, 1),
+                    'vs_my_strongest_fleet': round(power / my_power, 2) if my_power else None,
+                    'system_id': str(loc), 'system': s._system_name(loc),
+                    'jumps_from_border': '我方舰队所在' if where == 'fleet' else where})
+    out.sort(key=lambda x: -x['military_power'])
+    return {'snapshot_date': s.date, 'my_strongest_fleet_power': round(my_power, 1), 'fleets': out,
+            'note': '战力 = 存档 military_power。是否敌对看外交（get_diplomacy）；怪物多数原地不动，进攻姿态的舰队进入其星系会开战'}
+
+
+# ---------------- 恒星基地：模块 / 建筑 / 升级（命令层，和恒星基地界面点按钮一样，进恒星基地建造队列） ----------------
+
+_SB_DEFS: dict = {}
+
+
+def _starbase_defs() -> dict:
+    """读游戏定义：等级（next_level、模块槽数、建筑槽数）、全部模块键、全部建筑键。"""
+    if _SB_DEFS:
+        return _SB_DEFS
+    from . import config
+    from .clausewitz import parse_bytes
+
+    def load(folder):
+        out = {}
+        for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
+            try:
+                d = parse_bytes(f.read_bytes())
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(d, dict):
+                for k, v in d.items():
+                    if isinstance(v, dict) and not k.startswith('@'):
+                        out[k] = v
+        return out
+
+    lv = load('starbase_levels')
+    _SB_DEFS['levels'] = {k: {'next': v.get('next_level'),
+                              'modules': len(v['module_slots']) if isinstance(v.get('module_slots'), (list, tuple)) else 0,
+                              'buildings': len(v['building_slots']) if isinstance(v.get('building_slots'), (list, tuple)) else 0}
+                          for k, v in lv.items()}
+    _SB_DEFS['modules'] = sorted(load('starbase_modules'))
+    _SB_DEFS['buildings'] = sorted(load('starbase_buildings'))
+    return _SB_DEFS
+
+
+def _our_starbases(s) -> dict:
+    """我方恒星基地：{starbase_id: {system_id, 存档条目}}（我方星系 → galactic_object.starbases）。"""
+    go = s._section('galactic_object')
+    sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+    out = {}
+    for sysid in s.owned_system_ids():
+        for sb in (go.get(sysid) or {}).get('starbases') or []:
+            if str(sb) in sm:
+                out[str(sb)] = {'system_id': sysid, 'entry': sm[str(sb)]}
+    return out
+
+
+def _slots(entry: dict, key: str, n: int) -> tuple[dict, list[int]]:
+    used = entry.get(key) or {}
+    used = {int(k): v for k, v in used.items()} if isinstance(used, dict) else {}
+    return used, [i for i in range(n) if i not in used]
+
+
+@action('list_starbase_options', '恒星基地（只读，游戏校验）：我方每个恒星基地的等级、已装模块 / 建筑、空槽，以及现在能装的模块 / 建筑'
+        '（在第一个空槽上 dry-run，带花费）和能否升级到下一级',
+        params={'starbase_id': '只看这一个（默认全部我方恒星基地）',
+                'include_unaffordable': '也列出游戏认可但现在付不起的（含要稀有资源的方舟 / 考古 / 灵能类），默认 false，只给计数',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = False, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    defs = _starbase_defs()
+    mine = _our_starbases(s)
+    if starbase_id is not None:
+        if str(starbase_id) not in mine:
+            raise ValueError(f'恒星基地 {starbase_id} 不是我方的（我方：{sorted(mine)}）')
+        mine = {str(starbase_id): mine[str(starbase_id)]}
+    pipe = ctx.pipe()
+    out = []
+    for sid, info in sorted(mine.items(), key=lambda x: int(x[0])):
+        e = info['entry']
+        lvl = e.get('level')
+        ld = defs['levels'].get(lvl, {})
+        mods, free_m = _slots(e, 'modules', ld.get('modules', 0))
+        blds, free_b = _slots(e, 'buildings', ld.get('buildings', 0))
+        row = {'starbase_id': int(sid), 'system_id': info['system_id'], 'system': s._system_name(info['system_id']),
+               'level': lvl, 'next_level': ld.get('next'), 'modules': mods, 'free_module_slots': free_m,
+               'buildings': blds, 'free_building_slots': free_b}
+
+        def opts(kind, keys, slot, sid=sid):
+            res = pipe.request('build_dry_batch', kind=kind, keys=','.join(keys), starbase_id=int(sid), zone_id=slot)
+            got, poor = [], 0
+            for k, v in (res.get('results') or {}).items():
+                msg = v.get('msg', '')
+                if v.get('ok'):
+                    got.append({'type': k, 'cost': msg.split('cost: ', 1)[-1]})
+                elif msg.startswith('not enough resources'):
+                    poor += 1
+                    if include_unaffordable:
+                        got.append({'type': k, 'ok_now': False, 'msg': msg})
+            return got, poor
+
+        if free_m:
+            row['module_options'], row['modules_unaffordable_count'] = opts('sb_module', defs['modules'], free_m[0])
+        if free_b:
+            row['building_options'], row['buildings_unaffordable_count'] = opts('sb_building', defs['buildings'], free_b[0])
+        if ld.get('next'):
+            r = pipe.request('build_dry_batch', kind='sb_upgrade', keys=ld['next'], starbase_id=int(sid))
+            v = (r.get('results') or {}).get(ld['next']) or {}
+            row['upgrade'] = {'to': ld['next'], 'ok_now': bool(v.get('ok')), 'msg': v.get('msg')}
+        out.append(row)
+    return {'snapshot_date': s.date, 'starbases': out,
+            'note': '下令：run_action starbase_build {starbase_id, kind: module|building|upgrade, type?, slot?}。'
+                    '槽位编号从 0 起；默认只往空槽装，替换已有模块须 replace=true'}
+
+
+@action('starbase_build', '【会改动游戏】恒星基地建造——和恒星基地界面点按钮一样（游戏校验、扣资源、进恒星基地建造队列）。'
+        'kind=module / building：type 为模块 / 建筑键，slot 默认第一个空槽，占用的槽须 replace=true；kind=upgrade：升到下一级（type 可省略）',
+        params={'starbase_id': '我方恒星基地 ID（list_starbase_options 里的）', 'kind': 'module | building | upgrade',
+                'type': '模块 / 建筑键，如 anchorage、crew_quarters', 'slot': '槽位（0 起），默认第一个空槽',
+                'replace': '允许替换已占用的槽，默认 false', 'dry_run': '只校验，默认 false'})
+def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=None, replace: bool = False,  # noqa: A002
+                    dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    defs = _starbase_defs()
+    mine = _our_starbases(s)
+    sid = str(starbase_id)
+    if sid not in mine:
+        raise ValueError(f'恒星基地 {starbase_id} 不是我方的（我方：{sorted(mine)}）')
+    e = mine[sid]['entry']
+    ld = defs['levels'].get(e.get('level'), {})
+    if kind == 'upgrade':
+        nxt = ld.get('next')
+        if not nxt:
+            raise ValueError(f'{e.get("level")} 已是最高级（或不能升级）')
+        if type and type != nxt:
+            raise ValueError(f'只能升到下一级 {nxt}，不能跳级到 {type}')
+        type, slot = nxt, 0  # noqa: A001
+    elif kind in ('module', 'building'):
+        if not type:
+            raise ValueError('需要 type（模块 / 建筑键）')
+        used, free = _slots(e, kind + 's', ld.get(kind + 's', 0))
+        if slot is None:
+            if not free:
+                raise ValueError(f'没有空的{"模块" if kind == "module" else "建筑"}槽（已装：{used}）；要替换请给 slot 和 replace=true')
+            slot = free[0]
+        slot = int(slot)
+        if slot in used and not replace:
+            raise ValueError(f'槽 {slot} 已有 {used[slot]}；替换须 replace=true')
+    else:
+        raise ValueError('kind 只能是 module / building / upgrade')
+    r = ctx.pipe().request('starbase_build', kind=kind, starbase_id=int(sid), type=type, slot=int(slot), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'kind': kind, 'type': type, 'slot': slot,
+            'dry_run': bool(dry_run)}
+
+
+# ---------------- 舰队模板（2026-12-02，静态分析；大臣优先级第一） ----------------
+# 命令 0x264d898（signatures.h kFleetTemplateAdd）：模板加 N 艘某设计；模板 = 存档 fleet_template.<ID>
+# {fleet, home_base: {orbitable: {starbase}}, fleet_template_design: [{ship_design_implementation: {design, upgrade, growth_stage}, count}],
+#  all_queued, fleet_size}；国家 fleet_template_manager.fleet_template = 本国模板 ID 列表。
+
+def _our_templates(s) -> dict:
+    _, c = s.country(None)
+    ids = [str(x) for x in _as_list_any((c.get('fleet_template_manager') or {}).get('fleet_template'))]
+    ft = s._section('fleet_template') or {}
+    return {i: ft.get(i) for i in ids if isinstance(ft.get(i), dict)}
+
+
+@action('list_fleet_templates', '舰队模板（只读）：我方每支舰队的模板——对应舰队、母港恒星基地、每种设计的目标艘数、舰队实际规模、排队中的补员',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_fleet_templates(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    sd = dict(_designs_of(s))
+    fl = s._section('fleet') or {}
+    rows = []
+    for tid, t in _our_templates(s).items():
+        designs = []
+        for e in _as_list_any(t.get('fleet_template_design')):
+            if not isinstance(e, dict):
+                continue
+            impl = e.get('ship_design_implementation') or {}
+            did = impl.get('design')
+            designs.append({'design_id': int(did) if str(did).isdigit() else did, 'ship_size': sd.get(int(did)) if str(did).isdigit() else None,
+                            'count': int(e.get('count') or 0), 'upgrade': impl.get('upgrade')})
+        f = fl.get(str(t.get('fleet'))) or {}
+        rows.append({'template_id': int(tid), 'fleet_id': t.get('fleet'), 'fleet_name': s._fleet_name(str(t.get('fleet'))) if hasattr(s, '_fleet_name') else None,
+                     'home_starbase': ((t.get('home_base') or {}).get('orbitable') or {}).get('starbase'),
+                     'designs': designs, 'fleet_size': t.get('fleet_size'), 'ships_now': len(_as_list_any(f.get('ships'))),
+                     'queued': t.get('all_queued')})
+    return {'templates': rows, 'note': '加船：run_action add_to_fleet_template {fleet_id | template_id, ship_size | design_id, count}。'
+                                       '模板变大后游戏在母港排补员（扣合金）；实际有没有自动排，第一次实投后核对 queued / 建造队列'}
+
+
+@action('add_to_fleet_template', '【会改动游戏】舰队模板加 / 减船——和舰队管理器里点"+" / "−"一样（游戏校验，带原因）。模板加了之后游戏在母港补造；'
+        'remove=true 是减（0x264d898，"Cannot remove N ships" = 减多了）',
+        params={'fleet_id': '舰队 ID（或给 template_id）', 'template_id': '模板 ID', 'ship_size': '舰船尺寸（corvette 等，取最新设计）',
+                'design_id': '或直接给设计 ID', 'count': '几艘（1–10），默认 1', 'remove': '减船，默认 false（加）', 'dry_run': '只校验，默认 false',
+                'force': '加完超过估算的指挥上限也照样加，默认 false'})
+def _add_to_fleet_template(ctx, fleet_id=None, template_id=None, ship_size=None, design_id=None, count: int = 1, remove: bool = False,
+                           dry_run: bool = False, force: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    temps = _our_templates(s)
+    if template_id is None:
+        if fleet_id is None:
+            raise ValueError('给 fleet_id 或 template_id')
+        template_id = next((tid for tid, t in temps.items() if str(t.get('fleet')) == str(int(fleet_id))), None)
+        if template_id is None:
+            raise ValueError(f'舰队 {fleet_id} 没有我方模板（list_fleet_templates）')
+    elif str(int(template_id)) not in temps:
+        raise ValueError(f'模板 {template_id} 不是我方的')
+    designs = _designs_of(s)
+    picked_from = None
+    if design_id is None:
+        if not ship_size:
+            raise ValueError('给 ship_size 或 design_id')
+        # 先用模板里现有的同尺寸设计（大臣 2245.07 报：按"最新设计"减船，模板里实际是自动升级后的另一个设计 ID，补员照旧按原数造，超了海军容量）
+        sizes = dict(designs)
+        sd_sec = s.gs.section('ship_design')
+
+        def _size_of(did):
+            if int(did) in sizes:
+                return sizes[int(did)]
+            d0 = sd_sec.get(str(did)) or {}
+            gs = d0.get('growth_stages') if isinstance(d0, dict) else None
+            gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+            return gs.get('ship_size')
+        in_tpl = [str((e.get('ship_design_implementation') or {}).get('design'))
+                  for e in _as_list_any(temps[str(int(template_id))].get('fleet_template_design')) if isinstance(e, dict)]
+        in_tpl = [d for d in in_tpl if _size_of(d) == ship_size]
+        if in_tpl:
+            design_id, picked_from = int(in_tpl[0]), 'template'
+        else:
+            if remove:
+                raise ValueError(f'模板 {template_id} 里没有 {ship_size}，没得减')
+            ds = [d for d, sz in designs if sz == ship_size]
+            if not ds:
+                raise ValueError(f'本国没有 {ship_size} 的设计')
+            design_id, picked_from = ds[-1], 'newest_design'
+    elif int(design_id) not in {d for d, _ in designs}:
+        raise ValueError(f'设计 {design_id} 不在本国设计里')
+    if not 1 <= int(count) <= 10:
+        # 游戏"加船"校验不查舰队容量（2210 dry-run：一次加 50 也接受；界面步长 sub_1711d10 自己按容量封顶）——一次最多 10，防手滑
+        raise ValueError('count 一次 1–10（游戏校验不查舰队容量，多了会一口气排很多补员）')
+    # 指挥上限：加船校验不查，但补员（reinforce）会拒 "larger than the current Command Limit"（大臣 2213.12 实测：模板 9→11 后补不了）
+    cap = _template_command_check(s, str(int(template_id)), temps[str(int(template_id))], int(design_id), int(count), bool(remove))
+    if not remove and cap.get('over') and not force:
+        return {'ok': False, 'refused_by_tool': True, 'command_limit': cap,
+                'output': f"加完模板规模 {cap['size_after']} > 估算指挥上限 {cap['limit']}：游戏会接受加船，但补员会被拒"
+                          f"（Cannot reinforce a template which is larger than the current Command Limit）。确认估算有误再给 force=true"}
+    # 海军容量：模板变大后补员会把多出来的船都造出来，超容量 = 全部舰船维护费上涨（大臣 2245.07：140/120）
+    naval = None
+    if not remove:
+        try:
+            st = actions_war._empire_stats(ctx)  # 已用量来自存档 used_naval_capacity，上限来自游戏实时计算
+            used, mx = _f_float(st.get('naval_capacity_used')), _f_float(st.get('naval_capacity_max'))
+            per = cap.get('per_ship') or 0
+            naval = {'used': used, 'max': mx, 'adds': per * int(count), 'after_reinforce': used + per * int(count)}
+            if mx and naval['after_reinforce'] > mx:
+                naval['warning'] = f"补员后海军容量 {naval['after_reinforce']:.0f} / {mx:.0f}，超了（超容量全部舰船维护费上涨）"
+        except Exception as e:  # noqa: BLE001
+            naval = {'error': str(e)}
+    r = ctx.pipe().request('fleet_template_add', template_id=int(template_id), design_id=int(design_id), count=int(count),
+                           remove=bool(remove), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'template_id': int(template_id),
+           'design_id': int(design_id), 'design_picked_from': picked_from, 'command_limit': cap, 'naval_capacity': naval}
+    if naval and naval.get('warning'):
+        out['warning'] = naval['warning']
+    return out
+
+
+# ---------------- 指挥上限估算（2026-12-02，大臣：模板超指挥上限后补员被拒） ----------------
+_SVARS: dict = {}
+
+
+def _svar_num(v):
+    """数值或 @变量 → float（变量按 common/scripted_variables 全局表；解不出返回 None）。"""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        pass
+    if not _SVARS:
+        import re
+        from . import config
+        num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+        for f in sorted((config.GAME_DIR / 'common' / 'scripted_variables').glob('*.txt')):
+            _SVARS.update(dict(num.findall(f.read_bytes().decode('utf-8-sig', errors='ignore'))))
+    x = _SVARS.get(str(v))
+    return float(x) if x is not None else None
+
+
+def _ship_size_cost(size):
+    """舰船尺寸占用（ship_sizes 的 size_multiplier：护卫舰 5、驱逐舰 10、巡洋舰 20、战列舰 40）。"""
+    for cat, key, val in actions_reports._modifier_index().get('size_multiplier', []):
+        if cat == 'ship_sizes' and key == size:
+            return _svar_num(val)
+    return None
+
+
+def _command_limit_estimate(s, fleet_id=None) -> dict:
+    """指挥上限 ≈ COMMAND_LIMIT_BASE 50 + 本国科技 / 传统 / 天赋 / 公民性 的 command_limit_add + 该舰队指挥官特质的 command_limit_add，
+    再 ×(1 + command_limit_mult)。银河设置的指挥上限倍率按 1 算。估算，不是游戏实时值。"""
+    _, c = s.country(None)
+    have = set()
+    ts = c.get('tech_status') or {}
+    have |= {str(x) for x in _as_list_any(ts.get('technology'))}
+    have |= {str(x) for x in _as_list_any(c.get('traditions'))}
+    have |= {str(x) for x in _as_list_any(c.get('ascension_perks'))}
+    have |= {str(x) for x in _as_list_any((c.get('government') or {}).get('civics'))}
+    traits = set()
+    if fleet_id is not None:
+        ships = {str(x) for x in _as_list_any(((s._section('fleet') or {}).get(str(fleet_id)) or {}).get('ships'))}
+        for l in (s._section('leaders') or {}).values():
+            loc = l.get('location') if isinstance(l, dict) else None
+            if isinstance(loc, dict) and loc.get('type') == 'ship' and str(loc.get('id')) in ships:
+                traits |= {str(x) for x in _as_list_any(l.get('traits'))}
+    idx = actions_reports._modifier_index()
+    add, mult, src, unk = 0.0, 0.0, [], []
+    for mod in ('command_limit_add', 'command_limit_mult'):
+        for cat, key, val in idx.get(mod, []):
+            if key in have or (cat == 'traits' and key in traits):
+                v = _svar_num(val)
+                if v is None:
+                    unk.append(f'{key}:{mod}={val}')
+                    continue
+                if mod == 'command_limit_add':
+                    add += v
+                else:
+                    mult += v
+                src.append({'source': key, 'category': cat, 'modifier': mod, 'value': v})
+    return {'limit': round((50 + add) * (1 + mult), 1), 'base': 50, 'sources': src, 'unresolved': unk}
+
+
+def _template_command_check(s, tid, t, design_id, count, remove) -> dict:
+    sizes = dict(_designs_of(s))
+    sd = s.gs.section('ship_design')
+
+    def size_of(did):
+        try:
+            sz = sizes.get(int(did))
+        except (TypeError, ValueError):
+            sz = None
+        if sz is None:
+            d = sd.get(str(did)) or {}
+            gs = d.get('growth_stages') if isinstance(d, dict) else None
+            gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+            sz = gs.get('ship_size')
+        return sz, (_ship_size_cost(sz) if sz else None)
+
+    now = 0.0
+    for e in _as_list_any(t.get('fleet_template_design')):
+        if isinstance(e, dict):
+            _, cst = size_of((e.get('ship_design_implementation') or {}).get('design'))
+            now += (cst or 0) * float(e.get('count') or 0)
+    sz, cst = size_of(design_id) if count else (None, 0)
+    after = now + (-1 if remove else 1) * (cst or 0) * count
+    lim = _command_limit_estimate(s, t.get('fleet'))
+    return {'size_now': now, 'size_after': after, 'ship_size': sz, 'per_ship': cst, 'limit': lim['limit'],
+            'limit_sources': lim['sources'], 'unresolved': lim['unresolved'], 'over': after > lim['limit'],
+            'note': '指挥上限是估算（基础 50 + 已有科技 / 传统 / 天赋 / 公民性 / 指挥官特质）'}
+
+
+@action('fleet_command_limits', '舰队指挥上限（只读，估算）：每个模板现在多大 / 指挥上限多少 / 还能加几艘各尺寸的船。模板超上限时补员（reinforce_fleets）会被游戏拒',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _fleet_command_limits(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    rows = []
+    for tid, t in _our_templates(s).items():
+        chk = _template_command_check(s, tid, t, 0, 0, False)
+        room = chk['limit'] - chk['size_now']
+        can = {}
+        for sz in ('corvette', 'destroyer', 'cruiser', 'battleship'):
+            c = _ship_size_cost(sz)
+            if c:
+                can[sz] = int(room // c)
+        rows.append({'template_id': int(tid), 'fleet_id': t.get('fleet'), 'size': chk['size_now'], 'command_limit': chk['limit'],
+                     'room': room, 'can_add': can, 'limit_sources': chk['limit_sources'], 'unresolved': chk['unresolved']})
+    return {'snapshot_date': s.date, 'templates': rows,
+            'note': '估算：基础 50 + 科技 / 传统 / 天赋 / 公民性 / 指挥官特质的 command_limit_add；游戏实时值以 reinforce 拒绝原因为准'}
+
+
+# ---------------- 星系内位置 / 距离（2026-12-02，大臣 2411 战争：要坐标、跳点、距离，原来只能 fog=False 读原始存档） ----------------
+def _jump_points(s) -> dict:
+    """{(星系, 去向星系): (x, y)}：从所有舰队路径的节点推出跳点位置（节点 i 在 A、节点 i+1 在 B → A 里通往 B 的跳点 ≈ 节点 i 坐标）。
+    跳点是地图几何，不是舰队情报；只对看得见的星系输出。"""
+    out = {}
+    for f in (s._section('fleet') or {}).values():
+        if not isinstance(f, dict):
+            continue
+        nodes = _as_list_any(((f.get('movement_manager') or {}).get('path') or {}).get('node'))
+        for a, b in zip(nodes, nodes[1:]):
+            ca, cb = (a or {}).get('coordinate') or {}, (b or {}).get('coordinate') or {}
+            oa, ob = str(ca.get('origin')), str(cb.get('origin'))
+            if oa != ob and (oa, ob) not in out:
+                out[(oa, ob)] = (round(_f_float(ca.get('x')), 1), round(_f_float(ca.get('y')), 1))
+    return out
+
+
+@action('fleet_positions', '星系内位置（只读，按近似视野——我方星系 +1 跳 + 我方舰队所在星系，看不见的敌舰不列）：每个有我方军舰 / 运兵舰的星系里，'
+        '我方舰队和看得见的他国舰队的星系内坐标、战力、是否在交战；同星系我方 ↔ 他方的距离和粗估到达天数；'
+        '每条航道的跳点坐标（从舰队航线推出，没观测到时给方位角）',
+        params={'system_id': '只看这个星系（可选；默认所有有我方军舰 / 运兵舰的星系）', 'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
+    import math
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    F = s._section('fleet') or {}
+    SH = s._section('ships') or {}
+    GO = s._section('galactic_object') or {}
+    vis = {str(k) for k in _visible_systems(s, 1)}
+    owner = {}
+    for cid, c in s.countries().items():
+        if isinstance(c, dict):
+            for ref in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+                owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = str(cid)
+    known = {str(x) for x in s.known_country_ids()}
+    at_war = _at_war_with(s)
+    sysowner = _system_owners(s)
+
+    def pos(f):
+        co = (f.get('movement_manager') or {}).get('coordinate') or {}
+        return str(co.get('origin')), _f_float(co.get('x')), _f_float(co.get('y'))
+
+    def speed(f):
+        sp = [_f_float((SH.get(str(x)) or {}).get('speed')) for x in _as_list_any(f.get('ships'))]
+        sp = [v for v in sp if v > 0]
+        return min(sp) if sp else None
+
+    by_sys = {}
+    for fid, f in F.items():
+        if not isinstance(f, dict):
+            continue
+        sid, x, y = pos(f)
+        by_sys.setdefault(sid, []).append((fid, f, x, y))
+    for fid, f, _, _ in [t for v in by_sys.values() for t in v]:
+        if owner.get(fid) == me:
+            vis.add(pos(f)[0])
+    if system_id is not None:
+        targets = [str(int(system_id))]
+    else:
+        targets = sorted({pos(f)[0] for fid, f in F.items() if isinstance(f, dict) and owner.get(fid) == me
+                          and f.get('ship_class') in ('shipclass_military', 'shipclass_transport')})
+    jp = _jump_points(s)
+    out = []
+    for sid in targets:
+        if sid not in vis:
+            out.append({'system_id': int(sid), 'visible': False})
+            continue
+        ours, others = [], []
+        for fid, f, x, y in by_sys.get(sid, []):
+            icw = [str(z.get('fleet')) for z in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(z, dict)]
+            row = {'fleet_id': int(fid), 'name': render(f.get('name')), 'class': f.get('ship_class'), 'x': round(x, 1), 'y': round(y, 1),
+                   'military_power': round(_f_float(f.get('military_power')), 1), 'in_combat_with': icw or None}
+            o = owner.get(fid)
+            if o == me:
+                if f.get('ship_class') in ('shipclass_mining_station', 'shipclass_research_station', 'shipclass_observation_station'):
+                    continue
+                row['speed'] = speed(f)
+                ours.append(row)
+            elif f.get('ship_class') not in ('shipclass_mining_station', 'shipclass_research_station', 'shipclass_observation_station'):
+                row['owner'] = render((s.countries().get(o) or {}).get('name')) if o in known else '未知势力'
+                row['at_war'] = o in at_war
+                others.append(row)
+        pairs = []
+        for a in ours:
+            for b in others:
+                if not (b['at_war'] or b['class'] == 'shipclass_military'):
+                    continue
+                d = math.hypot(a['x'] - b['x'], a['y'] - b['y'])
+                pairs.append({'ours': a['fleet_id'], 'other': b['fleet_id'], 'distance': round(d, 1),
+                              'eta_days_est': round(d / a['speed'], 1) if a.get('speed') else None})
+        go = GO.get(sid) or {}
+        cx, cy = _f_float((go.get('coordinate') or {}).get('x')), _f_float((go.get('coordinate') or {}).get('y'))
+        lanes = []
+        for h in _as_list_any(go.get('hyperlane')):
+            to = str((h or {}).get('to'))
+            t = (GO.get(to) or {}).get('coordinate') or {}
+            bearing = round(math.degrees(math.atan2(_f_float(t.get('y')) - cy, _f_float(t.get('x')) - cx)), 0)
+            lanes.append({'to': int(to), 'to_system': s._system_name(to), 'to_owner': sysowner.get(to),
+                          'enemy_held': str(sysowner.get(to)) in at_war, 'jump_point': jp.get((sid, to)), 'bearing_deg_galaxy': bearing})
+        out.append({'system_id': int(sid), 'system': s._system_name(sid), 'owner': sysowner.get(sid), 'ours': ours, 'others': others,
+                    'distances': sorted(pairs, key=lambda r: r['distance']), 'lanes': lanes, 'radius': _f_float(go.get('outer_radius'))})
+    return {'snapshot_date': s.date, 'systems': out,
+            'note': ('坐标是星系内坐标（星系中心 0,0）。eta_days_est = 距离 / 我方最慢船的 speed（存档 ships.speed，单位按"每天"估，未实测）。'
+                     '跳点坐标从当前各舰队航线推出，没观测到时只有银河方位角（跳点大致在那个方向的星系边缘）。'
+                     '视野近似：我方星系 +1 跳 + 我方舰队所在星系；看不见的星系 visible=false')}
+
+
+# ---------------- 追击拴绳（2026-12-02，大臣 2411 报：attack_fleet 的跟随把舰队拖进敌方要塞星系） ----------------
+def _leash_path():
+    from . import config
+    return config.PROJECT_ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'leashes.json' if hasattr(config, 'PROJECT_ROOT') else \
+        __import__('pathlib').Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leashes.json'
+
+
+def _load_leashes() -> dict:
+    import json
+    try:
+        return json.loads(_leash_path().read_text('utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+@action('set_pursuit_leash', '给舰队拴上星系"拴绳"：之后每次 enforce_pursuit_leashes（war_loop.py 每步自动调）发现它往别的星系走或已离开，就命令它回到这个星系。'
+        '用法：attack_fleet 追敌前先拴在当前星系，敌人逃进要塞星系时不跟进去。只记在本地文件，不改游戏',
+        params={'fleet_id': '我方舰队 ID', 'system_id': '拴在哪个星系（默认舰队当前所在星系）', 'remove': 'true = 解除拴绳'})
+def _set_pursuit_leash(ctx, fleet_id, system_id=None, remove: bool = False) -> dict:
+    import json
+    L = _load_leashes()
+    fid = str(int(fleet_id))
+    if remove:
+        L.pop(fid, None)
+    else:
+        if system_id is None:
+            f = (ctx.snapshot(60)._section('fleet') or {}).get(fid) or {}
+            system_id = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+            if system_id is None:
+                raise ValueError(f'找不到舰队 {fid}')
+        L[fid] = str(int(system_id))
+    path = _leash_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(L, ensure_ascii=False, indent=1), 'utf-8')
+    return {'ok': True, 'leashes': L, 'file': str(path)}
+
+
+@action('enforce_pursuit_leashes', '【会改动游戏】检查所有拴绳：拴住的舰队正往别的星系走（目的地在拴绳星系外）或已经离开，就下令回到拴绳星系（替换当前指令，'
+        '包括跟随攻击）。war_loop.py 每步自动调用',
+        params={'dry_run': '只报告不下令，默认 false'})
+def _enforce_pursuit_leashes(ctx, dry_run: bool = False) -> dict:
+    L = _load_leashes()
+    if not L:
+        return {'ok': True, 'checked': 0, 'actions': []}
+    s = ctx.snapshot(30)
+    F = s._section('fleet') or {}
+    acts = []
+    for fid, sid in L.items():
+        f = F.get(fid)
+        if not isinstance(f, dict):
+            acts.append({'fleet_id': fid, 'status': 'fleet gone'})
+            continue
+        mm = f.get('movement_manager') or {}
+        here = str((mm.get('coordinate') or {}).get('origin'))
+        dest = str(((mm.get('target') or {}).get('coordinate') or {}).get('origin'))
+        leaving = here != sid or (dest not in ('None', '4294967295', sid) and mm.get('state') != 'move_idle')
+        if not leaving:
+            continue
+        row = {'fleet_id': fid, 'leash_system': s._system_name(sid), 'at': s._system_name(here), 'heading': s._system_name(dest)}
+        try:
+            r = _move_fleet(ctx, int(fid), system_id=int(sid), dry_run=dry_run)
+            row['ordered_back'] = r.get('ok')
+            row['output'] = r.get('output')
+        except Exception as e:  # noqa: BLE001
+            row['error'] = str(e)
+        acts.append(row)
+    return {'ok': True, 'checked': len(L), 'actions': acts, 'dry_run': bool(dry_run)}
+
+
+# ---------------- 舰队实时状态（读内存，毫秒级；2026-12-02 皇帝："查几个数应该是毫秒级"） ----------------
+_LIVE_CACHE: dict = {}
+
+
+def fleets_live(ctx, base=None) -> dict:
+    """实时读内存的舰队状态（管道 op fleets_live），按近似视野过滤：我方全部舰队 + 视野内星系里的别国舰队。
+    视野 = 上一份快照的我方星系 +1 跳，加上我方舰队"现在"所在星系及其相邻（航道图来自快照，不会变）。
+    舰队类别 / 名字来自快照（快照之后新出现的舰队类别标 None）。base = 现成快照（不传就用缓存的，不导出）。"""
+    import time as _t
+    from .localisation import render
+    s = base or ctx.snapshot(None)
+    me = str(s.player_country_id())
+    GO = s._section('galactic_object') or {}
+    F = s._section('fleet') or {}
+
+    def nb(sid):
+        return {str((h or {}).get('to')) for h in _as_list_any((GO.get(str(sid)) or {}).get('hyperlane')) if (h or {}).get('to') is not None}
+    # 视野 / 已接触国家按快照缓存（每次重算要 2 秒多；实时读本身只要几毫秒）
+    key = (id(s), s.date)
+    if _LIVE_CACHE.get('key') != key:
+        _LIVE_CACHE.clear()
+        _LIVE_CACHE.update(key=key, vis={str(k) for k in _visible_systems(s, 1)}, known={str(x) for x in s.known_country_ids()},
+                           at_war=_at_war_with(s))
+    vis = set(_LIVE_CACHE['vis'])
+    pipe = ctx.pipe()
+    t0 = _t.time()
+    r = pipe.request('fleets_live', systems=','.join(sorted(vis)))
+    fl = r.get('fleets') or []
+    extra = set()
+    for f in fl:
+        if str(f['owner']) == me and int(f['system']) != 4294967295:
+            extra |= {str(f['system'])} | nb(f['system'])
+    if extra - vis:
+        vis |= extra
+        r = pipe.request('fleets_live', systems=','.join(sorted(vis)))
+        fl = r.get('fleets') or []
+    ms = round((_t.time() - t0) * 1000, 1)
+    known = _LIVE_CACHE['known']
+    out = []
+    for f in fl:
+        own = str(f['owner'])
+        if int(f['system']) == 4294967295:
+            f['system'] = None  # 在超空间航道上（两星系之间）
+        if own != me and (f['system'] is None or str(f['system']) not in vis):
+            continue
+        raw = F.get(str(f['id'])) or {}
+        f['class'] = raw.get('ship_class')
+        f['name'] = render(raw.get('name')) if raw else None
+        f['owner_name'] = render((s.countries().get(own) or {}).get('name')) if (own == me or own in known) else '未知势力'
+        out.append(f)
+    return {'fleets': out, 'visible_systems': vis, 'ms': ms, 'base_snapshot_date': s.date}
+
+
+@action('list_fleets_live', '舰队实时状态（只读，读内存，几毫秒，不导出存档）：我方全部舰队 + 视野内（我方星系 +1 跳、我方舰队所在及相邻星系）的别国舰队：'
+        '所在星系、星系内坐标、艘数、军力、正在和谁交战。类别 / 名字来自上一份快照',
+        params={'system_id': '只看这个星系（可选）', 'military_only': '只列军舰 / 恒星基地 / 运兵舰，默认 true'})
+def _list_fleets_live(ctx, system_id=None, military_only: bool = True) -> dict:
+    r = fleets_live(ctx)
+    rows = r['fleets']
+    if system_id is not None:
+        rows = [f for f in rows if str(f['system']) == str(int(system_id))]
+    if military_only:
+        rows = [f for f in rows if f.get('class') in (None, 'shipclass_military', 'shipclass_starbase', 'shipclass_transport')]
+    return {'fleets': rows, 'read_ms': r['ms'], 'visible_systems': len(r['visible_systems']), 'base_snapshot_date': r['base_snapshot_date'],
+            'note': '实时值来自游戏内存（军力 / 艘数 / 坐标 / 交战对手）；类别为 None 的是快照之后新出现的舰队'}
+
+
+def enforce_leashes_live(ctx, base, live=None) -> list:
+    """拴绳的实时版（war_loop 每 2 个游戏日调）：读内存里拴住的舰队现在在哪，不在拴绳星系（含在航道上）就直接下令回去。
+    不导出存档：目标星球用 base 快照算，命令直接走管道（_move_fleet 会因快照过旧而导出）。"""
+    L = _load_leashes()
+    if not L:
+        return []
+    live = live or fleets_live(ctx, base)
+    where = {str(f['id']): f['system'] for f in live['fleets']}
+    pipe = ctx.pipe()
+    acts = []
+    for fid, sid in L.items():
+        if fid not in where:
+            continue
+        here = where[fid]
+        if here is not None and str(here) == sid:
+            continue
+        try:
+            planet = _system_target_planet(base, sid)
+            r = pipe.request('fleet_move', fleet_id=int(fid), target_id=int(planet), target_type=1, append=False, dry_run=False)
+            acts.append({'fleet_id': fid, 'at': base._system_name(here) if here is not None else 'in transit',
+                         'leash_system': base._system_name(sid), 'ordered_back': bool(r.get('game_ok')), 'output': r.get('output')})
+        except Exception as e:  # noqa: BLE001
+            acts.append({'fleet_id': fid, 'error': str(e)})
+    return acts
+
+
+# ---------------- Escorts: a transport follows a given warfleet (2026-12-02: transports kept ending up a jump behind) ----------------
+def _escort_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'escorts.json'
+
+
+def _load_escorts() -> dict:
+    import json
+    try:
+        return json.loads(_escort_path().read_text('utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+@action('set_escort', '让运兵舰（或任何我方舰队）跟随一支军舰舰队：war_loop 每 2 个游戏日实时检查一次（enforce_escorts_live），'
+        '护航舰队在别的星系就把它调过去（被动姿态）；护航舰队在航道上或正在交战时先不动，等它到了 / 打完再跟。只记在本地文件，不改游戏',
+        params={'fleet_id': '跟随的舰队（运兵舰）', 'escort_fleet_id': '被跟随的军舰舰队', 'remove': 'true = 取消跟随（只给 fleet_id）'})
+def _set_escort(ctx, fleet_id, escort_fleet_id=None, remove: bool = False) -> dict:
+    import json
+    E = _load_escorts()
+    fid = str(int(fleet_id))
+    if remove:
+        E.pop(fid, None)
+    else:
+        if escort_fleet_id is None:
+            raise ValueError('给 escort_fleet_id')
+        E[fid] = str(int(escort_fleet_id))
+    path = _escort_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(E, ensure_ascii=False, indent=1), 'utf-8')
+    return {'ok': True, 'escorts': E, 'file': str(path)}
+
+
+def enforce_escorts_live(ctx, base, live=None) -> list:
+    """Live escort enforcement: if a follower is not in its escort's system (and the escort is not in transit),
+    order the follower to the escort's system and set it passive. Reads memory only, never dumps."""
+    E = _load_escorts()
+    if not E:
+        return []
+    live = live or fleets_live(ctx, base)
+    where = {str(f['id']): f['system'] for f in live['fleets']}
+    # Only a fight against real warships blocks following. Minister 2410.03: 3rd Fleet spent three months "in combat" with enemy
+    # transports at Annawan, which kept the transports waiting forever. Opponent class comes from the base snapshot.
+    F = base._section('fleet') or {}
+    fighting = set()
+    for f in live['fleets']:
+        for opp in f.get('combat') or []:
+            cls = (F.get(str(opp)) or {}).get('ship_class')
+            if cls in (None, 'shipclass_military', 'shipclass_starbase'):
+                fighting.add(str(f['id']))
+                break
+    pipe = ctx.pipe()
+    acts = []
+    for fid, eid in E.items():
+        if fid not in where or eid not in where:
+            acts.append({'fleet_id': fid, 'status': 'fleet or escort gone'})
+            continue
+        es, fs = where[eid], where[fid]
+        if es is None or (fs is not None and str(fs) == str(es)):
+            continue  # escort is in transit (wait until it arrives) or both are already in the same system
+        if eid in fighting:
+            # Do not send transports into an ongoing fight with warships / a starbase; follow once it is over
+            acts.append({'fleet_id': fid, 'status': 'escort in combat, waiting', 'escort': eid})
+            continue
+        if fs is None:
+            continue  # follower itself is in transit; check again once it arrives
+        try:
+            planet = _system_target_planet(base, es)
+            st = pipe.request('fleet_stance', fleet_id=int(fid), stance=0)  # stance before move (stance after a move cancels it)
+            r = pipe.request('fleet_move', fleet_id=int(fid), target_id=int(planet), target_type=1, append=False, dry_run=False)
+            acts.append({'fleet_id': fid, 'to': base._system_name(es), 'escort': eid, 'ordered': bool(r.get('game_ok')),
+                         'output': r.get('output'), 'stance': st.get('output')})
+        except Exception as e:  # noqa: BLE001
+            acts.append({'fleet_id': fid, 'error': str(e)})
+    return acts
+
+
+@action('enforce_escorts', '【会改动游戏】立刻检查一次所有护航（set_escort）：跟随舰队不在护航舰队所在星系就调过去（被动）。war_loop 每 2 个游戏日自动调',
+        params={})
+def _enforce_escorts(ctx) -> dict:
+    return {'ok': True, 'actions': enforce_escorts_live(ctx, ctx.snapshot(None))}

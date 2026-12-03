@@ -1,0 +1,686 @@
+"""Read-only reports: watchlist, growth report, influence plan, idle report, victory score, research advice.
+
+Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
+from __future__ import annotations
+
+from . import actions_fleets, actions_government, actions_leaders, actions_planets
+from .actions_core import _as_list_any, _f_float, _f_int, _system_owners, action
+
+
+# ---------------- 盯办清单（watchlist；见 watchlist.py 文档） ----------------
+
+@action('watchlist_add', '盯办清单加一条：要持续盯的事（每轮提醒，不盯了用 watchlist_rm 删）。check 可选（check 字段 = 类型）：'
+        '{check: runway, resource, min_months} / {check: stockpile, resource, below?, above?} / '
+        '{check: fleet, fleet_id, power_below?, expect_system?} / {check: pact, country_id, pact: defensive_pact|research_agreement|commercial_pact|embassy…} / '
+        '{check: situation, situation_id|type, progress_above?, alert_when_gone?} / {check: war, war_id, side: ours|theirs, exhaustion_above} / '
+        '{check: queued, build_kind: building|district|ship, planet_id?|starbase_id?, type?} / {check: peace, country_id, acceptance_above}'
+        '（求和 AI 接受度，读实时游戏）；不给 check = 每轮都列出的纯提醒',
+        params={'note': '这一条要盯什么（中文可）', 'check': '检查条件（dict，kind 见说明），可省略', 'until': '到这个游戏日期提醒（"2295.01.01"），可省略'})
+def _watchlist_add(ctx, note: str, check: dict | None = None, until: str | None = None) -> dict:
+    from . import watchlist
+    s = ctx.snapshot(None)
+    item = watchlist.add(note, check, until, s.date)
+    return {'added': item, 'now': watchlist.evaluate(s, item)}
+
+
+@action('watchlist_rm', '盯办清单删一条（不盯了）', params={'id': '条目 id'})
+def _watchlist_rm(ctx, id) -> dict:  # noqa: A002
+    from . import watchlist
+    return {'removed': watchlist.remove(int(id)), 'remaining': len(watchlist.load())}
+
+
+@action('watchlist_check', '盯办清单全部检查一遍（只读）：触发的在前、纯提醒、正常的。默认用现有快照（不导出）',
+        params={'max_age_s': '快照最大陈旧秒数；省略 = 用现有快照'})
+def _watchlist_check(ctx, max_age_s=None) -> dict:
+    from . import watchlist
+    s = ctx.snapshot(max_age_s)
+    res = watchlist.check_all(s)
+    return {**res, 'text': watchlist.render(res, max_quiet=50)}
+
+
+# ---------------- 发展体检（growth_report；第 4 局复盘：好几年没发现的问题集中查一遍） ----------------
+_ZONE_MAX_BUILDINGS: dict = {}
+_DEFAULT_ZONE_BUILDINGS = 3  # common/defines/00_defines.txt DEFAULT_MAX_PLANET_BUILDINGS_PER_ZONE（4.x）
+
+
+def _zone_max_buildings() -> dict:
+    if _ZONE_MAX_BUILDINGS:
+        return _ZONE_MAX_BUILDINGS
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'zones').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(zone_[A-Za-z0-9_]+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            mb = re.search(r'^\s*max_buildings\s*=\s*(\d+)', body, re.M)
+            _ZONE_MAX_BUILDINGS[m.group(1)] = int(mb.group(1)) if mb else None
+    return _ZONE_MAX_BUILDINGS
+
+
+_ZONE_SLOT_TECHS: dict = {}
+
+
+def _zone_slot_techs() -> dict:
+    """common/zone_slots：{槽类型: [unlock 里要求的科技]}（TECH = x / has_technology = x）。"""
+    if _ZONE_SLOT_TECHS:
+        return _ZONE_SLOT_TECHS
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'zone_slots').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(slot_\w+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            um = re.search(r'unlock\s*=\s*\{(.*)', body, re.S)
+            _ZONE_SLOT_TECHS[m.group(1)] = re.findall(r'(?:TECH|has_technology)\s*=\s*(tech_\w+)', um.group(1)) if um else []
+    return _ZONE_SLOT_TECHS
+
+
+@action('growth_report','发展体检（只读）：每颗殖民地人口、上月增长按原因拆（增长 / 移民出入 / 晋升…）、住房 / 宜居、稳定度、平民（无业）人口、'
+        '空的区域槽、区域里还有空位的建筑槽；全国：科研 / 月、殖民地数、库存超过 12 个月收入的资源、法令数、传统 / 飞升天赋（完成的传统树多于天赋 = 可能有空天赋槽）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _growth_report(ctx, max_age_s: float = 60) -> dict:
+    from collections import Counter
+    from .gamestate import _f
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    P = s._section('planets')['planet']
+    C = s._section('colony') or {}
+    G = s._section('pop_groups') or {}
+    ZS = s._section('zone_slots') or {}
+    Z = s._section('zones') or {}
+    D = s._section('districts') or {}
+    zmax = _zone_max_buildings()
+    techs = actions_government._CountryTriggers(s).techs
+    planets, issues = [], []
+    for pid, p in P.items():
+        if not isinstance(p, dict) or str(p.get('owner')) != me or p.get('colony') is None:
+            continue
+        col = C.get(str(p['colony'])) or {}
+        growth, civ = Counter(), 0.0
+        for gid in _as_list_any(col.get('pop_groups')):
+            g = G.get(str(gid)) or {}
+            if (g.get('key') or {}).get('category') == 'civilian':
+                civ += _f(g.get('size'), 0)
+            det = g.get('last_month_growth_details') or {}
+            ks, vs = _as_list_any(det.get('key')), _as_list_any(det.get('value'))
+            for k, v in zip(ks, vs):
+                growth[str(k).replace('GROWTH_CAT_', '').lower()] += _f(v, 0)
+        empty_zone_slots, free_building_slots = 0, 0
+        locked = Counter()
+        for did in _as_list_any(col.get('districts')):
+            for slot in _as_list_any((D.get(str(did)) or {}).get('zone_slots')):
+                zid = (ZS.get(str(slot)) or {}).get('zone')
+                if zid is None:
+                    # 【2026-12-02 大臣报误报】资源区划的槽（slot_energy / minerals / food）要科技解锁（zone_slots 文件 unlock 里的 TECH），
+                    # 没科技时界面 can_build 为空——单列"缺科技"，不算待办
+                    need = [t for t in _zone_slot_techs().get(str((ZS.get(str(slot)) or {}).get('zone_slot')), []) if t not in techs]
+                    if need:
+                        locked[need[0]] += 1
+                    else:
+                        empty_zone_slots += 1
+                    continue
+                z = Z.get(str(zid)) or {}
+                mx = zmax.get(str(z.get('type')))
+                if mx is None and str(z.get('type')) in zmax:
+                    mx = _DEFAULT_ZONE_BUILDINGS  # 区域文件没写 max_buildings = defines 默认（地球上 Civilian Industry 等各 3 格）
+                if mx:
+                    free_building_slots += max(0, mx - len(_as_list_any(z.get('buildings'))))
+        row = {'planet_id': int(pid), 'name': render(p.get('name')), 'pops': _f(col.get('num_pops'), 0),
+               'growth_last_month': {k: round(v, 1) for k, v in growth.items() if abs(v) >= 0.05},
+               'net_growth': round(sum(growth.values()), 1), 'free_housing': _f(col.get('free_housing')),
+               'free_amenities': _f(col.get('free_amenities')), 'stability': _f(col.get('stability')), 'civilians': civ,
+               'empty_zone_slots': empty_zone_slots, 'zone_slots_locked_by_tech': dict(locked) or None,
+               'free_building_slots_approx': free_building_slots}
+        planets.append(row)
+        if growth.get('emigration', 0) < 0 and row['net_growth'] <= 0:
+            issues.append(f'{row["name"]}：外迁 {growth["emigration"]:.1f} 吃掉增长，净 {row["net_growth"]:+.1f}')
+        if empty_zone_slots:
+            issues.append(f'{row["name"]}：{empty_zone_slots} 个区域槽没建区域（build_zone）')
+        if free_building_slots:
+            issues.append(f'{row["name"]}：约 {free_building_slots} 个建筑空位（list_build_options）')
+        if row['free_housing'] is not None and row['free_housing'] < 0:
+            issues.append(f'{row["name"]}：住房不足 {row["free_housing"]:.0f}')
+    e = s.empire_summary(me)
+    stock, bal = e.get('stockpile') or {}, e.get('monthly_balance') or {}
+    hoard = []
+    for r, v in stock.items():
+        inc = _f(bal.get(r), 0)
+        if inc > 0 and _f(v, 0) > 12 * inc and r not in ('influence', 'unity'):
+            hoard.append({'resource': r, 'stock': round(_f(v, 0)), 'months_of_income': round(_f(v, 0) / inc, 1)})
+    research = sum(_f(bal.get(k), 0) for k in ('physics_research', 'society_research', 'engineering_research'))
+    trads = _as_list_any(c.get('traditions'))
+    finished = [t for t in trads if str(t).endswith('_finish')]
+    perks = _as_list_any(c.get('ascension_perks'))
+    empire = {'research_per_month': round(research, 1), 'colonies': len(planets), 'total_pops': sum(p['pops'] for p in planets),
+              'stockpile_over_12_months_income': hoard, 'edicts_active': len(_as_list_any(c.get('edicts'))),
+              'unity': stock.get('unity'), 'traditions': len(trads), 'finished_tradition_trees': len(finished),
+              'ascension_perks': len(perks)}
+    if len(finished) > len(perks):
+        issues.append(f'完成了 {len(finished)} 棵传统树、只有 {len(perks)} 个飞升天赋——可能有空的天赋槽（list_ascension_perks）')
+    for h in hoard:
+        issues.append(f'{h["resource"]} 囤了 {h["stock"]}（{h["months_of_income"]} 个月收入）——花掉 / 卖掉')
+    planets.sort(key=lambda r: -r['pops'])
+    return {'snapshot_date': s.date, 'issues': issues, 'empire': empire, 'planets': planets,
+            'note': '人口是游戏内部数值；建筑空位按区域定义 max_buildings 估（不含星球类型上限 / 修正）；法令容量不在存档里，只给已启用数'}
+
+
+
+@action('close_start_screen', '关掉开局介绍窗口（"<Origin> … BEGIN!"）：往游戏窗口投递一次 RETURN（BEGIN 按钮的快捷键），不抢焦点。'
+        '只在确知最上层是这个窗口时用（刚开局）——很多窗口的 RETURN 是"接受"。new_game 已自动做',
+        params={})
+def _close_start_screen(ctx) -> dict:
+    from . import keyboard
+    hwnd = keyboard.find_game_window()
+    if not hwnd:
+        return {'ok': False, 'error': '找不到游戏窗口'}
+    keyboard.post_key(hwnd, 0x0D, 0x1C)
+    return {'ok': True, 'output': 'posted RETURN to the game window', 'note': '看不到窗口状态（界面窗口不在存档里），请皇帝看一眼是否关掉'}
+
+
+# ---------------- 修正来源查找 / 影响力规划（2026-12-02，大臣：影响力每月 +4.5，修前哨太慢） ----------------
+_MOD_INDEX: dict = {}
+
+
+def _modifier_index() -> dict:
+    """扫 common/ 下全部 .txt：{修正名: [(类别目录, 顶层定义键, 值)]}。值保留原文（@变量不展开）。"""
+    if _MOD_INDEX:
+        return _MOD_INDEX
+    import re
+    from . import config
+    root = config.GAME_DIR / 'common'
+    head = re.compile(r'^([A-Za-z0-9_@.\-]+)\s*=\s*\{', re.M)
+    line = re.compile(r'^\s*([a-z][a-z0-9_]*)\s*=\s*(-?[\d.]+|@[\w]+)\s*(?:#.*)?$', re.M)
+    for f in root.rglob('*.txt'):
+        try:
+            txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        except OSError:
+            continue
+        cat = f.relative_to(root).parts[0]
+        heads = list(head.finditer(txt))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            for lm in line.finditer(body):
+                _MOD_INDEX.setdefault(lm.group(1), []).append((cat, m.group(1), lm.group(2)))
+    return _MOD_INDEX
+
+
+@action('find_modifier_sources', '修正来源查找（只读，扫游戏文件）：哪些政策 / 公民性 / 传统 / 法令 / 科技 / 建筑 / 岗位 / 天赋 / 议程…带某个修正。'
+        'pattern 是修正名的正则（如 influence_produces、starbase_influence_cost、research_speed）',
+        params={'pattern': '修正名正则', 'category': '只看某个 common 子目录（policies / governments / traditions / edicts / technology / buildings / '
+                'pop_jobs / ascension_perks / council_agendas …），可选', 'limit': '最多返回几条，默认 80'})
+def _find_modifier_sources(ctx, pattern, category=None, limit: int = 80) -> dict:
+    import re
+    rx = re.compile(str(pattern))
+    rows = []
+    for mod, hits in _modifier_index().items():
+        if not rx.search(mod):
+            continue
+        for cat, key, val in hits:
+            if category and cat != category:
+                continue
+            rows.append({'modifier': mod, 'value': val, 'category': cat, 'source': key})
+    rows.sort(key=lambda r: (r['category'], r['modifier'], r['source']))
+    by_cat = {}
+    for r in rows:
+        by_cat[r['category']] = by_cat.get(r['category'], 0) + 1
+    return {'matches': rows[:int(limit)], 'total': len(rows), 'by_category': by_cat,
+            'note': '只列定义里出现的位置；条件（potential / 触发器）和 DLC 门槛另查（list_policies / list_civics / get_traditions / list_edicts …）'}
+
+
+@action('influence_plan', '影响力规划（只读）：当前影响力收入 / 支出构成（存档 budget）、修前哨 / 宣称要花多少，'
+        '以及能加影响力或降前哨花费的来源：现在就能改的政策选项、可加的公民性、可采纳的传统、可启用的法令，其余按游戏文件列出',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _influence_plan(ctx, max_age_s: float = 120) -> dict:
+    import re
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    cm = (c.get('budget') or {}).get('current_month') or {}
+    inc = {k: round(float(v['influence']), 2) for k, v in (cm.get('income') or {}).items() if isinstance(v, dict) and 'influence' in v}
+    exp = {k: round(float(v['influence']), 2) for k, v in (cm.get('expenses') or {}).items() if isinstance(v, dict) and 'influence' in v}
+    stock = (s.empire_summary(s.player_country_id()).get('stockpile') or {}).get('influence')
+    want = re.compile(r'(country_\w*influence_produces_(add|mult)|country_starbase_influence_cost(_distance)?_mult|country_claim_influence_cost_mult)')
+    idx = _modifier_index()
+    sources = {}
+    for mod, hits in idx.items():
+        if want.fullmatch(mod) or want.match(mod):
+            for cat, key, val in hits:
+                sources.setdefault(key, []).append({'modifier': mod, 'value': val, 'category': cat})
+    out = {'stockpile': stock, 'income': inc, 'income_total': round(sum(inc.values()), 2), 'expenses': exp}
+    # 现在能用的：政策选项 / 公民性 / 传统 / 法令 —— 用各自已有的只读工具判断可用，再和来源表求交
+    avail = []
+    try:
+        pol = actions_government._list_policies(ctx)
+        for p in pol.get('policies') or []:
+            for o in p.get('can_change_to') or p.get('options') or []:
+                key = o.get('option') if isinstance(o, dict) else o
+                if key in sources:
+                    avail.append({'kind': 'policy', 'policy': p.get('policy'), 'option': key, 'modifiers': sources[key]})
+    except Exception as e:  # noqa: BLE001
+        avail.append({'kind': 'policy', 'error': str(e)})
+    try:
+        cv = actions_government._list_civics(ctx, max_age_s, check_game=False)
+        for r in cv.get('addable') or []:
+            if r['civic'] in sources:
+                avail.append({'kind': 'civic', 'civic': r['civic'], 'modifiers': sources[r['civic']], 'civic_points': cv.get('civic_points')})
+    except Exception as e:  # noqa: BLE001
+        avail.append({'kind': 'civic', 'error': str(e)})
+    try:
+        tr = actions_government._get_traditions(ctx)
+        for t in tr.get('available_now') or []:
+            key = t.get('key') or t.get('tradition') if isinstance(t, dict) else t
+            if key in sources:
+                avail.append({'kind': 'tradition', 'tradition': key, 'modifiers': sources[key]})
+        have = []
+        for tree in tr.get('adopted_trees') or []:
+            for t in tree.get('adopted') or []:
+                if t.get('key') in sources:
+                    have.append({'kind': 'tradition', 'key': t['key'], 'modifiers': sources[t['key']]})
+            for t in tree.get('remaining') or []:
+                if t.get('key') in sources:
+                    avail.append({'kind': 'tradition_later', 'tradition': t['key'], 'can_adopt_now': t.get('can_adopt'), 'modifiers': sources[t['key']]})
+        _, c2 = s.country(None)
+        for perk in _as_list_any(c2.get('ascension_perks')):
+            if perk in sources:
+                have.append({'kind': 'ascension_perk', 'key': perk, 'modifiers': sources[perk]})
+        out['already_have'] = have
+    except Exception as e:  # noqa: BLE001
+        avail.append({'kind': 'tradition', 'error': str(e)})
+    try:
+        ed = actions_government._list_edicts(ctx)
+        for e in ed.get('can_activate_now') or []:
+            key = e.get('edict') if isinstance(e, dict) else e
+            if key in sources:
+                avail.append({'kind': 'edict', 'edict': key, 'modifiers': sources[key]})
+    except Exception as e:  # noqa: BLE001
+        avail.append({'kind': 'edict', 'error': str(e)})
+    out['usable_now'] = avail
+    cats = {}
+    for key, ms in sources.items():
+        for m in ms:
+            cats.setdefault(m['category'], set()).add(key)
+    out['other_sources_by_category'] = {k: sorted(v)[:25] for k, v in sorted(cats.items())}
+    out['levers'] = [
+        '飞升天赋 ap_interstellar_dominion：前哨影响力花费 −20%（要一个空天赋槽 = 采完一棵传统树）',
+        '传统 tr_expansion_reach_for_the_stars：前哨花费 −10%（扩张树第一项）',
+        '科技 tech_autonomous_agents：影响力 +1/月',
+        '实力投射：基础 +2/月 × (1 − 海军覆盖缺口)，缺口 = 1 − 海军规模 / 帝国规模；舰队跟上扩张就拿满',
+        '议员 / 元首特质：trait_ruler_deep_connections（议员 +0.5～1）等；领袖池里有这类特质的优先招进议会',
+        '前哨花费随距离涨（country_starbase_influence_cost_distance_mult）：先修离首都近的']
+    out['note'] = ('4.x 影响力主要来自国家级修正（基础 3、实力投射、元首 / 议员、理念、公民性、信条），没有政客岗位。'
+                   '降前哨花费（country_starbase_influence_cost_mult）和加收入一样有用。usable_now 只列现在就能改 / 采 / 开的；'
+                   '其他来源（科技、天赋、议程…）看 other_sources_by_category，用 find_modifier_sources 查数值')
+    return out
+
+
+@action('reinforce_fleets', '【会改动游戏】舰队补员——和舰队管理器"Reinforce All"一样：模板里缺的船在母港恒星基地排单（扣合金）。'
+        '加船到模板（add_to_fleet_template）后游戏**不会**自动补，要调这个（2211 大臣实测）',
+        params={'fleet_id': '只补这一支舰队（或给 template_id）；都不给 = 全部缺船的模板', 'template_id': '模板 ID', 'dry_run': '只校验，默认 false'})
+def _reinforce_fleets(ctx, fleet_id=None, template_id=None, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    temps = actions_fleets._our_templates(s)
+    if template_id is not None:
+        if str(int(template_id)) not in temps:
+            raise ValueError(f'模板 {template_id} 不是我方的')
+        ids = [str(int(template_id))]
+    elif fleet_id is not None:
+        ids = [tid for tid, t in temps.items() if str(t.get('fleet')) == str(int(fleet_id))]
+        if not ids:
+            raise ValueError(f'舰队 {fleet_id} 没有我方模板')
+    else:
+        ids = list(temps)
+    pipe = ctx.pipe()
+    res = {tid: pipe.request('reinforce_template', template_id=int(tid), dry_run=bool(dry_run)) for tid in ids}
+    return {'ok': any(r.get('game_ok') for r in res.values()), 'dry_run': bool(dry_run),
+            'results': {tid: r.get('output') for tid, r in res.items()},
+            'note': '被拒的多半是不缺船（模板和实有一致）或超了指挥上限 / 付不起'}
+
+
+# ---------------- 闲置巡检（2026-12-02：建造船 Amazon 在 Ijax 闲了一阵没人发现） ----------------
+@action('idle_report', '闲置巡检（只读，一次看全）：没指令的民用船（建造 / 科学 / 殖民）、没科学家的科学船、某领域没在研究也没开自动研究、'
+        '付维护费却没岗位的领袖、空议会席位、建造队列空着的殖民地、能采的传统 / 能选的天赋、待处理弹窗。每轮推进前后跑一次',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _idle_report(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    todo, errors = [], []
+    # 1) 民用船
+    try:
+        fo = actions_fleets._fleet_orders(ctx)
+        civ = {'shipclass_science_ship': '科学船', 'shipclass_constructor': '建造船', 'shipclass_colonizer': '殖民船'}
+        for f in fo.get('fleets') or []:
+            kind = civ.get(f.get('class'))
+            if not kind:
+                continue
+            if f.get('order') is None:
+                todo.append({'what': 'idle_ship', 'fleet_id': f['fleet_id'], 'name': f.get('name'), 'kind': kind,
+                             'hint': {'建造船': 'rank_outpost_targets / list_station_targets，或 automate_fleet mining_stations,research_stations',
+                                      '科学船': 'automate_science_ship / survey_system',
+                                      '殖民船': 'colonize'}[kind]})
+            if f.get('warning') and kind == '科学船':
+                todo.append({'what': 'science_ship_no_scientist', 'fleet_id': f['fleet_id'], 'name': f.get('name'), 'hint': f['warning']})
+            # 自动化挂着但什么都不做（大臣 2218 报：建造船 Ganges 2215.03 开自动化后 3 年半没修一个站，sub_order 一直空、move_idle）
+            if f.get('order') == 'automate_fleet_order' and not f.get('sub_order'):
+                raw = (s._section('fleet') or {}).get(str(f['fleet_id'])) or {}
+                mm = raw.get('movement_manager') or {}
+                last = str(((mm.get('path') or {}).get('date')) or '')
+                idle_months = None
+                try:
+                    y1, m1 = (int(x) for x in last.split('.')[:2])
+                    y2, m2 = (int(x) for x in str(s.date).split('.')[:2])
+                    idle_months = (y2 - y1) * 12 + (m2 - m1)
+                except ValueError:
+                    pass
+                if mm.get('state') == 'move_idle' and (idle_months is None or idle_months >= 6):
+                    todo.append({'what': 'automation_stalled', 'fleet_id': f['fleet_id'], 'name': f.get('name'), 'kind': kind,
+                                 'last_move_arrival': last or None, 'idle_months': idle_months,
+                                 'hint': '自动化开着但没活干（可能资源不够它就不修 / 目标都不合它的规则）。手动下令（build_station / outpost / survey_system）'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'fleets: {e}')
+    # 2) 研究
+    try:
+        r = s.research()
+        for a in ('physics', 'society', 'engineering'):
+            if not (r.get('current') or {}).get(a) and not (r.get('auto_research') or {}).get(a):
+                todo.append({'what': 'research_idle', 'area': a, 'options': [o['key'] for o in (r.get('options') or {}).get(a) or []],
+                             'hint': 'set_research 或 set_auto_research'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'research: {e}')
+    # 3) 领袖 / 议会
+    try:
+        ll = actions_leaders._list_leaders(ctx)
+        for l in ll.get('our_leaders') or []:
+            if l.get('idle') and not l.get('is_ruler') and l.get('class') != 'envoy':
+                todo.append({'what': 'leader_idle_paying_upkeep', 'leader_id': l['leader_id'], 'name': l.get('name'), 'class': l.get('class'),
+                             'unity_upkeep_base': l.get('unity_upkeep_base'), 'hint': 'assign_leader / assign_council，用不上就 dismiss_leader'})
+            elif l.get('idle') and l.get('class') == 'envoy':
+                todo.append({'what': 'envoy_idle', 'leader_id': l['leader_id'], 'name': l.get('name'),
+                             'hint': 'assign_envoy improve / spy_network / first_contact（使节不付维护费）'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'leaders: {e}')
+    try:
+        for p in (actions_leaders._list_council(ctx).get('positions') or []):
+            if p.get('vacant'):
+                todo.append({'what': 'council_vacant', 'position_id': p.get('position_id'), 'type': p.get('type'), 'classes': p.get('classes'),
+                             'hint': 'assign_council'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'council: {e}')
+    # 4) 殖民地建造队列
+    try:
+        busy = set()
+        items = ((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}
+        for it in (items.values() if isinstance(items, dict) else []):
+            if isinstance(it, dict):
+                busy.add(str(it.get('queue')))
+        from .localisation import render
+        cols = s._section('colony') or {}
+        for pid, p in ((s._section('planets') or {}).get('planet') or {}).items():
+            if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None and p.get('build_queue') is not None:
+                # 殖民中（colony 带 colonizing_species）不能建造，界面报 "Planet is under colonization"——不算空闲（大臣 2213 报）
+                if 'colonizing_species' in (cols.get(str(p.get('colony'))) or {}):
+                    continue
+                if str(p.get('build_queue')) not in busy:
+                    todo.append({'what': 'colony_build_queue_empty', 'planet_id': int(pid), 'name': render(p.get('name')),
+                                 'hint': 'list_build_options / growth_report 看空位'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'build queues: {e}')
+    # 5) 传统 / 天赋
+    try:
+        tr = actions_government._get_traditions(ctx)
+        can = [x.get('key') if isinstance(x, dict) else x for x in tr.get('available_now') or []]
+        for t in tr.get('adopted_trees') or []:
+            can += [x['key'] for x in t.get('remaining') or [] if x.get('can_adopt')]
+        if can:
+            todo.append({'what': 'tradition_adoptable', 'traditions': can, 'unity': tr.get('unity'), 'cost': tr.get('next_tradition_cost'),
+                         'hint': 'adopt_tradition'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'traditions: {e}')
+    try:
+        pk = actions_government._list_ascension_perks(ctx)
+        if pk.get('can_pick_now'):
+            todo.append({'what': 'perk_pickable', 'perks': [x.get('perk') if isinstance(x, dict) else x for x in pk['can_pick_now']][:12],
+                         'hint': 'pick_ascension_perk'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'perks: {e}')
+    # 6) 弹窗
+    try:
+        pops = ctx.pipe().request('list_popups')
+        n = len(pops.get('popups') or []) if isinstance(pops, dict) else 0
+        if n:
+            todo.append({'what': 'popups_pending', 'count': n, 'hint': 'list_popups → answer_event'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'popups: {e}')
+    return {'snapshot_date': s.date, 'count': len(todo), 'todo': todo, 'errors': errors,
+            'note': '只读汇总；军舰闲着不算（防守待命正常）。建筑空位 / 囤积看 growth_report'}
+
+
+# ---------------- 胜利分（2026-12-02：目标是普通难度按规则赢，得知道自己排第几） ----------------
+_SCORE_W = {'economy_power': 1.0, 'tech_power': 0.25, 'pops': 0.02, 'colonies': 50.0, 'systems': 10.0}  # defines SCORE_*（军力 0）
+
+
+def _score_parts(s, cid: str, c: dict, sys_count: dict) -> dict:
+    parts = {'economy_power': _f_float(c.get('economy_power')), 'tech_power': _f_float(c.get('tech_power')),
+             'pops': _f_float(c.get('num_sapient_pops')), 'colonies': len(_as_list_any(c.get('owned_planets'))),
+             'systems': sys_count.get(cid, 0)}
+    pts = {k: round(v * _SCORE_W[k], 1) for k, v in parts.items()}
+    return {'raw': parts, 'points': pts, 'computed': round(sum(pts.values()), 1)}
+
+
+@action('victory_status', '胜利分 / 排名（只读，等同"胜利"界面）：我方名次和分数构成（经济实力 ×1、科技实力 ×0.25、人口 ×0.02、殖民地 ×50、星系 ×10，'
+        '军力不计分），已接触国家的名次和分数，胜利年份还剩几年；看分数差在哪一项',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _victory_status(ctx, max_age_s: float = 120) -> dict:
+    import re as _re2
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    known = {str(x) for x in s.known_country_ids()}
+    sys_count = {}
+    for _sid, own in _system_owners(s).items():
+        if own is not None:
+            sys_count[str(own)] = sys_count.get(str(own), 0) + 1
+    rows = []
+    for cid, c in s.countries().items():
+        # 只算参与排名的：普通帝国 + 堕落帝国。原始文明 / 海盗 / 太空生物等 rank 都是占位值 50、分数是 SCORE_NO_ECONOMY 5000 起
+        if not isinstance(c, dict) or c.get('victory_score') is None or c.get('type') not in ('default', 'fallen_empire'):
+            continue
+        rows.append((str(cid), c))
+    rows.sort(key=lambda x: -_f_float(x[1].get('victory_score')))
+    _, mc = s.country(me)
+    mine = _score_parts(s, me, mc, sys_count)
+    mine['economy_breakdown'] = actions_planets._econ_power_parts(mc)
+    regular = [cid for cid, c in rows if c.get('type') == 'default']
+    mine.update({'rank': _f_int(mc.get('victory_rank')), 'score': round(_f_float(mc.get('victory_score')), 1), 'ranked_countries': len(rows),
+                 'rank_among_regular_empires': regular.index(me) + 1 if me in regular else None, 'regular_empires': len(regular),
+                 'fallen_empires_ranked_above': sum(1 for _, c in rows if c.get('type') == 'fallen_empire'
+                                                    and _f_float(c.get('victory_score')) > _f_float(mc.get('victory_score')))})
+    others = []
+    for cid, c in rows:
+        if cid == me or cid not in known:
+            continue
+        others.append({'country_id': int(cid), 'name': render(c.get('name')), 'type': c.get('type'), 'rank': _f_int(c.get('victory_rank')),
+                       'score': round(_f_float(c.get('victory_score')), 1), 'gap_vs_us': round(_f_float(c.get('victory_score')) - mine['score'], 1)})
+    out = {'snapshot_date': s.date, 'us': mine, 'known_rivals': others,
+           'unknown_countries_ranked': sum(1 for cid, _ in rows if cid != me and cid not in known)}
+    try:
+        text = s.path.read_text('utf-8', errors='replace')
+        m = _re2.search(r'\bvictory_year=(\d+)', text)
+        if m:
+            vy = int(m.group(1))
+            end = 2200 + vy
+            out['victory_year'] = end
+            out['years_left'] = round(end - float(str(s.date).split('.')[0]) - (float(str(s.date).split('.')[1]) - 1) / 12, 1)
+    except Exception as e:  # noqa: BLE001
+        out['victory_year_error'] = str(e)
+    out['note'] = ('computed 是按 defines 权重自己算的（2212 核对：普通帝国全部和存档 victory_score 差 < 0.2），有出入说明还有附庸 / 联邦成员 / 危机击杀。'
+                   '堕落帝国分数极高（科技实力巨大）排在最前，它们算不算到期胜利没核实——先盯 rank_among_regular_empires。'
+                   '殖民地一个 50 分、星系一个 10 分——扩张是最直接的加分；经济实力看经济产出')
+    return out
+
+
+# ---------------- 研究建议（2026-12-02：自动研究在三个领域偏军事，2214 年还没 tech_mining_1） ----------------
+_TECH_DEFS: dict = {}
+_TECH_REFS: dict = {}
+_ECON_FOLDERS = ('buildings', 'zones', 'zone_slots', 'districts', 'pop_jobs', 'planet_classes', 'deposits', 'colony_types', 'trade_conversions')
+_MIL_FOLDERS = ('component_templates', 'ship_sizes', 'starbase_modules', 'starbase_buildings', 'armies', 'section_templates')
+
+
+def _tech_defs() -> dict:
+    """common/technology：{键: {area, tier, category, cost, prereqs, modifier, dangerous, repeatable}}"""
+    if _TECH_DEFS:
+        return _TECH_DEFS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    for f in sorted((config.GAME_DIR / 'common' / 'technology').glob('*.txt')):
+        raw = f.read_bytes()
+        local = dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))
+        try:
+            d = parse_bytes(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if not isinstance(v, dict) or not str(k).startswith('tech_'):
+                continue
+            cost = v.get('cost')
+            cv = actions_fleets._svar_num(local.get(str(cost), cost)) if not isinstance(cost, dict) else None
+            cat = v.get('category')
+            mod = v.get('modifier') if isinstance(v.get('modifier'), dict) else {}
+            _TECH_DEFS[str(k)] = {'area': v.get('area'), 'tier': _f_int(v.get('tier')), 'category': [str(x) for x in _as_list_any(cat)],
+                                  'cost': cv, 'prereqs': [str(x) for x in _as_list_any(v.get('prerequisites'))],
+                                  'modifier': {str(a): b for a, b in mod.items() if not isinstance(b, dict)},
+                                  'dangerous': v.get('is_dangerous') == 'yes', 'repeatable': 'repeatable' in f.name,
+                                  'potential': v.get('potential') if isinstance(v.get('potential'), dict) else None}
+    return _TECH_DEFS
+
+
+def _tech_refs() -> dict:
+    """{科技键: {common 子目录: 次数}}——哪些建筑 / 区域 / 组件 / 舰船尺寸…引用了它（解锁线索）。"""
+    if _TECH_REFS:
+        return _TECH_REFS
+    import re
+    from . import config
+    rx = re.compile(r'\b(tech_[a-z0-9_]+)\b')
+    root = config.GAME_DIR / 'common'
+    for folder in _ECON_FOLDERS + _MIL_FOLDERS:
+        for f in (root / folder).rglob('*.txt') if (root / folder).exists() else []:
+            for m in rx.finditer(f.read_bytes().decode('utf-8-sig', errors='ignore')):
+                d = _TECH_REFS.setdefault(m.group(1), {})
+                d[folder] = d.get(folder, 0) + 1
+    return _TECH_REFS
+
+
+def _tech_kind(key: str) -> dict:
+    d = _tech_defs().get(key) or {}
+    refs = _tech_refs().get(key) or {}
+    mods = d.get('modifier') or {}
+    econ_mod = [m for m in mods if any(w in m for w in ('produces', 'upkeep', 'housing', 'pop_growth', 'jobs', 'amenities', 'stability',
+                                                         'districts', 'building', 'research_speed', 'resource', 'admin', 'empire_size',
+                                                         'leader', 'trade', 'pop_assembly', 'habitability'))]
+    mil_mod = [m for m in mods if any(w in m for w in ('ship_', 'weapon', 'army', 'damage', 'fire_rate', 'naval', 'command_limit',
+                                                        'starbase_', 'armor', 'shield', 'hull', 'evasion', 'speed'))]
+    econ = len(econ_mod) + sum(refs.get(x, 0) for x in _ECON_FOLDERS)
+    mil = len(mil_mod) + sum(refs.get(x, 0) for x in _MIL_FOLDERS)
+    kind = 'economy' if econ and econ >= mil else ('military' if mil else 'other')
+    return {'kind': kind, 'econ_signals': econ, 'military_signals': mil, 'unlock_refs': refs}
+
+
+@action('research_advice', '研究建议（只读）：三个领域当前可选项按经济价值排序——类别、花费、修正、它解锁 / 被引用的东西（建筑 / 区域 / 组件…）、'
+        '它是哪些经济科技的前置；另列"已满足前置但还没抽到"的低级经济科技（如 tech_mining_1 → tech_mineral_purification_1）。'
+        '胜利分里军力 0 分、科技实力 ×0.25、经济实力 ×1：和平期优先经济科技',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _research_advice(ctx, max_age_s: float = 120) -> dict:
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    ts = c.get('tech_status') or {}
+    have = {str(x) for x in _as_list_any(ts.get('technology'))}
+    defs = _tech_defs()
+    leads = {}
+    for k, d in defs.items():
+        for pr in d['prereqs']:
+            leads.setdefault(pr, []).append(k)
+    alts = ts.get('alternatives') or {}
+    out = {'snapshot_date': s.date, 'researched': len(have), 'areas': {}}
+    rank = {'economy': 0, 'other': 1, 'military': 2}
+    for a in ('physics', 'society', 'engineering'):
+        cur = [x.get('technology') for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
+        rows = []
+        for k in [str(x) for x in _as_list_any(alts.get(a))]:
+            d = defs.get(k) or {}
+            kd = _tech_kind(k)
+            nxt = [t for t in leads.get(k, []) if t not in have and _tech_kind(t)['kind'] == 'economy' and not defs[t]['repeatable']]
+            _st = ts.get('stored_techpoints_for_tech')
+            rows.append({'tech': k, 'name': _loc_key(k), 'kind': kd['kind'], 'tier': d.get('tier'), 'category': d.get('category'),
+                         'cost': d.get('cost'), 'stored_progress': _f_float(_st.get(k)) if isinstance(_st, dict) and k in _st else None,
+                         'modifier': d.get('modifier'), 'unlock_refs': kd['unlock_refs'],
+                         'leads_to_economy': nxt[:8], 'dangerous': d.get('dangerous'), 'researching_now': k in cur})
+        rows.sort(key=lambda r: (rank[r['kind']], -len(r['leads_to_economy']), r['cost'] or 0))
+        auto = ts.get(f'auto_researching_{a}') == 'yes'
+        cur_kind = [_tech_kind(x)['kind'] for x in cur if x]
+        warn = None
+        if rows and rows[0]['kind'] == 'economy' and cur_kind and cur_kind[0] != 'economy':
+            warn = (f'正在研究的 {cur[0]} 是{cur_kind[0]}类，而选项里有经济科技 {rows[0]["tech"]}'
+                    + ('；自动研究开着——它按 AI 权重选，偏军事。想换就 set_auto_research {area, on:false} 再 set_research' if auto else ''))
+        out['areas'][a] = {'auto_research': auto, 'researching': cur, 'options_ranked': rows, 'warning': warn}
+    # 已满足前置、还没研究的低级经济科技（抽卡池里，只是还没抽到）
+    pend = []
+    offered = {str(x) for a in ('physics', 'society', 'engineering') for x in _as_list_any(alts.get(a))}
+    ct = actions_government._CountryTriggers(s)
+    for k, d in defs.items():
+        if k in have or k in offered or d['repeatable'] or d.get('dangerous') or (d.get('tier') or 9) > 2 or not d['prereqs']:
+            continue
+        if d.get('potential') is not None:
+            try:
+                if ct.block(d['potential'], 'AND') is False:
+                    continue  # potential 不满足（机械 / 荒野 / 缺 DLC …），永远抽不到
+            except Exception:  # noqa: BLE001
+                pass
+        if all(p in have for p in d['prereqs']) and _tech_kind(k)['kind'] == 'economy':
+            pend.append({'tech': k, 'name': _loc_key(k), 'area': d['area'], 'tier': d['tier'], 'unlock_refs': _tech_kind(k)['unlock_refs'],
+                         'leads_to_economy': [t for t in leads.get(k, []) if t not in have][:6]})
+    pend.sort(key=lambda r: (r['tier'] or 0, -len(r['leads_to_economy'])))
+    out['economy_techs_not_drawn_yet'] = pend[:20]
+    out['note'] = ('kind 是启发式（修正名 + 被建筑 / 区域 / 区划 / 岗位 vs 组件 / 舰船尺寸 / 恒星基地引用的次数），不是游戏分类。'
+                   '没抽到的科技只能等它出现在三选一里（研究完一项会重抽）；DLC / potential 不满足的可能永远不出现。')
+    return out
+
+
+def _loc_key(k):
+    try:
+        from .localisation import render
+        return render({'key': k})
+    except Exception:  # noqa: BLE001
+        return k
+
+
+@action('switch_research', '【会改动游戏】中途换研究——和科技界面先取消当前研究再点新选项一样。tech 必须在该领域当前三选一里；'
+        '领域正忙时 set_research 必被拒（游戏的"能否研究"检查要求领域空着），用这个。原项目进度保留（stored_techpoints_for_tech，2215 实测）',
+        params={'tech': '要换成的科技键（research_advice / get_research 的选项）', 'dry_run': '只校验，默认 false'})
+def _switch_research(ctx, tech, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(0)
+    r = s.research()
+    area = next((a for a, opts in (r.get('options') or {}).items() if tech in [o['key'] for o in opts]), None)
+    if area is None:
+        raise ValueError(f'{tech} 不在当前任何领域的三选一里：{ {a: [o["key"] for o in v] for a, v in (r.get("options") or {}).items()} }')
+    cur = [x['key'] for x in ((r.get('current') or {}).get(area) or [])]
+    if not cur:
+        res = ctx.pipe().research(tech) if not dry_run else {'game_ok': True, 'output': '领域空着，直接 set_research 即可'}
+        return {'ok': bool(res.get('game_ok')), 'output': res.get('output'), 'area': area, 'cancelled': None, 'dry_run': bool(dry_run)}
+    if cur[0] == tech:
+        return {'ok': True, 'output': f'{tech} 已经在研究', 'area': area}
+    res = ctx.pipe().request('research_switch', tech=tech, cancel=cur[0], dry_run=bool(dry_run))
+    out = {'ok': bool(res.get('game_ok')), 'output': res.get('output'), 'area': area, 'cancelled': cur[0], 'dry_run': bool(dry_run)}
+    if not dry_run and out['ok']:
+        try:
+            s2 = ctx.snapshot(0)
+            now = [x['key'] for x in ((s2.research().get('current') or {}).get(area) or [])]
+            out['researching_now'] = now
+            if tech not in now:
+                out['warning'] = f'读回 {area} 现在研究 {now}——新选项没上；可能要再 set_research {tech}（领域若空着）'
+        except Exception as e:  # noqa: BLE001
+            out['readback_error'] = str(e)
+    return out

@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / 'mcp_server' / 'stellaris_mcp'
 REGISTRY_SRC = PKG / 'actions_registry.py'
+ACTION_SRCS = sorted(p for p in PKG.glob('actions_*.py') if p != REGISTRY_SRC)  # actions_core / actions_<domain> (split 2026-12-02); the facade has no actions
 IPC_SRC = ROOT / 'native' / 'src' / 'ipc.cpp'
 SIG_SRC = ROOT / 'native' / 'src' / 'signatures.h'
 SCRIPTS = ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'scripts'
@@ -26,13 +27,40 @@ def _ipc_ops() -> set:
     return set(re.findall(r'op->second\.str == "([a-z_]+)"', IPC_SRC.read_text(encoding='utf-8')))
 
 
-# ---- 1. actions_registry.py top-level names ----
+# ---- 1. action modules: top-level names ----
+def _top_level_names(path) -> list:
+    out = []
+    for node in ast.parse(path.read_text(encoding='utf-8')).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.append(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            out += [n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)]
+    return out
+
+
 def test_no_duplicate_top_level_names():
-    """2026-12-01: system_survey's new _founder_species(s) silently replaced the army tools' _founder_species(ctx)."""
-    text = REGISTRY_SRC.read_text(encoding='utf-8')
-    names = re.findall(r'^def ([A-Za-z_][A-Za-z0-9_]*)\(', text, re.M) + re.findall(r'^([A-Z_][A-Z0-9_]*)\s*[:=]', text, re.M)
+    """2026-12-01: system_survey's new _founder_species(s) silently replaced the army tools' _founder_species(ctx).
+    Checked across all action modules: actions_registry re-exports every part's names, so a duplicate in two parts
+    would silently shadow one of them for callers of actions_registry.<name>."""
+    names = [n for f in ACTION_SRCS for n in _top_level_names(f)]
     dups = [n for n, c in Counter(names).items() if c > 1]
-    assert not dups, f'duplicate top-level names in actions_registry.py (the later one silently wins): {dups}'
+    assert not dups, f'duplicate top-level names across actions_*.py (one silently wins in the facade): {dups}'
+
+
+def test_action_names_unique():
+    """Two @action registrations with the same name: the later import silently replaces the earlier one."""
+    names = [a[0] for a in _actions()]
+    dups = [n for n, c in Counter(names).items() if c > 1]
+    assert not dups, f'duplicate action names: {dups}'
+
+
+def test_facade_lists_every_action_module():
+    """actions_registry.PARTS decides what gets imported / reloaded; a module missing there never registers its actions."""
+    src = REGISTRY_SRC.read_text(encoding='utf-8')
+    parts = set(re.findall(r"'(actions_[a-z_]+)'", re.search(r'PARTS = \[(.*?)\]', src, re.S).group(1)))
+    missing = {f.stem for f in ACTION_SRCS} - parts
+    assert not missing, f'action modules missing from actions_registry.PARTS: {sorted(missing)}'
 
 
 # ---- 2. pipe ops used from Python must exist in the DLL ----
@@ -69,7 +97,8 @@ def test_reload_order_covers_package():
     src = (PKG / 'server.py').read_text(encoding='utf-8')
     m = re.search(r'_RELOAD_ORDER = \[(.*?)\]', src, re.S)
     listed = set(re.findall(r"'([a-z_]+)'", m.group(1)))
-    modules = {p.stem for p in PKG.glob('*.py')} - {'server', '__init__', '__main__'}
+    # actions_* parts are reloaded by the actions_registry facade (server.py watches their mtimes)
+    modules = {p.stem for p in PKG.glob('*.py')} - {'server', '__init__', '__main__'} - {f.stem for f in ACTION_SRCS}
     missing = modules - listed
     assert not missing, f'modules missing from server._RELOAD_ORDER (hot reload will not pick them up): {sorted(missing)}'
 
@@ -105,9 +134,9 @@ def test_fog_false_only_in_whitelisted_files():
 # ---- 7. actions ----
 def _actions():
     """[(name, description, declared params, function node)] from @action(...) decorators, via AST."""
-    tree = ast.parse(REGISTRY_SRC.read_text(encoding='utf-8'))
     out = []
-    for node in tree.body:
+    nodes = [n for f in ACTION_SRCS for n in ast.parse(f.read_text(encoding='utf-8')).body]
+    for node in nodes:
         if not isinstance(node, ast.FunctionDef):
             continue
         for d in node.decorator_list:
@@ -259,9 +288,27 @@ def _py_recursion(path):
     return cpp_scan.cycles(graph)
 
 
+def _actions_recursion():
+    """Call graph over all action modules together; actions_<x>.f(...) counts as a call to f (names are unique across parts)."""
+    graph = {}
+    for f in ACTION_SRCS:
+        for node in ast.walk(ast.parse(f.read_text(encoding='utf-8'))):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                calls = set()
+                for c in ast.walk(node):
+                    if isinstance(c, ast.Call) and isinstance(c.func, ast.Name):
+                        calls.add(c.func.id)
+                    elif (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name)
+                          and c.func.value.id.startswith('actions_')):
+                        calls.add(c.func.attr)
+                graph.setdefault(node.name, set()).update(calls)
+    names = set(graph)
+    return cpp_scan.cycles({k: {c for c in v if c in names} for k, v in graph.items()})
+
+
 def test_python_no_recursion():
     """No recursion in our Python either (deep save trees made recursive walkers risky; use explicit stacks)."""
-    found = []
+    found = [f'actions_*.py: {cyc}' for cyc in _actions_recursion()]
     for f in _py_sources():
         for cyc in _py_recursion(f):
             found.append(f'{f.relative_to(ROOT).as_posix()}: {cyc}')

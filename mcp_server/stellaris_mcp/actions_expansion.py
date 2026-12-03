@@ -1,0 +1,870 @@
+"""Expansion: colonization, outposts, mining / research / observation stations, surveys, border map, habitats, megastructures, primitives.
+
+Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
+from __future__ import annotations
+
+from . import actions_diplomacy, actions_government, actions_planets
+from .actions_core import _as_list_any, _dlc_requirements, _f_int, _planet_label, _strip_fmt_any, _system_owners, _visible_systems, action
+
+
+@action('check_outpost', '修前哨前的预检：为什么能 / 不能修（船型、归属、勘测、已有基地、资源）',
+        params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID'})
+def _check_outpost(ctx, fleet_id: str, system_id: str) -> dict:
+    out = ctx.snapshot().outpost_precheck(str(fleet_id), str(system_id))
+    # 存档推断之外再让游戏自己校验一次（dry_run，不下令）：能查出"没有路线"（关闭的边境等）、"已经在执行"之类存档看不出的情况
+    r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=True)
+    out['game_check'] = {'ok': bool(r.get('game_ok')), 'output': r.get('output')}
+    if not r.get('game_ok'):
+        out['likely_ok'] = False
+    return out
+
+
+@action('outpost', '【dry_run=false 时会改动游戏】修前哨（同 MCP 工具 build_outpost，但带 dry_run，且未知参数直接报错）。'
+        'append=true = 按住 Shift 追加到这艘船的指令队列（一艘建造船连排几个前哨；影响力在轮到那一单时才扣）',
+        params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID', 'append': '追加到指令队列（Shift），默认 false = 替换当前指令',
+                'dry_run': '只让游戏校验，默认 false'})
+def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False) -> dict:
+    if append:
+        # 同一条前哨命令（0x259add0），走通用的 fleet_target_order：目标 {3, -1, 星系}、种类 0x0a、+0x3d 追加
+        # 【已验证 dry-run 2212】和 build_outpost 对同样的目标给出逐字相同的游戏原因（"already performing"、"not fully surveyed. Lacking …"）
+        r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=3, target_id=-1,
+                               system_id=int(system_id), kind=0x0a, append=True, dry_run=bool(dry_run))
+    else:
+        r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 殖民（扩张规划界面同款命令；游戏校验 + 界面把关的三项检查） ----------------
+
+def _colonizer_designs(s) -> list[int]:
+    _, c = s.country(None)
+    ids = (c.get('ship_design_collection') or {}).get('ship_design') or []
+    ids = ids if isinstance(ids, (list, tuple)) else [ids]
+    sd = s.gs.section('ship_design')
+    out = []
+    for did in ids:
+        d = sd.get(str(did))
+        gs = d.get('growth_stages') if isinstance(d, dict) else None
+        gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+        if gs.get('ship_size') == 'colonizer':
+            out.append(int(did))
+    return out
+
+
+_CLIMATE_CACHE: dict = {}
+
+
+def _planet_climates() -> dict:
+    """读游戏定义 common/planet_classes/*.txt：星球类型 → climate（wet / dry / cold / …）。"""
+    if _CLIMATE_CACHE:
+        return _CLIMATE_CACHE
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'planet_classes').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(d, dict):
+            for k, body in d.items():
+                if isinstance(body, dict) and body.get('climate'):
+                    _CLIMATE_CACHE[k] = str(body.get('climate')).strip('"')
+    return _CLIMATE_CACHE
+
+
+def _habitability_guess(species: dict, planet_class: str) -> str:
+    """粗估（只看物种偏好类型和气候组；不含科技 / 特质 / 修正）：理想 / 同气候 / 其他气候 / 盖亚。以游戏界面为准。"""
+    if planet_class == 'pc_gaia':
+        return '盖亚（理想）'
+    traits = (species.get('traits') or {}).get('trait') or []
+    traits = traits if isinstance(traits, (list, tuple)) else [traits]
+    pref = next((t[len('trait_'):-len('_preference')] for t in traits
+                 if isinstance(t, str) and t.startswith('trait_pc_') and t.endswith('_preference')), None)
+    if not pref:
+        return '未知（物种无类型偏好）'
+    if planet_class == pref:
+        return '理想类型'
+    cl = _planet_climates()
+    if cl.get(planet_class) == 'artificial':
+        # 栖息地 / 环世界等人造星球：不分物种偏好（pc_habitat 修正 pop_environment_tolerance +0.40；2287 界面 Sol 栖息地 55%）
+        return '人造星球（不看物种偏好；栖息地约 55%）'
+    if cl.get(planet_class) and cl.get(planet_class) == cl.get(pref):
+        return '同气候组（次优）'
+    return '不同气候（差）'
+
+
+def _our_species(s) -> dict:
+    """我方星球上有人口的物种 {物种 ID: 人口内部数}（pop_groups 的 key.species）。"""
+    P = s._section('planets')['planet']
+    C = s._section('colony') or {}
+    G = s._section('pop_groups') or {}
+    me = str(s.player_country_id())
+    out = {}
+    for p in P.values():
+        if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None:
+            col = C.get(str(p['colony'])) or {}
+            gids = col.get('pop_groups') or []
+            for gid in (gids if isinstance(gids, list) else [gids]):
+                g = G.get(str(gid)) or {}
+                sp = str((g.get('key') or {}).get('species'))
+                out[sp] = out.get(sp, 0) + float(g.get('size') or 0)
+    return out
+
+
+@action('list_colony_targets', '现在能殖民的星球（只读，游戏校验 + 界面把关）：已勘测、本国能殖民、不在扩张计划里、可达。'
+        '按物种逐个 dry-run（默认创始物种；species=all 把我方所有有人口的物种都过一遍）。带离我方星系的跳数、'
+        '每个物种的宜居度粗估（按物种偏好和气候组，以游戏界面为准）',
+        params={'species': '物种 ID，或 all（我方所有有人口的物种），默认创始物种', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    founder = str(c.get('founder_species_ref') or 0)
+    ours = _our_species(s)
+    if species is None:
+        sp_ids = [founder]
+    elif str(species).lower() == 'all':
+        sp_ids = sorted(ours, key=lambda k: -ours[k]) or [founder]
+    else:
+        sp_ids = [str(int(species))]
+    designs = _colonizer_designs(s)
+    if not designs:
+        return {'targets': [], 'note': '本国没有殖民船设计'}
+    planets = s.gs.section('planets')['planet']
+    cands = [pid for pid, p in planets.items() if isinstance(p, dict) and str(p.get('planet_class', '')).startswith('pc_')
+             and p.get('owner') is None and p.get('colony') is None]
+    sdb = s._section('species_db')
+    dist = _visible_systems(s, 30)
+    by_planet = {}
+    for sp in sp_ids:
+        # 管道批量 op 一次最多 2000 个键（超出的静默丢掉——2026-12-01 大星系 5972 个候选，栖息地 6084 因此漏列），分块发
+        res = {}
+        for i in range(0, len(cands), 1500):
+            res.update(ctx.pipe().build_dry_batch('colonize', cands[i:i + 1500], species_id=int(sp), design_id=designs[0],
+                                                  starbase_id=0).get('results', {}))
+        spd = sdb.get(sp) or {}
+        for pid in cands:
+            if (res.get(str(pid)) or {}).get('ok'):
+                p = planets[pid]
+                row = by_planet.get(pid)
+                if row is None:
+                    sysid = str((p.get('coordinate') or {}).get('origin'))
+                    row = by_planet[pid] = {'planet_id': int(pid), 'name': _planet_label(p), 'planet_class': p.get('planet_class'),
+                                            'size': p.get('planet_size'), 'system_id': sysid, 'system': s._system_name(sysid),
+                                            'jumps_from_our_systems': dist.get(sysid), 'species_options': []}
+                row['species_options'].append({'species_id': int(sp), 'species': render(spd.get('name')),
+                                               'habitability_guess': _habitability_guess(spd, p.get('planet_class'))})
+    out = sorted(by_planet.values(), key=lambda x: (x['jumps_from_our_systems'] if isinstance(x['jumps_from_our_systems'], int) else 99,
+                                                    -int(x['size'] or 0)))
+    # 先修前哨才能殖民的好星球（2026-12-02，第 6 局 2210：游戏全拒、targets 为 0，但扩张规划界面里 Sirius III 大陆 90% 就在无主星系——
+    # 殖民要先拥有星系）。条件：我方勘测过、可居住气候、无主星系、在视野距离内；宜居度按创始物种粗估，"不同气候"不列。
+    me = str(s.player_country_id())
+    owners = _system_owners(s)
+    cl = _planet_climates()
+    fsp = sdb.get(founder) or {}
+    need_outpost = []
+    for pid in cands:
+        if pid in by_planet:
+            continue
+        p = planets[pid]
+        pcl = p.get('planet_class')
+        if not cl.get(pcl) or cl.get(pcl) == 'artificial':
+            continue
+        if me not in [str(x) for x in _as_list_any(p.get('surveyed_by'))]:
+            continue
+        sysid = str((p.get('coordinate') or {}).get('origin'))
+        if owners.get(sysid) is not None or not isinstance(dist.get(sysid), int):
+            continue
+        g = _habitability_guess(fsp, pcl)
+        if g.startswith('不同气候') or g.startswith('未知'):
+            continue
+        need_outpost.append({'planet_id': int(pid), 'name': _planet_label(p), 'planet_class': pcl, 'size': p.get('planet_size'),
+                             'system_id': int(sysid) if sysid.isdigit() else sysid, 'system': s._system_name(sysid),
+                             'jumps_from_our_systems': dist.get(sysid), 'habitability_guess': g})
+    need_outpost.sort(key=lambda x: (0 if x['habitability_guess'].startswith(('理想', '盖亚')) else 1, x['jumps_from_our_systems'],
+                                     -int(x['size'] or 0)))
+    return {'species_checked': [{'species_id': int(sp), 'species': render((sdb.get(sp) or {}).get('name')),
+                                 'pops_internal': ours.get(sp)} for sp in sp_ids],
+            'colony_ship_design': designs[0], 'targets': out,
+            'need_outpost_first': need_outpost[:15],
+            'note': '下令：run_action colonize {planet_id, species_id}（宜居度最好的物种去；规划方向默认自动）。'
+                    'need_outpost_first = 好星球在无主星系里，先 build_outpost 拿下星系再殖民'}
+
+
+@action('colonize', '【会改动游戏，须皇帝在本会话批准】殖民——和扩张规划界面点 Colonize 一样：在恒星基地船坞排一艘殖民船'
+        '（扣 150 食物 + 150 消费品 + 150 合金），造好后自动飞去殖民。dry_run=true 只校验',
+        params={'planet_id': '目标星球 ID（list_colony_targets 里的）', 'designation': '规划方向（col_mining / col_city / … ，默认自动）',
+                'starbase_id': '造殖民船的恒星基地，默认 0', 'species_id': '殖民物种 ID，默认创始物种',
+                'design_id': '殖民船设计 ID，默认本国 colonizer 设计', 'dry_run': '只校验，默认 false'})
+def _colonize(ctx, planet_id, designation: str = '', starbase_id=0, species_id=None, design_id=None,
+              dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    _, c = s.country(None)
+    designs = _colonizer_designs(s)
+    if design_id is None:
+        if not designs:
+            raise ValueError('本国没有殖民船设计')
+        design_id = designs[0]
+    elif int(design_id) not in designs:
+        # 游戏的殖民命令校验不查这一点（实测用建造船设计也"通过"），这里拦住
+        raise ValueError(f'设计 {design_id} 不是殖民船（本国殖民船设计：{designs}）')
+    if species_id is None:
+        species_id = int(c.get('founder_species_ref') or 0)
+    r = ctx.pipe().colonize(int(planet_id), int(species_id), int(design_id), int(starbase_id), str(designation or ''),
+                            dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 采矿站 / 研究站、手动勘测（命令层，和地图右键"建空间站" / "勘测"一样） ----------------
+# 建造命令同前哨（虚表 0x259add0）：目标 = {类型 0, 星球 ID, -1}，+0x3c 种类：5 = 采矿站（能量 / 矿物等资源点）、
+# 6 = 研究站（物理 / 社会 / 工程资源点）——2026-11-30 dry-run 试出来的；勘测命令（虚表 0x259a5e8）目标 = {3, -1, 星系 ID}。
+
+_RESEARCH_DEPOSIT = ('d_physics', 'd_society', 'd_engineering')
+
+
+def _planet_deposits(s, planet: dict) -> list[str]:
+    dep = s._section('deposit')
+    ds = planet.get('deposits') or []
+    ds = ds if isinstance(ds, (list, tuple)) else [ds]
+    return [t for t in ((dep.get(str(d)) or {}).get('type') for d in ds) if t]
+
+
+def _station_kind(types: list[str]) -> int:
+    return 6 if any(t.startswith(_RESEARCH_DEPOSIT) for t in types) else 5
+
+
+def _constructors(s) -> list[dict]:
+    return [f for f in s.fleets_of(s.player_country_id()) if f['class'] == 'shipclass_constructor']
+
+
+@action('list_station_targets', '我方星系里还能修采矿站 / 研究站的星球（只读，游戏校验）：带资源点类型、站种、离哪艘建造船最近不算，'
+        '用第一艘建造船 dry-run',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    cons = _constructors(s)
+    if not cons:
+        return {'targets': [], 'note': '没有建造船'}
+    fid = int(cons[0]['fleet_id'])
+    pl = s._section('planets')['planet']
+    go = s._section('galactic_object')
+    pipe = ctx.pipe()
+    out = []
+    for sid in sorted(s.owned_system_ids(), key=int):
+        for pid in go.get(sid, {}).get('planet') or []:
+            p = pl.get(str(pid)) or {}
+            if p.get('colony') is not None:
+                continue
+            types = _planet_deposits(s, p)
+            if not types:
+                continue
+            kind = _station_kind(types)
+            r = pipe.request('fleet_target_order', order='build', fleet_id=fid, target_type=0, target_id=int(pid), system_id=-1,
+                             kind=kind, dry_run=True)
+            if r.get('game_ok'):
+                out.append({'planet_id': int(pid), 'name': _planet_label(p), 'system_id': sid, 'system': s._system_name(sid),
+                            'deposits': types, 'station': 'research' if kind == 6 else 'mining'})
+    return {'snapshot_date': s.date, 'checked_with_fleet': fid, 'constructors': [c['fleet_id'] for c in cons], 'targets': out,
+            'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选）。被拒的（已有站、缺科技如 Zro）不列'}
+
+
+@action('build_station', '【会改动游戏】派建造船在星球上修采矿站 / 研究站——和地图右键"建空间站"一样（游戏校验、扣资源）',
+        params={'fleet_id': '建造船舰队 ID', 'planet_id': '目标星球（list_station_targets 里的）',
+                'station': 'auto（默认，按资源点）/ mining / research', 'append': '追加到这艘船的指令队列（相当于按住 Shift），默认 false',
+                'dry_run': '只校验，默认 false'})
+def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool = False, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    p = (s._section('planets')['planet']).get(str(planet_id))
+    if not isinstance(p, dict):
+        raise ValueError(f'没有星球 {planet_id}')
+    kind = {'mining': 5, 'research': 6}.get(station) or _station_kind(_planet_deposits(s, p))
+    r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0, target_id=int(planet_id),
+                           system_id=-1, kind=kind, append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'station': 'research' if kind == 6 else 'mining',
+            'dry_run': bool(dry_run)}
+
+
+@action('survey_system', '【会改动游戏】派科学船勘测某个星系——和地图右键"勘测"一样（游戏校验）。会替换这艘船的当前指令（含自动化）',
+        params={'fleet_id': '科学船舰队 ID', 'system_id': '目标星系 ID', 'append': '追加到指令队列，默认 false',
+                'dry_run': '只校验，默认 false'})
+def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('fleet_target_order', order='survey', fleet_id=int(fleet_id), target_type=3, target_id=-1,
+                           system_id=int(system_id), kind=0, append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- 边境地图（只读） ----------------
+# 公平性：只用界面星图上看得到的东西——我方探索过的星系（galactic_object.<id>.discovery 含我方）的主人和航道；
+# 没探索过的邻居只给"有一条航道通向它"（星图上也画得出来），不给主人、不从它再往外走。
+def _known_systems(s) -> set:
+    me = str(s.player_country_id())
+    G = s._section('galactic_object')
+    out = set(s.owned_system_ids())
+    for sid, g in G.items():
+        if isinstance(g, dict) and me in [str(x) for x in _as_list_any(g.get('discovery'))]:
+            out.add(str(sid))
+    return out
+
+
+def _lanes(G, sid) -> list:
+    return [h for h in _as_list_any((G.get(str(sid)) or {}).get('hyperlane')) if isinstance(h, dict) and h.get('to') is not None]
+
+
+@action('border_map', '边境地图（只读，按星图上看得见的算）：我方边境星系和它们的航道邻居（主人、是否已探索）；'
+        '给 country_id 时再算从我方领土到该国最近已知星系的跳数和路径（不管边境开关，只看航道），'
+        '以及路径离开我方领土的出口星系（适合修防御的咽喉）',
+        params={'country_id': '对方国家 ID（可选）', 'top': '列出该国最近的几个星系的路径，默认 5', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _border_map(ctx, country_id=None, top: int = 5, max_age_s: float = 60) -> dict:
+    from collections import deque
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    G = s._section('galactic_object')
+    owners = _system_owners(s)
+    known = _known_systems(s)
+    mine = {k for k, v in owners.items() if v == me} | set(s.owned_system_ids())
+    names = {str(k): render(v.get('name')) for k, v in s.countries().items() if isinstance(v, dict)}
+
+    def sysinfo(sid):
+        sid = str(sid)
+        disc = sid in known
+        o = owners.get(sid) if disc else None
+        return {'system_id': int(sid), 'system': s._system_name(sid), 'discovered': disc,
+                'owner_id': int(o) if o is not None else None,
+                'owner': ('us' if o == me else names.get(o)) if o is not None else ('unclaimed' if disc else 'unknown (unexplored)')}
+
+    border = []
+    for sid in sorted(mine, key=int):
+        nbrs = []
+        for h in _lanes(G, sid):
+            t = str(h.get('to'))
+            if t in mine:
+                continue
+            row = sysinfo(t)
+            if h.get('bridge') == 'yes':
+                row['lane'] = 'bridge'
+            nbrs.append(row)
+        if nbrs:
+            border.append({**sysinfo(sid), 'outside_neighbours': nbrs})
+    out = {'our_systems': len(mine), 'known_systems': len(known), 'border_systems': border}
+
+    if country_id is not None:
+        target = str(int(country_id))
+        tsys = {k for k, v in owners.items() if v == target and k in known}
+        out['target'] = {'country_id': int(target), 'country': names.get(target), 'known_systems': len(tsys)}
+        if not tsys:
+            out['target']['note'] = '我方没探索过该国任何星系，算不出路径（先派科研船 / 拿星图）'
+            return out
+        # 多源 BFS：从我方全部星系出发，只走已探索星系（未探索的星系看不到它的航道）
+        prev = {sid: None for sid in mine}
+        dist = {sid: 0 for sid in mine}
+        q = deque(mine)
+        while q:
+            cur = q.popleft()
+            if cur in tsys:
+                continue  # 到对方领土就停，不穿过
+            for h in _lanes(G, cur):
+                t = str(h.get('to'))
+                if t in dist or t not in known:
+                    continue
+                dist[t] = dist[cur] + 1
+                prev[t] = cur
+                q.append(t)
+        reach = sorted((t for t in tsys if t in dist), key=lambda t: (dist[t], int(t)))
+        paths, exits = [], {}
+        for t in reach[:max(1, int(top))]:
+            path, cur = [], t
+            while cur is not None:
+                path.append(cur)
+                cur = prev[cur]
+            path.reverse()
+            exit_sys = path[0]
+            for x in path:
+                if x in mine:
+                    exit_sys = x
+            exits.setdefault(exit_sys, []).append(int(t))
+            paths.append({'to': sysinfo(t), 'jumps': dist[t], 'path': [sysinfo(x) for x in path]})
+        out['target']['reachable_known_systems'] = len(reach)
+        out['target']['nearest'] = paths
+        out['target']['our_exit_systems'] = [{**sysinfo(e), 'leads_to': v} for e, v in exits.items()]
+        if not reach:
+            out['target']['note'] = '已探索的航道里没有连到该国的路（中间有没探索的星系）；先探索 border_systems 里 discovered=false 的邻居'
+    return out
+
+
+# ---------------- 轨道栖息地（只读：可建位置） ----------------
+# common/megastructures/habitats.txt 的 habitat_central_complex（4.6，无 DLC 门槛，potential = tech_habitat_1）：
+# 花费 200 影响力 + 1500 合金（生物船国家另算），工期 1800 天；星系：我方境内、有恒星基地、星系里还没有栖息地、无毁坏环世界、无轨道残骸；
+# 星球：我方已勘测、无异常、无巨构、不是小行星 / 卫星、不是星界伤痕。
+# 建造命令（虚表 0x259a2e8，0x50 字节，界面 sub_1168600）：+0x20 排队方式（sub_1152bb0：0/1/2）、+0x28 舰队 ID 向量、+0x40 国家、
+# +0x48 新建的巨构实体（0x5d8，sub_e117f0(内存, 巨构类型) 后写入位置字段 +0x5b8 坐标 / +0x5c4.. 三个整数，来自界面 +0x598 / +0x5a4..）。
+# 位置字段含义未逆向，TODO(RE)——打算录一次界面建造来确定。
+_HAB_BAD_CLASSES = ('pc_habitat', 'pc_ringworld_habitable', 'pc_ringworld_habitable_damaged', 'pc_ringworld_tech',
+                    'pc_ringworld_tech_damaged', 'pc_ringworld_seam', 'pc_ringworld_seam_damaged', 'pc_cosmogenesis_world')
+
+
+@action('habitat_targets', '轨道栖息地可建位置（只读，按游戏文件 habitats.txt 的条件近似；最终以游戏校验为准）：我方星系、每个星系可放的星球、花费与我方库存',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    techs = (c.get('tech_status') or {}).get('technology') or []
+    G = s._section('galactic_object')
+    pl = s._section('planets').get('planet') or {}
+    ms = s._section('megastructures') or {}
+    ruined_ring = {str((m.get('coordinate') or {}).get('origin')) for m in ms.values()
+                   if isinstance(m, dict) and str(m.get('type', '')).startswith('ring_world_ruined')}
+    rows = []
+    for sid in sorted(s.owned_system_ids(), key=int):
+        g = G.get(sid) or {}
+        pids = [str(x) for x in _as_list_any(g.get('planet'))]
+        if any((pl.get(p) or {}).get('planet_class') == 'pc_habitat' for p in pids):
+            continue
+        if sid in ruined_ring:
+            continue
+        ok = []
+        for p in pids:
+            x = pl.get(p) or {}
+            cls = str(x.get('planet_class') or '')
+            if cls in _HAB_BAD_CLASSES or 'asteroid' in cls or x.get('anomaly') or x.get('megastructures'):
+                continue
+            mo = x.get('moon_of')
+            if mo is not None and not str((pl.get(str(mo)) or {}).get('planet_class', '')).endswith('_star'):
+                continue  # 卫星（绕恒星的伴星行星不算）
+            if me not in [str(v) for v in _as_list_any(x.get('surveyed_by'))] and x.get('owner') != me:
+                continue
+            ok.append({'planet_id': int(p), 'name': render(x.get('name')), 'class': cls,
+                       'colonized': x.get('owner') is not None})
+        if ok:
+            rows.append({'system_id': int(sid), 'system': s._system_name(sid), 'planets': ok})
+    stock = s.empire_summary(me).get('stockpile') or {}
+    cost = {'influence': 200, 'alloys': 1500}
+    return {'has_tech_habitat_1': 'tech_habitat_1' in techs, 'cost': cost, 'build_days': 1800,
+            'stockpile': {k: stock.get(k) for k in cost}, 'can_afford': all((stock.get(k) or 0) >= v for k, v in cost.items()),
+            'systems': rows,
+            'note': '每个星系只能有一个栖息地。下令：run_action build_habitat {fleet_id, planet_id, dry_run}。'
+                    '近似：轨道残骸 / 星界伤痕没查；花费没算修正'}
+
+
+# ---------------- 星系勘测情报（只读；只给我方已勘测 / 已探索的，等同界面星系视图） ----------------
+_DEPOSIT_DEFS: dict = {}
+_RES_WEIGHT = {'energy': 1, 'minerals': 1, 'food': 1, 'trade': 1, 'physics_research': 2, 'society_research': 2,
+               'engineering_research': 2, 'alloys': 3, 'consumer_goods': 2, 'unity': 2, 'influence': 4}
+
+
+def _deposit_defs() -> dict:
+    """common/deposits：{键: {produces, station, category, is_for_colonizable}}"""
+    if _DEPOSIT_DEFS:
+        return _DEPOSIT_DEFS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    for f in sorted((config.GAME_DIR / 'common' / 'deposits').glob('*.txt')):
+        raw = f.read_bytes()
+        local = dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))
+        try:
+            d = parse_bytes(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if not (isinstance(v, dict) and k.startswith('d_')):
+                continue
+            res = v.get('resources') if isinstance(v.get('resources'), dict) else {}
+            prod = {}
+            for blk in _as_list_any(res.get('produces')):
+                if isinstance(blk, dict):
+                    for rk, rv in blk.items():
+                        if rk in ('trigger', 'mult'):
+                            continue
+                        try:
+                            prod[rk] = prod.get(rk, 0) + float(local.get(rv, rv) if isinstance(rv, str) else rv)
+                        except (TypeError, ValueError):
+                            pass
+            _DEPOSIT_DEFS[k] = {'produces': prod or None, 'station': v.get('station'), 'category': v.get('category') or res.get('category'),
+                                'is_for_colonizable': v.get('is_for_colonizable') == 'yes'}
+    return _DEPOSIT_DEFS
+
+
+def _system_intel(s, sid: str, species: dict | None = None) -> dict:
+    """单个星系的勘测情报（只含我方已勘测的星球）。species = 用来估宜居度的物种（默认建国物种）。"""
+    from .localisation import render, table
+    me = str(s.player_country_id())
+    G = s._section('galactic_object')
+    pl = s._section('planets').get('planet') or {}
+    g = G.get(sid) or {}
+    known = _known_systems(s)
+    if sid not in known:
+        return {'system_id': int(sid), 'discovered': False}
+    owners = _system_owners(s)
+    names = {str(k): render(v.get('name')) for k, v in s.countries().items() if isinstance(v, dict)}
+    defs = _deposit_defs()
+    loc = table()
+    planets, yields, score = [], {}, 0.0
+    for pid in [str(x) for x in _as_list_any(g.get('planet'))]:
+        p = pl.get(pid) or {}
+        surveyed = me in [str(v) for v in _as_list_any(p.get('surveyed_by'))] or p.get('owner') == me
+        if not surveyed:
+            planets.append({'planet_id': int(pid), 'name': render(p.get('name')), 'surveyed': False})
+            continue
+        cls = str(p.get('planet_class') or '')
+        deps = []
+        for t in _planet_deposits(s, p):
+            d = defs.get(t, {})
+            nm = (_strip_fmt_any(loc.get(t)) or '').strip()
+            deps.append({'deposit': t, 'name': nm if nm and not nm.startswith(('+', '-')) else None, 'produces': d.get('produces'),
+                         'station': {'shipclass_mining_station': 'mining', 'shipclass_research_station': 'research'}.get(d.get('station')),
+                         'blocker': 'blocker' in str(d.get('category') or ''), 'colony_deposit': d.get('is_for_colonizable')})
+            if d.get('station') and p.get('colony') is None:
+                for rk, rv in (d.get('produces') or {}).items():
+                    yields[rk] = yields.get(rk, 0) + rv
+                    score += rv * _RES_WEIGHT.get(rk, 4)  # 其余（稀有 / 战略资源）权重 4
+        row = {'planet_id': int(pid), 'name': render(p.get('name')), 'class': cls, 'size': _f_int(p.get('planet_size')),
+               'deposits': deps, 'colonized_by': names.get(str(p.get('owner'))) if p.get('owner') is not None else None,
+               'anomaly': bool(p.get('anomaly'))}
+        if species is not None and not cls.endswith('_star') and 'asteroid' not in cls and cls != 'pc_gas_giant' \
+                and p.get('colony') is None and cls in _planet_climates():
+            hab = _habitability_guess(species, cls)
+            row['habitability_guess'] = hab
+            if hab in ('理想类型', '盖亚（理想）'):
+                score += 5
+            elif hab.startswith('同气候'):
+                score += 2
+        planets.append(row)
+    nbr = []
+    for h in _as_list_any(g.get('hyperlane')):
+        t = str(h.get('to')) if isinstance(h, dict) else None
+        if not t:
+            continue
+        o = owners.get(t) if t in known else None
+        nbr.append({'system_id': int(t), 'system': s._system_name(t), 'owner': ('us' if o == me else names.get(o)) if o else
+                    ('unclaimed' if t in known else 'unknown (unexplored)')})
+    o = owners.get(sid)
+    return {'system_id': int(sid), 'system': s._system_name(sid), 'discovered': True,
+            'owner': ('us' if o == me else names.get(o)) if o else 'unclaimed', 'star_class': g.get('star_class'),
+            'hyperlanes': len(nbr), 'neighbours': nbr, 'planets': planets,
+            'station_yield_per_month': {k: round(v, 2) for k, v in yields.items()}, 'value_score': round(score, 1)}
+
+
+def _founder_species_obj(s) -> dict:
+    _, c = s.country(None)
+    return s._section('species_db').get(str(c.get('founder_species_ref'))) or {}
+
+
+@action('system_survey', '星系勘测情报（只读，等同界面星系视图；只给我方已勘测的星球，没勘测的标 surveyed=false）：每颗星球类型 / 大小 / 资源点'
+        '（产出、可建采矿站 / 研究站、是否障碍）/ 建国物种宜居度粗估 / 异常；星系汇总：前哨 + 建站后每月产出、超空间航道数、邻居归属、价值分',
+        params={'system_id': '星系 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    out = _system_intel(s, str(int(system_id)), _founder_species_obj(s))
+    out['note'] = ('value_score = 站点每月产出加权（能量 / 矿物 / 食物 1、科研 2、合金 3、稀有资源 4）+ 可殖民理想星球 5 / 同气候 2；'
+                   '宜居度是按物种偏好的粗估，产出不含科技 / 修正')
+    return out
+
+
+@action('rank_outpost_targets', '前哨候选按价值排序（只读）：list_outpost_targets 的星系逐个算 system_survey 的价值分、站点产出、邻居归属；'
+        '再用一艘建造船让游戏 dry-run 一次（game_check：能否到达等，不下令）',
+        params={'max_jumps': '离我方星系几跳以内，默认 3', 'top': '列前几个，默认 15', 'fleet_id': '用哪艘建造船做 game_check，默认第一艘',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    sp = _founder_species_obj(s)
+    if fleet_id is None:
+        cons = _constructors(s)
+        fleet_id = cons[0]['fleet_id'] if cons else None
+    rows = []
+    for t in s.outpost_targets(max(1, min(int(max_jumps), 5))):
+        sv = _system_intel(s, str(t['system_id']), sp)
+        if not sv.get('discovered'):
+            continue
+        unsurveyed = sum(1 for p in sv['planets'] if p.get('surveyed') is False)
+        colonizable = [p['name'] for p in sv['planets'] if str(p.get('habitability_guess', '')).startswith(('理想', '盖亚', '同气候'))]
+        rows.append({'system_id': sv['system_id'], 'system': sv['system'], 'jumps': t['jumps'], 'value_score': sv['value_score'],
+                     'station_yield_per_month': sv['station_yield_per_month'], 'colonizable_guess': colonizable,
+                     'unsurveyed_planets': unsurveyed, 'hyperlanes': sv['hyperlanes'],
+                     'bordering': sorted({n['owner'] for n in sv['neighbours'] if n['owner'] not in ('us', 'unclaimed', 'unknown (unexplored)')})})
+    rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
+    rows = rows[:max(1, int(top))]
+    if fleet_id is not None:
+        pipe = ctx.pipe()
+        for r in rows:
+            g = pipe.build_outpost(int(fleet_id), int(r['system_id']), dry_run=True)
+            r['game_check'] = g.get('output')
+            r['reachable'] = 'no route' not in str(g.get('output', '')).lower()
+    return {'snapshot_date': s.date, 'checked_with_fleet': fleet_id, 'targets': rows,
+            'note': '价值分见 system_survey 说明；unsurveyed_planets > 0 的分数偏低（没勘测的不计）。'
+                    'game_check 是用 checked_with_fleet 让游戏 dry-run 的结果（"This Ship is already performing this order" = 这艘船正在修）'}
+
+
+def _planet_buildings(s, planet_id) -> list:
+    """星球上的建筑：区划 → 区域槽 → 区域（zones.<id>.buildings）→ 建筑（buildings.<id> = {type, position}）。"""
+    _, layout = actions_planets._planet_zone_layout(s, planet_id)
+    ZS = s._section('zone_slots') or {}
+    Z = s._section('zones') or {}
+    B = s._section('buildings') or {}
+    out = []
+    for d in layout:
+        for sl in d['slots']:
+            zid = (ZS.get(str(sl['slot_id'])) or {}).get('zone')
+            z = Z.get(str(zid)) if zid is not None else None
+            if not isinstance(z, dict):
+                continue
+            for bid in _as_list_any(z.get('buildings')):
+                b = B.get(str(bid)) or {}
+                out.append({'building_id': int(bid), 'type': b.get('type'), 'position': _f_int(b.get('position')),
+                            'zone_id': int(zid), 'zone_type': z.get('type'), 'zone_slot': sl['slot_type'],
+                            'district_id': d['district_id'], 'district_type': d['district_type'], 'ruined': b.get('ruined') == 'yes'})
+    return out
+
+
+@action('list_planet_buildings', '星球上的现有建筑（只读）：建筑 ID、类型、所在区域 zone_id / 区域类型 / 槽位 position、所在区划。'
+        '要换建：run_action build {kind: "building", planet_id, type, replace_building_id, dry_run}（同界面点建筑换建，游戏校验并给原因）',
+        params={'planet_id': '我方星球 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_planet_buildings(ctx, planet_id, max_age_s: float = 60) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(max_age_s)
+    loc = table()
+    rows = _planet_buildings(s, planet_id)
+    flags = _building_flags()
+    for r in rows:
+        r['name'] = loc.get(str(r['type']))
+        fl = flags.get(str(r['type']), {})
+        r['replaceable'] = fl.get('can_demolish', True) and not fl.get('capital', False)
+    return {'planet_id': int(planet_id), 'buildings': rows,
+            'note': 'replace：build {kind: building, planet_id, type, replace_building_id, dry_run: true} 先校验。首府建筑 building_system_capital 一类游戏不让换'}
+
+
+_BUILDING_FLAGS: dict = {}
+
+
+def _building_flags() -> dict:
+    """common/buildings：{键: {'can_demolish': bool, 'capital': bool}}（界面不让拆 / 换的建筑）"""
+    if _BUILDING_FLAGS:
+        return _BUILDING_FLAGS
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'buildings').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(building_[A-Za-z0-9_]+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            _BUILDING_FLAGS[m.group(1)] = {'can_demolish': not re.search(r'^\s*can_demolish\s*=\s*no', body, re.M),
+                                           'capital': bool(re.search(r'^\s*capital\s*=\s*yes', body, re.M))}
+    return _BUILDING_FLAGS
+
+
+# ---------------- 巨构（只读；2026-12-02，大臣缺口 B） ----------------
+_MEGA_DEFS: dict = {}
+
+
+def _mega_defs() -> dict:
+    """common/megastructures：{键: {upgrade_from, prerequisites, cost, build_time, tech_in_possible, dlc, placement}}"""
+    if _MEGA_DEFS:
+        return _MEGA_DEFS
+    import re
+    from . import config
+    from .clausewitz import parse_bytes
+    gd = config.GAME_DIR / 'common'
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    gvars = {}
+    for f in sorted((gd / 'scripted_variables').glob('*.txt')):
+        gvars.update(dict(num.findall(f.read_bytes().decode('utf-8-sig', errors='ignore'))))
+    for f in sorted((gd / 'megastructures').glob('*.txt')):
+        raw = f.read_bytes()
+        local = {**gvars, **dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))}
+        try:
+            d = parse_bytes(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if not isinstance(v, dict) or k.startswith('@'):
+                continue
+            cost = {}
+            for blk in _as_list_any((v.get('resources') or {}).get('cost') if isinstance(v.get('resources'), dict) else None):
+                if not isinstance(blk, dict):
+                    continue
+                trig = str(blk.get('trigger') or '')
+                if 'yes' in trig and ('bio_ships' in trig or 'nomad' in trig):
+                    continue  # 生物舰船 / 游牧专用的那份
+                for rk, rv in blk.items():
+                    if rk in ('trigger', 'mult'):
+                        continue
+                    try:
+                        cost[rk] = float(local.get(rv, rv) if isinstance(rv, str) else rv)
+                    except (TypeError, ValueError):
+                        cost[rk] = rv
+                break
+            possible = str(v.get('possible'))
+            techs = sorted(set(re.findall(r"'has_technology': '(\w+)'", possible)))
+            req = _dlc_requirements(v.get('potential')) + _dlc_requirements(v.get('possible'))
+            req += re.findall(r"'host_has_dlc': '([^']+)'", str(v.get('potential')) + possible)
+            ok = True
+            for t in req:
+                ok = ok and (actions_diplomacy._dlc_trigger_installed(t) if t.startswith('has_') else
+                             any(w in ' '.join(actions_diplomacy._installed_dlc_folders()) for w in t.lower().replace("'", '').split()[:1]))
+            bt = v.get('build_time')
+            _MEGA_DEFS[k] = {'upgrade_from': [str(x) for x in _as_list_any(v.get('upgrade_from'))] or None,
+                             'prerequisites': [str(x) for x in _as_list_any(v.get('prerequisites'))] or None,
+                             'possible_techs': techs or None, 'cost': cost or None,
+                             'build_days': float(local.get(bt, bt)) if bt is not None and str(local.get(bt, bt)).replace('.', '').isdigit() else bt,
+                             'potential_never': str(v.get('potential')) == "{'always': 'no'}",
+                             'placement': v.get('placement_rules') is not None, 'requires_dlc': req or None, 'dlc_ok': ok,
+                             'file': f.name}
+    return _MEGA_DEFS
+
+
+_TECH_DLC: dict = {}
+
+
+def _tech_dlc() -> dict:
+    """common/technology：{科技: [potential 里要求的 DLC 触发器]}（巨构的 DLC 门槛挂在前置科技上，如 tech_matter_decompressor 要 has_megacorp_dlc）"""
+    if _TECH_DLC:
+        return _TECH_DLC
+    import re
+    from . import config
+    for f in sorted((config.GAME_DIR / 'common' / 'technology').glob('*.txt')):
+        txt = f.read_text(encoding='utf-8-sig', errors='replace')
+        heads = list(re.finditer(r'^(tech_\w+)\s*=\s*\{', txt, re.M))
+        for i, m in enumerate(heads):
+            body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+            pm = re.search(r'potential\s*=\s*\{(.*?)\n[ \t]*\}', body, re.S)  # 有的文件用 tab、有的用 4 空格缩进
+            req = sorted(set(re.findall(r'(has_\w+_dlc)\s*=\s*yes', pm.group(1)))) if pm else []
+            if pm and re.search(r'is_nomadic\s*=\s*yes', pm.group(1)):
+                req.append('is_nomadic')  # 游牧专用（本局不是游牧）
+            _TECH_DLC[m.group(1)] = req
+    return _TECH_DLC
+
+
+@action('list_megastructures', '巨构（只读）：我方现有巨构（含破损的环世界等）及其下一阶段 / 修复（花费、工期、需要的科技、有没有）；'
+        '以及新建各类巨构需要的科技和 DLC。建 / 修目前只有 build_habitat（栖息地）能下单',
+        params={'max_age_s': '快照最大陈旧秒数，默认 300'})
+def _list_megastructures(ctx, max_age_s: float = 300) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    defs = _mega_defs()
+    techs = actions_government._CountryTriggers(s).techs
+    G = s._section('galactic_object') or {}
+    ours = []
+    for mid, m in (s._section('megastructures') or {}).items():
+        if not isinstance(m, dict) or str(m.get('owner')) != me:
+            continue
+        t = str(m.get('type'))
+        sid = str((m.get('coordinate') or {}).get('origin'))
+        nxt = []
+        for k, d in defs.items():
+            if d['upgrade_from'] and t in d['upgrade_from']:
+                need = sorted(set((d['prerequisites'] or []) + (d['possible_techs'] or [])))
+                nxt.append({'next': k, 'cost': d['cost'], 'build_days': d['build_days'], 'needs_tech': need,
+                            'missing_tech': [x for x in need if x not in techs], 'dlc_ok': d['dlc_ok']})
+        ours.append({'megastructure_id': int(mid), 'type': t, 'system_id': int(sid) if sid.isdigit() else sid,
+                     'system': render((G.get(sid) or {}).get('name')), 'planet_id': None if str(m.get('planet')) == '4294967295' else m.get('planet'),
+                     'next_stages': nxt})
+    starts = []
+    for k, d in defs.items():
+        if d['upgrade_from'] or d['potential_never'] or not d['prerequisites']:
+            continue
+        need = sorted(set(d['prerequisites'] + (d['possible_techs'] or [])))
+        tdlc = sorted({x for t in need for x in _tech_dlc().get(t, [])})
+        ok = d['dlc_ok'] and all(x != 'is_nomadic' and actions_diplomacy._dlc_trigger_installed(x) for x in tdlc)
+        starts.append({'type': k, 'name': render({'key': k}) or k, 'cost': d['cost'], 'build_days': d['build_days'],
+                       'needs_tech': need, 'missing_tech': [x for x in need if x not in techs],
+                       'dlc_ok': ok, 'requires_dlc': sorted(set((d['requires_dlc'] or []) + tdlc)) or None})
+    starts.sort(key=lambda r: (not r['dlc_ok'], len(r['missing_tech']), r['type']))
+    return {'ours': ours, 'new_builds': starts, 'has_mega_engineering': 'tech_mega_engineering' in techs,
+            'note': '修复破损环世界 = 巨构"升级"（ring_world_ruined → ring_world_restored，10000 合金、3600 天，要 tech_mega_engineering、'
+                    '星系内全部星球已勘测）。升级 / 新建非栖息地巨构的下单命令还没做（等有 Mega-Engineering 再录）'}
+
+
+# ---------------- 前超光速文明（2026-12-02，大臣缺口 F 的基础部分） ----------------
+# 观察站 = 建造命令（同前哨 / 采矿站，fleet_target_order build）目标 {0, 星球, -1}、种类 **9**。
+# 【已验证 dry-run 2209.06】建造船 2 对 Jibru 母星 Ijax II（919）：种类 9 接受；5 / 6 报"不能建在有人居住的星球上"，其他种类无原因拒。
+# 观察站任务（common/observation_station_missions：no_observation / passive_observation / specimen_collection，后者要
+# interference_active / aggressive 政策）的设置命令还没录（要先有一座观察站）。
+
+@action('list_primitives', '前超光速文明（只读，只列接触过的）：文明名、母星、所在星系、是不是在我方边境内、我方有没有观察站',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _list_primitives(ctx, max_age_s: float = 120) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    known = s.known_country_ids()
+    P = s._section('planets')['planet']
+    owners = _system_owners(s)
+    # 观察站 = 我方 fleet，ship_class=shipclass_observation_station，movement_manager.orbit.orbitable.planet = 母星，
+    # mission.mission = 当前任务（2211 核对：Ijax II 919 上的 fleet 792，passive_observation，预算 station_observer_missions 社会研究 +4）
+    obs_at = {}
+    _, _mc = s.country(me)
+    _flt = s._section('fleet') or {}
+    for _ref in _as_list_any((_mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(_ref.get('fleet') if isinstance(_ref, dict) else _ref)
+        f = _flt.get(fid)
+        if not isinstance(f, dict) or 'observation' not in str(f.get('ship_class')):
+            continue
+        pl = str((((f.get('movement_manager') or {}).get('orbit') or {}).get('orbitable') or {}).get('planet'))
+        obs_at[pl] = {'fleet_id': int(fid), 'mission': (f.get('mission') or {}).get('mission')}
+    rows = []
+    for cid, c in s.countries().items():
+        if not isinstance(c, dict) or c.get('type') != 'primitive' or str(cid) not in known:
+            continue
+        for pid, p in P.items():
+            if isinstance(p, dict) and str(p.get('owner')) == str(cid):
+                sid = str((p.get('coordinate') or {}).get('origin'))
+                rows.append({'country_id': int(cid), 'name': render(c.get('name')), 'planet_id': int(pid), 'planet': render(p.get('name')),
+                             'planet_class': p.get('planet_class'), 'system_id': int(sid) if sid.isdigit() else sid,
+                             'system_owner': owners.get(sid), 'inside_our_borders': str(owners.get(sid)) == me,
+                             'our_observation_post_here': str(pid) in obs_at, 'observation_post': obs_at.get(str(pid))})
+    return {'primitives': rows, 'note': '建观察站：run_action build_observation_post {fleet_id(建造船), planet_id}（或给建造船开 automate_fleet observation_posts）。'
+                                        '观察站任务（被动观察 = 社会研究）的设置工具等有了第一座观察站再录'}
+
+
+@action('build_observation_post', '【会改动游戏】派建造船在前超光速文明的母星上空建观察站——和右键"建观察站"一样（游戏校验、扣资源）',
+        params={'fleet_id': '建造船舰队 ID', 'planet_id': '前超光速文明母星（list_primitives）', 'append': '追加到指令队列，默认 false',
+                'dry_run': '只校验，默认 false'})
+def _build_observation_post(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    p = (s._section('planets')['planet']).get(str(planet_id))
+    if not isinstance(p, dict):
+        raise ValueError(f'没有星球 {planet_id}')
+    _, c = s.country(str(p.get('owner'))) if p.get('owner') is not None else (None, {})
+    if (c or {}).get('type') != 'primitive':
+        raise ValueError(f'星球 {planet_id} 不是前超光速文明的星球')
+    r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0, target_id=int(planet_id),
+                           system_id=-1, kind=9, append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('upgrade_defense_platforms', '【会改动游戏】把某恒星基地的全部防御平台升级到最新设计——和 Defenses 页"Upgrade All"一样（游戏校验、扣合金）',
+        params={'starbase_id': '我方恒星基地 ID', 'dry_run': '只校验，默认 false'})
+def _upgrade_defense_platforms(ctx, starbase_id, dry_run: bool = False) -> dict:
+    # 命令 0x25ab0c0（signatures.h kPlatformUpgradeAll）；校验带原因（"This Starbase has no Defense Platforms" 等，2209 dry-run 核对）
+    r = ctx.pipe().request('upgrade_platforms', starbase_id=int(starbase_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- Megastructure builds beyond habitats (2026-12-02) ----------------
+# Same command as build_habitat (0x259a2e8 via pipe op build_megastructure, entity built with the megastructure type at a planet/star).
+# Guard here instead of trusting the game: block types whose required tech we lack or whose DLC is not installed
+# (list_megastructures.new_builds carries needs_tech / missing_tech / dlc_ok). Only the habitat path has been exercised in game.
+@action('build_megastructure', '【dry_run=false 时会改动游戏】让建造船在某星球 / 恒星处开工一种巨构（戴森球、环世界、哨站阵列、科学枢纽…，'
+        '和界面"建造巨构"同一条命令，游戏校验位置 / 花费）。先查本工具的科技 / DLC 门槛：缺科技或缺 DLC 直接拒。栖息地用 build_habitat',
+        params={'fleet_id': '建造船舰队 ID', 'planet_id': '星球 / 恒星的星球 ID', 'type': '巨构键（list_megastructures.new_builds 的 type，如 dyson_sphere_0）',
+                'dry_run': '只校验，默认 false'})
+def _build_megastructure(ctx, fleet_id, planet_id, type, dry_run: bool = False) -> dict:  # noqa: A002
+    info = _list_megastructures(ctx)
+    nb = {x['type']: x for x in info.get('new_builds') or []}
+    t = str(type)
+    if t.startswith('habitat_'):
+        raise ValueError('栖息地用 build_habitat')
+    if t not in nb:
+        raise ValueError(f'{t} 不是可新建的巨构；可选：{sorted(nb)}')
+    x = nb[t]
+    if not x.get('dlc_ok', True):
+        return {'ok': False, 'refused_by_tool': True, 'output': f'{t} 需要 DLC {x.get("requires_dlc")}（本机没装）'}
+    if x.get('missing_tech'):
+        return {'ok': False, 'refused_by_tool': True, 'output': f'{t} 还缺科技 {x["missing_tech"]}'}
+    r = ctx.pipe().request('build_megastructure', fleet_id=int(fleet_id), planet_id=int(planet_id), type=t, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'cost': x.get('cost'),
+            'build_days': x.get('build_days')}

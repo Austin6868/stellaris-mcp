@@ -1,0 +1,963 @@
+"""War: wars, diplomatic proposals and war declarations, peace, armies / invasion, defender war goals, ground combat.
+
+Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
+from __future__ import annotations
+
+from . import actions_diplomacy, actions_fleets
+from .actions_core import _as_list_any, _designs_of, _dlc_requirements, _f_float, _game_keys, _planet_label, _strip_fmt_any, _system_owners, _visible_systems, action
+
+
+# ---------------- 战争（只读）+ 外交提案（命令层，和外交界面发提案一样：游戏校验、对方决定） ----------------
+
+# 不走 propose_diplomacy 的：宣战要战争目标、贸易协定 / 重新谈判要条款、使节类（改善 / 恶化关系、间谍网）是指派而不是提案、
+# 地图上的辅助视图项。
+_DIPLO_BLOCK = {'action_declare_war', 'action_start_proxy_war', 'action_offer_trade_deal', 'action_cancel_trade_deal',
+                'action_negotiate_existing_agreement', 'action_improve_relation', 'action_harm_relation',
+                'action_build_spy_network', 'action_manage_spy_network', 'action_offer_peace_diplomacy_view',
+                'action_make_claims_diplomacy_view', 'action_accept_trade_deal_vote', 'action_demand_subjugation'}
+
+
+def _diplo_keys() -> list[str]:
+    return [k for k in _game_keys('diplomatic_actions', 'action_') if k not in _DIPLO_BLOCK]
+
+
+@action('list_wars', '我方参与的战争（只读）：交战双方、我方阵营、战争目标、双方厌战度（0–100%）、最近的战斗。被宣战后先看这里。'
+        '求和：run_action propose_diplomacy {action:"action_offer_peace", country_id: 对方主战国}',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_wars(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    countries = s.countries()
+
+    def cname(cid):
+        c = countries.get(str(cid))
+        return render(c.get('name')) if isinstance(c, dict) else str(cid)
+
+    out = []
+    occ = None
+    for wid, w in (s._section('war') or {}).items():
+        if not isinstance(w, dict):
+            continue
+        att = [x for x in (w.get('attackers') or []) if isinstance(x, dict)]
+        dfn = [x for x in (w.get('defenders') or []) if isinstance(x, dict)]
+        side = 'attacker' if any(str(x.get('country')) == me for x in att) else (
+            'defender' if any(str(x.get('country')) == me for x in dfn) else None)
+        if not side:
+            continue
+
+        def pct(v):
+            try:
+                return round(float(v) * 100, 1)
+            except (TypeError, ValueError):
+                return None
+
+        battles = [b for b in (w.get('battles') or []) if isinstance(b, dict)]
+        enemies = {str(x.get('country')) for x in (dfn if side == 'attacker' else att)}
+        if occ is None:
+            occ = _occupation_ctx(s, me)
+        out.append({
+            'war_id': wid, 'name': render(w.get('name')), 'start_date': w.get('start_date'), 'our_side': side,
+            'attackers': [{'country_id': x.get('country'), 'name': cname(x.get('country')), 'role': x.get('call_type')} for x in att],
+            'defenders': [{'country_id': x.get('country'), 'name': cname(x.get('country')), 'role': x.get('call_type')} for x in dfn],
+            'attacker_war_goal': (w.get('attacker_war_goal') or {}).get('type'),
+            'defender_war_goal': (w.get('defender_war_goal') or {}).get('type') if w.get('have_defender_war_goal') == 'yes' else None,
+            'attacker_war_exhaustion_pct': pct(w.get('attacker_war_exhaustion')),
+            'defender_war_exhaustion_pct': pct(w.get('defender_war_exhaustion')),
+            # 存档原样字段：*_force_peace = yes 时带日期（ENFORCE_STATUS_QUO_MONTHS = 24）；哪一方能强制现状、到期后怎样，未在游戏里核实
+            'force_peace': {k: w.get(k) for k in ('attacker_force_peace', 'attacker_force_peace_date',
+                                                   'defender_force_peace', 'defender_force_peace_date') if w.get(k) is not None} or None,
+            'battles': len(battles),
+            'last_battles': [{k: b.get(k) for k in ('date', 'type', 'system', 'attacker_victory', 'attacker_losses', 'defender_losses')}
+                             for b in battles[-3:]],
+            'occupation': _war_occupation(s, me, enemies, occ),
+        })
+    return {'snapshot_date': s.date, 'wars': out,
+            'note': '厌战度满 100% 的一方会被迫接受现状和平（status quo）。只有主攻方 / 主守方能求和。'
+                    'occupation：星系控制方（controller）= 星系恒星的 controller；没有殖民地的星系，舰队把敌方恒星基地打瘫就算占领（不用陆军），'
+                    '之后基地不再开火（battles 不增加），船体会回满。有殖民地的星系要先用陆军占领殖民地。维持现状议和时，'
+                    '我方占领且宣称过的星系归我方（游戏规则；本工具未实测）。'
+                    'AI 接受现状求和的倾向（defines）：-75 + 100×对方厌战度，厌战度高再 +100，僵持战争再 +75'}
+
+
+def _occupation_ctx(s, me: str) -> dict:
+    """占领判断要的公共数据：星系 → (所有者, 控制方)；迷雾内可见星系集合。"""
+    G = s._section('galactic_object') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    owners = _system_owners(s)
+    ctrl = {}
+    for sysid, g in G.items():
+        if not isinstance(g, dict):
+            continue
+        pl = g.get('planet')
+        pl = pl if isinstance(pl, list) else ([pl] if pl is not None else [])
+        if pl:
+            c = (P.get(str(pl[0])) or {}).get('controller')
+            if c is not None:
+                ctrl[str(sysid)] = str(c)
+    seen = set(map(str, _visible_systems(s, 1)))
+    F = s._section('fleet') or {}
+    for f in s.fleets_of(me):
+        loc = ((F.get(str(f['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')
+        if loc is not None:
+            seen.add(str(loc))
+            for h in (G.get(str(loc)) or {}).get('hyperlane') or []:
+                seen.add(str(h.get('to')))
+    for sysid, g in G.items():
+        disc = (g or {}).get('discovery') if isinstance(g, dict) else None
+        disc = disc if isinstance(disc, list) else ([disc] if disc is not None else [])
+        if me in map(str, disc):
+            seen.add(str(sysid))
+    return {'G': G, 'P': P, 'owners': owners, 'ctrl': ctrl, 'seen': seen}
+
+
+def _war_occupation(s, me: str, enemies: set, occ: dict) -> dict:
+    """一场战争里的占领情况（迷雾：只看我方已探索 / 视野内的星系；我方自己的星系总能看到）。"""
+    G, P, owners, ctrl, seen = occ['G'], occ['P'], occ['owners'], occ['ctrl'], occ['seen']
+    we_hold, they_hold, claims = [], [], []
+    for sysid, c in ctrl.items():
+        o = owners.get(sysid)
+        if o in enemies and c == me and sysid in seen:
+            we_hold.append({'system_id': int(sysid), 'system': s._system_name(sysid)})
+        elif o == me and c != me:
+            they_hold.append({'system_id': int(sysid), 'system': s._system_name(sysid), 'controller': c})
+    for sysid, g in G.items():
+        if not isinstance(g, dict) or owners.get(str(sysid)) not in enemies:
+            continue
+        cl = g.get('claims')
+        cl = cl if isinstance(cl, list) else ([cl] if cl is not None else [])
+        if any(isinstance(x, dict) and str(x.get('owner')) == me for x in cl):
+            c = ctrl.get(str(sysid)) if str(sysid) in seen else None
+            claims.append({'system_id': int(sysid), 'system': s._system_name(sysid),
+                           'occupied_by_us': None if c is None else c == me,
+                           'has_colony': any((P.get(str(q)) or {}).get('colony') is not None for q in (g.get('planet') or []))})
+    cols_we, cols_they = [], []
+    for pid, p in P.items():
+        if not isinstance(p, dict) or p.get('colony') is None or p.get('controller') is None:
+            continue
+        o, c = str(p.get('owner')), str(p.get('controller'))
+        sysid = str((p.get('coordinate') or {}).get('origin'))
+        if o in enemies and c == me:
+            cols_we.append({'planet_id': int(pid), 'system_id': int(sysid)})
+        elif o == me and c != me:
+            cols_they.append({'planet_id': int(pid), 'system_id': int(sysid), 'controller': c})
+    return {'systems_we_occupy': we_hold, 'colonies_we_occupy': cols_we,
+            'our_systems_enemy_occupies': they_hold, 'our_colonies_enemy_occupies': cols_they,
+            'our_claims_in_enemy_territory': claims}
+
+
+def _split_acceptance(msg: str) -> tuple[str, dict | None]:
+    """DLL 在提案 dry-run 后附 " | AI acceptance N: 构成…"，拆成 (原话, {value, breakdown})。"""
+    import re
+    m = re.search(r' \| AI acceptance (-?\d+): ?(.*)$', msg or '')
+    if not m:
+        return msg, None
+    parts = re.findall(r'([^:]+?): ([+-]\d+)', m.group(2))
+    return msg[:m.start()], {'value': int(m.group(1)), 'breakdown': {k.strip(): int(v) for k, v in parts},
+                             'note': '> 0 对方 AI 大概率接受（以游戏为准）'}
+
+
+@action('list_diplomatic_options', '对某个已接触国家现在能发哪些外交提案（只读，游戏逐个校验，带被拒原因原话）。宣战不在其列',
+        params={'country_id': '对方国家 ID（get_diplomacy 里的）',
+                'include_all': '列出全部不能发的行动（默认只列防御 / 研究 / 商业 / 互不侵犯 / 使馆等常用几项）'})
+def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过（战争迷雾）')
+    pipe = ctx.pipe()
+    ok, no = [], []
+    for k in _diplo_keys():
+        r = pipe.request('diplo_propose', action=k, target_country=int(cid), dry_run=True)
+        msg, acc = _split_acceptance(r.get('output') or r.get('error') or '')
+        if r.get('game_ok'):
+            ok.append({'action': k, 'ai_acceptance': acc} if acc else k)
+        elif 'unknown diplomatic action' not in msg and 'could not create' not in msg:
+            row = {'action': k, 'why_not': msg.replace('game rejected the proposal: ', '')}
+            if acc:
+                row['ai_acceptance'] = acc
+            no.append(row)
+    # "Requires Positive Relations OR 20 Trust"（common/diplomatic_actions/00_actions.txt 的 requires_20_trust_or_good）：
+    # opinion_level { who = from level >= good }（OPINION_GOOD = 300，defines）或 from 对我方 trust >= 20。
+    # 用于防御条约 / 商业协定 / 研究协议 / 移民 / 中转站条约 / 联邦准成员。另一条独立要求：有使馆 或 外交网络传统。
+    gate = None
+    if any('Trust' in x['why_not'] for x in no):
+        rel = next((r for r in s.diplomacy()['relations'] if str(r['country_id']) == cid), {}) or {}
+        gate = {'rule': 'opinion >= 300（Good 档）OR 对方对我方信任 >= 20（二者满足其一）',
+                'opinion_now': rel.get('our_view_of_them'), 'their_opinion_of_us': rel.get('their_view_of_us'),
+                'their_trust_in_us': rel.get('their_trust_in_us'),
+                'note': '脚本写的是 opinion_level{who=from}，按惯例是我方（提案方）对对方的看法；存档里两个方向读出来目前相同。'
+                        '另需：有使馆（action_embassy 被接受）或外交网络传统（tr_diplomacy_diplomatic_networking）'}
+    hidden = 0
+    if not include_all:
+        keep = [x for x in no if x['action'] in _DIPLO_INTEREST]
+        hidden = len(no) - len(keep)
+        no = keep
+    return {'country_id': int(cid), 'can_propose_now': ok, 'cannot': no, 'cannot_hidden': hidden, 'trust_or_good_gate': gate,
+            'note': '发：run_action propose_diplomacy {action, country_id}。发出后由对方 AI 决定接不接受。'
+                    '其余不能发的行动用 include_all=true 看'}
+
+
+_DIPLO_INTEREST = {'action_form_defensive_pact', 'action_form_research_agreement', 'action_form_commercial_pact',
+                   'action_form_non_aggression_pact', 'action_embassy', 'action_guarantee_independence', 'action_form_migration_pact'}
+
+
+@action('propose_diplomacy', '【会改动游戏】向已接触国家发外交提案 / 行动——和外交界面点按钮一样（游戏校验，对方 AI 决定是否接受）。'
+        '（2026-11-30 修正：之前双方写反，实际是"以对方名义向我方提案"，旧的提案都无效。dry_run 带对方 AI 接受度和构成）'
+        '例：action_embassy（建使馆）、action_form_non_aggression_pact、action_form_research_agreement、action_offer_peace（求和）',
+        params={'action': '行动键（list_diplomatic_options 里的）', 'country_id': '对方国家 ID', 'dry_run': '只校验，默认 false'})
+def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过（战争迷雾）')
+    if action in _DIPLO_BLOCK:
+        raise ValueError(f'{action} 不走这里（宣战用 declare_war；贸易协定要条款、使节类用 assign_envoy）')
+    r = ctx.pipe().request('diplo_propose', action=str(action), target_country=int(cid), dry_run=bool(dry_run))
+    msg, acc = _split_acceptance(r.get('output') or r.get('error') or '')
+    out = {'ok': bool(r.get('game_ok')), 'output': msg, 'dry_run': bool(dry_run)}
+    if acc:
+        out['ai_acceptance'] = acc
+    return out
+
+
+@action('empire_stats', '实时国家数据（只读，直接读游戏内存，不用导出快照）：海军容量已用 / 上限、我方正在进行的战争数。超上限时舰船维护费按超出比例上涨',
+        params={'max_age_s': '已用量取自快照，最大陈旧秒数，默认 60'})
+def _empire_stats(ctx, max_age_s: float = 60) -> dict:
+    r = ctx.pipe().request('empire_stats')
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    used = c.get('used_naval_capacity')
+    mx = r.get('naval_capacity_max')
+    out = {'naval_capacity_used': float(used) if used is not None else None, 'naval_capacity_max': mx,
+           'wars_in_progress': r.get('wars'), 'snapshot_date': s.date}
+    if out['naval_capacity_used'] is not None and mx:
+        out['naval_over_cap'] = out['naval_capacity_used'] > mx
+        out['naval_over_by_pct'] = round((out['naval_capacity_used'] / mx - 1) * 100, 1) if out['naval_over_cap'] else 0
+    out['note'] = '上限来自游戏实时计算（sub_80e540，和顶栏一致）；提高办法：锚地模块、科技、传统、政策'
+    return out
+
+
+@action('attack_fleet', '【会改动游戏】让我方舰队跟随并攻击另一支舰队——和地图上右键敌舰"跟随并攻击"一样（游戏校验）。'
+        '【未实测】对 3 跳外的天马鲸守卫 dry-run 被拒（游戏不给原因，可能是看不见 / 不敌对），对真正的敌方舰队还没试过',
+        params={'fleet_id': '我方军事舰队 ID', 'target_fleet_id': '目标舰队 ID（nearby_fleets 里的）',
+                'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false'})
+def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('fleet_follow', fleet_id=int(fleet_id), target_fleet_id=int(target_fleet_id), append=bool(append),
+                           dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if not out['ok']:
+        # 游戏校验不给原因：按存档补一句（紧急跃迁 / 不在视野 / 是恒星基地）
+        s = ctx.snapshot(120)
+        t = s._section('fleet').get(str(int(target_fleet_id)))
+        if isinstance(t, dict):
+            if (t.get('properties') or {}).get('mia') == 'yes':
+                out['why'] = f"目标正在紧急跃迁（MIA，{t.get('mia_type')}），预计 {t.get('return_date')} 返回，现在不在地图上，打不到"
+            elif t.get('ship_class') == 'shipclass_starbase':
+                out['why'] = '目标是恒星基地：不能跟随攻击，用 move_fleet 把舰队开进那个星系，战时会自动交战'
+            else:
+                loc = ((t.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+                if loc is None or str(loc) not in _visible_systems(s, 1):
+                    out['why'] = f'目标不在我方视野内（所在星系 {s._system_name(loc) if loc else "未知"}），先靠近或用 move_fleet'
+    return out
+
+
+def _shipyard_queue(s, starbase_id) -> int:
+    e = actions_fleets._our_starbases(s).get(str(int(starbase_id)))
+    if not e:
+        raise ValueError(f'恒星基地 {starbase_id} 不是我方的')
+    q = (e['entry'] or {}).get('shipyard_build_queue')
+    if q is None:
+        raise ValueError(f'恒星基地 {starbase_id} 没有船坞（升级舰队要去有船坞的恒星基地）')
+    return int(q)
+
+
+@action('list_fleet_upgrades', '哪些军事舰队现在能在某个恒星基地升级到最新设计（只读，游戏逐个校验：有没有可升级的、能不能到、是否已在升级）',
+        params={'starbase_id': '有船坞的我方恒星基地 ID，默认 0（Sol）'})
+def _list_fleet_upgrades(ctx, starbase_id=0) -> dict:
+    s = ctx.snapshot(120)
+    q = _shipyard_queue(s, starbase_id)
+    pipe = ctx.pipe()
+    out = []
+    for f in s.fleets_of(s.player_country_id()):
+        if f.get('class') != 'shipclass_military':
+            continue
+        r = pipe.request('fleet_upgrade', fleet_id=int(f['fleet_id']), starbase_id=q, dry_run=True)
+        out.append({'fleet_id': int(f['fleet_id']), 'name': f.get('name'), 'can_upgrade': bool(r.get('game_ok')),
+                    'detail': (r.get('output') or '').replace(f'starbase {q}', f'starbase {starbase_id}')})
+    return {'starbase_id': int(starbase_id), 'fleets': out,
+            'note': '下令：run_action upgrade_fleet {fleet_id, starbase_id}。舰队会开去该恒星基地换装（花合金，游戏照界面算）。'
+                    'can_upgrade=false 且无原因 = 没有更新的设计 / 舰队正忙'}
+
+
+@action('upgrade_fleet', '【会改动游戏】让舰队去某个恒星基地升级到最新设计——和舰队界面点"升级"一样（游戏校验，花合金）',
+        params={'fleet_id': '我方军事舰队 ID', 'starbase_id': '有船坞的我方恒星基地 ID，默认 0（Sol）',
+                'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false'})
+def _upgrade_fleet(ctx, fleet_id, starbase_id=0, append: bool = False, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    q = _shipyard_queue(s, starbase_id)
+    r = ctx.pipe().request('fleet_upgrade', fleet_id=int(fleet_id), starbase_id=q, append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f'starbase {q}', f'starbase {starbase_id}'),
+            'dry_run': bool(dry_run)}
+
+
+@action('list_invasion_targets', '交战国在我方视野内的殖民地（只读）：星球 ID、名字、所在星系、星系主人、对方地面守军（支数 / 血量），'
+        '以及游戏对"现在能不能登陆"的判断（用我方一支运兵舰队 dry-run 登陆，返回游戏原话，比如恒星基地还没打瘫）。'
+        '视野 = 我方星系 + 1 跳、我方舰队所在星系及其相邻星系（和游戏界面能看到的范围大致一致）',
+        params={'country_id': '只看这个交战国（默认全部交战国）'})
+def _list_invasion_targets(ctx, country_id=None) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    _, mine = s.country(me)
+    enemies = set()
+    for r in (mine.get('relations_manager') or {}).get('relation') or []:
+        # hostile=yes 不等于交战（停战期也是 yes，2277 实测），只认 wars
+        if isinstance(r, dict) and r.get('wars') is not None:
+            enemies.add(str(r.get('country')))
+    if country_id is not None:
+        enemies &= {str(int(country_id))}
+    if not enemies:
+        return {'targets': [], 'note': '没有交战国（或给的国家不在交战中）'}
+    G = s._section('galactic_object')
+    seen = set(map(str, _visible_systems(s, 1)))
+    F = s._section('fleet')
+    own_fleets = s.fleets_of(me)
+    for f in own_fleets:
+        loc = ((F.get(str(f['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')
+        if loc is not None:
+            seen.add(str(loc))
+            for h in (G.get(str(loc)) or {}).get('hyperlane') or []:
+                seen.add(str(h.get('to')))
+    transport = next((f['fleet_id'] for f in own_fleets if f.get('class') == 'shipclass_transport'), None)
+    owners = _system_owners(s)
+    A = s._section('army') or {}
+    names = s.countries()
+    pipe = ctx.pipe()
+    out = []
+    for pid, pl in s._section('planets')['planet'].items():
+        if not isinstance(pl, dict) or str(pl.get('owner')) not in enemies or pl.get('colony') is None:
+            continue
+        sysid = str((pl.get('coordinate') or {}).get('origin'))
+        disc = (G.get(sysid) or {}).get('discovery')
+        disc = disc if isinstance(disc, list) else ([disc] if disc is not None else [])
+        # 迷雾：只列我方已探索过（discovery 含我方）或当前视野内的星系里的殖民地；守军只在视野内给
+        if sysid not in seen and me not in map(str, disc):
+            continue
+        col = str(pl['colony'])
+        defenders = [a for a in A.values() if isinstance(a, dict) and str(a.get('colony')) == col and str(a.get('owner')) != me]
+        row = {'planet_id': int(pid), 'name': render(pl.get('name')), 'owner': render((names.get(str(pl.get('owner'))) or {}).get('name')),
+               'controller': pl.get('controller'), 'system_id': int(sysid), 'system': s._system_name(sysid),
+               'system_owner': render((names.get(str(owners.get(sysid))) or {}).get('name')) if owners.get(sysid) else None,
+               'in_sight': sysid in seen}
+        if sysid in seen:
+            row['defenders'] = len(defenders)
+            row['defender_health'] = round(sum(float(a.get('health') or 0) for a in defenders))
+        if transport is not None:
+            r = pipe.request('fleet_land', fleet_id=int(transport), target_id=int(col), dry_run=True)
+            row['can_land_now'] = bool(r.get('game_ok'))
+            row['game_says'] = (r.get('output') or '').replace('game rejected landing: ', '')
+        out.append(row)
+    scout = []
+    if not out:
+        # 一个都看不到：给出边境可见的交战国星系（地图上的国界本来就可见）当侦察方向，按离我方舰队的跳数
+        from collections import deque
+        starts = [str(((F.get(str(f['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin'))
+                  for f in own_fleets if f.get('class') == 'shipclass_military']
+        dist = {x: 0 for x in starts if x != 'None'}
+        q = deque(dist)
+        while q:
+            c = q.popleft()
+            if dist[c] >= 6:
+                continue
+            for h in (G.get(c) or {}).get('hyperlane') or []:
+                n = str(h.get('to'))
+                if n not in dist:
+                    dist[n] = dist[c] + 1
+                    q.append(n)
+        scout = sorted(({'system_id': int(k), 'system': s._system_name(k), 'owner_id': owners.get(k), 'jumps_from_our_fleets': d}
+                        for k, d in dist.items() if owners.get(k) in enemies), key=lambda x: x['jumps_from_our_fleets'])[:12]
+    return {'targets': out, 'checked_with_transport': transport, 'scout_these_enemy_systems': scout,
+            'note': '登陆：land_armies {fleet_id: 运兵舰队, planet_id}。我方陆军总血量要明显高于 defender_health。'
+                    + ('' if transport is not None else '（我方现在没有运兵舰队，can_land_now 没法判断：先 recruit_army / embark_armies）')}
+
+
+@action('land_armies', '【会改动游戏】运兵舰队把陆军登陆到某颗星球——入侵敌方星球，或把陆军送回我方星球（和舰队窗口"登陆陆军"一样，游戏校验）。'
+        '入侵前提（游戏原话）：先打瘫该星系的敌方恒星基地；只能对交战国。陆军总血量要压过对方守军才能占领（list_ground_forces 看我方，'
+        '对方守军看不到时先少量试探）。dry_run=true 只校验',
+        params={'fleet_id': '我方运兵舰队 ID（装着陆军的 shipclass_transport 舰队）', 'planet_id': '目标星球 ID（有殖民地的）',
+                'append': '追加到指令队列（先飞过去再登陆），默认 false', 'dry_run': '只校验，默认 false'})
+def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
+    f = own.get(str(int(fleet_id)))
+    if not f:
+        raise ValueError(f'舰队 {fleet_id} 不是我方舰队')
+    if f.get('class') != 'shipclass_transport':
+        raise ValueError(f'舰队 {fleet_id} 是 {f.get("class")}，要用运兵舰队（shipclass_transport）')
+    pl = s._section('planets')['planet'].get(str(int(planet_id)))
+    if not isinstance(pl, dict) or pl.get('colony') is None:
+        raise ValueError(f'星球 {planet_id} 不存在或没有殖民地（只能登陆有殖民地的星球）')
+    # 【已验证 dry-run】命令目标是殖民地 ID（星球 ID 会被当成别的殖民地）
+    r = ctx.pipe().request('fleet_land', fleet_id=int(fleet_id), target_id=int(pl['colony']), append=bool(append), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f"on {pl['colony']}", f'on planet {planet_id}'),
+            'dry_run': bool(dry_run)}
+
+
+def _decision_keys(game_dir) -> list[str]:
+    import re
+    keys = []
+    for f in sorted((game_dir / 'common' / 'decisions').glob('*.txt')):
+        keys += re.findall(r'^(decision_[A-Za-z0-9_]+)\s*=\s*\{', f.read_text(encoding='utf-8-sig', errors='replace'), re.M)
+    return list(dict.fromkeys(keys))
+
+
+@action('list_decisions', '某颗我方星球现在能执行哪些星球决议（planetary decisions，只读，游戏逐个校验）。'
+        '没给 planet_id 就把我方所有星球都过一遍。被拒但有原因的（多半是缺资源，如 "Lacking ... 375"）也列出',
+        params={'planet_id': '我方星球 ID（可省略）'})
+def _list_decisions(ctx, planet_id=None) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(120)
+    me = str(s.player_country_id())
+    P = s._section('planets')['planet']
+    pids = [str(int(planet_id))] if planet_id is not None else [pid for pid, pl in P.items() if isinstance(pl, dict)
+                                                                and str(pl.get('owner')) == me and pl.get('colony') is not None]
+    keys = _decision_keys(ctx.config.GAME_DIR)
+    loc = table()
+    pipe = ctx.pipe()
+    out = []
+    for pid in pids:
+        res = pipe.request('build_dry_batch', kind='decision', keys=','.join(keys), planet_id=int(pid)).get('results') or {}
+        can = [{'decision': k, 'name': loc.get(k)} for k in keys if (res.get(k) or {}).get('ok')]
+        near = [{'decision': k, 'name': loc.get(k), 'why_not': (res.get(k) or {}).get('msg', '').replace('game rejected the decision: ', '')}
+                for k in keys if not (res.get(k) or {}).get('ok') and 'not available on this planet' not in (res.get(k) or {}).get('msg', '')
+                and (res.get(k) or {}).get('msg')]
+        out.append({'planet_id': int(pid), 'planet': _planet_label(P[pid]), 'can_enact': can, 'blocked_with_reason': near})
+    return {'planets': out, 'note': '执行：run_action enact_decision {planet_id, decision}（花费以游戏为准；"Lacking … N" = 差 N 资源）'}
+
+
+@action('enact_decision', '【会改动游戏】在我方星球执行星球决议——和星球界面"决议"一样（游戏校验、扣资源）',
+        params={'planet_id': '我方星球 ID', 'decision': '决议键（list_decisions 里的）', 'dry_run': '只校验，默认 false'})
+def _enact_decision(ctx, planet_id, decision: str, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('decision', planet_id=int(planet_id), decision=str(decision), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+_WAR_GOALS_PLAYER = ['wg_conquest', 'wg_subjugation', 'wg_humiliation', 'wg_tribute', 'wg_independence', 'wg_end_threat',
+                     'wg_plunder', 'wg_force_ideology', 'wg_counterattack', 'wg_cleansing', 'wg_absorption', 'wg_assimilation',
+                     'wg_megacorp_subjugate', 'wg_expel_corp', 'wg_hostile_takeover', 'wg_take_galatron', 'wg_impose_ideology',
+                     'wg_ideological_subjugation', 'wg_proxy_war', 'wg_bring_into_the_fold', 'wg_wipe_them_out']
+
+
+def _war_backers(s, cid: str) -> list[dict]:
+    """对 cid 宣战时可能被拉进战争的国家（存档关系，和外交界面能看到的一致）：
+    防御协定 defensive_pact、同盟 alliance、联邦成员 / 准成员、宗主 overlord、附庸 subjects；再加这些国家各自的附庸（附庸跟宗主参战）。
+    游戏实际的参战规则（谁算防守方、附庸协议条款）没核对，这里列的是"有这层关系"的国家。"""
+    from .localisation import render
+    from .gamestate import _power_bucket
+    C = s.countries()
+    me = str(s.player_country_id())
+    known = set(map(str, s.known_country_ids()))
+
+    def rels(x):
+        c = C.get(str(x))
+        return [r for r in ((c or {}).get('relations_manager') or {}).get('relation') or [] if isinstance(r, dict)] if isinstance(c, dict) else []
+
+    def subjects(x):
+        v = (C.get(str(x)) or {}).get('subjects') if isinstance(C.get(str(x)), dict) else None
+        return [str(i) for i in (v if isinstance(v, list) else ([v] if v is not None else []))]
+
+    out = {}
+
+    def add(x, why):
+        x = str(x)
+        if x in (cid, me):
+            return
+        out.setdefault(x, []).append(why)
+
+    for r in rels(cid):
+        if r.get('defensive_pact') == 'yes':
+            add(r.get('country'), 'defensive_pact')
+        if r.get('alliance') == 'yes':
+            add(r.get('country'), 'alliance')
+    c = C.get(cid) if isinstance(C.get(cid), dict) else {}
+    if c.get('overlord') is not None:
+        add(c['overlord'], 'overlord')
+    for x in subjects(cid):
+        add(x, 'subject')
+    fid = c.get('federation')
+    if fid is not None:
+        f = (s._section('federation') or {}).get(str(fid)) or {}
+        for x in f.get('members') or []:
+            add(x, 'federation_member')
+        for x in f.get('associates') or []:
+            add(x, 'federation_associate')
+    for x in list(out):
+        for y in subjects(x):
+            add(y, f'subject_of_{x}')
+    res = []
+    for x, why in out.items():
+        cc = C.get(x) if isinstance(C.get(x), dict) else {}
+        res.append({'country_id': int(x), 'name': render(cc.get('name')) if x in known else '未接触国家', 'relation': why,
+                    'military_power_vs_us': _power_bucket(s._military_power(x), s._military_power(me)) if x in known else None})
+    return res
+
+
+@action('list_country_allies', '某国的盟友（只读）：防御协定、同盟、联邦、宗主 / 附庸，以及这些国家的附庸——对它宣战时可能一起参战的国家',
+        params={'country_id': '对方国家 ID（已接触）'})
+def _list_country_allies(ctx, country_id) -> dict:
+    s = ctx.snapshot(120)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过')
+    return {'country_id': int(cid), 'likely_joiners': _war_backers(s, cid)}
+
+
+@action('list_war_options', '对某国现在能用哪些战争目标宣战（只读，游戏逐个校验，带被拒原因原话：停战期、缺宣战理由等）',
+        params={'country_id': '对方国家 ID（已接触）'})
+def _list_war_options(ctx, country_id) -> dict:
+    s = ctx.snapshot(120)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过')
+    pipe = ctx.pipe()
+    ok, no = [], {}
+    for g in _WAR_GOALS_PLAYER:
+        r = pipe.request('declare_war', target_country=int(cid), war_goal=g, dry_run=True)
+        if r.get('game_ok'):
+            ok.append(g)
+        else:
+            why = (r.get('output') or '').replace('game rejected the proposal: ', '')
+            if why != 'unknown war goal':
+                no[g] = why
+    return {'country_id': int(cid), 'can_declare_with': ok, 'cannot': no,
+            'likely_joiners': _war_backers(s, cid),
+            'note': 'likely_joiners = 对方的防御协定 / 同盟 / 联邦 / 宗主 / 附庸（及其附庸），宣战后多半会一起打你，先比一比军力（list_countries / get_diplomacy）。'
+                    'wg_conquest = 拿走宣称过的星系（先 claim_system 宣称对方的星系）；wg_subjugation = 附庸；wg_humiliation = 羞辱（要先宣布对手 / 宿敌）。'
+                    '宣战：run_action declare_war {country_id, war_goal}'}
+
+
+@action('declare_war', '【会改动游戏，开战！】用某个战争目标对他国宣战——和外交界面"宣战"一样（游戏校验停战期、宣战理由等；工具不白送宣战理由）',
+        params={'country_id': '对方国家 ID', 'war_goal': '战争目标（list_war_options 里 can_declare_with 的，如 wg_conquest）',
+                'dry_run': '只校验，默认 false'})
+def _declare_war(ctx, country_id, war_goal: str, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过')
+    r = ctx.pipe().request('declare_war', target_country=int(cid), war_goal=str(war_goal), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('list_truces', '我方的停战期（只读）：和谁、从哪天起、类型、到哪天结束（停战期 10 年，defines TRUCE_YEARS）',
+        params={})
+def _list_truces(ctx) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(120)
+    _, c = s.country(None)
+    T = s._section('truce') or {}
+    names = s.countries()
+    out = []
+    for r in (c.get('relations_manager') or {}).get('relation') or []:
+        if isinstance(r, dict) and r.get('truce') is not None:
+            t = T.get(str(r['truce']))
+            if not isinstance(t, dict):
+                continue  # 停战已结束：关系里还留着编号，truce 段里已经没了
+            sd = t.get('start_date') or ''
+            end = None
+            try:
+                y, m, d = sd.split('.')
+                end = f'{int(y) + 10}.{m}.{d}'
+            except ValueError:
+                pass
+            out.append({'country_id': r.get('country'), 'country': render((names.get(str(r.get('country'))) or {}).get('name')),
+                        'truce_type': t.get('truce_type'), 'start_date': sd, 'ends': end})
+    return {'snapshot_date': s.date, 'truces': out, 'note': 'ends 按 10 年推算；游戏宣战校验会给出准确的截止日（list_war_options）'}
+
+
+@action('list_claim_targets', '现在能宣称（claim）的星系（只读，游戏逐个校验）：只看离我方星系 max_jumps 跳以内、不是我方的星系。'
+        '宣称花影响力，开战时用来要领土（战争目标），和平时也能挂着。带星系主人和跳数',
+        params={'max_jumps': '最大跳数，默认 6'})
+def _list_claim_targets(ctx, max_jumps: int = 6) -> dict:
+    s = ctx.snapshot(120)
+    own = set(map(str, s.owned_system_ids()))
+    dist = _visible_systems(s, 30)
+    cands = [sid for sid, d in dist.items() if isinstance(d, int) and 0 < d <= int(max_jumps) and str(sid) not in own]
+    res = ctx.pipe().request('build_dry_batch', kind='claim', keys=','.join(map(str, cands))).get('results') or {}
+    out = [{'system_id': int(sid), 'system': s._system_name(sid), 'jumps': dist[sid]} for sid in cands if (res.get(str(sid)) or {}).get('ok')]
+    out.sort(key=lambda x: x['jumps'])
+    reasons = {}
+    for v in res.values():
+        if not v.get('ok'):
+            k = (v.get('msg') or '').replace('game rejected the claim: ', '')[:90]
+            reasons[k] = reasons.get(k, 0) + 1
+    return {'claimable': out, 'checked': len(cands), 'rejected_reasons': reasons,
+            'note': '宣称：run_action claim_system {system_id}（花影响力；花费以游戏界面为准，工具暂未读出）'}
+
+
+@action('claim_system', '【会改动游戏】宣称一个星系——和星系界面点"宣称"一样（花影响力，游戏校验）。战时宣称的星系才能在和约里要走',
+        params={'system_id': '星系 ID（list_claim_targets 里的）', 'dry_run': '只校验，默认 false'})
+def _claim_system(ctx, system_id, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('claim', system_id=int(system_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+def _route(s, src, dst):
+    """我方舰队从 src 到 dst 的超空间航道路线（BFS，按跳数）。禁行：对我方关闭边境、且没在和我方打仗的国家的星系。
+    不算虫洞 / 星门 / L-gate；游戏实际按距离寻路，这里只判断"有没有路"和大致经过哪些星系。"""
+    from collections import deque
+    me = str(s.player_country_id())
+    G = s._section('galactic_object')
+    owners = _system_owners(s)
+    closed, war = set(), set()
+    for cid, c in s.countries().items():
+        if not isinstance(c, dict):
+            continue
+        for r in (c.get('relations_manager') or {}).get('relation') or []:
+            if isinstance(r, dict) and str(r.get('country')) == me:
+                # 对方关闭边境，或对方把我方列为宿敌（游戏原话 "Borders are always closed towards rivals."，
+                # 存档里没有 closed_borders 字段；2277 年 Union Snotalitvish 的 Istora 就是这样挡住舰队的）
+                if r.get('closed_borders') == 'yes' or r.get('is_rival') == 'yes':
+                    closed.add(str(cid))
+    _, mine = s.country(me)
+    for r in (mine.get('relations_manager') or {}).get('relation') or []:
+        # hostile=yes 不等于交战（停战期也是 yes，2277 实测），只认 wars
+        if isinstance(r, dict) and r.get('wars') is not None:
+            war.add(str(r.get('country')))
+
+    def ok(sysid):
+        o = owners.get(str(sysid))
+        return o is None or o == me or o in war or o not in closed
+
+    src, dst = str(src), str(dst)
+    prev = {src: None}
+    q = deque([src])
+    blocked_by = {}
+    while q:
+        cur = q.popleft()
+        if cur == dst:
+            break
+        for h in (G.get(cur) or {}).get('hyperlane') or []:
+            nxt = str(h.get('to'))
+            if nxt in prev:
+                continue
+            if not ok(nxt):
+                blocked_by.setdefault(owners.get(nxt), set()).add(nxt)
+                continue
+            prev[nxt] = cur
+            q.append(nxt)
+    if dst not in prev:
+        return None, {k: sorted(v) for k, v in blocked_by.items()}, owners
+    path = []
+    cur = dst
+    while cur is not None:
+        path.append(cur)
+        cur = prev[cur]
+    return path[::-1], {}, owners
+
+
+@action('find_route', '我方舰队能不能从 A 星系开到 B 星系（只读）：按超空间航道 BFS，避开对我方关闭边境、又没在交战的国家的星系。'
+        '有路给出经过的星系（含主人）；没路说明被哪些国家的边境挡住。A / B 可以给星系 ID，也可以给舰队 ID / 星球 ID',
+        params={'from_system': '起点星系 ID', 'to_system': '终点星系 ID', 'from_fleet': '或：起点 = 这支舰队所在星系',
+                'to_planet': '或：终点 = 这颗星球所在星系'})
+def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_planet=None) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(60)
+    if from_fleet is not None:
+        f = s._section('fleet').get(str(int(from_fleet))) or {}
+        from_system = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+    if to_planet is not None:
+        pl = s._section('planets')['planet'].get(str(int(to_planet))) or {}
+        to_system = (pl.get('coordinate') or {}).get('origin')
+    if from_system is None or to_system is None:
+        raise ValueError('要给 from_system / from_fleet 和 to_system / to_planet')
+    path, blocked, owners = _route(s, from_system, to_system)
+    names = s.countries()
+    cname = lambda o: render((names.get(str(o)) or {}).get('name')) if o else None  # noqa: E731
+    if path is None:
+        return {'reachable': False, 'from': s._system_name(from_system), 'to': s._system_name(to_system),
+                'blocked_by': [{'country_id': o, 'country': cname(o), 'systems_seen': len(v)} for o, v in blocked.items()],
+                'note': '没有不经过关闭边境的航道。办法：外交让对方开放边境（action_open_borders 由对方决定）/ 与其交战 / 走别的路'}
+    out = {'reachable': True, 'jumps': len(path) - 1,
+           'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path]}
+    # 路上有非帝国（怪物 / 事件 / 海盗…）的军用舰队：民用船（建造 / 科学 / 殖民）下前哨 / 建站等指令时游戏寻路会绕开，
+    # 绕不开就报 "There is no route for the selected fleet to reach this system."（2226.12 大臣报：Ijax 里事件陨石 asteroid_faction
+    # 挡住 Ampal Dir 唯一出口，建造船 Amazon 对 4 个目标都报没路，移动命令 dry-run 却通过、本工具也说可达）
+    hz = _hostile_presence(s, set(str(x) for x in path))
+    if hz:
+        out['hostile_fleets_on_path'] = hz
+        out['warning'] = '路上有非帝国的军用舰队：军舰能走，民用船的建造 / 勘测指令很可能报"没路"（游戏寻路避开敌对舰队）'
+    return out
+
+
+def _hostile_presence(s, systems: set) -> list:
+    """这些星系里非帝国（type 不是 default）国家的军用舰队（怪物、事件陨石、海盗…）。只看存档位置，不判断外交关系。"""
+    from .localisation import render
+    owner = {}
+    for cid, c in s.countries().items():
+        if isinstance(c, dict) and c.get('type') not in ('default', None):
+            for ref in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+                owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = (cid, c.get('type'), render(c.get('name')))
+    out = []
+    for fid, f in (s._section('fleet') or {}).items():
+        if fid not in owner or not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military':
+            continue
+        mm = f.get('movement_manager') or {}
+        sysid = str((mm.get('coordinate') or {}).get('origin'))
+        if sysid in systems:
+            out.append({'fleet_id': int(fid), 'name': render(f.get('name')), 'owner_type': owner[fid][1], 'owner': owner[fid][2],
+                        'system_id': int(sysid), 'system': s._system_name(sysid), 'military_power': _f_float(f.get('military_power')),
+                        'moving_until': (mm.get('path') or {}).get('date') if mm.get('state') != 'move_idle' else None})
+    return out
+
+
+@action('build_defense_platform', '【会改动游戏】在恒星基地造防御平台——和恒星基地"Defenses"页签点平台设计一样（游戏校验花费 / 平台上限，扣合金）。'
+        '2026-12-02 更正：平台走普通造船命令（船坞 + 平台设计），花费与界面一致（Brooklyn-class 450 合金）',
+        params={'starbase_id': '我方恒星基地 ID', 'ship_size': 'military_station_small / medium / large，默认 small',
+                'dry_run': '只校验，默认 true'})
+def _build_defense_platform(ctx, starbase_id, ship_size: str = 'military_station_small', dry_run: bool = True) -> dict:
+    # 【坑】原来走 sub_bd6140（0x548 可建造项）：那是"按设计造恒星基地"，只接受 starbase_* 设计（outpost 100 / starport 250 合金），
+    # 对平台设计在可建造项 vtbl[0x60]（按设计的舰船尺寸找恒星基地等级）里无原因失败。平台其实就是船：build_ship + 平台设计。
+    ds = [d for d, sz in _designs_of(ctx.snapshot(60)) if sz == ship_size]
+    if not ds:
+        raise ValueError(f'本国没有 {ship_size} 的设计')
+    r = ctx.pipe().request('build_ship', starbase_id=int(starbase_id), design_id=ds[-1], dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'design_id': ds[-1], 'dry_run': bool(dry_run)}
+
+
+@action('offer_peace', '【会改动游戏】向交战主国求和——和战争界面"发送和谈提议"一样（游戏校验，对方 AI 决定接不接受）。'
+        '目前只开放"维持现状"（status quo）；投降类条款含义还没核实（可能等于接受对方战争目标），先不开放',
+        params={'country_id': '对方主战国 ID（list_wars 里 role=primary 的那个）', 'dry_run': '只校验，默认 false'})
+def _offer_peace(ctx, country_id, dry_run: bool = False) -> dict:
+    wars = _list_wars(ctx, 300).get('wars') or []
+    cid = str(int(country_id))
+    ok_targets = set()
+    for w in wars:
+        enemy = w['defenders'] if w['our_side'] == 'attacker' else w['attackers']
+        ok_targets |= {str(x['country_id']) for x in enemy if x.get('role') == 'primary'}
+    if not wars:
+        raise ValueError('快照里我方没有战争（如果刚开战，先刷新快照）')
+    if cid not in ok_targets:
+        raise ValueError(f'只能向交战的对方主战国求和：{sorted(ok_targets)}')
+    r = ctx.pipe().request('offer_peace', target_country=int(cid), term=0, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'term': 'status_quo', 'dry_run': bool(dry_run)}
+
+
+@action('list_ground_forces', '地面防御（只读）：我方每颗星球上的陆军（数量、血量、类型），已经登陆到我方星球的外国陆军，'
+        '以及载在外国舰船上的陆军（运兵舰，按所在星系，只列我方视野内）。招募用 list_army_options / recruit_army',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
+    from collections import defaultdict
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    planets = s._section('planets')['planet']
+    col2planet = {str(p.get('colony')): (pid, p) for pid, p in planets.items()
+                  if isinstance(p, dict) and p.get('colony') is not None}
+    ships = s._section('ships') or {}
+    fleets = s._section('fleet') or {}
+    seen = _visible_systems(s, 1)
+    ours = defaultdict(lambda: {'armies': 0, 'health': 0.0, 'max_health': 0.0, 'types': defaultdict(int)})
+    landed, embarked = [], defaultdict(lambda: {'armies': 0, 'health': 0.0})
+    for aid, a in (s._section('army') or {}).items():
+        if not isinstance(a, dict):
+            continue
+        owner = str(a.get('owner'))
+        hp, mx = float(a.get('health') or 0), float(a.get('max_health') or 0)
+        col = str(a.get('colony')) if a.get('colony') is not None else None
+        if col and col in col2planet:
+            pid, p = col2planet[col]
+            if owner == me:
+                o = ours[pid]
+                o['armies'] += 1
+                o['health'] += hp
+                o['max_health'] += mx
+                o['types'][a.get('type')] += 1
+                o['name'] = _planet_label(p)
+            elif str(p.get('owner')) == me:
+                landed.append({'army_id': aid, 'owner': owner, 'type': a.get('type'), 'health': hp, 'planet_id': int(pid),
+                               'planet': _planet_label(p)})
+        elif a.get('ship') is not None and owner != me:
+            sh = ships.get(str(a.get('ship'))) or {}
+            fl = fleets.get(str(sh.get('fleet'))) or {}
+            sysid = ((fl.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+            if sysid is not None and str(sysid) in seen:
+                key = (owner, str(sh.get('fleet')), str(sysid))
+                embarked[key]['armies'] += 1
+                embarked[key]['health'] += hp
+    return {
+        'snapshot_date': s.date,
+        'our_planets': [{'planet_id': int(pid), 'name': o.get('name'), 'armies': o['armies'], 'health': round(o['health']),
+                         'max_health': round(o['max_health']), 'types': dict(o['types'])} for pid, o in ours.items()],
+        'enemy_landed_on_our_planets': landed,
+        'foreign_armies_in_transports_nearby': [{'owner': k[0], 'fleet_id': k[1], 'system_id': k[2], 'system': s._system_name(k[2]),
+                                                 'armies': v['armies'], 'health': round(v['health'])} for k, v in embarked.items()],
+        'note': '入侵：对方陆军总血量 > 我方星球陆军总血量时容易失守。我方舰队把运兵舰打掉最有效（attack_fleet / move_fleet）',
+    }
+
+
+def _army_type_keys(game_dir) -> list[str]:
+    """common/armies 里的陆军类型键（防御 / 突击两个文件；事件、占领陆军不能招）。"""
+    import re
+    keys = []
+    for name in ('00_defense_armies.txt', '01_assault_armies.txt'):
+        f = game_dir / 'common' / 'armies' / name
+        if f.exists():
+            keys += re.findall(r'^([A-Za-z0-9_]+)\s*=\s*\{', f.read_text(encoding='utf-8-sig', errors='replace'), re.M)
+    return list(dict.fromkeys(keys))
+
+
+def _founder_species(ctx) -> int:
+    _, c = ctx.snapshot(300).country(None)
+    return int(c.get('founder_species_ref') or 0)
+
+
+@action('list_army_options', '某颗我方星球现在能招哪些陆军（只读，游戏校验逐个 dry-run，带花费）。兵源默认创始物种',
+        params={'planet_id': '我方星球 ID', 'species_id': '兵源物种 ID，默认创始物种'})
+def _list_army_options(ctx, planet_id, species_id=None) -> dict:
+    sp = int(species_id) if species_id is not None else _founder_species(ctx)
+    keys = _army_type_keys(ctx.config.GAME_DIR)
+    pipe = ctx.pipe()
+    out = []
+    for k in keys:
+        r = pipe.build_army(int(planet_id), k, sp, dry_run=True)
+        if r.get('game_ok'):
+            out.append({'type': k, 'detail': r.get('output')})
+    return {'planet_id': int(planet_id), 'species_id': sp, 'recruitable': out, 'checked': len(keys),
+            'note': '招募：run_action recruit_army {planet_id, army_type, count}。突击陆军（assault_army）才能上运兵船去入侵；'
+                    '防御陆军只守本星球（本帝国界面目前只给突击陆军）'}
+
+
+@action('embark_armies', '【会改动游戏】把我方星球地表上的突击陆军送进轨道、编成运兵舰队——和星球陆军页"Embark"一样（游戏校验；防御陆军不能上船）。'
+        '之后用 move_fleet 开过去、land_armies 登陆',
+        params={'planet_id': '我方星球 ID', 'count': '上几支，默认全部突击陆军', 'dry_run': '只校验，默认 false'})
+def _embark_armies(ctx, planet_id, count=None, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    pl = s._section('planets')['planet'].get(str(int(planet_id))) or {}
+    col = str(pl.get('colony'))
+    me = str(s.player_country_id())
+    ids = [k for k, a in (s._section('army') or {}).items() if isinstance(a, dict) and str(a.get('owner')) == me
+           and str(a.get('colony')) == col and a.get('type') == 'assault_army']
+    if not ids:
+        raise ValueError(f'星球 {planet_id} 地表没有我方突击陆军')
+    if count is not None:
+        ids = ids[:int(count)]
+    r = ctx.pipe().request('embark_armies', army_ids=','.join(ids), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'armies': len(ids), 'dry_run': bool(dry_run),
+            'note': '上船后在 list_fleets 里找新的 shipclass_transport 舰队'}
+
+
+@action('recruit_army', '【会改动游戏】招募陆军——和星球界面陆军页点招募一样：进该星球建造队列，扣矿物（突击陆军 100 矿物）。'
+        '造好后出现在星球上；突击陆军可上运兵船入侵。dry_run=true 只校验',
+        params={'planet_id': '我方星球 ID', 'army_type': '陆军类型，默认 assault_army（list_army_options 里的）',
+                'count': '招几支，默认 1（最多 20）', 'species_id': '兵源物种 ID，默认创始物种', 'dry_run': '只校验，默认 false'})
+def _recruit_army(ctx, planet_id, army_type: str = 'assault_army', count=1, species_id=None, dry_run: bool = False) -> dict:
+    n = int(count)
+    if not 1 <= n <= 20:
+        raise ValueError('count 须在 1–20 之间')
+    sp = int(species_id) if species_id is not None else _founder_species(ctx)
+    pipe = ctx.pipe()
+    if dry_run:
+        r = pipe.build_army(int(planet_id), str(army_type), sp, dry_run=True)
+        return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': True}
+    done, last = 0, None
+    for _ in range(n):
+        last = pipe.build_army(int(planet_id), str(army_type), sp, dry_run=False)
+        if not last.get('game_ok'):
+            break
+        done += 1
+    return {'ok': done == n, 'queued': done, 'requested': n, 'output': (last or {}).get('output'), 'species_id': sp}
+
+
+# ---------------- 防守方战争目标（宣战对话框 "Set War Goal"） ----------------
+_WAR_GOAL_DEFS: dict = {}
+
+
+def _war_goal_defs() -> dict:
+    """common/war_goals：{键: {'requires_dlc': [...], 'dlc_ok': bool}}"""
+    if _WAR_GOAL_DEFS:
+        return _WAR_GOAL_DEFS
+    from . import config
+    from .clausewitz import parse_bytes
+    for f in sorted((config.GAME_DIR / 'common' / 'war_goals').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else []):
+            if isinstance(v, dict) and k.startswith('wg_'):
+                req = _dlc_requirements(v.get('potential')) + _dlc_requirements(v.get('possible'))
+                _WAR_GOAL_DEFS[k] = {'requires_dlc': sorted(set(req)) or None,
+                                     'dlc_ok': (not req) or any(actions_diplomacy._dlc_trigger_installed(t) for t in req)}
+    return _WAR_GOAL_DEFS
+
+
+@action('list_defender_war_goals', '防守方能设的战争目标（只读）：对全部战争目标类型逐个让游戏 dry-run（和宣战对话框 "Set War Goal" 同一条命令），'
+        '列出游戏接受的，以及被拒的原因（需要没装 DLC 的不试）',
+        params={'war_id': '战争 ID（list_wars 里的）', 'show_rejected': '也列出被拒的及原因，默认 true'})
+def _list_defender_war_goals(ctx, war_id, show_rejected: bool = True) -> dict:
+    from .localisation import table
+    loc = table()
+    pipe = ctx.pipe()
+    ok, bad = [], []
+    for k, d in sorted(_war_goal_defs().items()):
+        if not d['dlc_ok']:
+            continue
+        r = pipe.request('set_war_goal', war_id=int(war_id), war_goal=k, dry_run=True)
+        row = {'war_goal': k, 'name': _strip_fmt_any(loc.get('war_goal_' + k) or loc.get(k)),
+               'desc': _strip_fmt_any(loc.get('war_goal_' + k + '_desc')), 'detail': r.get('output')}
+        (ok if r.get('game_ok') else bad).append(row)
+    out = {'war_id': int(war_id), 'available': ok,
+           'note': '设定：run_action set_war_goal {war_id, war_goal, dry_run}。只能设一次（SET_WAR_GOAL_ALREADY_SET）'}
+    if show_rejected:
+        out['rejected'] = [b for b in bad if 'no reason text' not in str(b['detail'])]
+        out['rejected_without_reason'] = len([b for b in bad if 'no reason text' in str(b['detail'])])
+    return out
+
+
+@action('set_war_goal', '【dry_run=false 时会改动游戏】防守方设定战争目标（宣战对话框 "Set War Goal" 同一条命令，游戏校验并给原因；只能设一次）',
+        params={'war_id': '战争 ID', 'war_goal': '战争目标键（list_defender_war_goals 里的）', 'dry_run': '只校验，默认 false'})
+def _set_war_goal(ctx, war_id, war_goal: str, dry_run: bool = False) -> dict:
+    d = _war_goal_defs().get(str(war_goal))
+    if d is None:
+        raise ValueError(f'没有战争目标 {war_goal}')
+    if not d['dlc_ok']:
+        raise ValueError(f'{war_goal} 需要没装的 DLC {d["requires_dlc"]}')
+    r = ctx.pipe().request('set_war_goal', war_id=int(war_id), war_goal=str(war_goal), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- Ground combat status (2026-12-02, minister: war_loop missed the Theia invasion until 5 armies were lost) ----------------
+def ground_combat_status(s) -> list:
+    """Planets where our armies stand on a colony we do not own (= an invasion in progress), with both sides' army health.
+    Save fields (checked 2410.11): army.colony = where it stands (army.ship when embarked), health / max_health, owner."""
+    from .localisation import render
+    me = str(s.player_country_id())
+    P = (s._section('planets') or {}).get('planet') or {}
+    col_planet = {str(p.get('colony')): (pid, p) for pid, p in P.items() if isinstance(p, dict) and p.get('colony') is not None}
+    by_col = {}
+    for a in (s._section('army') or {}).values():
+        if not isinstance(a, dict) or a.get('colony') is None:
+            continue
+        by_col.setdefault(str(a['colony']), []).append(a)
+    out = []
+    for col, armies in by_col.items():
+        pid, p = col_planet.get(col, (None, {}))
+        owner = str(p.get('owner'))
+        ours = [a for a in armies if str(a.get('owner')) == me]
+        if not ours or owner == me:
+            continue
+        theirs = [a for a in armies if str(a.get('owner')) == owner]
+        hp = lambda xs: round(sum(_f_float(a.get('health')) for a in xs), 1)  # noqa: E731
+        mx = lambda xs: round(sum(_f_float(a.get('max_health')) for a in xs), 1)  # noqa: E731
+        out.append({'planet_id': int(pid) if pid else None, 'planet': render(p.get('name')), 'owner': owner,
+                    'our_armies': len(ours), 'our_health': hp(ours), 'our_max': mx(ours),
+                    'their_armies': len(theirs), 'their_health': hp(theirs), 'their_max': mx(theirs)})
+    return out
+
+
+@action('ground_combat', '地面战况（只读）：我方陆军正站在别人星球上（=入侵进行中）的地方，双方陆军数量和总血量。'
+        '轨道轰炸 / 再派陆军 / 撤退前先看',
+        params={'max_age_s': '快照最大陈旧秒数，默认 30'})
+def _ground_combat(ctx, max_age_s: float = 30) -> dict:
+    s = ctx.snapshot(max_age_s)
+    return {'snapshot_date': s.date, 'battles': ground_combat_status(s)}

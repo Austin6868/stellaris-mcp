@@ -1,0 +1,285 @@
+"""Game lifecycle: saves, load, exit to menu, new game.
+
+Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
+from __future__ import annotations
+
+from . import actions_fleets
+from .actions_core import action
+
+
+# ---------------- 游戏生命周期：存档 / 读档 / 回主菜单 / 开新局（2026-11-30） ----------------
+
+def _lifecycle(pipe) -> dict:
+    import json as _json
+    return _json.loads(pipe.request('lifecycle_status').get('output') or '{}')
+
+
+def _save_meta(path) -> dict:
+    import zipfile
+    out = {}
+    try:
+        with zipfile.ZipFile(path) as z:
+            text = z.read('meta').decode('utf-8', 'replace')
+        for line in text.splitlines():
+            if '=' in line and line[:1] not in ' \t{}':
+                k, v = line.split('=', 1)
+                if k in ('name', 'date', 'version'):
+                    out[k] = v.strip().strip('"')
+    except Exception as e:  # 云存档占位 / 写到一半
+        out['error'] = str(e)
+    return out
+
+
+def _all_saves() -> list:
+    from . import config
+    rows = []
+    for p in config.SAVE_DIR.glob('*/*.sav'):
+        st = p.stat()
+        rows.append({'save': f'{p.parent.name}/{p.name}', 'mtime': st.st_mtime, 'size_kb': st.st_size // 1024, '_path': p})
+    rows.sort(key=lambda r: r['mtime'], reverse=True)
+    return rows
+
+
+@action('list_saves', '本地存档列表（只读）：最新的在前，带存档名、帝国名、游戏日期。云存档不在本地，列不出来',
+        params={'limit': '最多列多少个，默认 20', 'folder': '只看这个帝国文件夹（save 字段斜杠前那段）'})
+def _list_saves(ctx, limit: int = 20, folder: str | None = None) -> dict:
+    import time as _t
+    rows = [r for r in _all_saves() if not folder or r['save'].split('/')[0] == folder][: int(limit)]
+    out = []
+    for r in rows:
+        m = _save_meta(r['_path'])
+        out.append({'save': r['save'], 'empire': m.get('name'), 'game_date': m.get('date'),
+                    'saved_at': _t.strftime('%Y-%m-%d %H:%M', _t.localtime(r['mtime'])), 'size_kb': r['size_kb']})
+    return {'saves': out, 'note': '读档：run_action load_game {save, confirm:true}（会重启游戏）'}
+
+
+@action('save_game', '【会写存档文件】存一个本地存档（不走云存档），放在当前帝国的存档文件夹里，和界面"存档"一样',
+        params={'name': '存档名（不含 .sav；不能有 \\ / : * ? " < > |）', 'overwrite': '同名存档已存在时覆盖，默认 false'})
+def _save_game(ctx, name: str, overwrite: bool = False) -> dict:
+    import time as _t
+    pipe = ctx.pipe()
+    before = {r['save']: r['mtime'] for r in _all_saves()}
+    r = pipe.request('save_game', name=str(name), overwrite=bool(overwrite))
+    out = r.get('output') or ''
+    if not r.get('game_ok'):
+        return {'ok': False, 'output': out}
+    if out.endswith('returned 1)'):
+        return {'ok': False, 'output': out, 'error': f'存档 {name}.sav 已存在；要覆盖请加 overwrite=true'}
+    t0 = _t.time()
+    while _t.time() - t0 < 60:  # 游戏后台线程写文件
+        _t.sleep(1)
+        for row in _all_saves():
+            if row['save'].endswith('/' + str(name) + '.sav') and row['mtime'] != before.get(row['save']):
+                _t.sleep(1)
+                return {'ok': True, 'save': row['save'], 'meta': _save_meta(row['_path'])}
+    return {'ok': False, 'output': out, 'error': '60 秒内没看到存档文件（游戏返回值含义未全核对）'}
+
+
+@action('exit_to_menu', '【会改动游戏】退出当前这局回到主菜单（= 界面 Resign → Exit to Menu）。不会自动存档，先 save_game',
+        params={'confirm': '必须为 true（防误调）'})
+def _exit_to_menu(ctx, confirm: bool = False) -> dict:
+    import time as _t
+    if not confirm:
+        return {'ok': False, 'error': '会离开当前这局；先 save_game，再带 confirm=true 调用'}
+    pipe = ctx.pipe()
+    r = pipe.request('exit_to_menu')
+    if not r.get('game_ok'):
+        return {'ok': False, 'output': r.get('output')}
+    for _ in range(30):
+        _t.sleep(1)
+        if _lifecycle(pipe).get('state') == 'front_end':
+            return {'ok': True, 'state': 'front_end'}
+    return {'ok': False, 'error': '30 秒内没回到主菜单', 'state': _lifecycle(pipe).get('state')}
+
+
+@action('new_game', '【会改动游戏】在主菜单开新局：点 New Game → Select（列表默认的帝国 = 联合国 UNE）→ Play。'
+        '难度 / 铁人 / 星系大小 / 胜利年份沿用游戏记住的上次设置（现在：ensign、非铁人、medium、victory_year 300），开局后读出来给你核对。'
+        '会短暂把游戏窗口切到前台并点鼠标。在局里时先 save_game + exit_to_menu',
+        params={})
+def _new_game(ctx) -> dict:
+    import re as _re
+    import time as _t
+    from . import game_ui
+    from .localisation import render
+    pipe = ctx.pipe()
+    st = _lifecycle(pipe).get('state')
+    if st != 'front_end':
+        return {'ok': False, 'error': f'不在主菜单（state={st}）；先 save_game + exit_to_menu'}
+    res = game_ui.new_game_from_menu(pipe)
+    if not res.get('ok'):
+        return res
+    _t.sleep(2)
+    # 开局介绍窗口（"<Origin> … BEGIN!"，interface/start_screen.gui，BEGIN = shortCut RETURN）以前每局都没关（2026-12-01 皇帝发现）。
+    # 刚进局时最上层就是它，往游戏窗口投递一次 RETURN 关掉（PostMessage，不抢焦点）
+    try:
+        from . import keyboard
+        hwnd = keyboard.find_game_window()
+        if hwnd:
+            _t.sleep(1.5)
+            keyboard.post_key(hwnd, 0x0D, 0x1C)
+            res.setdefault('steps', []).append('closed the origin intro window (posted RETURN)')
+    except Exception as e:  # noqa: BLE001
+        res.setdefault('steps', []).append(f'could not close the intro window: {e}')
+    s = ctx.snapshot(0)
+    me = s.player_country_id()
+    settings = {}
+    try:
+        text = s.path.read_text('utf-8', errors='replace')
+        i = text.find('victory_year=')
+        blk = text[max(0, i - 2500): i + 40]
+        for k in ('difficulty', 'ironman', 'victory_year', 'aggressiveness'):
+            m = _re.search(r'\b' + k + r'=(\S+)', blk)
+            if m:
+                settings[k] = m.group(1)
+    except Exception as e:
+        settings['error'] = str(e)
+    if me is None:
+        res.update({'ok': False, 'error': '开局了但没有玩家国家（观察者局）：选帝国那一下可能没点中'})
+        return res
+    _, c = s.country(me)
+    res.update({'date': s.date, 'player_country': me, 'empire': render(c.get('name')), 'settings': settings})
+    return res
+
+
+@action('load_game', '【会改动游戏，重启游戏】读一个本地存档：退回主菜单 → 关游戏 → 带 -quick=存档 重新启动游戏直接读档（实测约 40 秒进局）。'
+        '当前这局没存的进度会丢，先 save_game。公平：只用于崩溃 / 换局恢复，不用来悔棋',
+        params={'save': 'list_saves 里的 save 字段（文件夹/文件名.sav）', 'confirm': '必须为 true'})
+def _load_game(ctx, save: str, confirm: bool = False) -> dict:
+    import os
+    import time as _t
+    if not confirm:
+        return {'ok': False, 'error': '会关掉并重启游戏；当前进度先 save_game，再带 confirm=true 调用'}
+    target = next((r for r in _all_saves() if r['save'] == str(save).replace('\\', '/')), None)
+    if not target:
+        return {'ok': False, 'error': f'没有这个本地存档：{save}（看 list_saves）'}
+    meta = _save_meta(target['_path'])
+    # 防并发：2026-11-30 大臣和我同时调 load_game，起了两个游戏进程，两个都开着管道、请求随机落到其中一个。
+    import tempfile
+    lock = os.path.join(tempfile.gettempdir(), 'stellaris_mcp_load_game.lock')
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+    except FileExistsError:
+        if _t.time() - os.path.getmtime(lock) < 600:
+            return {'ok': False, 'error': '另一个 load_game 正在进行（10 分钟内的锁）；等它结束'}
+        os.remove(lock)
+        return {'ok': False, 'error': '清掉了过期的 load_game 锁，请重试'}
+    try:
+        return _load_game_locked(ctx, target, meta)
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def _launch_detached(argv: list, cwd: str) -> str:
+    """在我们的进程树 / 作业对象之外启动游戏。
+    【根因，2026-12-02】大臣 2410–2411 两次 load_game 后游戏 1–2 分钟内消失（桥接日志没有 detached、没有崩溃转储 = 被 TerminateProcess）：
+    mcp Python SDK（mcp/os/win32/utilities.py）把 stdio 服务器放进 KILL_ON_JOB_CLOSE、不许脱离的作业对象，服务器 Popen 出来的游戏也在里面；
+    大臣用 mcpcall.py 一次一个服务器，调用结束 → 作业关闭 → 游戏被一起杀掉（时间点正好是 load_game 返回后）。
+    办法：写个 .bat 交给 explorer.exe 打开（真正启动发生在资源管理器外壳进程里，不在我们的作业里）。"""
+    import os
+    import subprocess
+    import tempfile
+    # 【实测 2026-12-02】CREATE_BREAKAWAY_FROM_JOB 在嵌套作业里"成功"但孙进程照样被杀，所以直接走 explorer（实测作业关闭后存活）
+    bat = os.path.join(tempfile.gettempdir(), 'stellaris_mcp_launch.bat')
+    quoted = ' '.join(f'"{a}"' if ' ' in a else a for a in argv[1:])
+    with open(bat, 'w', encoding='ascii', errors='replace', newline='') as fh:
+        fh.write('@echo off' + chr(13) + chr(10) + f'cd /d "{cwd}"' + chr(13) + chr(10) + f'start "" "{argv[0]}" {quoted}' + chr(13) + chr(10))
+    subprocess.Popen(['explorer.exe', bat], close_fds=True)
+    return 'launched via explorer.exe (outside our job object)'
+
+
+def _game_processes() -> int:
+    import subprocess
+    out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq stellaris.exe', '/NH'], capture_output=True, text=True).stdout
+    return out.lower().count('stellaris.exe')
+
+
+def _load_game_locked(ctx, target, meta) -> dict:
+    import time as _t
+    from . import config, keyboard
+    pipe = ctx.pipe()
+    steps = []
+    try:
+        if _lifecycle(pipe).get('state') == 'in_game':
+            pipe.request('exit_to_menu')
+            for _ in range(30):
+                _t.sleep(1)
+                if _lifecycle(pipe).get('state') == 'front_end':
+                    break
+            steps.append('exited to menu')
+    except Exception as e:
+        steps.append(f'exit skipped: {e}')
+    hwnd = keyboard.find_game_window()
+    if hwnd:
+        keyboard.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        steps.append('sent WM_CLOSE')
+    t0 = _t.time()
+    while keyboard.find_game_window() and _t.time() - t0 < 90:
+        _t.sleep(1)
+    if keyboard.find_game_window():
+        return {'ok': False, 'steps': steps, 'error': '90 秒内游戏没退出（可能弹了确认框）'}
+    t0 = _t.time()
+    while _game_processes() and _t.time() - t0 < 60:  # 窗口没了进程可能还在收尾
+        _t.sleep(1)
+    if _game_processes():
+        return {'ok': False, 'steps': steps, 'error': '游戏进程还在，不重复启动（避免两个游戏同时开着）'}
+    steps.append('game closed')
+    _t.sleep(3)
+    # 启动参数 -quick=<存档目录下的相对路径>：命令行解析 sub_166920 把它写进"待读存档"全局（0x2a29bc0），前端每帧更新 sub_9cc410 读到后直接读档。
+    # （-continuelastsave 读 continue_game.json，那个文件平时被 debug_dumpgamestate 改成 dump_mcp.sav.txt，实测不读档。）
+    exe = config.GAME_DIR / 'stellaris.exe'
+    # 【根因，2026-12-02】前端更新 sub_9cc410 在 0x9cccf8 一带：全局开关 0x2a296d8 为真时读 continue_game.json（sub_a7f700，解析出 title / desc / date
+    # 就置"有继续"），然后**用它的 title 覆盖 -quick 的待读存档路径**（0x9cce74 → 0x2a29bc0）。我们每次 debug_dumpgamestate 都会把 continue_game.json
+    # 改成 save games/dump_mcp.sav.txt，所以 -quick 读的其实是最近一次导出（大臣 2412 报：怎么读都回到 2412.02.24 = 当时的导出）。
+    # 这个开关当时是 1（运行中的游戏命令行里没有 -continuelastsave，开关含义未查清）。办法：启动前把 continue_game.json 指向要读的存档，两条路都读它。
+    try:
+        import json as _json
+        cg = config.USER_DIR / 'continue_game.json' if hasattr(config, 'USER_DIR') else None
+        if cg is None:
+            from pathlib import Path as _P
+            cg = _P.home() / 'Documents' / 'Paradox Interactive' / 'Stellaris' / 'continue_game.json'
+        cg.write_text(_json.dumps({'title': 'save games/' + target['save'], 'desc': meta.get('name') or '', 'date': meta.get('date') or ''},
+                                  ensure_ascii=False, indent='	'), 'utf-8')
+        steps.append('continue_game.json -> ' + target['save'])
+        # Leashes / escorts refer to fleets of the timeline we are leaving; stale entries would drag fleets around after the load
+        for pth in (actions_fleets._leash_path(), actions_fleets._escort_path()):
+            if pth.exists():
+                pth.write_text('{}', 'utf-8')
+        steps.append('cleared pursuit leashes and escorts')
+    except Exception as e:  # noqa: BLE001
+        steps.append(f'could not rewrite continue_game.json: {e}')
+    steps.append(_launch_detached([str(exe), '-gdpr-compliant', '-quick=' + target['save']], str(config.GAME_DIR)))
+    steps.append('launched with -quick=' + target['save'])
+    t0 = _t.time()
+    state = None
+    while _t.time() - t0 < 240:
+        _t.sleep(3)
+        try:
+            state = _lifecycle(pipe).get('state')
+            if state == 'in_game':
+                break
+        except Exception:
+            pass
+    else:
+        return {'ok': False, 'steps': steps, 'error': f'4 分钟内没进局（state={state}）'}
+    steps.append(f'in game after {_t.time() - t0:.0f}s')
+    hwnd = keyboard.find_game_window()
+    if hwnd:  # 后台启动的游戏会最小化
+        keyboard.user32.ShowWindow(hwnd, 9)
+    s = None
+    for _ in range(5):  # 刚进局时导出存档偶尔访问冲突（被 SEH 兜住），稍等重试
+        _t.sleep(4)
+        try:
+            s = ctx.snapshot(0)
+            break
+        except Exception as e:
+            steps.append(f'snapshot retry: {e}')
+    if s is None:
+        return {'ok': False, 'steps': steps, 'error': '进局了但读不到游戏状态'}
+    ok = s.date == meta.get('date')
+    return {'ok': ok, 'steps': steps, 'loaded_date': s.date, 'expected_date': meta.get('date'), 'save': target['save'],
+            'note': None if ok else '日期对不上：游戏读的可能不是这个存档'}

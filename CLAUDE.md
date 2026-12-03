@@ -1253,3 +1253,17 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   dereferencing game memory outside `__try` (use `safe_read_ptr` / `safe_read_u32` / `safe_copy`), freeing objects the game owns.
   An exception goes into the test's explicit whitelist with a reason, never silently.
 - New bug class found -> add a check here first, then fix. Code comments / docstrings in English (chat stays Chinese).
+
+## actions_registry split (2026-12-02, user: readability + encapsulation)
+- `actions_registry.py` (was 7600 lines) is now a facade; actions live in `actions_core.py` (Action / REGISTRY / @action, arg check,
+  `_facts` before/after comparison, a dozen shared helpers) and `actions_<domain>.py`: general, events, government, planets, market,
+  expansion, fleets, leaders, diplomacy, war, lifecycle, species, reports, automation.
+- A domain module uses another domain's helper as `actions_<other>.<name>` (module imported whole, so import cycles are harmless);
+  only names from actions_core are imported directly. The facade imports / reloads all parts in `PARTS` order and re-exports every
+  name, so `actions_registry.<name>` keeps working for server.py, watchlist.py, war_loop / war_watch, tests.
+- Hot reload: server.py watches `actions_*.py` mtimes; any change reloads the facade, which reloads core first (REGISTRY rebuilt),
+  then every domain. MCP server processes started before this change only watch actions_registry.py: reconnect once.
+- Split was generated mechanically (AST, cross-domain names rewritten); verified: 151 registrations identical (name / description /
+  params), every old top-level name still exported, ruff clean (no undefined names), live read-only smoke test 73 OK / 0 failed.
+- New action: put it in the matching domain module; `tests/unit` checks duplicate names across all parts, duplicate action names,
+  and that every part is listed in `PARTS`.

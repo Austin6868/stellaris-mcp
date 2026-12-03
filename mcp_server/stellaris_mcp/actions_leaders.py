@@ -1,0 +1,356 @@
+"""Leaders: recruit / assign / dismiss, envoys, council seats, elections.
+
+Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
+from __future__ import annotations
+
+from . import actions_automation, actions_government
+from .actions_core import _as_list_any, _f_or_none, _leader_pool, action
+
+
+# ---------------- 领袖：查看 / 从领袖池招募（命令层，和"招募领袖"界面一样） ----------------
+
+def _leader_row(s, lid: str, l: dict) -> dict:
+    from .localisation import render
+    loc = l.get('location') if isinstance(l.get('location'), dict) else None
+    traits = l.get('traits')
+    traits = list(traits) if isinstance(traits, (list, tuple)) else ([traits] if traits else [])
+    try:
+        n = l.get('name')
+        name = render(n.get('full_names') if isinstance(n, dict) and n.get('full_names') else n) or None
+    except Exception:  # noqa: BLE001
+        name = None
+    return {'leader_id': int(lid), 'name': name, 'class': l.get('class'), 'level': l.get('level'),
+            'traits': [t for t in traits if isinstance(t, str)],
+            'assigned_to': ({'type': loc.get('type'), 'id': loc.get('id')} if loc else None)}
+
+
+@action('list_leaders', '领袖（只读）：我方领袖（职业、等级、特质、当前岗位）和领袖池里可招募的人（游戏校验能否招募）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_leaders(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    mine, pool = _leader_pool(s)
+    res = ctx.pipe().request('build_dry_batch', kind='recruit', keys=','.join(pool)).get('results') or {} if pool else {}
+    pool_rows = []
+    for lid, l in pool.items():
+        row = _leader_row(s, lid, l)
+        v = res.get(lid) or {}
+        row['can_recruit_now'] = bool(v.get('ok'))
+        row['recruit_cost_unity'] = actions_government._leader_recruit_cost(l.get('level'))
+        if not v.get('ok'):
+            row['why_not'] = v.get('msg')
+        pool_rows.append(row)
+    _, c = s.country(None)
+    ours = []
+    for k, v in mine.items():
+        row = _leader_row(s, k, v)
+        # 维护费（inline_scripts/paragon/leader_base_upkeep）：凝聚力 2 × 等级，再乘帝国修正；使节类（can_be_envoy）不付维护费
+        row['unity_upkeep_base'] = 0 if v.get('class') == 'envoy' else 2 * int(v.get('level') or 0)
+        row['idle'] = not isinstance(v.get('location'), dict)
+        row['is_ruler'] = str(c.get('ruler')) == str(k)
+        ours.append(row)
+    return {'snapshot_date': s.date, 'our_leaders': ours,
+            'recruitable_pool': pool_rows,
+            'note': '招募：run_action recruit_leader {leader_id}；指派：run_action assign_leader {leader_id, fleet_id}（指挥官→军事舰队、科学家→科学船）'}
+
+
+@action('recruit_leader', '【会改动游戏】从领袖池招募一名领袖——和"招募领袖"界面一样（游戏校验、扣费用）。只能招领袖池里的人',
+        params={'leader_id': '领袖 ID（list_leaders 的 recruitable_pool 里的）', 'dry_run': '只校验，默认 false'})
+def _recruit_leader(ctx, leader_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, pool = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid in mine:
+        raise ValueError(f'领袖 {lid} 已经是我方领袖，不用招募')
+    if lid not in pool:
+        raise ValueError(f'领袖 {lid} 不在领袖池里（池里：{sorted(pool)}）')
+    r = ctx.pipe().request('recruit_leader', leader_id=int(lid), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('dismiss_leader', '【会改动游戏，不可逆】解雇一名我方领袖——和领袖界面 Dismiss 一样（游戏校验、扣解雇花费）。'
+        '解雇后不再付他的月维护费（领袖维护费是凝聚力）。不能解雇统治者（元首）',
+        params={'leader_id': '我方领袖 ID（list_leaders 的 our_leaders 里的）', 'dry_run': '只校验，默认 false（先 dry_run 看花费）'})
+def _dismiss_leader(ctx, leader_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, _ = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid not in mine:
+        raise ValueError(f'领袖 {lid} 不是我方已有领袖')
+    _, c = s.country(None)
+    if str(c.get('ruler')) == lid:
+        raise ValueError(f'领袖 {lid} 是统治者，不能解雇')
+    r = ctx.pipe().request('dismiss_leader', leader_id=int(lid), dry_run=bool(dry_run))
+    l = mine[lid]
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
+            'leader': {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level')}}
+
+
+@action('assign_leader', '【会改动游戏】指派 / 调动 / 解除领袖——和领袖指派界面一样（游戏校验职业、岗位是否有效）。三选一：'
+        'fleet_id（指挥官 → 军事舰队、科学家 → 科学船，挂到第一艘船 / 旗舰）、planet_id（官员 → 我方星球当总督）、unassign=true（解除当前岗位）。'
+        '只能动我方已有领袖（领袖池里的先 recruit_leader）',
+        params={'leader_id': '我方领袖 ID', 'fleet_id': '目标舰队 ID', 'planet_id': '目标星球 ID（官员当总督）',
+                'unassign': '解除当前岗位，默认 false', 'replace': '目标舰队已有领袖时仍然指派（游戏自己处理原领袖），默认 false',
+                'dry_run': '只校验，默认 false'})
+def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool = False, replace: bool = False,
+                   dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, pool = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid not in mine:
+        raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
+    cls = mine[lid].get('class')
+    if sum(x is not None and x is not False for x in (fleet_id, planet_id, unassign or None)) != 1:
+        raise ValueError('fleet_id / planet_id / unassign 必须且只能给一个')
+    if unassign:
+        # 【已验证 dry-run】岗位类型 0 + 目标 -1 = 解除指派
+        ty, target, extra = 0, 0xffffffff, {}
+    elif planet_id is not None:
+        if cls != 'official':
+            raise ValueError(f'星球总督要官员（official），领袖 {lid} 是 {cls}')
+        p = (s._section('planets')['planet']).get(str(planet_id)) or {}
+        if str(p.get('owner')) != str(s.player_country_id()):
+            raise ValueError(f'星球 {planet_id} 不是我方星球')
+        # 【已验证 dry-run】类型 1 + 星球 ID（填殖民地 ID 会被拒）
+        ty, target, extra = 1, int(planet_id), {}
+    else:
+        own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
+        f = own.get(str(fleet_id))
+        if not f:
+            raise ValueError(f'舰队 {fleet_id} 不是我方舰队')
+        want = {'shipclass_military': 'commander', 'shipclass_science_ship': 'scientist'}.get(f['class'])
+        if not want:
+            raise ValueError(f'舰队 {fleet_id} 是 {f["class"]}，目前只支持军事舰队（指挥官）和科学船（科学家）')
+        if cls != want:
+            raise ValueError(f'{f["class"]} 要 {want}，领袖 {lid} 是 {cls}')
+        ships = s._section('fleet').get(str(fleet_id), {}).get('ships') or []
+        ships = list(ships) if isinstance(ships, (list, tuple)) else [ships]
+        if not ships:
+            raise ValueError(f'舰队 {fleet_id} 没有船')
+        if not replace:
+            for olid, ol in mine.items():
+                loc = ol.get('location') if isinstance(ol.get('location'), dict) else {}
+                if loc.get('type') == 'ship' and str(loc.get('id')) in {str(x) for x in ships} and olid != lid:
+                    raise ValueError(f'舰队 {fleet_id} 已有领袖 {olid}；先 unassign 他，或 replace=true')
+        ty, target, extra = 2, int(ships[0]), {'ship_id': int(ships[0])}
+    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=10, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), **extra}
+
+
+# ---------------- 使节（envoy；就是 class=envoy 的领袖，走领袖指派命令） ----------------
+# 【已验证，读内存】AI 使节的岗位结构：改善关系 = {4 empire, 任务 0, 对方国家 ID}；破坏关系 = {4, 任务 1, 国家 ID}；
+# 间谍网 = {7, 任务 8, 间谍网 ID}；首次接触 = {8 first_contact_system, 任务 5, 首次接触编号}；闲置 = {0, 10, -1}。
+# 【更正 2026-11-30】首次接触的目标是存档 first_contacts.contacts 的编号，不是星系：AI 使节 location.id 与它负责的
+# 首次接触记录编号逐条相等（22 → 22、28 → 28…），记录自己的 location 才是星系。
+# 【坑】游戏校验连不存在的国家都放行，这里只允许已接触、非我方的国家。
+_ENVOY_TASK = {'improve': 0, 'harm': 1}
+
+
+def _my_first_contacts(s) -> list:
+    """存档 first_contacts.contacts 里 owner = 我方的记录（我方对别人的首次接触进度）。"""
+    me = str(s.player_country_id())
+    out = []
+    for k, v in ((s._section('first_contacts') or {}).get('contacts') or {}).items():
+        if not isinstance(v, dict) or str(v.get('owner')) != me:
+            continue
+        lid = v.get('leader')
+        out.append({'first_contact_id': int(k), 'country_id': int(v.get('country')), 'status': v.get('status'),
+                    'stage': v.get('stage'), 'clues': v.get('clues'), 'difficulty': v.get('difficulty'),
+                    'days_left': v.get('days_left'), 'started': v.get('date'),
+                    'system_id': v.get('location'), 'system': s._system_name(v.get('location')),
+                    'envoy_id': None if lid in (None, '4294967295') else int(lid)})
+    return out
+
+
+@action('list_first_contacts', '我方的首次接触（只读）：对哪个国家、进行中 / 已完成、阶段、线索、有没有使节在做。'
+        '首次接触完成前和对方不能通讯（communications=false），宣称 / 外交都做不了',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_first_contacts(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+    rows = _my_first_contacts(s)
+    for r in rows:
+        r['country'] = render(names.get(str(r['country_id'])))
+    rows.sort(key=lambda r: (r['status'] != 'in_progress', r['first_contact_id']))
+    return {'first_contacts': rows,
+            'note': '派使节推进：run_action assign_envoy {leader_id, mission: "first_contact", country_id 或 first_contact_id}'}
+
+
+@action('list_envoys', '我方使节（只读）：每个使节现在在干什么（闲置 / 改善关系 / 破坏关系 / 间谍网 / 首次接触）、对哪个国家',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_envoys(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    mine, _ = _leader_pool(s)
+    names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+    out = []
+    for lid, l in mine.items():
+        if l.get('class') != 'envoy':
+            continue
+        loc = l.get('location') if isinstance(l.get('location'), dict) else {}
+        row = {'leader_id': int(lid), 'name': s._leader_name(lid), 'level': l.get('level'),
+               'assignment': loc.get('assignment') or 'idle'}
+        if loc.get('type') == 'empire':
+            row['country_id'] = loc.get('id')
+            from .localisation import render
+            row['country'] = render(names.get(str(loc.get('id'))))
+        elif loc.get('type') == 'first_contact_system':
+            row['first_contact_id'] = loc.get('id')
+            fc = next((f for f in _my_first_contacts(s) if str(f['first_contact_id']) == str(loc.get('id'))), None)
+            if fc:
+                from .localisation import render
+                row['country_id'] = fc['country_id']
+                row['country'] = render(names.get(str(fc['country_id'])))
+        elif loc:
+            row['target_id'] = loc.get('id')
+        out.append(row)
+    return {'envoys': out, 'note': '派遣：run_action assign_envoy {leader_id, country_id, mission: improve|harm|first_contact}；撤回：assign_envoy {leader_id, recall: true}'}
+
+
+@action('assign_envoy', '【会改动游戏】派使节去某国改善关系 / 破坏关系、去做首次接触，或撤回——和外交界面派使节一样（领袖指派命令）。'
+        '改善关系每月涨对方看法，也满足"有使馆 OR 有使节在改善关系"这类条件；'
+        '首次接触（first_contact）= 派使节去推进首次接触，完成后才能和对方通讯（communications），之后才能宣称 / 外交',
+        params={'leader_id': '我方使节 ID（list_envoys 里的）', 'country_id': '对方国家 ID（已接触；first_contact 时用它找进行中的首次接触）',
+                'mission': 'improve（改善关系，默认）/ harm（破坏关系）/ first_contact（首次接触）/ spy_network（建 / 维护间谍网，提高情报等级）',
+                'first_contact_id': 'first_contact 时可直接给首次接触编号（list_first_contacts 里的），代替 country_id',
+                'recall': '撤回（变闲置），默认 false', 'dry_run': '只校验，默认 false'})
+def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', recall: bool = False, dry_run: bool = False,
+                  first_contact_id=None) -> dict:
+    s = ctx.snapshot(300)
+    mine, pool = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid not in mine:
+        raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
+    if mine[lid].get('class') != 'envoy':
+        raise ValueError(f'领袖 {lid} 是 {mine[lid].get("class")}，不是使节（envoy）')
+    if recall:
+        ty, task, target = 0, 10, 0xffffffff
+    else:
+        if mission == 'first_contact':
+            fcs = _my_first_contacts(s)
+            fc = None
+            if first_contact_id is not None:
+                fc = next((f for f in fcs if f['first_contact_id'] == int(first_contact_id)), None)
+            elif country_id is not None:
+                fc = next((f for f in fcs if f['country_id'] == int(country_id) and f['status'] == 'in_progress'), None)
+            else:
+                raise ValueError('first_contact 要给 country_id 或 first_contact_id（list_first_contacts 里的）')
+            if not fc:
+                raise ValueError('没有这条进行中的首次接触（看 list_first_contacts）')
+            if fc['status'] != 'in_progress':
+                raise ValueError(f'首次接触 {fc["first_contact_id"]} 状态是 {fc["status"]}，不是进行中')
+            ty, task, target = 8, 5, fc['first_contact_id']
+            r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
+            return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'first_contact': fc}
+        if mission == 'spy_network':
+            # 间谍网对每对国家都预先存在（存档 spy_networks.<ID> = {owner, target, leader?, power?}），派使节 = 岗位 {7, 任务 8, 间谍网 ID}
+            # （AI 使节岗位同款，CLAUDE.md "使节"条）
+            if country_id is None:
+                raise ValueError('spy_network 要给 country_id')
+            cid = str(int(country_id))
+            if cid == str(s.player_country_id()) or cid not in s.known_country_ids():
+                raise ValueError(f'国家 {cid} 不是已接触的他国')
+            me = str(s.player_country_id())
+            net = next((k for k, v in (s._section('spy_networks') or {}).items()
+                        if isinstance(v, dict) and str(v.get('owner')) == me and str(v.get('target')) == cid), None)
+            if net is None:
+                raise ValueError(f'存档里没有我方对 {cid} 的间谍网对象')
+            r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=7, target=int(net), task=8, dry_run=bool(dry_run))
+            return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'spy_network_id': int(net)}
+        if mission not in _ENVOY_TASK:
+            raise ValueError("mission 只能是 improve / harm / first_contact / spy_network")
+        if country_id is None:
+            raise ValueError('要给 country_id（或 recall=true）')
+        cid = str(int(country_id))
+        if cid == str(s.player_country_id()) or cid not in s.known_country_ids():
+            raise ValueError(f'国家 {cid} 不是已接触的他国')
+        ty, task, target = 4, _ENVOY_TASK[mission], int(cid)
+    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('list_council', '议会（只读）：元首 + 各议会席位（Head of Research 等）、现任、空缺、能任的职业和我方空闲的合适人选；当前议程进度',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_council(ctx, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    gov = c.get('government') or {}
+    CP = s._section('council_positions') or {}
+    CP = CP.get('council_positions', CP)
+    mine, pool = _leader_pool(s)
+    cls_of = actions_automation._councilor_classes()
+    seated = {}
+    for lid, l in mine.items():
+        cl = l.get('council_location') if isinstance(l.get('council_location'), dict) else None
+        if cl and cl.get('type') == 'council_position':
+            seated[str(cl.get('id'))] = lid
+    positions = []
+    for pos_id in _as_list_any(gov.get('council_positions')):
+        cp = CP.get(str(pos_id)) or {}
+        t = cp.get('type')
+        lid = str(cp.get('leader')) if cp.get('leader') is not None else seated.get(str(pos_id))
+        row = {'position_id': int(pos_id), 'type': t, 'name': render({'key': t}) if t else None,
+               'classes': cls_of.get(str(t), []), 'vacant': lid is None}
+        if lid is not None:
+            l = mine.get(lid) or {}
+            row['leader'] = {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level')}
+        positions.append(row)
+    def busy(l):
+        loc = l.get('location') if isinstance(l.get('location'), dict) else {}
+        return loc.get('type') not in (None, 'none')
+    free = [{'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level'),
+             'has_other_job': busy(l)}
+            for lid, l in mine.items() if not (isinstance(l.get('council_location'), dict) and l['council_location'].get('type'))
+            and str(c.get('ruler')) != lid]
+    ruler = c.get('ruler')
+    return {'ruler': {'leader_id': int(ruler), 'name': s._leader_name(str(ruler)), 'class': (mine.get(str(ruler)) or {}).get('class')}
+            if ruler is not None else None,
+            'positions': positions, 'candidates_not_on_council': free,
+            'pool_size': len(pool),
+            'agenda': {'current': gov.get('council_agenda'), 'progress': _f_or_none(gov.get('council_agenda_progress'))},
+            'note': '指派：run_action assign_council {leader_id, position}（position = position_id 或席位类型名）。'
+                    '空缺席位没有合适人选：recruit_leader 先招（领袖池里有人），再 assign_council。'
+                    '议程：list_agendas / set_agenda（没设议程 = 议程进度白白不涨）'}
+
+
+@action('assign_council', '【会改动游戏】把我方领袖放进议会席位——和议会界面点空席位选人一样（游戏校验职业：Head of Research 要科学家等）',
+        params={'leader_id': '我方领袖 ID（领袖池里的先 recruit_leader）', 'position': '席位 ID（list_council 的 position_id）或类型名（councilor_research 等）',
+                'dry_run': '只校验，默认 false'})
+def _assign_council(ctx, leader_id, position, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    mine, pool = _leader_pool(s)
+    lid = str(int(leader_id))
+    if lid not in mine:
+        # 【坑】游戏校验允许指派领袖池里没招的人（同 assign_leader），这里拦
+        raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
+    _, c = s.country(None)
+    gov = c.get('government') or {}
+    CP = s._section('council_positions') or {}
+    CP = CP.get('council_positions', CP)
+    ids = [str(x) for x in _as_list_any(gov.get('council_positions'))]
+    pos = str(position)
+    if pos not in ids:
+        hit = [x for x in ids if (CP.get(x) or {}).get('type') == pos]
+        if not hit:
+            raise ValueError(f'没有席位 {position}；本国席位：' + ', '.join(f'{x}={(CP.get(x) or {}).get("type")}' for x in ids))
+        pos = hit[0]
+    want = actions_automation._councilor_classes().get(str((CP.get(pos) or {}).get('type')), [])
+    cls = mine[lid].get('class')
+    if want and cls not in want:
+        raise ValueError(f'席位 {(CP.get(pos) or {}).get("type")} 要 {want}，领袖 {lid} 是 {cls}')
+    # 岗位 {9 = 议会席位, 任务 10, 席位 ID}（2026-12-02 录制）
+    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=9, target=int(pos), task=10, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'position_id': int(pos),
+            'position_type': (CP.get(pos) or {}).get('type')}
+
+
+# ---------------- Elections (2026-12-02, static; not exercised in game yet) ----------------
+@action('support_candidate', '【会改动游戏】在选举中支持某位候选人（花凝聚力）——和选举界面点候选人旁的支持按钮一样（游戏校验：候选人有效、凝聚力够、在选举期）。'
+        '民主制才有选举；存档 country.next_election 是下次选举日期',
+        params={'leader_id': '候选人（领袖 ID）', 'dry_run': '只校验，默认 false'})
+def _support_candidate(ctx, leader_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    _, c = s.country(None)
+    r = ctx.pipe().request('support_candidate', leader_id=int(leader_id), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'next_election': c.get('next_election'), 'dry_run': bool(dry_run)}

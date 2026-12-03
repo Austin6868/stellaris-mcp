@@ -108,6 +108,12 @@ def _scan_mtimes() -> dict[str, float]:
             out[name] = (_PKG_DIR / f'{name}.py').stat().st_mtime
         except OSError:
             pass
+    # actions_core / actions_<domain>: not in _RELOAD_ORDER, the actions_registry facade reloads them all in order
+    for p in _PKG_DIR.glob('actions_*.py'):  # includes the facade itself (already listed; same value)
+        try:
+            out[p.stem] = p.stat().st_mtime
+        except OSError:
+            pass
     return out
 
 

@@ -148,6 +148,14 @@ def _domestic_alerts(s, add) -> None:
                     'other month although trade value covers it (cause unknown, TODO(RE)) - count on half the order, or buy the rest '
                     'one-off (market)', {'resource': f['resource']},
                     title='Monthly trade not filled', priority='HIGH')
+        # Planetary deficit logistics (minister 2440.10: an unexplained -362 trade/month line)
+        dc = actions_economy.planet_deficit_costs(s)
+        tin = _f_float(st['income'].get('trade'))
+        if dc['total_trade_per_month'] > max(50.0, 0.15 * tin):
+            add('planet_deficit_logistics', f"colonies with local deficits cost {dc['total_trade_per_month']:.0f} trade/month "
+                f"({', '.join(f'{r} {v:.0f}' for r, v in list(dc['by_resource'].items())[:4])}); worst: "
+                + ', '.join(f"{x['planet']} {x['resource']} -{x['local_deficit']:.0f} = {x['trade_per_month']:.0f}" for x in dc['top'][:4])
+                + ' - deficit_costs', {}, title='Planetary deficit logistics', priority='MEDIUM')
         caps = _resource_caps(s)
         for r, cap in caps.items():
             have_r = st['stock'].get(r, 0.0)

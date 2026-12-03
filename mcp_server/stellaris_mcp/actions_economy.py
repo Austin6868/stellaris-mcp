@@ -514,3 +514,58 @@ def _resource_jobs(ctx, resource: str = 'minerals', max_age_s: float = 120) -> d
                note='unemployed = colony civilians in pop units (100 = one job). Levers: set_job_limit / set_favorite_job / build '
                     '{kind: district} where producers are full and unemployed >= 100 / resettle_pops toward free producer jobs')
     return out
+
+
+# ---------------- Planetary deficit logistics (budget category planet_resource_deficit) ----------------
+_DEFICIT_RATE: dict = {}
+
+
+def _deficit_rates() -> dict:
+    """common/strategic_resources deficit_trade_conversion_mult per resource (energy / minerals / food 0.125, consumer goods
+    0.25, alloys 0.5, motes / gases / crystals 1.25 ...), as positive trade per unit."""
+    if _DEFICIT_RATE:
+        return _DEFICIT_RATE
+    import re
+    from . import config
+    txt = (config.GAME_DIR / 'common' / 'strategic_resources' / '00_strategic_resources.txt').read_text(encoding='utf-8-sig', errors='replace')
+    heads = list(re.finditer(r'^(\w+)\s*=\s*\{', txt, re.M))
+    for i, m in enumerate(heads):
+        body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
+        mm = re.search(r'deficit_trade_conversion_mult\s*=\s*(-?[\d.]+)', body)
+        if mm:
+            _DEFICIT_RATE[m.group(1)] = -float(mm.group(1))
+    return _DEFICIT_RATE
+
+
+def planet_deficit_costs(s) -> dict:
+    """Trade paid each month to supply colonies whose local output of a resource is below their local upkeep (galaxy setting
+    "Planetary Deficit Logistics Costs", default 1.0): sum over colonies and resources of -colony.profits[r] x rate[r].
+    [verified 2440.11: 362.7 computed vs budget planet_resource_deficit 362.6]. Minister 2440.10 asked what this line was."""
+    from .localisation import render
+    rate = _deficit_rates()
+    by_res, rows = {}, []
+    for pid, p, _cid, col in _plan_colonies(s):
+        for r, v in (col.get('profits') or {}).items():
+            v = _f_float(v)
+            if v < 0 and r in rate:
+                cost = -v * rate[r]
+                by_res[r] = by_res.get(r, 0.0) + cost
+                rows.append({'planet_id': pid, 'planet': render(p.get('name')), 'resource': r, 'local_deficit': round(-v, 1),
+                             'trade_per_month': round(cost, 1)})
+    rows.sort(key=lambda x: -x['trade_per_month'])
+    _, c = s.country(None)
+    budget = _f_float((((c.get('budget') or {}).get('current_month') or {}).get('expenses') or {}).get('planet_resource_deficit', {}).get('trade'))
+    return {'total_trade_per_month': round(sum(by_res.values()), 1), 'budget_line': round(budget, 1),
+            'by_resource': {r: round(v, 1) for r, v in sorted(by_res.items(), key=lambda x: -x[1])},
+            'rate_per_unit': {r: rate[r] for r in by_res}, 'top': rows[:12],
+            'levers': 'produce the resource on the planet that consumes it (strategic resources cost 1.25 trade per unit short - '
+                      'refineries / mining stations feed the empire stock, not the planet), or move the consuming buildings / jobs to '
+                      'planets that produce it; the rate is a galaxy setting'}
+
+
+@action('deficit_costs', '行星缺口物流费（只读）：预算里的 planet_resource_deficit（每月贸易值）按星球 / 资源拆开——某殖民地本地某资源产出 < 本地消耗，'
+        '缺口要从帝国其他地方运来，每单位按资源收贸易值（能量 / 矿物 / 食物 0.125，消费品 0.25，合金 0.5，战略资源 1.25）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _deficit_costs(ctx, max_age_s: float = 120) -> dict:
+    s = ctx.snapshot(max_age_s)
+    return {'snapshot_date': s.date, **planet_deficit_costs(s)}

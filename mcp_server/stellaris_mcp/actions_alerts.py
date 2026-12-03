@@ -134,6 +134,15 @@ def _domestic_alerts(s, add) -> None:
         from . import actions_market
         for f in actions_market.monthly_trade_fills(s):
             if not f['filled_last_month']:
+                # Known alternating fill (motes, 2436-37): if the two-month average still keeps the resource from falling,
+                # list it without stopping war_loop (minister 2437: it stopped the loop every other month)
+                avg = (f['last_month'] + f['this_month']) / 2
+                if abs(f['this_month']) >= 0.95 * abs(f['ordered']) and st['net'].get(f['resource'], 0.0) + avg >= 0:
+                    add('monthly_trade_alternating', f"{f['resource']}: order {f['ordered']:+.0f} ran this month but not last month; two-month "
+                        f"average {avg:+.0f} with structural net {st['net'].get(f['resource'], 0.0):+.0f} keeps the stock "
+                        f"({st['stock'].get(f['resource'], 0.0):.0f}) from falling", {'resource': f['resource']},
+                        title='Monthly trade runs every other month', priority='LOW')
+                    continue
                 add('monthly_trade_not_filled', f"{f['resource']}: monthly order {f['ordered']:+.0f} but last month executed {f['last_month']:+.0f} "
                     f"(this month {f['this_month']:+.0f}); trade value {st['stock'].get('trade', 0.0):.0f}. Seen 2436-37: the motes buy runs every "
                     'other month although trade value covers it (cause unknown, TODO(RE)) - count on half the order, or buy the rest '

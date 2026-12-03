@@ -333,6 +333,11 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
 - **Growth check every 5 game years:** pops, research/month, colonies, rank, empty building slots,
   unemployed pops. If any is flat, find out why before doing anything else. Pop growth stalled for
   8 years unnoticed in campaign 4, because emigration outran growth on the capital.
+- **Read the expense side before patching the market (campaign 6, 2415).** `query_gamestate
+  country.0.budget.current_month.expenses` showed artisans eating 932 minerals/month for CG that was
+  then sold at 0.45 trade while minerals cost 4.0 and farmer jobs sat half empty. Cutting artisan limits
+  (`set_job_limit`) and making farmer the favorite job turned minerals -26 -> +290 and food -190 -> -73
+  in two months. Ask what each converter job costs versus what its output is worth.
 - **Don't hoard.** A stockpile above ~1 year of income means a missing plan. Keep edicts on whenever
   unity allows; bankruptcy silently cancelled all edicts and nobody turned them back on for ~20 years.
 - **Do the math before locking choices.** For policies (10-year lock), building replacements and

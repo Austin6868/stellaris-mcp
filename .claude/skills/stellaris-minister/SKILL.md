@@ -221,7 +221,10 @@ for 75 years.
   mid-game bank the trade (and unity) and put resources into permanent growth (pops, jobs, habitats, traditions /
   perks / colony ascension); switch the big monthly buys (and score-only edicts like farming/capacity subsidies)
   on in the final years. Stockpiles are CAPPED (trade 60,000, consumer goods 25,000 in campaign 6, 2378): once a
-  bank hits its cap the extra income is wasted, so then spend the flow (monthly buys) instead. Campaign 6, 2373: two subsidy edicts listed at 30 unity cost ~395 unity/mo because edict
+  bank hits its cap the extra income is wasted, so then spend the flow (monthly buys) instead.
+  Emperor (2399): "low-long-term-cost investments must be made" - when alloys/minerals sit at or near the cap,
+  spend them on one-off investments: fleet refits, building upgrades (factory_3/foundry_3/capital add jobs),
+  districts, habitat districts. Check strategic upkeep (motes/crystals) afterwards and raise those buys. Campaign 6, 2373: two subsidy edicts listed at 30 unity cost ~395 unity/mo because edict
   costs scale with sprawl over the admin cap - check the unity balance the year after enabling any edict.
 - Adopt traditions as soon as unity allows (`get_traditions` / `adopt_tradition`); pick ascension perks
   when a slot opens; use edicts and policies (`list_edicts`, `list_policies`).

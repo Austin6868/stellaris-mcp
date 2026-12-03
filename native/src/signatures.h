@@ -807,6 +807,15 @@ inline constexpr int kFgVtbl = 0x25;
 inline constexpr int kFgVecVtbl = 0x46;
 inline constexpr int kFgVecAssign = 0x60;
 
+// Emergency FTL (2026-12-03, static; minister: fleet combat-locked at a starhold): command vtable 0x255ffe0, 0x28 bytes:
+// header + +0x20 fleet ID. Fleet panel button sub_13ebbf0 builds it on the heap and posts it. Validator (slot 0x40) sub_b53f50:
+// fleet valid -> sub_f53c60(fleet + 0x510, reason) = EMERGENCY_FTL_NOT_MOBILE / _DAYS_LEFT / _NO_ESCAPE checks; clone slot 0x60
+// = sub_60d440. Unique match at 0x13ebc60 (v4.6.0).
+inline constexpr const char* kEmergencyFtlCmd =
+    "B9 28 00 00 00 E8 ?? ?? ?? ?? 8B 4B 30 48 8D 15 ?? ?? ?? ?? 45 33 C0 48 89 44 24 30 48 89 10 33 D2 89 48 20 48 8B C8 C7 40 08 "
+    "FF FF FF FF 44 89 40 0C C7 40 10 00 00 FF FF 66 44 89 40 14 44 88 40 16 44 89 40 18 48 83 C4 20 5B";
+inline constexpr int kEfVtbl = 0x10;
+
 // Fleet split / "new fleet from ships" (2026-12-02, static): command vtable 0x2560150, 0x78 bytes, built by the fleet view
 // sub_13a0040 (FLEET_IN_FTL / NOT_ALLOWED_TO_LEAVE_FLEET in its validator sub_b55370): +0x20 country; +0x28 CVector<u32> of
 // ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 DESTINATION fleet ID: -1 = a new fleet

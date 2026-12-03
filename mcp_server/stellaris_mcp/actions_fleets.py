@@ -999,6 +999,20 @@ def _enforce_merge_moves(ctx) -> dict:
     return {'ok': all(a.get('ok', True) and not a.get('error') for a in acts), 'actions': acts, 'pending': len(_load_merge_moves())}
 
 
+# ---------------- Emergency FTL (2026-12-03, minister: 1st Fleet combat-locked at the Firam starhold, move_fleet cannot leave) ----------------
+@action('emergency_retreat', '【会改动游戏】紧急超光速跳跃（Emergency FTL）——和舰队界面的紧急撤退按钮一样：脱离战斗、离开星系，舰队进入"失踪"（MIA）'
+        '一段时间后回到最近的我方星系，代价是可能损失 / 损伤部分船（游戏规则）。交战中 move_fleet 走不掉时用。游戏校验：不能移动、冷却中、无处可逃会被拒并给原因',
+        params={'fleet_id': '我方舰队 ID', 'dry_run': '只校验，默认 false'})
+def _emergency_retreat(ctx, fleet_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    fid = str(int(fleet_id))
+    _, mc = s.country(str(s.player_country_id()))
+    if fid not in {str(x.get('fleet')) for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)}:
+        raise ValueError(f'舰队 {fid} 不是我方舰队')
+    r = ctx.pipe().request('fleet_emergency_ftl', fleet_id=int(fid), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
 # ---------------- Split ships off a fleet (2026-12-02, minister: detach a small escort from the main stack) ----------------
 def _ship_size_of(s, ship_id) -> str | None:
     sh = (s._section('ships') or {}).get(str(ship_id)) or {}

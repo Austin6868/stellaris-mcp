@@ -43,6 +43,7 @@ struct {
     const void* land_vtbl = nullptr;
     const void* stance_vtbl = nullptr;
     const void* split_vtbl = nullptr;
+    const void* emergency_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -286,6 +287,30 @@ int stance_raw(uint32_t fid, int stance, uint32_t player, bool dry, char* msg, s
     }
 }
 
+int emergency_raw(uint32_t fid, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.emergency_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
+        char why[600];
+        if (!validate_with_reason(c, why, sizeof why)) {
+            snprintf(msg, cap, "game rejected the emergency FTL: %s", why[0] ? why : "(no reason text)");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts an emergency FTL jump for fleet %u", fid); return 1; }
+        void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "fleet %u: emergency FTL jump ordered", fid);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the emergency FTL command");
+        return -1;
+    }
+}
+
 int land_raw(uint32_t fid, uint32_t target, bool append, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         if (!check_fleet(fid, player, msg, cap)) return 0;
@@ -449,6 +474,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* fl = find_first("LandArmiesCmd", kLandArmiesCmd)) G.land_vtbl = scan::rel32(fl + kLandArmiesVtbl);
     if (uint8_t* fs = find_first("FleetStanceCmd", kFleetStanceCmd)) G.stance_vtbl = scan::rel32(fs + kFleetStanceVtbl);
     if (uint8_t* sp = find_first("FleetSplitCmd", kFleetSplitCmd)) G.split_vtbl = scan::rel32(sp + kFsVtbl);
+    if (uint8_t* ef = find_first("EmergencyFtlCmd", kEmergencyFtlCmd)) G.emergency_vtbl = scan::rel32(ef + kEfVtbl);
     bool ok = G.alloc && G.post && G.move_vtbl && G.move_validate && G.fleet_tbl && G.planet_tbl && G.merge_vtbl && G.vec_vtbl &&
               G.vec_assign;
     bridge::log::write("fleet commands ready: %d", ok);
@@ -494,6 +520,17 @@ bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::str
     int rc = merge_raw(ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.merge_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet merge %zu fleets (first %u) rc=%d %s", ids.size(), ids[0], rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool emergency_ftl(uint32_t fid, uint32_t player, bool dry, std::string& out) {
+    if (!(G.emergency_vtbl && G.fleet_tbl && G.post)) { out = "emergency FTL not available (signature missing)"; return false; }
+    char msg[700];
+    uint64_t before = commands::enqueue_count();
+    int rc = emergency_raw(fid, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.emergency_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet %u emergency FTL rc=%d %s", fid, rc, msg);
     out = msg;
     return rc == 1;
 }

@@ -991,6 +991,17 @@ std::string handle(const std::string& line) {
             [ids, dry](std::string& out) { return fleet::merge(ids, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_emergency_ftl") {
+        // {fleet_id, dry_run}
+        auto f = req.find("fleet_id");
+        if (f == req.end() || f->second.kind != json::Value::Number) return error_response(id, "fleet_emergency_ftl needs fleet_id");
+        uint32_t fid = static_cast<uint32_t>(f->second.num);
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [fid, dry](std::string& out) { return fleet::emergency_ftl(fid, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "fleet_split") {
         // {fleet_id, ship_ids: "1,2,3", dry_run}
         auto f = req.find("fleet_id");

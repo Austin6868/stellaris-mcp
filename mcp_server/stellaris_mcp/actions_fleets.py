@@ -821,7 +821,8 @@ def _set_pursuit_leash(ctx, fleet_id, system_id=None, remove: bool = False) -> d
 
 @action('enforce_pursuit_leashes', '【会改动游戏】检查所有拴绳：拴住的舰队正往别的星系走（目的地在拴绳星系外）或已经离开，就下令回到拴绳星系（替换当前指令，'
         '包括跟随攻击）。war_loop.py 每步自动调用',
-        params={'dry_run': '只报告不下令，默认 false'})
+        params={'dry_run': '只报告不下令，默认 false'},
+        skip_verify_if=lambda ctx, *a, **k: not _load_leashes())
 def _enforce_pursuit_leashes(ctx, dry_run: bool = False) -> dict:
     L = _load_leashes()
     if not L:
@@ -991,7 +992,8 @@ def enforce_merge_moves_live(ctx, base=None, live=None) -> list:
 
 
 @action('enforce_merge_moves', '【会改动游戏】补发 merge_fleets {then_move_to_*} 登记的移动令：合并已落地（只剩一支）的就下移动令。'
-        'war_loop 每 2 个游戏日自动调；不跑 war_loop、合并完（取消暂停过一天）后手动调一次', params={})
+        'war_loop 每 2 个游戏日自动调；不跑 war_loop、合并完（取消暂停过一天）后手动调一次', params={},
+        skip_verify_if=lambda ctx, *a, **k: not _load_merge_moves())
 def _enforce_merge_moves(ctx) -> dict:
     acts = enforce_merge_moves_live(ctx)
     return {'ok': all(a.get('ok', True) and not a.get('error') for a in acts), 'actions': acts, 'pending': len(_load_merge_moves())}
@@ -1075,6 +1077,7 @@ def enforce_escorts_live(ctx, base, live=None) -> list:
 
 
 @action('enforce_escorts', '【会改动游戏】立刻检查一次所有护航（set_escort）：跟随舰队不在护航舰队所在星系就调过去（被动）。war_loop 每 2 个游戏日自动调',
-        params={})
+        params={},
+        skip_verify_if=lambda ctx, *a, **k: not _load_escorts())
 def _enforce_escorts(ctx) -> dict:
     return {'ok': True, 'actions': enforce_escorts_live(ctx, ctx.snapshot(None))}

@@ -1264,7 +1264,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - Hot reload: server.py watches `actions_*.py` mtimes; any change reloads the facade, which reloads core first (REGISTRY rebuilt),
   then every domain. MCP server processes started before this change only watch actions_registry.py: reconnect once.
   Workaround without reconnecting: after editing a domain module, `touch actions_registry.py` - old servers see its mtime change
-  and the facade reloads every part (expected from the reload code; first real check: minister's server, 2026-12-02).
+  and the facade reloads every part ([verified 2026-12-02] the minister's long-running server got wars_live / enforce_merge_moves this way).
 - Split was generated mechanically (AST, cross-domain names rewritten); verified: 151 registrations identical (name / description /
   params), every old top-level name still exported, ruff clean (no undefined names), live read-only smoke test 73 OK / 0 failed.
 - New action: put it in the matching domain module; `tests/unit` checks duplicate names across all parts, duplicate action names,

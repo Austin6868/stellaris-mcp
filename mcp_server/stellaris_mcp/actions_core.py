@@ -29,14 +29,15 @@ class Action:
 REGISTRY: dict[str, Action] = {}
 
 
-def action(name: str, description: str, params: dict[str, str] | None = None):
+def action(name: str, description: str, params: dict[str, str] | None = None, skip_verify_if: Callable[..., bool] | None = None):
+    """skip_verify_if(ctx, **params) -> True: nothing to do, run without the before/after save comparison (two dumps)."""
     def deco(fn):
         f = fn
         # 会改动游戏的操作（说明里带"会改动游戏"）：实投时前后各取一次存档，对比关键事实，返回 confirmed + changes。
         # 起因（2026-12-01 第 4 局复盘）：build_outpost 吞掉 dry_run 真下了令、换建报失败其实成功、驱逐舰单因涨价执行失败没人发现——
         # 光看 output 不可靠。生命周期操作（读档 / 新局 / 回主菜单）不包。
         if '会改动游戏' in description and name not in ('exit_to_menu', 'new_game', 'load_game'):
-            f = _with_confirmation(fn, name)
+            f = _with_confirmation(fn, name, skip_verify_if)
         f = _with_arg_check(fn, f, name)
         REGISTRY[name] = Action(name, description, params or {}, f, _with_arg_check(fn, fn, name))
         return fn
@@ -193,13 +194,20 @@ def _diff_facts(a: dict, b: dict) -> list[str]:
     return ch
 
 
-def _with_confirmation(fn, name):
+def _with_confirmation(fn, name, skip_verify_if=None):
     import functools
 
     @functools.wraps(fn)
     def run(ctx, *args, **kwargs):
         if kwargs.get('dry_run') or kwargs.get('list'):
             return fn(ctx, *args, **kwargs)
+        # Minister 2026-12-02: enforce_merge_moves with nothing pending still paid two exports and returned a long
+        # diff of pops / stockpiles that just moved with the running game
+        if skip_verify_if is not None and skip_verify_if(ctx, *args, **kwargs):
+            res = fn(ctx, *args, **kwargs)
+            if isinstance(res, dict):
+                res.setdefault('note', 'nothing to do: no before/after save comparison')
+            return res
         try:
             before = _facts(ctx.snapshot(0))
         except Exception:  # noqa: BLE001

@@ -594,7 +594,8 @@ def track_positions(s) -> dict:
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
         f = F.get(fid) or {}
-        if not fid or f.get('ship_class') not in ('shipclass_military', 'shipclass_transport'):
+        # science ships too (minister 2446: three ships on special-project orders looked stuck - they were on long routes)
+        if not fid or f.get('ship_class') not in ('shipclass_military', 'shipclass_transport', 'shipclass_science_ship'):
             continue
         sysid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
         prev = old.get(fid) or {}
@@ -696,7 +697,8 @@ def our_war_fleets(s) -> list:
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
         f = F.get(fid) or {}
-        if not fid or f.get('ship_class') not in ('shipclass_military', 'shipclass_transport'):
+        # science ships too (minister 2446: three ships on special-project orders looked stuck - they were on long routes)
+        if not fid or f.get('ship_class') not in ('shipclass_military', 'shipclass_transport', 'shipclass_science_ship'):
             continue
         mm = f.get('movement_manager') or {}
         sysid = str((mm.get('coordinate') or {}).get('origin'))

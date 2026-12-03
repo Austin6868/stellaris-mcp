@@ -967,7 +967,19 @@ def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
     sci = [f for f in s.fleets_of(me) if 'science' in str(f.get('class'))]
     pipe = ctx.pipe()
     rows = _special_projects(s)
+    F = s._section('fleet') or {}
+    on_it = {}  # project id -> [ship on a collect_data order for it, with ETA (movement_manager.path.date)]
+    for f in sci:
+        raw = F.get(str(f['fleet_id'])) or {}
+        cd = (raw.get('current_order') or {}).get('collect_data_fleet_order') or {}
+        if cd.get('special_project') is not None:
+            mm = raw.get('movement_manager') or {}
+            on_it.setdefault(int(cd['special_project']), []).append(
+                {'fleet': f"{f['name']} ({f['fleet_id']})", 'now_at': f.get('system'), 'state': mm.get('state'),
+                 'eta': (mm.get('path') or {}).get('date')})
     for r in rows:
+        if on_it.get(r['project_id']):
+            r['assigned'] = on_it[r['project_id']]
         ok, why = [], {}
         for f in sci:
             g = pipe.request('fleet_research_project', fleet_id=int(f['fleet_id']), project_id=r['project_id'], dry_run=True)

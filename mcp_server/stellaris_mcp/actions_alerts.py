@@ -181,6 +181,47 @@ def trade_order_prices(ctx, s) -> list:
 CAPPED_SINCE = ROSTER.parent / 'capped_since.json'
 
 
+def _snap_ctx(s):
+    """An action context bound to snapshot s (no MCP server; never exports) for helpers that need ctx.pipe()."""
+    from .actions_advisor import _SnapCtx
+    return _SnapCtx(s)
+
+
+def cap_expansion_hint(ctx, s) -> str:
+    """'; raise the cap: ...' - storage we could still build (emperor 2212: the capped alert only said sell / spend / switch
+    jobs; campaign 6 sat at the energy / alloy / trade caps for decades). 4.6 files: planet building_resource_silo (200
+    minerals, 1 per planet, +5000, +5000 more with tech_construction_templates; the game allows it for a player only while
+    the country is near a resource cap), starbase building resource_silo (50 alloys, one building slot, +5000 / +10000 with
+    tech_construction_templates), tech_mega_engineering +20000. Counts come from the save and the starbase list (game
+    dry-runs) - a candidate planet may still lack a free building slot."""
+    from . import actions_fleets
+    techs = {str(x) for x in _as_list_any(((s.country(None)[1].get('tech_status') or {}).get('technology')))}
+    big = 'tech_construction_templates' in techs
+    B = s._section('buildings') or {}
+    no_silo = 0
+    for _pid, _p, _cid, col in actions_economy._plan_colonies(s):
+        types = {(B.get(str(b)) or {}).get('type') for b in _as_list_any(col.get('buildings_cache'))}
+        no_silo += 'building_resource_silo' not in types
+    parts = []
+    if no_silo:
+        parts.append(f"planet silo (building_resource_silo, 200 minerals, +{10000 if big else 5000} each) on up to {no_silo} colonies "
+                     "without one [list_build_options / build]")
+    try:
+        sb = actions_fleets._list_starbase_options(ctx).get('starbases') or []
+        free = sum(len(x.get('free_building_slots') or []) for x in sb)
+        have = sum(1 for x in sb for b in (x.get('buildings') or {}).values() if b == 'resource_silo')
+        if free:
+            parts.append(f"starbase silo (resource_silo, 50 alloys, +{10000 if big else 5000} each) in {free} free starbase building "
+                         f"slots, {have} built [starbase_build {{kind: building, type: resource_silo}}]")
+    except Exception:  # noqa: BLE001
+        pass
+    if 'tech_mega_engineering' not in techs:
+        parts.append('tech_mega_engineering +20000')
+    if not big:
+        parts.append('tech_construction_templates doubles every silo')
+    return ('; raise the cap: ' + '; '.join(parts)) if parts else ''
+
+
 def capped_resources(s, st=None) -> list:
     """[(resource, text)] for stockpiles at their cap while the monthly net is still positive (income wasted).
     Important since 2467 (user: the minister was never told - the alert was MEDIUM, outside the per-turn hook, and did not
@@ -396,8 +437,10 @@ def _domestic_alerts(s, add) -> None:
                 f"({', '.join(f'{r} {v:.0f}' for r, v in list(dc['by_resource'].items())[:4])}); worst: "
                 + ', '.join(f"{x['planet']} {x['resource']} -{x['local_deficit']:.0f} = {x['trade_per_month']:.0f}" for x in dc['top'][:4])
                 + ' - deficit_costs', {}, title='Planetary deficit logistics', priority='MEDIUM')
-        for r, text in capped_resources(s, st):
-            add('alert_capped_resources', text, {'resource': r}, title='Resource at its cap', priority='HIGH')
+        capped = capped_resources(s, st)
+        hint = cap_expansion_hint(_snap_ctx(s), s) if capped else ''
+        for r, text in capped:
+            add('alert_capped_resources', text + hint, {'resource': r}, title='Resource at its cap', priority='HIGH')
     except Exception:  # noqa: BLE001
         pass
     # declining pops: one alert listing every colony that shrank last month (colony.last_month_growth_data, pop units)

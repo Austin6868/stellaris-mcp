@@ -570,9 +570,19 @@ int colonize_raw(uint32_t planet_id, uint32_t species_id, uint32_t design_id, ui
         *reinterpret_cast<uint32_t*>(c + 0x20) = player;
         G.spec_copy(c + 0x28, spec);
         int rc;
-        if (!G.colonize_validate(c, nullptr)) {
-            snprintf(msg, cap, "game rejected the colonization (planet not colonizable by this species / not in our borders / "
-                               "already targeted / design not a colony ship / cannot afford)");
+        // The validator's 2nd argument is the reason collector (passed on to the cost / build-queue checks, v4.6.1
+        // sub_793210): give it a PdxString so the game's own reason comes back (minister 2349: two finished habitats
+        // refused with only the generic text).
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        game::pdx_string_make(rs, "");
+        bool valid = G.colonize_validate(c, rs) != 0;
+        char why[1500];
+        game::pdx_string_plain(rs, why, sizeof why);
+        game::pdx_string_free(rs);
+        if (!valid) {
+            snprintf(msg, cap, "game rejected the colonization: %s", why[0] ? why :
+                     "(no reason text) planet not colonizable by this species / not in our borders / already targeted / "
+                     "design not a colony ship / cannot afford");
             rc = 0;
         } else if (dry) {
             snprintf(msg, cap, "game accepts colonizing planet %u (colony ship design %u from starbase %u)%s", planet_id, design_id,

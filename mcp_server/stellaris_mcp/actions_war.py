@@ -972,26 +972,56 @@ def _embark_armies(ctx, planet_id, count=None, dry_run: bool = False) -> dict:
             'note': '上船后在 list_fleets 里找新的 shipclass_transport 舰队'}
 
 
-@action('recruit_army', '【会改动游戏】招募陆军——和星球界面陆军页点招募一样：进该星球建造队列，扣矿物（突击陆军 100 矿物）。'
-        '造好后出现在星球上；突击陆军可上运兵船入侵。dry_run=true 只校验',
+def _army_spawn_danger(ctx, planet_id) -> tuple[list, list]:
+    """(visible hostile warfleets in the planet's system, ... in adjacent systems). A finished assault army spawns in orbit as
+    a transport fleet when the UI's 'Deploy In Orbit' is on (minister 2339.03: Transport Fleet 1 spawned next to Cardorth
+    fleet 2736 at Fouahiri and was destroyed)."""
+    s = ctx.snapshot(120)
+    p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
+    sid = str((p.get('coordinate') or {}).get('origin'))
+    lanes = (s._section('galactic_object') or {}).get(sid, {}).get('hyperlane') or []
+    near = {str(h.get('to')) for h in _as_list_any(lanes) if isinstance(h, dict)}
+    return _enemy_warfleets(s, {sid}), _enemy_warfleets(s, near)
+
+
+@action('recruit_army', '【会改动游戏】招募陆军——和星球界面陆军页点招募一样：进该星球的陆军队列（一次造一支），扣矿物（突击陆军 100 矿物）。'
+        '注意：界面"Deploy In Orbit"开着时，造好的突击陆军直接出现在轨道上成运兵舰队（不是守军），敌舰在场会被打掉——'
+        '本星系有可见敌方军舰时工具拒绝（accept_risk=true 照样招），相邻星系有时给 warning。dry_run=true 只校验',
         params={'planet_id': '我方星球 ID', 'army_type': '陆军类型，默认 assault_army（list_army_options 里的）',
-                'count': '招几支，默认 1（最多 20）', 'species_id': '兵源物种 ID，默认创始物种', 'dry_run': '只校验，默认 false'})
-def _recruit_army(ctx, planet_id, army_type: str = 'assault_army', count=1, species_id=None, dry_run: bool = False) -> dict:
+                'count': '招几支，默认 1（最多 20）', 'species_id': '兵源物种 ID，默认创始物种', 'dry_run': '只校验，默认 false',
+                'accept_risk': '本星系有敌舰也照样招，默认 false'})
+def _recruit_army(ctx, planet_id, army_type: str = 'assault_army', count=1, species_id=None, dry_run: bool = False,
+                  accept_risk: bool = False) -> dict:
     n = int(count)
     if not 1 <= n <= 20:
         raise ValueError('count 须在 1–20 之间')
+    here, near = _army_spawn_danger(ctx, planet_id)
+    if here and not accept_risk and not dry_run:
+        return {'ok': False, 'refused_by_tool': True,
+                'output': 'refused: hostile warfleet in this system - a finished army spawns in orbit as a transport and is destroyed: '
+                          + '; '.join(f"{f['country']} {f['name']} ({f['fleet_id']}, power {f['power']})" for f in here),
+                'hint': 'recruit elsewhere, or accept_risk=true; a transport that already spawned can land on its own planet '
+                        '(land_armies {fleet_id, planet_id}) to become garrison'}
     sp = int(species_id) if species_id is not None else _founder_species(ctx)
     pipe = ctx.pipe()
+    warn = (f"hostile warfleets next door: {'; '.join(f['name'] + ' ' + str(f['power']) for f in near)} - a finished army spawns in "
+            'orbit as a transport; land it on its planet right away (land_armies)') if near else None
     if dry_run:
         r = pipe.build_army(int(planet_id), str(army_type), sp, dry_run=True)
-        return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': True}
+        out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': True}
+        if here or warn:
+            out['warning'] = ('hostile warfleet in this system (the real call is refused without accept_risk)' if here else warn)
+        return out
     done, last = 0, None
     for _ in range(n):
         last = pipe.build_army(int(planet_id), str(army_type), sp, dry_run=False)
         if not last.get('game_ok'):
             break
         done += 1
-    return {'ok': done == n, 'queued': done, 'requested': n, 'output': (last or {}).get('output'), 'species_id': sp}
+    out = {'ok': done == n, 'queued': done, 'requested': n, 'output': (last or {}).get('output'), 'species_id': sp}
+    if warn:
+        out['warning'] = warn
+    return out
 
 
 # ---------------- 防守方战争目标（宣战对话框 "Set War Goal"） ----------------

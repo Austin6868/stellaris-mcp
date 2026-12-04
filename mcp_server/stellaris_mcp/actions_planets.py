@@ -292,6 +292,13 @@ def _list_building_upgrades(ctx, planet_id=None) -> dict:
         u = (it or {}).get('buildable_planet_upgrade_building') if isinstance(it, dict) else None
         if isinstance(u, dict) and u.get('upgrade_building') is not None:
             queued.add(str(u['upgrade_building']))
+    # Tech prerequisites of the target building, checked here: when resources are short the game's reason lists the cost
+    # first and the missing tech only as a bare name (minister 2250: bought 150 exotic gases for research_lab_2, then
+    # found tech_basic_science_lab_2 was missing).
+    from . import actions_strategic
+    from .actions_government import _CountryTriggers
+    defs = actions_strategic.building_defs()
+    techs = _CountryTriggers(s).techs
     out = []
     for pid in pids:
         col = C.get(str(P[pid]['colony'])) or {}
@@ -300,9 +307,14 @@ def _list_building_upgrades(ctx, planet_id=None) -> dict:
                 continue
             t = (B.get(str(bid)) or {}).get('type')
             for to in ups.get(t, []):
+                row = {'planet_id': int(pid), 'planet': _planet_label(P[pid]), 'building_id': int(bid), 'from': t, 'to': to}
+                missing = [x for x in (defs.get(to) or {}).get('prerequisites') or [] if x not in techs]
+                if missing:
+                    out.append(dict(row, ok=False, status='locked_by_tech', missing_tech=missing,
+                                    detail='missing tech: ' + ', '.join(missing)))
+                    continue
                 r = pipe.request('upgrade_building', planet_id=int(pid), building_id=int(bid), type=to, dry_run=True)
-                out.append({'planet_id': int(pid), 'planet': _planet_label(P[pid]), 'building_id': int(bid), 'from': t, 'to': to,
-                            'ok': bool(r.get('game_ok')), 'detail': r.get('output')})
+                out.append(dict(row, ok=bool(r.get('game_ok')), detail=r.get('output')))
     return {'upgrades': out, 'note': '升级：run_action upgrade_building {planet_id, building_id, to}'}
 
 

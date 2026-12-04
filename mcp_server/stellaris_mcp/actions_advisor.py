@@ -77,15 +77,18 @@ def upgrade_summary(ctx, s) -> dict:
         bu = actions_planets._list_building_upgrades(ctx).get('upgrades') or []
         by_to, total = {}, {}
         poor = sum(1 for u in bu if not u.get('ok') and str(u.get('detail', '')).startswith('not enough resources'))
+        locked = sum(1 for u in bu if u.get('status') == 'locked_by_tech')
         for u in bu:
             if not u.get('ok'):
                 continue
             g = by_to.setdefault(u['to'], {'n': 0, 'cost': _costs(u.get('detail'))})
             g['n'] += 1
             _add(total, g['cost'])
+        lock_note = f'; {locked} more need a tech first' if locked else ''
         if poor and not by_to:
             rows.append({'category': 'building_upgrades', 'available': 0,
-                         'detail': f'{poor} upgrades the game allows but we cannot pay for now', 'tool': 'list_building_upgrades'})
+                         'detail': f'{poor} upgrades we have the tech for but cannot pay for now{lock_note}',
+                         'tool': 'list_building_upgrades'})
         if by_to:
             parts = [f"{k} x{v['n']} ({', '.join(f'{r} {c:.0f}' for r, c in v['cost'].items())} each)" for k, v in
                      sorted(by_to.items(), key=lambda x: -x[1]['n'])]

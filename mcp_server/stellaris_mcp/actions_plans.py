@@ -39,7 +39,7 @@ def _date_key(d) -> tuple:
         return (0,)
 
 
-CONDS = ('fleet_in_system', 'no_enemy_fleets_in', 'stock_at_least', 'net_at_least')
+CONDS = ('fleet_in_system', 'no_enemy_fleets_in', 'stock_at_least', 'net_at_least', 'country_gone', 'system_owner_not')
 
 
 def _fleet_system(s, fid) -> str | None:
@@ -91,6 +91,25 @@ def _cond(s, c: dict) -> tuple:
         st = actions_economy.economy_state(s)
         net = st['net'].get(c['resource'], 0.0) + (st['monthly_trades_effect'].get(c['resource'], 0.0) if c.get('with_trades') else 0.0)
         return net >= float(c['amount']), f'{c["resource"]} net {net:+.0f}/month (need {float(c["amount"]):+.0f})'
+    if k == 'country_gone':
+        # Minister 2470 (plan #14: wait for the Contingency 536870944 to be destroyed). A destroyed country is dropped from the
+        # save or keeps no planets / fleets; only countries we have met are reported on (fog).
+        cid = str(c['country_id'])
+        cc = (s._section('country') or {}).get(cid)
+        if not isinstance(cc, dict):
+            return True, f'country {cid} no longer exists'
+        alive = bool(_as_list_any(cc.get('owned_planets'))) or bool(_as_list_any((cc.get('fleets_manager') or {}).get('owned_fleets')))
+        return (not alive), (f'country {cid} has no planets or fleets left' if not alive else f'country {cid} still exists')
+    if k == 'system_owner_not':
+        # system no longer owned by country_id (default: anyone - "becomes unowned"); owner = the system's starbase owner,
+        # only for systems on our map
+        sid = str(c['system_id'])
+        if sid not in s.known_system_ids():
+            return False, f'system {sid} is not on our map'
+        o = s.system_owner_map().get(sid)
+        who = c.get('country_id')
+        ok = (o is None) if who is None else (str(o) != str(who))
+        return ok, f'{s._system_name(sid)} owner now {o or "none"}'
     raise ValueError(f'unknown cond {k!r}; use one of {CONDS} or a watchlist {{check: ...}} alarm')
 
 
@@ -188,7 +207,8 @@ def fleet_steps() -> dict:
 @action('plan_add', '新建一个多步计划（作战 / 施政），存在本地文件 plans.json，跨上下文压缩保留：每轮（watchlist hook）和 war_loop 每次 STOP 都会列出'
         '到期的步骤和下一步。步骤按顺序：{do: 要做什么, after?: 游戏日期, when?: 条件, fleet_ids?: [涉及的舰队]}（带 fleet_ids 的步骤会显示在战时舰队监控里）。条件：{cond: fleet_in_system, fleet_id, system_id} / '
         '{cond: no_enemy_fleets_in, system_id}（只看我方视野内）/ {cond: stock_at_least, resource, amount} / {cond: net_at_least, resource, amount, '
-        'with_trades?}（结构月净收入，默认不含每月市场单），或 watchlist 的 {check: ...}（警报触发时到期）。'
+        'with_trades?}（结构月净收入，默认不含每月市场单）/ {cond: country_gone, country_id}（该国灭亡：存档里没了或没有星球和舰队）/ '
+        '{cond: system_owner_not, system_id, country_id?}（星系不再属于该国；不给 country_id = 变成无主），或 watchlist 的 {check: ...}（警报触发时到期）。'
         '只记在本地文件，不改游戏',
         params={'title': '计划名', 'steps': '[{do, after?, when?}] 或字符串列表'})
 def _plan_add(ctx, title: str, steps) -> dict:

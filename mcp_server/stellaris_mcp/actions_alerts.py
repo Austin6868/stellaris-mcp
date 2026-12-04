@@ -500,9 +500,14 @@ def collect(ctx, s) -> list:
                 add('planet_unemployment_capped', f'{render(p.get("name"))}: {civ:.0f} unemployed of {pops:.0f} pops from our caps '
                     f'({", ".join(capped)}); minerals are tight, so this is listed only', {'planet_id': int(pid)},
                     title='Unemployment (our caps)', priority='LOW')
-            else:
+            elif civ >= max(400.0, 0.05 * pops):
                 add('planet_unemployment', f'{render(p.get("name"))}: {civ:.0f} unemployed (civilians) of {pops:.0f} pops{extra}',
                     {'planet_id': int(pid)}, title='Unemployment')
+            else:
+                # Minister 2470: habitats keep outgrowing their jobs by 100-200 and every one stopped war_loop; small ones are
+                # listed (fixed in batches), only >= 400 or >= 5% of the planet is important
+                add('planet_unemployment_small', f'{render(p.get("name"))}: {civ:.0f} unemployed of {pops:.0f} pops{extra}',
+                    {'planet_id': int(pid)}, title='Unemployment (small)', priority='MEDIUM')
     # economy: deficits that run out (negative income) / run out within a month (shortage)
     st = actions_economy.economy_state(s)
     for r in actions_economy.BASIC + actions_economy.STRATEGIC + ('trade', 'influence', 'unity'):

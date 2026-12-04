@@ -239,6 +239,13 @@ def capped_resources(s, st=None) -> list:
             if at_round and have_r < 0.95 * cap:
                 cap = have_r
             capnote = f'~{cap:.0f} (estimated cap)' if have_r <= cap * 1.01 else                 f'more than the estimated {cap:.0f} (some cap source is not modelled)'
+            if r == 'influence':
+                # fixed_max_amount = yes in common/strategic_resources: no silo raises it, and it is not on the market
+                # (2296.04: the alert said 'sell' and listed silos)
+                out.append((r, f'influence: {have_r:.0f} of {cap:.0f} (fixed cap), still +{net:.0f}/month - that income is wasted; '
+                               'spend it: claims (list_claim_targets), outposts (rank_outpost_targets), habitats (160 each, '
+                               'habitat_targets), edicts (list_edicts)'))
+                continue
             out.append((r, f'{r}: {have_r:.0f} of {capnote}, still +{net:.0f}/month - that income is wasted; sell (market / '
                            'set_monthly_trade), spend, or switch the jobs that make it'))
     # Selling for trade value only moves the waste when trade itself is capped (minister 2474: consumer goods and trade both
@@ -438,9 +445,10 @@ def _domestic_alerts(s, add) -> None:
                 + ', '.join(f"{x['planet']} {x['resource']} -{x['local_deficit']:.0f} = {x['trade_per_month']:.0f}" for x in dc['top'][:4])
                 + ' - deficit_costs', {}, title='Planetary deficit logistics', priority='MEDIUM')
         capped = capped_resources(s, st)
-        hint = cap_expansion_hint(_snap_ctx(s), s) if capped else ''
+        hint = cap_expansion_hint(_snap_ctx(s), s) if any(r != 'influence' for r, _ in capped) else ''
         for r, text in capped:
-            add('alert_capped_resources', text + hint, {'resource': r}, title='Resource at its cap', priority='HIGH')
+            add('alert_capped_resources', text + ('' if r == 'influence' else hint), {'resource': r},
+                title='Resource at its cap', priority='HIGH')
     except Exception:  # noqa: BLE001
         pass
     # declining pops: one alert listing every colony that shrank last month (colony.last_month_growth_data, pop units)

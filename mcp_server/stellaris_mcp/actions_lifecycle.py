@@ -3,7 +3,7 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
-from . import actions_advisor, actions_alerts, actions_fleets
+from . import actions_advisor, actions_alerts, actions_fleets, actions_reports
 from .actions_core import action
 
 
@@ -278,7 +278,7 @@ def _load_game_locked(ctx, target, meta) -> dict:
                     actions_advisor.UPGRADE_CACHE, actions_advisor.STABILITY_HISTORY,
                     actions_alerts.COMBAT_SEEN, actions_alerts.CAPPED_SINCE,
                     actions_alerts.TRADE_ORDERS_SEEN, actions_alerts.CIV_ORDERS,
-                    actions_alerts.TRADE_ORDER_PRICES):
+                    actions_alerts.TRADE_ORDER_PRICES, actions_reports._econ_track_path()):
             if pth.exists():
                 pth.write_text('{}', 'utf-8')
         steps.append('cleared pursuit leashes and escorts')

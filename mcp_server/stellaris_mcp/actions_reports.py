@@ -718,3 +718,61 @@ def _switch_research(ctx, tech, dry_run: bool = False) -> dict:
         except Exception as e:  # noqa: BLE001
             out['readback_error'] = str(e)
     return out
+
+
+# ---------------- economy power refresh timing (minister 2497.02, plan #15 end-game buys) ----------------
+ECON_TRACK_NAME = 'economy_power_track.json'
+
+
+def _econ_track_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / ECON_TRACK_NAME
+
+
+def track_economy_power(s) -> dict:
+    """Record when the saved economy_power / victory_score of our country change. The save does not refresh them every
+    month (2478.06.05 and 07.01 had the same value), and end-game market buys only pay off if the tally reads them, so the
+    refresh timing must be measured. Called on every alerts pass (war_loop) - resolution = the snapshot interval.
+    File: {'last': {date, economy_power, score, budget_points}, 'changes': [{seen, last_unchanged, economy_power, score,
+    budget_points}]} where budget_points = production + buys from the current month's budget (what a refresh would give)."""
+    import json
+    me = str(s.player_country_id())
+    _, mc = s.country(me)
+    p = _econ_track_path()
+    try:
+        d = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        d = {}
+    last = d.get('last') or {}
+    from .actions_alerts import _days
+    if last and _days(s.date) < _days(last.get('date')):
+        d, last = {}, {}  # older snapshot = a reload: start over
+    row = {'date': s.date, 'economy_power': round(_f_float(mc.get('economy_power')), 1),
+           'score': round(_f_float(mc.get('victory_score')), 1),
+           'budget_points': actions_planets._econ_power_parts(mc)['computed']}
+    changes = d.get('changes') or []
+    if last and last.get('date') != s.date and (row['economy_power'] != last.get('economy_power') or row['score'] != last.get('score')):
+        changes.append({'seen': s.date, 'last_unchanged': last.get('date'), **{k: row[k] for k in ('economy_power', 'score', 'budget_points')},
+                        'economy_power_before': last.get('economy_power'), 'score_before': last.get('score')})
+    d = {'last': row, 'changes': changes[-60:]}
+    try:
+        p.write_text(json.dumps(d), encoding='utf-8')
+    except OSError:
+        pass
+    return d
+
+
+@action('economy_power_refresh', '经济实力 / 胜利分的刷新时机（只读；记录只在本地文件 economy_power_track.json）：存档里的 economy_power 和 victory_score '
+        '不是每月刷新——每次巡检（game_alerts / war_loop）记一次，变化时记下"最后一次没变的日期 → 看到变化的日期"、变化前后的值，以及按本月预算'
+        '（产出 + 买单）算出的值。用来判断 2500 结算前大额买单要挂在哪几个月',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _economy_power_refresh(ctx, max_age_s: float = 120) -> dict:
+    s = ctx.snapshot(max_age_s)
+    d = track_economy_power(s)
+    from .actions_alerts import _days
+    ch = d.get('changes') or []
+    gaps = [_days(b['seen']) - _days(a['seen']) for a, b in zip(ch, ch[1:])]
+    return {'snapshot_date': s.date, 'now': d.get('last'), 'changes': ch[-20:],
+            'days_between_changes': gaps[-19:],
+            'note': 'A change lies between last_unchanged and seen (snapshot resolution). budget_points = what the save value would be '
+                    'if refreshed from this month\'s budget; when economy_power jumps to it the refresh happened.'}

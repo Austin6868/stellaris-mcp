@@ -34,6 +34,7 @@ native/build/
 .claude/skills/stellaris-minister/trade_orders_seen.json
 .claude/skills/stellaris-minister/civilian_orders.json
 .claude/skills/stellaris-minister/trade_order_prices.json
+.claude/skills/stellaris-minister/economy_power_track.json
 .claude/skills/stellaris-minister/fleet_positions.json
 .claude/skills/stellaris-minister/enemy_sightings.json
 .claude/skills/stellaris-minister/defenders.json

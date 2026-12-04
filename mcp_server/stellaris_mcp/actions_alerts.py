@@ -738,6 +738,10 @@ def collect(ctx, s) -> list:
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'civilian order check failed: {type(e).__name__}: {e}', priority='LOW')
     try:
+        actions_reports.track_economy_power(s)  # refresh-timing record only, no alert (plan #15 end-game buys)
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'economy power tracking failed: {type(e).__name__}: {e}', priority='LOW')
+    try:
         from . import actions_strategic
         offs = actions_strategic.market_state(s)
         for row in trade_order_prices(ctx, s):

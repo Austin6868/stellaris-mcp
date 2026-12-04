@@ -788,8 +788,12 @@ def _collect(ctx, s) -> list:
             try:
                 from . import actions_planets
                 _n, rows = actions_planets._colony_jobs(s, int(pid))
-                capped = [f"{r['type']} {r['jobs_limit']:g}/{r['jobs_max']:g}" for r in rows
-                          if r.get('jobs_limit') is not None and r['jobs_limit'] < r['jobs_max'] - 0.01]
+                cap_rows = [r for r in rows if r.get('jobs_limit') is not None and r['jobs_limit'] < r['jobs_max'] - 0.01]
+                # 1 job = 100 pops. Campaign 8 (2200.05): enforcer 0.96/1 (4 pops) was blamed for 1914 unemployed on Earth -
+                # only call it "our caps" when the capped jobs cover at least half of the unemployment.
+                capped_pops = sum((r['jobs_max'] - r['jobs_limit']) * 100.0 for r in cap_rows)
+                if capped_pops >= 0.5 * civ:
+                    capped = [f"{r['type']} {r['jobs_limit']:g}/{r['jobs_max']:g}" for r in cap_rows]
             except Exception:  # noqa: BLE001
                 pass
             extra = f'; jobs capped by us here: {", ".join(capped)} (set_job_limit back up?)' if capped else ''

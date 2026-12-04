@@ -181,6 +181,38 @@ def trade_order_prices(ctx, s) -> list:
 CAPPED_SINCE = ROSTER.parent / 'capped_since.json'
 
 
+def empty_zones(s) -> list:
+    """[{planet_id, planet, zones: ['zone_type (zone id) in district_type', ...]}]: our colonies' specialization zones (not the
+    government zone_default) with no buildings and no building queued for them. Save path: colony.districts -> districts
+    .zone_slots -> zone_slots.zone -> zones {type, buildings}; queued buildings carry their zone id
+    (construction.item_mgr.items.*.buildable_planet_building.zone)."""
+    from .localisation import render
+    D = s._section('districts') or {}
+    ZS = s._section('zone_slots') or {}
+    Z = s._section('zones') or {}
+    items = ((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}
+    queued = set()
+    for it in (items.values() if isinstance(items, dict) else []):
+        if isinstance(it, dict):
+            for k in ('buildable_planet_building', 'buildable_planet_replace_building'):
+                for b in _as_list_any(it.get(k)):
+                    if isinstance(b, dict) and b.get('zone') is not None:
+                        queued.add(str(b['zone']))
+    out = []
+    for pid, p, _cid, col in actions_economy._plan_colonies(s):
+        zones = []
+        for d in _as_list_any(col.get('districts')):
+            dd = D.get(str(d)) or {}
+            for zsid in _as_list_any(dd.get('zone_slots')):
+                zid = str((ZS.get(str(zsid)) or {}).get('zone'))
+                z = Z.get(zid) or {}
+                if z.get('type') and z['type'] != 'zone_default' and not _as_list_any(z.get('buildings')) and zid not in queued:
+                    zones.append(f"{z['type']} ({zid}) in {dd.get('type')}")
+        if zones:
+            out.append({'planet_id': int(pid), 'planet': render(p.get('name')) or str(pid), 'zones': zones})
+    return out
+
+
 def _snap_ctx(s):
     """An action context bound to snapshot s (no MCP server; never exports) for helpers that need ctx.pipe()."""
     from .actions_advisor import _SnapCtx
@@ -816,6 +848,15 @@ def _collect(ctx, s) -> list:
                 {'year': str(s.date)[:4]}, title='Idle stockpiles, empty build queues', priority='HIGH')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'idle stockpile check failed: {type(e).__name__}: {e}', priority='LOW')
+    # Specialization zones with no buildings and none queued (minister 2331: New Troy's zone_foundry, built 2324.12, had no
+    # buildings and so no jobs for 7 years; a zone's jobs come from the buildings placed in it)
+    try:
+        for row in empty_zones(s):
+            add('empty_zone', f"{row['planet']}: {', '.join(row['zones'])} - specialization zone(s) with no buildings and none queued, "
+                'so no jobs from them (list_build_options {planet_id} -> build {kind: building, zone_id})',
+                {'planet_id': row['planet_id']}, title='Zone without buildings', priority='MEDIUM')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'empty zone check failed: {type(e).__name__}: {e}', priority='LOW')
     # First contacts in progress with no envoy working them (minister 2250: Mineral Extraction Operation since 2220 and Imari
     # Interstellar Autocracy since 2249.12 sat unworked - no contact means no diplomacy, claims or subjects)
     try:

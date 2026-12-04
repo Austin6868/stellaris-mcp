@@ -343,7 +343,12 @@ def _build_zone(ctx, planet_id, district_id, slot_id, zone: str, dry_run: bool =
         raise ValueError(f'槽 {slot_id} 已有区域 {cur}。要替换就加 replace=true（原区域里的建筑会怎样未核实）')
     r = ctx.pipe().request('build_zone', planet_id=int(planet_id), district_id=int(district_id), slot_id=int(slot_id), type=str(zone),
                            dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if out['ok']:
+        # minister 2331: a zone_foundry stood empty for 7 years - the zone itself gives no jobs, its buildings do
+        out['next_step'] = ('a zone gives no jobs by itself: once it is built, queue buildings into it (list_build_options '
+                            f'{{planet_id: {planet_id}}} -> build {{kind: building, zone_id}}); game_alerts reports empty_zone until then')
+    return out
 
 
 def _queued_count(s, kind, planet_id, district_id, btype, starbase_id) -> int:

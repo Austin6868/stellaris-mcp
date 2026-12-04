@@ -911,13 +911,20 @@ def _collect(ctx, s) -> list:
         mine, _pool = _leader_pool(s)
         on_fc = {str((l.get('location') or {}).get('id')) for l in mine.values()
                  if isinstance(l.get('location'), dict) and l['location'].get('type') == 'first_contact_system'}
-        names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+        C = s.countries()
+        names = {str(k): v.get('name') for k, v in C.items() if isinstance(v, dict)}
         for fc in actions_leaders._my_first_contacts(s):
             if fc['status'] == 'in_progress' and fc['envoy_id'] is None and str(fc['first_contact_id']) not in on_fc:
-                add('first_contact_no_envoy', f"first contact with {render(names.get(str(fc['country_id']))) or fc['country_id']} "
-                    f"(id {fc['first_contact_id']}, at {fc['system']}, since {fc['started']}) has no envoy - assign_envoy "
+                # Only regular empires (type default) are important. Minister 2239 (campaign 8): 'Incoming Asteroid'
+                # (asteroid_faction) and 'Mineral Extraction Operation' (drone) stopped war_loop every time.
+                ctype = (C.get(str(fc['country_id'])) or {}).get('type')
+                regular = ctype == 'default'
+                add('first_contact_no_envoy' if regular else 'first_contact_no_envoy_minor',
+                    f"first contact with {render(names.get(str(fc['country_id']))) or fc['country_id']} "
+                    f"(id {fc['first_contact_id']}, {ctype}, at {fc['system']}, since {fc['started']}) has no envoy - assign_envoy "
                     "{leader_id, mission: first_contact, first_contact_id} (idle envoys: leader_vacancies)",
-                    {'first_contact_id': fc['first_contact_id']}, title='First contact without envoy', priority='HIGH')
+                    {'first_contact_id': fc['first_contact_id']}, title='First contact without envoy',
+                    priority='HIGH' if regular else 'LOW')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'first contact check failed: {type(e).__name__}: {e}', priority='LOW')
     # (user 2471: three generic reminders) 1) over capacity, 2) a Galactic Community vote we have not cast,

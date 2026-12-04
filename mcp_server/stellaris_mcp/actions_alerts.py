@@ -201,8 +201,22 @@ def _governance_alerts(ctx, s, add) -> None:
         r = ctx.pipe().request('empire_stats')
         used, mx = _f_float(c.get('used_naval_capacity')), _f_float(r.get('naval_capacity_max'))
         if mx and used > mx:
-            add('over_capacity', f'naval capacity {used:.0f} / {mx:.0f} ({(used / mx - 1) * 100:.0f}% over): every ship costs more upkeep - '
-                'anchorages / disband / stop building', {'kind': 'naval'}, title='Over naval capacity', priority='HIGH')
+            # Ship upkeep is energy + alloys. When both stockpiles sit at their cap the extra upkeep only eats overflow
+            # (minister 2491.05: kept 14% over on purpose) - then it is a low-cost notice, not a stop.
+            st_c, caps = actions_economy.economy_state(s), _resource_caps(s)
+            # at the cap = within 5% of the estimated cap, or just under a round 5000 (the real caps found so far: energy 30000,
+            # alloys 20000 while the estimate said more - see capped_resources). With a monthly sell of the overflow the stock
+            # hovers a little below the cap (2491.11: 29961 / 19950), hence 1% rather than an exact match.
+            full = {r for r in ('energy', 'alloys') if (have := st_c['stock'].get(r, 0.0)) >= 0.95 * caps.get(r, float('inf'))
+                    or (have >= 10000 and 0 <= round(have / 5000) * 5000 - have < 0.01 * have)}
+            cheap = full == {'energy', 'alloys'}
+            text = f'naval capacity {used:.0f} / {mx:.0f} ({(used / mx - 1) * 100:.0f}% over): every ship costs more upkeep'
+            if cheap:
+                add('over_capacity_cheap', text + ' - energy and alloys are both at their cap, so the extra upkeep only eats overflow '
+                    '(it still shrinks what could be sold for trade)', {'kind': 'naval'}, title='Over naval capacity (low cost)', priority='LOW')
+            else:
+                add('over_capacity', text + ' - anchorages / disband / stop building', {'kind': 'naval'},
+                    title='Over naval capacity', priority='HIGH')
     except Exception:  # noqa: BLE001
         pass
     su, sc = _f_float(c.get('starbase_capacity_used')), _f_float(c.get('starbase_capacity'))

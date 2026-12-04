@@ -945,7 +945,11 @@ def track_positions(s) -> dict:
         # Working in place (surveying, anomaly research, building, colonizing, landing) restarts the clock too: in 4.6 a
         # science ship surveys a 12-14 planet system for 600+ days, and the moment it set off for the next system it was
         # reported as stalled (minister 2202.07-08, war_loop stopped twice)
-        if moving or _working_order(f.get('current_order')):
+        # A movement state other than idle (move_system, move_wind_up, ...) is movement too, also inside the system: minister
+        # 2206.11, UNS Sagan reported stalled while jumping to Aethos (state move_system) after surveying 10 planets - the
+        # snapshots in between had caught it orbiting between surveys, not surveying
+        mstate = (f.get('movement_manager') or {}).get('state')
+        if moving or (mstate not in (None, 'move_idle')) or _working_order(f.get('current_order')):
             now[fid] = {'system': sysid, 'since': s.date}
             continue
         now[fid] = {'system': sysid, 'since': prev['since'] if prev.get('system') == sysid else s.date}

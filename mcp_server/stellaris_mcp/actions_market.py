@@ -136,11 +136,39 @@ def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=
     r = ctx.pipe().request('monthly_trade', what=act, resource=res, sell=(side == 'sell'), amount=int(amount), price=int(price),
                            item_id=-1 if item_id is None else int(item_id), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    try:
+        w = _price_push_warning(ctx, res, side, int(amount))
+        if w:
+            out['warning'] = w
+    except Exception:  # noqa: BLE001
+        pass
     if out['ok'] and not dry_run:
         import time
         time.sleep(0.6)
         out['now'] = _list_monthly_trades(ctx, 0)
     return out
+
+
+# Monthly sizes that do not drift the INTERNAL market price (gamerofpassion's 4.6 market guide, derived from the market
+# defines: the internal market moves 2x and recovers 3x slower than the galactic one). {resource class: (buy, sell)}.
+# Campaign 6 went far past them (alloy sell 400 -> price 5.98 -> 0.87; CG buy 5000 -> 1.9 -> 5.6).
+_SAFE_INTERNAL = {'basic': (42, 64), 'consumer_goods': (21, 32), 'alloys': (10, 16), 'strategic': (4, 6)}
+
+
+def _price_push_warning(ctx, resource, side, amount) -> str | None:
+    from . import actions_strategic
+    cls = ('basic' if resource in ('energy', 'minerals', 'food') else resource if resource in ('consumer_goods', 'alloys')
+           else 'strategic' if resource in actions_strategic.STRATEGIC_RES else None)
+    if cls is None or amount <= 0:
+        return None
+    safe = _SAFE_INTERNAL[cls][0 if side == 'buy' else 1]
+    galactic = (actions_strategic.market_state(ctx.snapshot(None)).get(resource) or {}).get('market') == 'galactic'
+    limit = safe * 6 if galactic else safe  # galactic: the guide says half the push and 3x faster recovery -> x6 (our arithmetic)
+    if amount <= limit:
+        return None
+    return (f'{side} {amount}/month is above the ~{limit}/month the {"galactic" if galactic else "internal"} market absorbs '
+            'without drifting (guide estimate) - expect the price to move against us month by month; '
+            'check monthly_trade_price_drift in game_alerts')
 
 
 # ---------------- end-game buy planner (minister 2498.04, plan #15) ----------------

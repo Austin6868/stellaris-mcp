@@ -149,10 +149,25 @@ Read and run [periodic_review.md](periodic_review.md) at game start and every 5 
 designation + automation, civilians, edict fund, traditions / perks, shortages, factions. Campaign 5 skipped it
 for 75 years.
 
+## Victory score (campaign 7 playbook: [playbook_campaign7.md](playbook_campaign7.md))
+
+How the score is built (defines SCORE_*, checked on the campaign 6 final save to 0.1 points - mechanism, not rules):
+- base = economy power ×1 + tech power ×0.25 + pops ×0.02 (internal units; = 2 per pop in the UI) + 50 per colony
+  (habitats count) + 10 per system; military power 0.
+- **Subjects: + half of each subject's own score** (campaign 6: one small subject gave +1,546). The playbook's biggest
+  unused lever; `victory_status` shows `subject_points`.
+- Federation: + 0.1 × every member's own score (self included); campaign 6 got ~10.5k as a member.
+- Crisis kills (SCORE_CRISIS_KILLS 10 per ship) and relics: not confirmed - the 3 Contingency ships we killed (the
+  relation's killed_ships) added nothing; the regular #1 had an unexplained +3,000.
+- Economy weights = market_price / market_amount: rare strategic (living metal, Zro, dark matter) ×20.
+- Fallen Empires are ranked and usually top (emperor 2026-12-03: keep them on, they are a prize - see the playbook).
+- Monthly market orders move prices: the playbook's internal-market sizes that do not drift (buy / sell per month):
+  energy / minerals / food 42 / 64, CG 21 / 32, alloys 10 / 16, strategic 4 / 6; `set_monthly_trade` warns above them.
+
 ## Economy checklist (every tick)
 
 - **Victory economy power = (gross monthly output + monthly market BUYS) × weight**: energy / minerals /
-  food ×1, consumer goods ×2, alloys ×4, strategic resources ×10; research, unity, influence and trade count 0;
+  food ×1, consumer goods ×2, alloys ×4, strategic resources ×10 (rare ×20); research, unity, influence and trade count 0;
   consumption and market SELLS do not subtract (production part verified 2217; the buy part see the MONTHLY
   MARKET BUYS bullet below; `victory_status` → `us.economy_breakdown`, incl. market_buys / market_buy_points). So keep
   foundries / civilian industry fully staffed (refining minerals into alloys is a net score gain), feed

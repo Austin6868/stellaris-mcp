@@ -594,8 +594,12 @@ def _set_favorite_job(ctx, planet_id, job, on: bool = True, dry_run: bool = Fals
 # 只算 sub_9b26f0 放行的资源；结果存国家 +0x33d8（1/32768 定点）。【已验证 2217.03】读内存：能量 176.08 + 矿物 123.12 + 食物 121.35
 # + 消费品 78.99×2 + 合金 41.25×4 = 743.51 = 国家 +0x33d8 的 743.51；科研 / 凝聚力 / 影响力 / 贸易值不算。+0x2750 = 毛收入（不扣维护），
 # 与存档 budget.current_month.income 各项之和一致（市场每月单不在里面；贸易政策把贸易值转成的能量算在能量里）。战略资源（×10）没实测。
+# Weight = market_price / market_amount in common/strategic_resources (4.6: 100/100, CG 100/50, alloys 100/25, common
+# strategic 100/10, rare strategic 100/5). The x10 strategic weight was later confirmed by saves within 25 points (2478);
+# the x20 rare ones (living metal, Zro, dark matter) follow from the same formula - none produced in campaign 6.
 _ECON_W = {'energy': 1, 'minerals': 1, 'food': 1, 'consumer_goods': 2, 'alloys': 4,
-           'volatile_motes': 10, 'exotic_gases': 10, 'rare_crystals': 10}
+           'volatile_motes': 10, 'exotic_gases': 10, 'rare_crystals': 10,
+           'sr_living_metal': 20, 'sr_zro': 20, 'sr_dark_matter': 20}
 
 
 def _econ_power_parts(c: dict) -> dict:

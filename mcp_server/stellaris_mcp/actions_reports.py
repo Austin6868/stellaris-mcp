@@ -546,7 +546,17 @@ def _victory_status(ctx, max_age_s: float = 120) -> dict:
     mine['economy_breakdown'] = actions_planets._econ_power_parts(mc)
     # Federation term (verified 2413.08 on both members to 0.1 points): score = own base + 0.1 x (sum of every member's
     # base score, own included). Derived here from our own public score only, without the partners' numbers.
-    mine['federation_points'] = round(_f_float(mc.get('victory_score')) - mine['computed'], 1) if mc.get('federation') is not None else 0.0
+    # Subjects (defines SCORE_SUBJECTS = 0.5): + half of each subject's own score. Checked on the campaign 6 final save
+    # (2500.02): 41,054.5 = base 29,017.1 + 0.5 x subject 3,093.1 + federation 10,490.9 exactly; the 3 Contingency ships we
+    # killed (relation killed_ships) added nothing, so crisis kills are not that counter (Buvhondon had an unexplained +3,000).
+    subj = [str(x) for x in _as_list_any(mc.get('subjects'))]
+    mine['subject_points'] = round(sum(0.5 * _f_float((s.countries().get(x) or {}).get('victory_score')) for x in subj), 1)
+    mine['subjects'] = len(subj)
+    rest = _f_float(mc.get('victory_score')) - mine['computed'] - mine['subject_points']
+    # federation share + anything not modelled (crisis kills, relics) - partners' numbers are not used (fog)
+    mine['federation_points'] = round(rest, 1) if mc.get('federation') is not None else 0.0
+    if mc.get('federation') is None and abs(rest) > 1:
+        mine['unexplained_points'] = round(rest, 1)
     mine['history'] = _score_history(s, mine)
     regular = [cid for cid, c in rows if c.get('type') == 'default']
     mine.update({'rank': _f_int(mc.get('victory_rank')), 'score': round(_f_float(mc.get('victory_score')), 1), 'ranked_countries': len(rows),

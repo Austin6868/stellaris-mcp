@@ -110,6 +110,28 @@ def _resource_caps(s) -> dict:
 
 
 CAPPED_FOR_DAYS = 90
+TRADE_ORDERS_SEEN = ROSTER.parent / 'trade_orders_seen.json'
+NEW_ORDER_GRACE_DAYS = 45  # a new monthly order first executes on the next 1st of the month
+
+
+def new_trade_order_ids(s) -> set:
+    """Monthly trade order ids first seen less than NEW_ORDER_GRACE_DAYS ago (first-seen dates in trade_orders_seen.json).
+    2476.09: a just re-added energy buy was reported as 'not filled' and stopped war_loop."""
+    from . import actions_market
+    try:
+        seen = json.loads(TRADE_ORDERS_SEEN.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        seen = {}
+    now = _days(s.date)
+    ids = {str(t['id']) for t in actions_market._monthly_trades(s)[0]}
+    # Without a record yet (first run / after a load) every existing order counts as old: no silent 45-day gap
+    cur = {i: seen[i] if i in seen and _days(seen[i]) <= now else ('1.01.01' if not seen else s.date) for i in ids}
+    if cur != seen:
+        try:
+            TRADE_ORDERS_SEEN.write_text(json.dumps(cur), encoding='utf-8')
+        except OSError:
+            pass
+    return {i for i, d in cur.items() if now - _days(d) < NEW_ORDER_GRACE_DAYS}
 CAPPED_SINCE = ROSTER.parent / 'capped_since.json'
 
 
@@ -266,11 +288,23 @@ def _domestic_alerts(s, add) -> None:
                 add('monthly_sell_drains', f'{r}: monthly sell {-eff:.0f} turns net {st["net"].get(r, 0.0):+.0f} into {planned:+.0f}/month, '
                     f'stock {have_r:.0f} lasts ~{have_r / -planned:.0f} months - cut the sell (list_monthly_trades / set_monthly_trade)',
                     {'resource': r}, title='Monthly sell drains stock', priority='HIGH')
+        # Standing monthly buys we do not need while trade value is falling (2476.09: crystals bought with 160 years of stock,
+        # gases bought while self-sufficient; the cheap energy buy was cancelled instead because nothing pointed at these)
+        trade_planned = st['net'].get('trade', 0.0) + st['monthly_trades_effect'].get('trade', 0.0)
+        if trade_planned < 0:
+            for r in ('food', 'energy', 'minerals', 'alloys', 'consumer_goods') + actions_economy.STRATEGIC:
+                eff = st['monthly_trades_effect'].get(r, 0.0)
+                own, have_r = st['net'].get(r, 0.0), st['stock'].get(r, 0.0)
+                if eff > 0 and (own >= 0 or have_r / -own > 120):
+                    why = f'own net {own:+.1f}/month' if own >= 0 else f'stock {have_r:.0f} lasts ~{have_r / -own / 12:.0f} years without it'
+                    add('monthly_buy_unneeded', f'{r}: monthly buy {eff:.0f} while trade value falls {trade_planned:+.0f}/month and {why} - '
+                        'cut it (list_monthly_trades / set_monthly_trade)', {'resource': r}, title='Monthly buy not needed', priority='MEDIUM')
         # Monthly orders the game did not execute last month (budget trade_balance.monthly_trades; minister 2436.11: volatile
         # motes buy of 42 executed in 2 of 4 months - most likely not enough trade value on the 1st for the costliest order)
         from . import actions_market
+        fresh = new_trade_order_ids(s)
         for f in actions_market.monthly_trade_fills(s):
-            if not f['filled_last_month']:
+            if not f['filled_last_month'] and not fresh & {str(i) for i in f['ids']}:
                 # Known alternating fill (motes, 2436-37): if the two-month average still keeps the resource from falling,
                 # list it without stopping war_loop (minister 2437: it stopped the loop every other month)
                 avg = (f['last_month'] + f['this_month']) / 2

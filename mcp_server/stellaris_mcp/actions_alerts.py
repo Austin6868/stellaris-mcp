@@ -27,7 +27,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources',
              'civilian_under_attack'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
@@ -109,6 +109,47 @@ def _resource_caps(s) -> dict:
     return {r: v + (0.0 if r in fixed else common + extra(f'country_resource_max_{r}_add')) for r, v in base.items()}
 
 
+CAPPED_FOR_DAYS = 90
+CAPPED_SINCE = ROSTER.parent / 'capped_since.json'
+
+
+def capped_resources(s, st=None) -> list:
+    """[(resource, text)] for stockpiles at their cap while the monthly net is still positive (income wasted).
+    Important since 2467 (user: the minister was never told - the alert was MEDIUM, outside the per-turn hook, and did not
+    stop war_loop); also shown in the hook."""
+    if st is None:
+        st = actions_economy.economy_state(s)
+    out = []
+    for r, cap in _resource_caps(s).items():
+        have_r = st['stock'].get(r, 0.0)
+        # A stock that sits exactly on a round 5000 is almost certainly the real cap (2456: energy 30000, food 20000,
+        # consumer goods 20000 while the estimate said 35000 / 25000 / 30000 - some cap sources are not modelled)
+        at_round = have_r >= 10000 and abs(have_r - round(have_r / 5000) * 5000) < 0.5
+        net = st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0)
+        if cap > 0 and (have_r >= 0.95 * cap or at_round) and net > 0:
+            if at_round and have_r < 0.95 * cap:
+                cap = have_r
+            capnote = f'~{cap:.0f} (estimated cap)' if have_r <= cap * 1.01 else                 f'more than the estimated {cap:.0f} (some cap source is not modelled)'
+            out.append((r, f'{r}: {have_r:.0f} of {capnote}, still +{net:.0f}/month - that income is wasted; sell (market / '
+                           'set_monthly_trade), spend, or switch the jobs that make it'))
+    # Remind only once a stock has stayed capped for CAPPED_FOR_DAYS (user 2470: "满了一段时间再提醒"). First-seen dates are
+    # kept in capped_since.json (a reload / older date restarts them); a resource that drops below the cap is forgotten.
+    try:
+        since = json.loads(CAPPED_SINCE.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        since = {}
+    if _days(s.date) < _days(since.get('_date')):
+        since = {}
+    now = {r for r, _ in out}
+    since = {'_date': s.date, **{r: since.get(r, s.date) for r in now}}
+    try:
+        CAPPED_SINCE.parent.mkdir(parents=True, exist_ok=True)
+        CAPPED_SINCE.write_text(json.dumps(since), encoding='utf-8')
+    except OSError:
+        pass
+    return [(r, text + f' (full since {since[r]})') for r, text in out if _days(s.date) - _days(since[r]) >= CAPPED_FOR_DAYS]
+
+
 def _domestic_alerts(s, add) -> None:
     """Bar alerts about domestic affairs re-derived from the save (see ALERT_COVERAGE)."""
     from .localisation import render
@@ -177,18 +218,8 @@ def _domestic_alerts(s, add) -> None:
                 f"({', '.join(f'{r} {v:.0f}' for r, v in list(dc['by_resource'].items())[:4])}); worst: "
                 + ', '.join(f"{x['planet']} {x['resource']} -{x['local_deficit']:.0f} = {x['trade_per_month']:.0f}" for x in dc['top'][:4])
                 + ' - deficit_costs', {}, title='Planetary deficit logistics', priority='MEDIUM')
-        caps = _resource_caps(s)
-        for r, cap in caps.items():
-            have_r = st['stock'].get(r, 0.0)
-            # A stock that sits exactly on a round 5000 is almost certainly the real cap (2456: energy 30000, food 20000,
-            # consumer goods 20000 while the estimate said 35000 / 25000 / 30000 - some cap sources are not modelled)
-            at_round = have_r >= 10000 and abs(have_r - round(have_r / 5000) * 5000) < 0.5
-            if cap > 0 and (have_r >= 0.95 * cap or at_round) and st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0) > 0:
-                if at_round and have_r < 0.95 * cap:
-                    cap = have_r
-                capnote = f'~{cap:.0f} (estimated cap)' if have_r <= cap * 1.01 else                     f'more than the estimated {cap:.0f} - some cap source is not modelled; a round stock usually means it is at the cap'
-                add('alert_capped_resources', f'{r}: {have_r:.0f} of {capnote}, and still growing - income is wasted; '
-                    'sell (market / set_monthly_trade) or spend', {'resource': r}, priority='MEDIUM')
+        for r, text in capped_resources(s, st):
+            add('alert_capped_resources', text, {'resource': r}, title='Resource at its cap', priority='HIGH')
     except Exception:  # noqa: BLE001
         pass
     # declining pops: one alert listing every colony that shrank last month (colony.last_month_growth_data, pop units)

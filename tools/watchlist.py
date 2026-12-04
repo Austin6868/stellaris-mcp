@@ -70,6 +70,9 @@ def _check_text(allow_stale: bool = False) -> str:
         parts.append(actions_alerts.war_fleets_text(snap))  # every fleet while at war (emperor 2417)
         parts.append(actions_alerts.stalled_text(snap))
         parts.append(actions_alerts.scattered_text(snap))  # idle small fleets left behind (emperor 2429)
+        capped = actions_alerts.capped_resources(snap)  # stockpiles at their cap (user 2467: the minister was never told)
+        if capped:
+            parts.append('【资源满仓（收入在浪费）】' + chr(10) + chr(10).join('  ' + text for _r, text in capped))
         from stellaris_mcp import actions_advisor
         parts.append(actions_advisor.hook_text(snap))  # upgrades / empty leader posts (emperor 2425), reminders only
     except Exception as e:  # noqa: BLE001

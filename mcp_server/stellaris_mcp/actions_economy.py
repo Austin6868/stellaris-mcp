@@ -49,10 +49,20 @@ def economy_state(s) -> dict:
     b = (c.get('budget') or {}).get('current_month') or {}
     inc, exp = _sum_budget(b.get('income')), _sum_budget(b.get('expenses'))
     trades = {r: _f_float(v) for r, v in ((b.get('trade_balance') or {}).get('monthly_trades') or {}).items()}
+    # The budget holds what executed on the 1st of THIS month; an order cancelled since then still shows up (minister
+    # 2487.10: 'monthly sell drains consumer goods 480' after that order had been removed earlier that month). Keep only
+    # resources that still have a standing order; trade value stays as executed (its per-order split is not in the save).
+    try:
+        from . import actions_market
+        standing = {t['resource'] for t in actions_market._monthly_trades(s)[0]}
+        stale = {r: v for r, v in trades.items() if r != 'trade' and r not in standing}
+        trades = {r: v for r, v in trades.items() if r not in stale}
+    except Exception:  # noqa: BLE001
+        stale = {}
     stock = {r: _f_float(v) for r, v in (((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources') or {}).items()}
     res = sorted(set(inc) | set(exp) | set(stock) | set(trades))
     return {'income': inc, 'expenses': exp, 'net': {r: inc.get(r, 0.0) - exp.get(r, 0.0) for r in res},
-            'monthly_trades_effect': trades, 'stock': stock, 'budget': b}
+            'monthly_trades_effect': trades, 'monthly_trades_cancelled': stale, 'stock': stock, 'budget': b}
 
 
 def _quotes(ctx, resources) -> dict:

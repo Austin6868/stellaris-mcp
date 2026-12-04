@@ -25,7 +25,7 @@ from .actions_core import _as_list_any, _f_float, action
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
-IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
+IMPORTANT = {'leader_lost', 'colony_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
              'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
@@ -179,6 +179,36 @@ def trade_order_prices(ctx, s) -> list:
 
 
 CAPPED_SINCE = ROSTER.parent / 'capped_since.json'
+COLONY_ROSTER = ROSTER.parent / 'colony_roster.json'  # our colonies + pops at the last check (cleared by load_game)
+
+
+def colony_changes(s) -> tuple[list, list]:
+    """(lost, shrinking). lost: colonies of ours in the roster that are no longer ours (campaign 8, 2271: Al-Karak, a tomb world
+    colonized in the 2250s, died out at ~100 pops and became an empty pc_nuked planet - nothing reported it).
+    shrinking: small colonies (< 500 pops) whose pops fell since the last check."""
+    from .localisation import render
+    now = {}
+    for pid, p, _cid, col in actions_economy._plan_colonies(s):
+        now[str(pid)] = {'name': render(p.get('name')), 'pops': _f_float(col.get('num_pops'))}
+    try:
+        old = json.loads(COLONY_ROSTER.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        old = {}
+    lost, shrinking = [], []
+    if old.get('colonies') and old.get('date') and str(old['date']) <= str(s.date):
+        P = (s._section('planets') or {}).get('planet') or {}
+        for pid, d in old['colonies'].items():
+            if pid in now:
+                if now[pid]['pops'] < d['pops'] - 0.5 and d['pops'] < 500:
+                    shrinking.append({'planet_id': int(pid), 'name': now[pid]['name'], 'from': d['pops'], 'to': now[pid]['pops'],
+                                      'since': old['date']})
+                continue
+            p = P.get(pid) or {}
+            lost.append({'planet_id': int(pid), 'name': d['name'], 'pops_last': d['pops'], 'owner_now': p.get('owner'),
+                         'controller_now': p.get('controller'), 'class_now': p.get('planet_class')})
+    COLONY_ROSTER.parent.mkdir(parents=True, exist_ok=True)
+    COLONY_ROSTER.write_text(json.dumps({'date': s.date, 'colonies': now}, ensure_ascii=False, indent=1), encoding='utf-8')
+    return lost, shrinking
 
 
 def empty_zones(s) -> list:
@@ -690,6 +720,18 @@ def _collect(ctx, s) -> list:
             continue
         add('fleet_stalled', f"{r['name']} ({r['fleet_id']}) stuck at {r['system']} since {r['since']} ({r['days']} days), "
             f"order {r['order']}; should move: {'; '.join(r['why_it_should_move'])}", {'fleet_id': r['fleet_id']}, title='Fleet stalled')
+    try:
+        lost, shrinking = colony_changes(s)
+        for d in lost:
+            add('colony_lost', f"colony {d['name']} ({d['planet_id']}, {d['pops_last']:.0f} pops at the last check) is no longer ours: "
+                f"owner {d['owner_now']}, controller {d['controller_now']}, class {d['class_now']} (died out / ceded / destroyed) - -50 score",
+                {'planet_id': d['planet_id']}, title='Colony lost', priority='HIGH')
+        for d in shrinking:
+            add('colony_shrinking', f"small colony {d['name']} ({d['planet_id']}) shrank {d['from']:.0f} -> {d['to']:.0f} pops since "
+                f"{d['since']}: low habitability / unrest? (growth_levers {{planet_id}}, resettle_pops) - a colony at 0 pops is lost",
+                {'planet_id': d['planet_id']}, title='Colony shrinking', priority='MEDIUM')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'colony roster check failed: {type(e).__name__}: {e}', priority='LOW')
     for d in leader_changes(s):
         add('leader_lost', f'{d["class"]} {d["name"]} (lvl {d["level"]}) is gone; post was: {d["post"]}',
             {'leader_id': d['leader_id']}, title='Leader lost')

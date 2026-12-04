@@ -212,8 +212,9 @@ def leader_vacancies(s) -> dict:
     if no_sci:
         out['science_ships_without_scientist'] = no_sci
     big = []
-    for pid, p, _cid, col in actions_economy._plan_colonies(s):
-        if str(pid) not in on_planet:
+    for pid, p, cid, col in actions_economy._plan_colonies(s):
+        # a governor's location id is the COLONY id (minister 2201.02: Felix Billings on Earth = colony 2231369728, planet 3)
+        if str(pid) not in on_planet and str(cid) not in on_planet:
             big.append((_f_float(col.get('num_pops')), render(p.get('name')), pid))
     big.sort(reverse=True)
     if big:
@@ -443,7 +444,7 @@ def stability_rows(s) -> dict:
         rows.append({'planet_id': pid, 'planet': render(p.get('name')), 'stability': round(stab, 1), 'pops': round(_f_float(col.get('num_pops'))),
                      'change': t.get('change'), 'since': t.get('from'), 'falling_twice': t.get('falling_twice', False),
                      'critical': stab < STABILITY_CRITICAL or bool(t.get('falling_twice')), 'causes': causes,
-                     'governor': governors.get(str(pid))})
+                     'governor': governors.get(str(cid)) or governors.get(str(pid))})  # location id = colony id
     rows.sort(key=lambda r: r['stability'])
     same = _same_kind_as_founder(s)
     officials = [{'leader_id': int(lid), 'name': s._leader_name(lid), 'level': l.get('level')}

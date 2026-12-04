@@ -1304,3 +1304,53 @@ def _campaign_plan(ctx, target_system_id, fleet_ids=None, transport_fleet_ids=No
     except Exception as e:  # noqa: BLE001
         out['war_exhaustion'] = f'unknown ({e})'
     return out
+
+
+@action('list_occupied_colonies', '我方被占领的殖民地（只读，收复用）：每颗的占领方、驻守的敌方陆军数量 / 总血量、本星系和相邻星系的敌方军舰、'
+        '我方恒星基地还在不在、占领方对这个星系有没有宣称（有宣称的话，维持现状和平多半会割让），以及用我方一支运兵舰队对它 dry-run 登陆的结果',
+        params={'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_occupied_colonies(ctx, max_age_s: float = 60) -> dict:
+    """Minister 2345: Cardorth occupied 7 of our 17 colonies; list_invasion_targets only lists enemy-owned colonies. Our own
+    colonies are always visible, so garrison numbers are not fog-limited here; enemy fleets use the usual vision."""
+    from . import actions_alerts, actions_economy  # actions_alerts imports this module: import here, not at the top
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    G = s._section('galactic_object') or {}
+    A = s._section('army') or {}
+    names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+    owners = _system_owners(s)
+    transport = next((f['fleet_id'] for f in s.fleets_of(me) if f.get('class') == 'shipclass_transport'), None)
+    pipe = ctx.pipe()
+    rows = []
+    for pid, p, cid, col in actions_economy._plan_colonies(s):
+        ctrl = str(p.get('controller'))
+        if p.get('controller') is None or ctrl == me:
+            continue
+        sid = str((p.get('coordinate') or {}).get('origin'))
+        g = G.get(sid) or {}
+        near = {str(h.get('to')) for h in _as_list_any(g.get('hyperlane')) if isinstance(h, dict)}
+        garrison = [a for a in A.values() if isinstance(a, dict) and str(a.get('colony')) == str(cid) and str(a.get('owner')) != me]
+        claims = [str(x.get('owner')) for x in _as_list_any(g.get('claims')) if isinstance(x, dict)]
+        row = {'planet_id': int(pid), 'name': render(p.get('name')), 'pops': round(_f_float(col.get('num_pops'))),
+               'occupier': render(names.get(ctrl)) or ctrl, 'occupier_id': ctrl, 'system_id': int(sid), 'system': s._system_name(sid),
+               'our_starbase': owners.get(sid) == me,
+               # an occupied starbase of ours counts as hostile: "Hostile Starbase in X prevents planetary invasion" until a
+               # warfleet takes the system back (2345.05: all 7 landings refused this way)
+               # controller of the star; the starbase can still be hostile (Alpha Centauri 2345: star ours, landing refused by
+               # a hostile starbase) - can_land_now / game_says is what counts
+               'star_controller': (render(names.get(str(actions_alerts._system_controller(s, sid)))) or
+                                     actions_alerts._system_controller(s, sid)),
+               'occupier_armies': len(garrison), 'occupier_army_health': round(sum(_f_float(a.get('health')) for a in garrison)),
+               'occupier_claims_system': ctrl in claims,
+               'enemy_warfleets_here': _enemy_warfleets(s, {sid}), 'enemy_warfleets_next_door': _enemy_warfleets(s, near)}
+        if transport is not None:
+            r = pipe.request('fleet_land', fleet_id=int(transport), target_id=int(cid), dry_run=True)
+            row['can_land_now'] = bool(r.get('game_ok'))
+            row['game_says'] = (r.get('output') or '').replace('game rejected landing: ', '')
+        rows.append(row)
+    rows.sort(key=lambda r: (bool(r['enemy_warfleets_here']), -r['pops']))
+    return {'snapshot_date': s.date, 'occupied': rows, 'transport_used_for_dry_run': transport,
+            'order': 'retake the system first (a warfleet beats the occupied starbase), then land armies',
+            'note': 'land_armies {fleet_id, planet_id} to retake (our armies vs occupier_army_health). occupier_claims_system: '
+                    'a status-quo peace likely cedes those systems (reading of the claim rules, not verified in game).'}

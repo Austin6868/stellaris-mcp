@@ -28,7 +28,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy', 'idle_stockpiles',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy', 'idle_stockpiles', 'colony_occupied',
              'civilian_under_attack',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
              'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
@@ -883,6 +883,19 @@ def _collect(ctx, s) -> list:
                 {'planet_id': row['planet_id']}, title='Zone without buildings', priority='MEDIUM')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'empty zone check failed: {type(e).__name__}: {e}', priority='LOW')
+    # Our colonies controlled by someone else (occupied). 2345.05: Cardorth held 7 of our 17 colonies (New Coventry 4,570 pops,
+    # New Troy 2,863) and economy power had fallen 2,758 -> 2,157, yet only the fleets moving between those systems were reported.
+    try:
+        names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+        for pid, p, _cid, col in actions_economy._plan_colonies(s):
+            ctrl = str(p.get('controller'))
+            if p.get('controller') is not None and ctrl != me:
+                add('colony_occupied', f"{render(p.get('name'))} ({pid}, {_f_float(col.get('num_pops')):.0f} pops) is occupied by "
+                    f"{render(names.get(ctrl)) or ctrl} - its output is lost while occupied; list_invasion_targets / combat_assessment "
+                    'to retake it, or list_wars / offer_peace', {'planet_id': int(pid), 'controller': ctrl},
+                    title='Colony occupied', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'occupation check failed: {type(e).__name__}: {e}', priority='LOW')
     # First contacts in progress with no envoy working them (minister 2250: Mineral Extraction Operation since 2220 and Imari
     # Interstellar Autocracy since 2249.12 sat unworked - no contact means no diplomacy, claims or subjects)
     try:

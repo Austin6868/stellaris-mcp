@@ -208,12 +208,22 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
 @action('colonize', '【会改动游戏，须皇帝在本会话批准】殖民——和扩张规划界面点 Colonize 一样：在恒星基地船坞排一艘殖民船'
         '（扣 150 食物 + 150 消费品 + 150 合金），造好后自动飞去殖民。dry_run=true 只校验',
         params={'planet_id': '目标星球 ID（list_colony_targets 里的）', 'designation': '规划方向（col_mining / col_city / … ，默认自动）',
-                'starbase_id': '造殖民船的恒星基地，默认 0', 'species_id': '殖民物种 ID，默认创始物种',
+                'starbase_id': '造殖民船的恒星基地（要有船坞），默认 = 我方控制星系里第一个有船坞的', 'species_id': '殖民物种 ID，默认创始物种',
                 'design_id': '殖民船设计 ID，默认本国 colonizer 设计', 'dry_run': '只校验，默认 false'})
-def _colonize(ctx, planet_id, designation: str = '', starbase_id=0, species_id=None, design_id=None,
+def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_id=None, design_id=None,
               dry_run: bool = False) -> dict:
     s = ctx.snapshot(300)
     _, c = s.country(None)
+    # The colony ship is built at a shipyard. Minister 2349: every refusal came back generic - the only shipyard (Sol) was
+    # occupied and all other starbases have none (shipyard_build_queue 4294967295).
+    from . import actions_fleets, actions_war
+    if starbase_id is None:
+        starbase_id = actions_war._default_shipyard(s)  # raises with a hint when there is no free shipyard
+    else:
+        e = actions_fleets._our_starbases(s).get(str(int(starbase_id)))
+        if not e or not actions_war.has_shipyard(e['entry']):
+            raise ValueError(f'starbase {starbase_id} has no shipyard (colony ships are built at a shipyard); '
+                             'build a shipyard module first (list_starbase_options / starbase_build)')
     designs = _colonizer_designs(s)
     if design_id is None:
         if not designs:

@@ -292,9 +292,14 @@ def _shipyard_queue(s, starbase_id) -> int:
     if not e:
         raise ValueError(f'恒星基地 {starbase_id} 不是我方的')
     q = (e['entry'] or {}).get('shipyard_build_queue')
-    if q is None:
+    if q is None or str(q) == '4294967295':  # 4294967295 = no shipyard module (most outposts)
         raise ValueError(f'恒星基地 {starbase_id} 没有船坞（升级舰队要去有船坞的恒星基地）')
     return int(q)
+
+
+def has_shipyard(entry) -> bool:
+    q = (entry or {}).get('shipyard_build_queue')
+    return q is not None and str(q) != '4294967295'
 
 
 def _default_shipyard(s) -> int:
@@ -304,13 +309,13 @@ def _default_shipyard(s) -> int:
     me = str(s.player_country_id())
     free = []
     for sb_id, e in actions_fleets._our_starbases(s).items():
-        if (e['entry'] or {}).get('shipyard_build_queue') is None:
+        if not has_shipyard(e['entry']):
             continue
         ctrl = actions_alerts._system_controller(s, e.get('system_id'))
         if ctrl in (None, me):
             free.append(int(sb_id))
     if not free:
-        raise ValueError('no shipyard of ours in a system we control')
+        raise ValueError('no shipyard of ours in a system we control (build a shipyard module: list_starbase_options / starbase_build)')
     return 0 if 0 in free else free[0]
 
 

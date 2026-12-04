@@ -109,14 +109,17 @@ def main():
                 if not isinstance(b, dict):
                     continue
                 key = (b.get("date"), b.get("system"), b.get("colony"), b.get("type"), b.get("attacker_losses"), b.get("defender_losses"))
-                ob = A.battle_from_our_side(b, side)
+                ob = A.battle_from_our_side(b, side, me)
                 out[key] = {"date": b.get("date"), "type": b.get("type"), "system": b.get("system"), "colony": b.get("colony"),
                             "our_losses": ob["our_losses"], "their_losses": ob["their_losses"],
-                            "our_exhaustion": ob["our_exhaustion_added_pct"] / 100, "we_won": ob["we_won"]}
+                            "our_exhaustion": ob["our_exhaustion_added_pct"] / 100, "we_won": ob["we_won"],
+                            "we_fought": ob.get("we_fought", True)}
         return out, None
 
     def battle_matters(bi):
         """Stop only for battles that need attention (minister 2412: every 0/0 skirmish with a starbase stopped the loop)."""
+        if not bi.get("we_fought", True):
+            return None  # an ally's battle in a war we joined: its losses are not ours (minister 2302)
         if bi["our_losses"] > 0:
             return f"we lost {bi['our_losses']} {bi['type']}"
         if bi["our_exhaustion"] >= 0.005:
@@ -437,7 +440,7 @@ def main():
             why = battle_matters(bi)
             line = (f"battle {bi['date']} {bi['type']} at system {bi['system'] if bi['type'] == 'ships' else 'colony ' + str(bi['colony'])}: "
                     f"our losses {bi['our_losses']}, theirs {bi['their_losses']}, {'won' if bi['we_won'] else 'LOST'}")
-            print(line + (f"  <- {why}" if why else "  (minor, continuing)"))
+            print(line + (f"  <- {why}" if why else "  (allies' battle, continuing)" if not bi.get("we_fought", True) else "  (minor, continuing)"))
             if why:
                 important.append(line + f" ({why})")
         seen_battles = b

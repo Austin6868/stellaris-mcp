@@ -21,7 +21,7 @@ def _diplo_keys() -> list[str]:
     return [k for k in _game_keys('diplomatic_actions', 'action_') if k not in _DIPLO_BLOCK]
 
 
-def battle_from_our_side(b: dict, war_side: str) -> dict:
+def battle_from_our_side(b: dict, war_side: str, me: str | None = None) -> dict:
     """One war.battles record seen from our side. war_side = our side in the WAR ('attacker' / 'defender').
 
     The record's attacker_* / defender_* stats (losses, war exhaustion, attacker_victory) follow the WAR's sides, not the
@@ -37,10 +37,14 @@ def battle_from_our_side(b: dict, war_side: str) -> dict:
             return float(b.get(k) or 0)
         except (TypeError, ValueError):
             return 0.0
+    # The battle's own attackers / defenders lists name the countries that fought. When we are not among them it was an
+    # ally's battle (minister 2302: as a defensive-pact member, three ally losses were reported as 'our losses 1, LOST')
+    fought = {str(x) for k in ('attackers', 'defenders') for x in _as_list_any(b.get(k))}
     return {'our_losses': int(num(f'{we}_losses')), 'their_losses': int(num(f'{they}_losses')),
             'our_exhaustion_added_pct': round(num(f'{we}_war_exhaustion') * 100, 2),
             'their_exhaustion_added_pct': round(num(f'{they}_war_exhaustion') * 100, 2),
-            'we_won': (b.get('attacker_victory') == 'yes') == (war_side == 'attacker')}
+            'we_won': (b.get('attacker_victory') == 'yes') == (war_side == 'attacker'),
+            'we_fought': True if me is None or not fought else str(me) in fought}
 
 
 @action('list_wars', '我方参与的战争（只读）：交战双方、我方阵营、战争目标、双方厌战度（0–100%）、最近的战斗。被宣战后先看这里。'

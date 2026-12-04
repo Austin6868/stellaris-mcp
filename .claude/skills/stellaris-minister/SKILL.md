@@ -151,9 +151,10 @@ for 75 years.
 
 ## Economy checklist (every tick)
 
-- **Victory economy power = gross monthly output, weighted**: energy / minerals / food ×1, consumer goods
-  ×2, alloys ×4; research, unity, influence, trade and market purchases count 0; consumption does not
-  subtract (reverse-engineered and verified 2217, `victory_status` → `us.economy_breakdown`). So keep
+- **Victory economy power = (gross monthly output + monthly market BUYS) × weight**: energy / minerals /
+  food ×1, consumer goods ×2, alloys ×4, strategic resources ×10; research, unity, influence and trade count 0;
+  consumption and market SELLS do not subtract (production part verified 2217; the buy part see the MONTHLY
+  MARKET BUYS bullet below; `victory_status` → `us.economy_breakdown`, incl. market_buys / market_buy_points). So keep
   foundries / civilian industry fully staffed (refining minerals into alloys is a net score gain), feed
   them with minerals bought with trade (trade itself scores nothing), and never cap foundry jobs except
   to stop an actual mineral stockpile running out. Selling alloys for trade loses score.
@@ -226,6 +227,13 @@ for 75 years.
   the buy with the best points per trade = weight / buy price (2369: CG 1.06, alloys 0.93, energy 0.89, gas 0.85,
   food 0.76, crystals 0.57, motes 0.47, minerals 0.44). Spend the reserve down slowly (it must last to 2500), and
   don't buy and sell the same resource.
+  Re-verified campaign 6 (tools session, 2478): 8 saves 2436-2478 match "production + buys" within 25 points
+  (2478.09 computed 13,354.7 vs saved 13,352.8). The 2473-78 drop of ~600 was exactly cutting a 60 crystal + 20 gas
+  buy (800 points) minus a re-added 400 energy buy. Points per trade change with prices - 2478: CG ~2.9, food ~1.6,
+  energy ~1.1, crystals / gas ~0.8, motes ~0.46, minerals ~0.28, alloys ~0.2; always re-price with a market dry_run
+  (points per trade = weight / buy unit price). Unverified: that the end-of-game tally uses the month's buys the same
+  way (formula-derived, not seen on the victory screen), and how fast big buys push prices up. When to bank vs buy is
+  a judgement call for the emperor, not a rule here.
   BUT only the score at victory_year counts. Monthly buys inflate the interim score and leave nothing behind, so
   mid-game bank the trade (and unity) and put resources into permanent growth (pops, jobs, habitats, traditions /
   perks / colony ascension); switch the big monthly buys (and score-only edicts like farming/capacity subsidies)

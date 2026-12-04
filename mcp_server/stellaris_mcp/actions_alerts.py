@@ -132,6 +132,13 @@ def capped_resources(s, st=None) -> list:
             capnote = f'~{cap:.0f} (estimated cap)' if have_r <= cap * 1.01 else                 f'more than the estimated {cap:.0f} (some cap source is not modelled)'
             out.append((r, f'{r}: {have_r:.0f} of {capnote}, still +{net:.0f}/month - that income is wasted; sell (market / '
                            'set_monthly_trade), spend, or switch the jobs that make it'))
+    # Selling for trade value only moves the waste when trade itself is capped (minister 2474: consumer goods and trade both
+    # at cap). The victory score counts gross production, not stock, so the remaining levers are spending or moving jobs.
+    if any(r == 'trade' for r, _ in out):
+        out = [(r, txt.replace('sell (market / set_monthly_trade), spend, or switch the jobs that make it',
+                               'trade is capped too, so selling only moves the waste - spend it or switch the jobs that make it '
+                               '(list_job_limits / set_job_limit); the victory score counts production, not stock')
+                if r != 'trade' else txt) for r, txt in out]
     # Remind only once a stock has stayed capped for CAPPED_FOR_DAYS (user 2470: "满了一段时间再提醒"). First-seen dates are
     # kept in capped_since.json (a reload / older date restarts them); a resource that drops below the cap is forgotten.
     try:

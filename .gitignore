@@ -32,6 +32,7 @@ native/build/
 .claude/skills/stellaris-minister/combat_seen.json
 .claude/skills/stellaris-minister/capped_since.json
 .claude/skills/stellaris-minister/trade_orders_seen.json
+.claude/skills/stellaris-minister/civilian_orders.json
 .claude/skills/stellaris-minister/fleet_positions.json
 .claude/skills/stellaris-minister/enemy_sightings.json
 .claude/skills/stellaris-minister/defenders.json

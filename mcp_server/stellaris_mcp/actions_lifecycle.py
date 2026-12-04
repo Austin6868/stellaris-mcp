@@ -276,7 +276,7 @@ def _load_game_locked(ctx, target, meta) -> dict:
                     actions_alerts.SIGHTINGS, actions_alerts.DEFENDERS,
                     actions_advisor.UPGRADE_CACHE, actions_advisor.STABILITY_HISTORY,
                     actions_alerts.COMBAT_SEEN, actions_alerts.CAPPED_SINCE,
-                    actions_alerts.TRADE_ORDERS_SEEN):
+                    actions_alerts.TRADE_ORDERS_SEEN, actions_alerts.CIV_ORDERS):
             if pth.exists():
                 pth.write_text('{}', 'utf-8')
         steps.append('cleared pursuit leashes and escorts')

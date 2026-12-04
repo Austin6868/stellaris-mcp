@@ -27,7 +27,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped',
              'civilian_under_attack'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
@@ -656,6 +656,14 @@ def collect(ctx, s) -> list:
     # (user 2471: three generic reminders) 1) over capacity, 2) a Galactic Community vote we have not cast,
     # 3) ruler / councillors near the age where death chances start
     try:
+        for d in dropped_civilian_orders(s):
+            add('civilian_order_dropped', f"{d['fleet']} lost its {d['kind']} order at {d['system']} (planet {d['planet_id']}) without "
+                'building it - the game cancels a build order it cannot carry out (hostile fleet there, no route) and every order '
+                'queued behind it. Re-check with check_outpost / build_station {dry_run: true} (game_check gives the reason) and re-issue',
+                {'fleet_id': d['fleet_id'], 'planet_id': d['planet_id']}, title='Construction order dropped', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'civilian order check failed: {type(e).__name__}: {e}', priority='LOW')
+    try:
         _governance_alerts(ctx, s, add)
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'governance checks failed: {type(e).__name__}: {e}', priority='LOW')
@@ -795,6 +803,68 @@ def track_positions(s) -> dict:
     POSITIONS.parent.mkdir(parents=True, exist_ok=True)
     POSITIONS.write_text(json.dumps(now), encoding='utf-8')
     return now
+
+
+CIV_ORDERS = ROSTER.parent / 'civilian_orders.json'
+
+
+def _build_targets(f: dict) -> list:
+    """[(planet_id, station class)] of the build_orbital_station_order entries in a fleet's current and queued orders
+    (outpost = class shipclass_starbase on the system's star; mining / research / observation stations on a planet)."""
+    out = []
+    for key in ('current_order', 'order'):
+        stack = [f.get(key)]
+        while stack:  # orders can be a dict, or a list of dicts when several are queued (explicit stack, no recursion)
+            o = stack.pop()
+            if isinstance(o, list):
+                stack.extend(o)
+            elif isinstance(o, dict):
+                for b in _as_list_any(o.get('build_orbital_station_order')):
+                    if isinstance(b, dict):
+                        out.append((str((b.get('deposit_holder') or {}).get('id')), b.get('class')))
+    return out
+
+
+def dropped_civilian_orders(s) -> list:
+    """Build orders (outposts / stations) that vanished from a ship's queue without being built since the last snapshot.
+    Minister 2482.01: Ganges / Indus sat idle at Wenkwort - Fenni had a hostile fleet, the game cancelled that order and the
+    queued Tiyun Ort one with it, and nothing reported it. Built = outpost: the star's system is ours now; station: the planet
+    has a shipclass_orbital_station. Pending targets are kept in civilian_orders.json (a reload restarts them)."""
+    from .localisation import render
+    try:
+        old = json.loads(CIV_ORDERS.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        old = {}
+    if _days(s.date) < _days(old.get('_date')):
+        old = {}
+    me = str(s.player_country_id())
+    _, mc = s.country(me)
+    F = s._section('fleet') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    owned = set(s.owned_system_ids())
+    now = {'_date': s.date}
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        if fid and f.get('ship_class') == 'shipclass_constructor':
+            now[fid] = [list(t) for t in _build_targets(f)]
+    out = []
+    for fid, targets in old.items():
+        if fid == '_date':
+            continue
+        still = {tuple(t) for t in now.get(fid, [])}
+        for pid, cls in targets:
+            if (pid, cls) in still:
+                continue
+            p = P.get(pid) or {}
+            system = str((p.get('coordinate') or {}).get('origin'))
+            built = system in owned if cls == 'shipclass_starbase' else p.get('shipclass_orbital_station') is not None
+            if not built and fid in now:  # a ship that no longer exists is reported elsewhere (lost ships)
+                out.append({'fleet_id': fid, 'fleet': render((F.get(fid) or {}).get('name')) or fid, 'planet_id': pid,
+                            'system': s._system_name(system), 'kind': 'outpost' if cls == 'shipclass_starbase' else cls})
+    CIV_ORDERS.parent.mkdir(parents=True, exist_ok=True)
+    CIV_ORDERS.write_text(json.dumps(now), encoding='utf-8')
+    return out
 
 
 def stalled_fleets(s) -> list:

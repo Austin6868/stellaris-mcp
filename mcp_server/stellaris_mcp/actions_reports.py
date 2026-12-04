@@ -656,7 +656,75 @@ def _tech_kind(key: str) -> dict:
     return {'kind': kind, 'econ_signals': econ, 'military_signals': mil, 'unlock_refs': refs}
 
 
-@action('research_advice', '研究建议（只读）：三个领域当前可选项按经济价值排序——类别、花费、修正、它解锁 / 被引用的东西（建筑 / 区域 / 组件…）、'
+RESEARCH_TRACK_NAME = 'research_cost_track.json'
+
+
+def _research_track_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / RESEARCH_TRACK_NAME
+
+
+def _research_rates(c) -> dict:
+    """Monthly research per area from the budget (gross income of physics / society / engineering research)."""
+    inc = ((c.get('budget') or {}).get('current_month') or {}).get('income') or {}
+    out = {}
+    for cat in inc.values():
+        if isinstance(cat, dict):
+            for a in ('physics', 'society', 'engineering'):
+                out[a] = out.get(a, 0.0) + _f_float(cat.get(f'{a}_research'))
+    return out
+
+
+def track_research(s) -> None:
+    """Measure the real tech cost multiplier. Minister 2204.09: society progress 1,056 on a 1,000-cost tech and still not
+    done - the tech file cost is multiplied by the game (4.6 difficulty-adjusted tech cost; exact formula not modelled).
+    Each pass records the tech and progress per area; when a tech leaves the queue as researched, the last progress seen
+    (+ one interval of research) bounds its real cost: ratio = last progress / base cost (a lower bound)."""
+    import json
+    p = _research_track_path()
+    try:
+        d = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        d = {}
+    from .actions_alerts import _days
+    if d.get('date') and _days(s.date) < _days(d['date']):
+        d = {}  # a reload: start over
+    _, c = s.country(None)
+    ts = c.get('tech_status') or {}
+    have = {str(x) for x in _as_list_any(ts.get('technology'))}
+    defs = _tech_defs()
+    last = d.get('last') or {}
+    done = d.get('completed') or []
+    now = {}
+    for a in ('physics', 'society', 'engineering'):
+        q = [x for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
+        if q:
+            now[a] = {'tech': q[0].get('technology'), 'progress': _f_float(q[0].get('progress'))}
+        prev = last.get(a)
+        if prev and prev['tech'] in have and (not q or q[0].get('technology') != prev['tech']):
+            base = (defs.get(prev['tech']) or {}).get('cost')
+            if base:
+                done.append({'tech': prev['tech'], 'tier': (defs.get(prev['tech']) or {}).get('tier'), 'base_cost': base,
+                             'last_progress': round(prev['progress'], 1), 'seen': d.get('date'), 'completed_by': s.date,
+                             'ratio_at_least': round(prev['progress'] / base, 3)})
+    try:
+        p.write_text(json.dumps({'date': s.date, 'last': now, 'completed': done[-30:]}), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def research_cost_mult() -> dict:
+    """{'mult': best lower bound of real cost / file cost from completed techs, 'samples': n} (mult None before any)."""
+    import json
+    try:
+        done = json.loads(_research_track_path().read_text(encoding='utf-8')).get('completed') or []
+    except (OSError, ValueError):
+        done = []
+    r = [x['ratio_at_least'] for x in done if x.get('ratio_at_least')]
+    return {'mult': max(r) if r else None, 'samples': len(r)}
+
+
+@action('research_advice','研究建议（只读）：三个领域当前可选项按经济价值排序——类别、花费、修正、它解锁 / 被引用的东西（建筑 / 区域 / 组件…）、'
         '它是哪些经济科技的前置；另列"已满足前置但还没抽到"的低级经济科技（如 tech_mining_1 → tech_mineral_purification_1）。'
         '胜利分里军力 0 分、科技实力 ×0.25、经济实力 ×1：和平期优先经济科技',
         params={'max_age_s': '快照最大陈旧秒数，默认 120'})
@@ -693,6 +761,19 @@ def _research_advice(ctx, max_age_s: float = 120) -> dict:
             warn = (f'正在研究的 {cur[0]} 是{cur_kind[0]}类，而选项里有经济科技 {rows[0]["tech"]}'
                     + ('；自动研究开着——它按 AI 权重选，偏军事。想换就 set_auto_research {area, on:false} 再 set_research' if auto else ''))
         out['areas'][a] = {'auto_research': auto, 'researching': cur, 'options_ranked': rows, 'warning': warn}
+        q = [x for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
+        if q:
+            base = (defs.get(q[0].get('technology')) or {}).get('cost')
+            prog = _f_float(q[0].get('progress'))
+            rate = _f_float((_research_rates(c)).get(a))
+            mult = research_cost_mult()
+            real = base * mult['mult'] if base and mult.get('mult') else None
+            out['areas'][a]['current'] = {'tech': q[0].get('technology'), 'progress': round(prog), 'base_cost': base,
+                                          'cost_estimate': round(real) if real else None, 'points_per_month': round(rate, 1),
+                                          'eta_months': round(max(0.0, (real or base or 0) - prog) / rate, 1) if rate and (real or base) else None}
+    out['cost_note'] = ('cost / base_cost = the tech file cost; the game multiplies it (4.6: difficulty-adjusted tech cost, '
+                        'empire size above base). cost_estimate uses the multiplier measured from completed techs '
+                        f'({research_cost_mult()}); before any completion it is unknown and the ETA is a lower bound')
     # 已满足前置、还没研究的低级经济科技（抽卡池里，只是还没抽到）
     pend = []
     offered = {str(x) for a in ('physics', 'society', 'engineering') for x in _as_list_any(alts.get(a))}

@@ -745,6 +745,10 @@ def _collect(ctx, s) -> list:
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'civilian order check failed: {type(e).__name__}: {e}', priority='LOW')
     try:
+        actions_reports.track_research(s)  # measures the real tech cost multiplier (record only, no alert)
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'research tracking failed: {type(e).__name__}: {e}', priority='LOW')
+    try:
         actions_reports.track_economy_power(s)  # refresh-timing record only, no alert (plan #15 end-game buys)
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'economy power tracking failed: {type(e).__name__}: {e}', priority='LOW')

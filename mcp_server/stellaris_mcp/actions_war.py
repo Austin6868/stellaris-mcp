@@ -765,6 +765,20 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
     return out
 
 
+def hostile_to_us(s) -> set:
+    """Country IDs whose warfleets threaten our ships: at war with us, or hostile by country type (crisis, marauders,
+    amoebas ...). Placid fauna (Tiyanki: faction.hostile = no) and neutral empires are not in it. Cached per snapshot.
+    Minister 2221 / 2223: war_loop stopped twice on civilian ships jumping past placid Tiyanki ('left system abruptly')."""
+    cached = getattr(s, '_hostile_to_us', None)
+    if cached is None:
+        cached = set(actions_fleets._at_war_with(s)) | _hostile_owner_ids(s)
+        try:
+            s._hostile_to_us = cached
+        except AttributeError:
+            pass
+    return cached
+
+
 def _hostile_owner_ids(s) -> set:
     """Country IDs whose country type is hostile by definition (common/country_types faction.hostile = yes)."""
     from . import actions_alerts

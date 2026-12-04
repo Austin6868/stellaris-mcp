@@ -205,8 +205,11 @@ def main():
         # Remember which foreign warfleets shared a system with each civilian ship; if the ship is suddenly off-system
         # (MIA / hyperlane) while such fleets were there at the last poll, name them.
         foreign_by_sys = {}
+        # only fleets that can attack us: placid Tiyanki made normal hyperlane jumps look like escapes (2221 / 2223)
+        hostile = {str(x) for x in A.actions_war.hostile_to_us(base)}
         for g in live["fleets"]:
-            if str(g["owner"]) != me and g.get("power", 0) > 0 and g.get("class") in ("shipclass_military", None) and g["system"]:
+            if str(g["owner"]) != me and str(g["owner"]) in hostile and g.get("power", 0) > 0 \
+                    and g.get("class") in ("shipclass_military", None) and g["system"]:
                 foreign_by_sys.setdefault(str(g["system"]), []).append(
                     f"{g.get('owner_name') or g['owner']} {g.get('name') or g['id']} ({g['id']}, power {g['power']:.0f})")
         for g in live["fleets"]:

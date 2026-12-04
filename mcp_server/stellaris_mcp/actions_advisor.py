@@ -109,6 +109,14 @@ def upgrade_summary(ctx, s) -> dict:
     try:
         sb = actions_fleets._list_starbase_options(ctx).get('starbases') or []
         ups = [x for x in sb if (x.get('upgrade') or {}).get('ok_now')]
+        # Outpost -> starport upgrades only within the starbase capacity (campaign 8, 2227: capacity 6/4 and this line still
+        # said 'starbase_level_starport x13').
+        cap = actions_fleets.starbase_capacity(ctx.snapshot(300))
+        room = int(cap['limit'] - cap['used'] - cap['queued_from_outpost'])
+        over_cap = [x for x in ups if x['upgrade'].get('to') == 'starbase_level_starport']
+        if len(over_cap) > max(0, room):
+            drop = {id(x) for x in over_cap[max(0, room):]}
+            ups = [x for x in ups if id(x) not in drop]
         total = {}
         for x in ups:
             _add(total, _costs(x['upgrade'].get('msg')))
@@ -120,7 +128,8 @@ def upgrade_summary(ctx, s) -> dict:
                 lv[x['upgrade']['to']] = lv.get(x['upgrade']['to'], 0) + 1
             rows.append({'category': 'starbases', 'available': len(ups), 'cost_all': total, 'eats_stock': _affordability(total, st),
                          'detail': (', '.join(f'{k} x{n}' for k, n in lv.items()) or 'no level upgrade affordable now') +
-                                   f'; empty slots: {free_m} module, {free_b} building',
+                                   f'; empty slots: {free_m} module, {free_b} building' +
+                                   (f"; starbase capacity {cap['used']:g}/{cap['limit']:g}: no outpost upgrades" if room <= 0 else ''),
                          'tool': 'list_starbase_options / starbase_build'})
     except Exception as e:  # noqa: BLE001
         rows.append({'category': 'starbases', 'error': f'{type(e).__name__}: {e}'})

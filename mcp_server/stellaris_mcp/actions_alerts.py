@@ -290,15 +290,20 @@ def _domestic_alerts(s, add) -> None:
                     {'resource': r}, title='Monthly sell drains stock', priority='HIGH')
         # Standing monthly buys we do not need while trade value is falling (2476.09: crystals bought with 160 years of stock,
         # gases bought while self-sufficient; the cheap energy buy was cancelled instead because nothing pointed at these)
+        # Buys also add economy power (weight per unit, see victory_status), so the text only says the stock does not need
+        # them; resources that queued construction orders will consume are skipped (2491.04: a mineral buy covering 1400 of
+        # queued stations was called unneeded).
         trade_planned = st['net'].get('trade', 0.0) + st['monthly_trades_effect'].get('trade', 0.0)
         if trade_planned < 0:
+            queued = queued_build_costs(s)['cost']
             for r in ('food', 'energy', 'minerals', 'alloys', 'consumer_goods') + actions_economy.STRATEGIC:
                 eff = st['monthly_trades_effect'].get(r, 0.0)
                 own, have_r = st['net'].get(r, 0.0), st['stock'].get(r, 0.0)
-                if eff > 0 and (own >= 0 or have_r / -own > 120):
+                if eff > 0 and not queued.get(r) and (own >= 0 or have_r / -own > 120):
                     why = f'own net {own:+.1f}/month' if own >= 0 else f'stock {have_r:.0f} lasts ~{have_r / -own / 12:.0f} years without it'
                     add('monthly_buy_unneeded', f'{r}: monthly buy {eff:.0f} while trade value falls {trade_planned:+.0f}/month and {why} - '
-                        'cut it (list_monthly_trades / set_monthly_trade)', {'resource': r}, title='Monthly buy not needed', priority='MEDIUM')
+                        'the stock does not need it; keep it only if it is bought for score (points per trade = weight / buy price), '
+                        'otherwise cut it (list_monthly_trades / set_monthly_trade)', {'resource': r}, title='Monthly buy not needed', priority='MEDIUM')
         # Monthly orders the game did not execute last month (budget trade_balance.monthly_trades; minister 2436.11: volatile
         # motes buy of 42 executed in 2 of 4 months - most likely not enough trade value on the 1st for the costliest order)
         from . import actions_market

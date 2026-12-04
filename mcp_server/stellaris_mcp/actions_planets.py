@@ -607,10 +607,18 @@ def _econ_power_parts(c: dict) -> dict:
                 if r in _ECON_W:
                     gross[r] = gross.get(r, 0.0) + _f_float(x)
     pts = {r: round(g * _ECON_W[r], 1) for r, g in gross.items()}
+    # Monthly market BUYS count as gross income at the same weights; sells are not deducted. Checked on 8 saves
+    # (2436-2478): saved economy_power - production points = weighted executed buys of budget.trade_balance.monthly_trades
+    # within ~25 (2450.01: gap 957.3 vs buys 960; 2478.07: 710.6 vs 650 - economy_power is not refreshed every month).
+    mt = ((cm.get('trade_balance') or {}).get('monthly_trades') or {})
+    buys = {r: _f_float(x) for r, x in mt.items() if r in _ECON_W and _f_float(x) > 0}
+    buy_pts = round(sum(v * _ECON_W[r] for r, v in buys.items()), 1)
     return {'gross_income': {r: round(g, 2) for r, g in gross.items()}, 'weight': _ECON_W, 'points': pts,
-            'computed': round(sum(pts.values()), 1), 'saved_economy_power': round(_f_float(c.get('economy_power')), 1),
-            'note': '经济实力 = 月毛产出加权（能量 / 矿物 / 食物 ×1、消费品 ×2、合金 ×4）；科研 / 凝聚力 / 影响力 / 贸易值不计。'
-                    '毛产出不扣消耗：矿物炼成合金是加分（1 合金 = 4 分），少开铸造厂会掉分'}
+            'market_buys': buys, 'market_buy_points': buy_pts,
+            'computed': round(sum(pts.values()) + buy_pts, 1), 'saved_economy_power': round(_f_float(c.get('economy_power')), 1),
+            'note': '经济实力 = 月毛产出加权（能量 / 矿物 / 食物 ×1、消费品 ×2、合金 ×4、战略资源 ×10）+ 每月市场买入量按同样权重（卖出不扣）；'
+                    '科研 / 凝聚力 / 影响力 / 贸易值不计。毛产出不扣消耗：矿物炼成合金是加分（1 合金 = 4 分），少开铸造厂会掉分。'
+                    '买入每 1 贸易值换多少分看 market dry-run 单价 / 权重（2478：消费品 ~2.9、食物 ~1.6、能量 ~1.1、晶体 / 气体 ~0.8）'}
 
 
 # ---------------- 人口增长杠杆（2026-12-02，大臣：人口增长是最大瓶颈） ----------------

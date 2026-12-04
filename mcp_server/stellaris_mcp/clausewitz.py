@@ -156,6 +156,125 @@ def parse_text(text: str):
     return parse_bytes(text.encode('utf-8'))
 
 
+class LazyMap(dict):
+    """An id-keyed block ({ 0={...} 1={...} }) whose entries are parsed on first access.
+    Speed (2500 dump, 53 MB): country / ships / fleet / planets.planet took ~3.7 s to parse in full on every new dump while
+    most readers fetch a handful of entries (our country, one ship, our fleets). get / [] / in parse one entry; anything
+    that walks the whole map (iteration, items, values, keys, copy, repr, ==) parses the rest first and restores the file
+    order, so results are identical to the eager parse."""
+
+    def __init__(self, data: bytes, spans: dict):
+        super().__init__()
+        self._data = data
+        self._spans = spans          # key -> (start, end) of entries not parsed yet
+        self._order = list(spans)    # file order
+        self._raw = dict(spans)      # key -> (start, end) of every entry (for keys_matching)
+
+    def keys_matching(self, rx) -> list:
+        """Keys (file order) whose raw entry text matches compiled bytes regex `rx` - a cheap pre-filter that parses
+        nothing; callers still check the parsed value (the regex only narrows the candidates)."""
+        d = self._data
+        return [k for k, (b, e) in self._raw.items() if rx.search(d, b, e)]
+
+    def _load(self, k):
+        b, e = self._spans.pop(k)
+        parsed = parse_bytes(self._data[b:e])
+        dict.__setitem__(self, k, parsed.get(k) if isinstance(parsed, dict) else parsed)
+
+    def _all(self):
+        if self._spans:
+            for k in list(self._spans):
+                self._load(k)
+        if self._order is not None:  # restore file order once everything is loaded
+            vals = [(k, dict.__getitem__(self, k)) for k in self._order if dict.__contains__(self, k)]
+            dict.clear(self)
+            for k, v in vals:
+                dict.__setitem__(self, k, v)
+            self._order = None
+
+    def __getitem__(self, k):
+        if k in self._spans:
+            self._load(k)
+        return dict.__getitem__(self, k)
+
+    def get(self, k, default=None):
+        if k in self._spans:
+            self._load(k)
+        return dict.get(self, k, default)
+
+    def __contains__(self, k):
+        return k in self._spans or dict.__contains__(self, k)
+
+    def __len__(self):
+        return len(self._spans) + dict.__len__(self)
+
+    def __bool__(self):
+        return len(self) > 0
+
+    def __iter__(self):
+        self._all()
+        return dict.__iter__(self)
+
+    def keys(self):
+        self._all()
+        return dict.keys(self)
+
+    def values(self):
+        self._all()
+        return dict.values(self)
+
+    def items(self):
+        self._all()
+        return dict.items(self)
+
+    def copy(self):
+        self._all()
+        return dict(dict.items(self))
+
+    def __eq__(self, other):
+        self._all()
+        return dict.__eq__(self, other)
+
+    __hash__ = None
+
+    def __repr__(self):
+        self._all()
+        return dict.__repr__(self)
+
+    def setdefault(self, k, default=None):
+        if k in self._spans:
+            self._load(k)
+        return dict.setdefault(self, k, default)
+
+    def pop(self, k, *default):
+        if k in self._spans:
+            self._load(k)
+        return dict.pop(self, k, *default)
+
+    def __reduce__(self):  # pickle / deepcopy as a plain dict
+        self._all()
+        return (dict, (dict(dict.items(self)),))
+
+
+# Big id-keyed sections: entries start at a fixed tab depth in the dump ('\n' + tabs + 'key=').
+_LAZY = {'country': 1, 'ships': 1, 'fleet': 1}
+_LAZY_SUB = {'planets': ('planet', 2)}  # planets={ planet={ <id>={...} } }
+_ENTRY_RE = {n: re.compile(rb'\n' + b'\t' * n + rb'([^\t\n={}"]+)=') for n in (1, 2)}
+
+
+def _entry_spans(data: bytes, start: int, end: int, tabs: int) -> dict | None:
+    """{key: (start, end)} of a block's entries, or None when the layout is unexpected (caller parses eagerly)."""
+    marks = [(m.group(1).decode(), m.start() + 1) for m in _ENTRY_RE[tabs].finditer(data, start, end)]
+    if not marks:
+        return None
+    spans = {}
+    for i, (k, b) in enumerate(marks):
+        if k in spans:
+            return None  # repeated key: the eager parser would build a Repeated
+        spans[k] = (b, marks[i + 1][1] if i + 1 < len(marks) else end)
+    return spans
+
+
 @dataclass
 class GamestateFile:
     """按需解析的 gamestate：先建顶层段索引，访问哪段才解析哪段。"""
@@ -185,6 +304,11 @@ class GamestateFile:
         spans = self.index.get(key)
         if not spans:
             raise KeyError(key)
+        if len(spans) == 1 and (key in _LAZY or key in _LAZY_SUB):
+            lazy = self._lazy_section(key, *spans[0])
+            if lazy is not None:
+                self._cache[key] = lazy
+                return lazy
         vals = []
         for start, end in spans:
             parsed = parse_bytes(self.data[start:end])
@@ -192,6 +316,22 @@ class GamestateFile:
         result = vals[0] if len(vals) == 1 else Repeated(vals)
         self._cache[key] = result
         return result
+
+    def _lazy_section(self, key: str, start: int, end: int):
+        """LazyMap for an id-keyed section, or None to fall back to the eager parse."""
+        d = self.data
+        body_end = d.rfind(b'}', start, end)  # the section's closing brace
+        if key in _LAZY:
+            spans = _entry_spans(d, start, body_end, _LAZY[key])
+            return LazyMap(d, spans) if spans else None
+        sub, tabs = _LAZY_SUB[key]
+        heads = list(_ENTRY_RE[1].finditer(d, start, body_end))
+        if [m.group(1).decode() for m in heads] != [sub]:
+            return None  # only the one sub-block is handled
+        open_at = d.find(b'{', heads[0].end(), body_end)  # the sub-block's opening brace
+        sub_end = d.rfind(b'}', start, body_end)         # ... and its closing one
+        spans = _entry_spans(d, open_at, sub_end, tabs) if open_at > 0 else None
+        return {sub: LazyMap(d, spans)} if spans else None
 
     def scalar(self, key: str, default: str | None = None) -> str | None:
         try:

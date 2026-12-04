@@ -29,6 +29,46 @@ class Action:
 REGISTRY: dict[str, Action] = {}
 
 
+# Not pinned: lifecycle actions, and batch (runs write actions and compares a before / after snapshot itself)
+_NO_PIN = frozenset(('exit_to_menu', 'new_game', 'load_game', 'save_game', 'batch'))
+
+
+class pinned_snapshot:  # noqa: N801 - used as a context manager like a function
+    """Pin one snapshot for a read pass: every ctx.snapshot() inside returns the same object (first call, or `s` given).
+    Read actions are wrapped in it; collect() pins its snapshot too (war_loop calls it directly). Nested pins share the
+    outer one. Contexts without the hook (_SnapCtx, tests) are left alone."""
+
+    def __init__(self, ctx, s=None):
+        self.ctx, self.s, self.owner = ctx, s, False
+
+    def __enter__(self):
+        try:
+            if getattr(self.ctx, '_pin', None) is None:
+                self.ctx._pin = {'snap': self.s}
+                self.owner = True
+        except AttributeError:
+            pass
+        return self.ctx
+
+    def __exit__(self, *exc):
+        if self.owner:
+            try:
+                self.ctx._pin = None
+            except AttributeError:
+                pass
+        return False
+
+
+def _with_pin(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def w(ctx, *a, **kw):
+        with pinned_snapshot(ctx):
+            return fn(ctx, *a, **kw)
+    return w
+
+
 def action(name: str, description: str, params: dict[str, str] | None = None, skip_verify_if: Callable[..., bool] | None = None):
     """skip_verify_if(ctx, **params) -> True: nothing to do, run without the before/after save comparison (two dumps)."""
     def deco(fn):
@@ -38,6 +78,8 @@ def action(name: str, description: str, params: dict[str, str] | None = None, sk
         # 光看 output 不可靠。生命周期操作（读档 / 新局 / 回主菜单）不包。
         if '会改动游戏' in description and name not in ('exit_to_menu', 'new_game', 'load_game'):
             f = _with_confirmation(fn, name, skip_verify_if)
+        elif '会改动游戏' not in description and name not in _NO_PIN:
+            f = _with_pin(fn)  # read-only: one snapshot for the whole call
         f = _with_arg_check(fn, f, name)
         REGISTRY[name] = Action(name, description, params or {}, f, _with_arg_check(fn, fn, name))
         return fn

@@ -1039,14 +1039,26 @@ def ground_combat_status(s) -> list:
     """Planets where our armies stand on a colony we do not own (= an invasion in progress), with both sides' army health.
     Save fields (checked 2410.11): army.colony = where it stands (army.ship when embarked), health / max_health, owner."""
     from .localisation import render
+    import re
     me = str(s.player_country_id())
-    P = (s._section('planets') or {}).get('planet') or {}
-    col_planet = {str(p.get('colony')): (pid, p) for pid, p in P.items() if isinstance(p, dict) and p.get('colony') is not None}
     by_col = {}
     for a in (s._section('army') or {}).values():
         if not isinstance(a, dict) or a.get('colony') is None:
             continue
         by_col.setdefault(str(a['colony']), []).append(a)
+    # Only colonies where our armies stand matter; map just those to planets (speed: parsing all ~6400 planets for the
+    # colony -> planet map took ~1 s per pass; the raw colony line pre-filters, the parsed value is checked)
+    need = {col for col, xs in by_col.items() if any(str(a.get('owner')) == me for a in xs)}
+    if not need:
+        return []
+    P = (s._section('planets') or {}).get('planet') or {}
+    if hasattr(P, 'keys_matching'):
+        rx = re.compile(rb'\n\t\t\tcolony=(?:' + b'|'.join(re.escape(c.encode()) for c in sorted(need)) + rb')\r?\n')
+        cand = ((pid, P.get(pid)) for pid in P.keys_matching(rx))
+    else:
+        cand = P.items()
+    col_planet = {str(p.get('colony')): (pid, p) for pid, p in cand
+                  if isinstance(p, dict) and str(p.get('colony')) in need}
     out = []
     for col, armies in by_col.items():
         pid, p = col_planet.get(col, (None, {}))

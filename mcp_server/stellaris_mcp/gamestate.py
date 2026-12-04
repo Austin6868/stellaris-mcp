@@ -223,7 +223,14 @@ class Snapshot:
         planets = self._section('planets').get('planet') or {}
         colonies = self._section('colony')
         out = []
-        for pid, p in planets.items():
+        # Speed: with a lazily parsed planet map, pre-filter on the raw owner line (planet fields sit at 3 tabs) instead of
+        # parsing all ~6400 planets; the parsed owner is still checked below
+        if hasattr(planets, 'keys_matching'):
+            rx = re.compile(rb'\n\t\t\towner=' + str(cid).encode() + rb'\r?\n')
+            pairs = [(pid, planets.get(pid)) for pid in planets.keys_matching(rx)]
+        else:
+            pairs = planets.items()
+        for pid, p in pairs:
             if isinstance(p, dict) and p.get('owner') == str(cid):
                 col = colonies.get(str(p.get('colony'))) or {}
                 out.append({'planet_id': pid, 'name': render(p.get('name')),

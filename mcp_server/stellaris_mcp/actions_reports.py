@@ -189,9 +189,25 @@ def _modifier_index() -> dict:
     """扫 common/ 下全部 .txt：{修正名: [(类别目录, 顶层定义键, 值)]}。值保留原文（@变量不展开）。"""
     if _MOD_INDEX:
         return _MOD_INDEX
+    import pickle
     import re
+    import tempfile
+    from pathlib import Path
     from . import config
     root = config.GAME_DIR / 'common'
+    # Disk cache keyed by the game exe's mtime (game files change only with a game update). Speed: ~2.2 s per process /
+    # hot reload otherwise (the watchlist hook refresh is a new process every time).
+    try:
+        stamp = (config.GAME_DIR / 'stellaris.exe').stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    cache = Path(tempfile.gettempdir()) / f'stellaris_mcp_modindex_{stamp}.pkl'
+    if stamp is not None:
+        try:
+            _MOD_INDEX.update(pickle.loads(cache.read_bytes()))
+            return _MOD_INDEX
+        except (OSError, pickle.UnpicklingError, EOFError, ValueError):
+            pass
     head = re.compile(r'^([A-Za-z0-9_@.\-]+)\s*=\s*\{', re.M)
     line = re.compile(r'^\s*([a-z][a-z0-9_]*)\s*=\s*(-?[\d.]+|@[\w]+)\s*(?:#.*)?$', re.M)
     for f in root.rglob('*.txt'):
@@ -205,6 +221,13 @@ def _modifier_index() -> dict:
             body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
             for lm in line.finditer(body):
                 _MOD_INDEX.setdefault(lm.group(1), []).append((cat, m.group(1), lm.group(2)))
+    if stamp is not None:
+        try:
+            tmp = cache.with_suffix('.tmp')
+            tmp.write_bytes(pickle.dumps(_MOD_INDEX, protocol=pickle.HIGHEST_PROTOCOL))
+            tmp.replace(cache)  # atomic: a concurrent reader never sees half a file
+        except OSError:
+            pass
     return _MOD_INDEX
 
 
@@ -429,7 +452,7 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
         errors.append(f'build queues: {e}')
     # 5) 传统 / 天赋
     try:
-        tr = actions_government._get_traditions(ctx)
+        tr = actions_government._get_traditions(ctx, max_age_s=max_age_s)
         can = [x.get('key') if isinstance(x, dict) else x for x in tr.get('available_now') or []]
         for t in tr.get('adopted_trees') or []:
             can += [x['key'] for x in t.get('remaining') or [] if x.get('can_adopt')]

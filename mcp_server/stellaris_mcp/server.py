@@ -423,6 +423,13 @@ class _ActionCtx:
         return globals()['console']
 
     def snapshot(self, max_age_s: float | None = None):
+        # Inside a pinned read pass (actions_core.pinned_snapshot) every call returns the pass's one snapshot: a helper
+        # asking for max_age 0 must not export and re-parse the whole save again (2500: game_alerts 17 s -> see commit).
+        pin = getattr(self, '_pin', None)
+        if pin:
+            if pin.get('snap') is None:
+                pin['snap'] = _snapshot(_default_age(max_age_s))
+            return pin['snap']
         return _snapshot(_default_age(max_age_s))
 
     def pipe(self):

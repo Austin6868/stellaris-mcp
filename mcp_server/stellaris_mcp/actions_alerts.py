@@ -545,6 +545,12 @@ def leader_changes(s) -> list:
 
 def collect(ctx, s) -> list:
     """All re-derived alerts for snapshot s: [{key, title, priority, objects, detail}] (important first)."""
+    from .actions_core import pinned_snapshot
+    with pinned_snapshot(ctx, s):  # helpers asking ctx.snapshot(0) reuse s instead of exporting again
+        return _collect(ctx, s)
+
+
+def _collect(ctx, s) -> list:
     from .localisation import render
     me = str(s.player_country_id())
     out = []

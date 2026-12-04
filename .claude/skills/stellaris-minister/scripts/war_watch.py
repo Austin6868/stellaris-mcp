@@ -179,6 +179,14 @@ def report(s) -> list:
         print(f"  {fid} {names.get(own, own)} {render(f.get('name'))} x{n_ships} power {power:.0f}{hp}"
               f" at {sysname(sid)}({sid}) [{where}]{ratio}{' IN COMBAT' if icw else ''}")
         old = hist.get(fid)
+        if old is not None and old.get("gone"):
+            # seen before, out of sight for a while (or out of this view): not 'new'; alert only for a new system near us
+            if old.get("sys") != sid and where != "in sight":
+                print(f"  ALERT enemy fleet {fid} ({power:.0f}) re-sighted {where}: {sysname(sid)}")
+            old = None if old.get("sys") != sid else old
+            if old is None:
+                print(f"  info: enemy fleet {fid} x{n_ships} power {power:.0f} re-sighted at {sysname(sid)}")
+                continue
         if old is None:
             print(f"  {_level(power, my_best, where)} new enemy fleet in sight: {fid} x{n_ships} power {power:.0f} at {sysname(sid)}")
         else:
@@ -194,7 +202,11 @@ def report(s) -> list:
             print(f"  ALERT enemy fleet {fid} is within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
     for fid, old in hist.items():
         if fid not in seen_now:
-            print(f"  info: enemy fleet {fid} (x{old['ships']}, {old['power']:.0f}) no longer in sight")
+            if not old.get("gone"):
+                print(f"  info: enemy fleet {fid} (x{old['ships']}, {old['power']:.0f}) no longer in sight")
+            # keep it (marked gone): the snapshot view and the live view see slightly different systems, and a fleet that
+            # dropped out of one was re-reported as 'new enemy fleet in sight' on every run (minister 2339: Cardorth 2736)
+            seen_now[fid] = {**old, "gone": True}
     try:
         json.dump(seen_now, open(hist_path, "w", encoding="utf-8"))
     except Exception:
@@ -252,6 +264,12 @@ def report_live(ctx, base) -> list:
         seen_now[fid] = {"ships": n_ships, "power": power, "close": close, "where": where, "sys": sid}
         print(f"  enemy {fid} {f['owner_name']} x{n_ships} power {power:.0f} at {sysname(sid)} [{where}]{' IN COMBAT' if f['combat'] else ''}")
         old = hist.get(fid)
+        if old is not None and old.get("gone"):
+            if old.get("sys") != sid and where != "in sight":
+                print(f"  ALERT enemy fleet {fid} ({power:.0f}) re-sighted {where}: {sysname(sid)}")
+            elif old.get("sys") != sid:
+                print(f"  info: enemy fleet {fid} x{n_ships} power {power:.0f} re-sighted at {sysname(sid)}")
+            continue
         if old is None:
             print(f"  {_level(power, my_best, where)} new enemy fleet in sight: {fid} x{n_ships} power {power:.0f} at {sysname(sid)}")
             if close:
@@ -265,7 +283,11 @@ def report_live(ctx, base) -> list:
             print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {where}: {sysname(sid)}")
     for fid, old in hist.items():
         if fid not in seen_now:
-            print(f"  info: enemy fleet {fid} (x{old['ships']}, {old['power']:.0f}) no longer in sight")
+            if not old.get("gone"):
+                print(f"  info: enemy fleet {fid} (x{old['ships']}, {old['power']:.0f}) no longer in sight")
+            # keep it (marked gone): the snapshot view and the live view see slightly different systems, and a fleet that
+            # dropped out of one was re-reported as 'new enemy fleet in sight' on every run (minister 2339: Cardorth 2736)
+            seen_now[fid] = {**old, "gone": True}
     try:
         json.dump(seen_now, open(hist_path, "w", encoding="utf-8"))
     except Exception:

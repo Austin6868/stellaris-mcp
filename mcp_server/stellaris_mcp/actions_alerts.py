@@ -28,7 +28,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy',
              'civilian_under_attack',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
              'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
@@ -786,6 +786,23 @@ def _collect(ctx, s) -> list:
                 add('alert_set_war_goal', f'war {wid}: we are the main defender without a war goal (set_war_goal)', {'war_id': wid})
     except Exception:  # noqa: BLE001
         pass
+    # First contacts in progress with no envoy working them (minister 2250: Mineral Extraction Operation since 2220 and Imari
+    # Interstellar Autocracy since 2249.12 sat unworked - no contact means no diplomacy, claims or subjects)
+    try:
+        from . import actions_leaders
+        from .actions_core import _leader_pool
+        mine, _pool = _leader_pool(s)
+        on_fc = {str((l.get('location') or {}).get('id')) for l in mine.values()
+                 if isinstance(l.get('location'), dict) and l['location'].get('type') == 'first_contact_system'}
+        names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+        for fc in actions_leaders._my_first_contacts(s):
+            if fc['status'] == 'in_progress' and fc['envoy_id'] is None and str(fc['first_contact_id']) not in on_fc:
+                add('first_contact_no_envoy', f"first contact with {render(names.get(str(fc['country_id']))) or fc['country_id']} "
+                    f"(id {fc['first_contact_id']}, at {fc['system']}, since {fc['started']}) has no envoy - assign_envoy "
+                    "{leader_id, mission: first_contact, first_contact_id} (idle envoys: leader_vacancies)",
+                    {'first_contact_id': fc['first_contact_id']}, title='First contact without envoy', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'first contact check failed: {type(e).__name__}: {e}', priority='LOW')
     # (user 2471: three generic reminders) 1) over capacity, 2) a Galactic Community vote we have not cast,
     # 3) ruler / councillors near the age where death chances start
     try:

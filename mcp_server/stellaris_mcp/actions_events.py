@@ -66,6 +66,24 @@ def _popup_view(p: dict) -> dict:
             'options': [o for o in opts if o['shown']] if isinstance(shown, list) else opts}
 
 
+def auto_answer_notification(ctx, popup: dict) -> dict:
+    """Close a notification-only popup with its one option. Returns {'ok', 'index', 'output'}; ok False = still open.
+    Minister 2250: war_loop called answer_event(id, 0) - option indexes are ABSOLUTE (Comet Sighted country.999's only
+    option is 8), popups opened before the core loaded have unknown shown options (needs force), and the result was never
+    checked, so it printed 'auto-answered' every step while the popup stayed open (a first_contact.1 sat unanswered too).
+    `popup` is a list_popups row (its `options` are the shown ones when known)."""
+    opts = popup.get('options') or []
+    if len(opts) != 1:
+        return {'ok': False, 'index': None, 'output': f'{len(opts)} options - not a single-option notification'}
+    idx = int(opts[0]['index'])
+    force = not popup.get('shown_known')  # shown options unknown -> the tool's 'shown in UI' check needs force
+    try:
+        r = _answer_event(ctx, popup['player_event_id'], idx, force=force)
+    except Exception as e:  # noqa: BLE001
+        return {'ok': False, 'index': idx, 'output': f'{type(e).__name__}: {e}'}
+    return {'ok': bool(r.get('ok')), 'index': idx, 'output': r.get('output') or r.get('hint')}
+
+
 @action('list_popups', '当前开着的事件弹窗（直接读游戏内存，不导出存档，只读）。每个选项带 index（answer_event 用）、内部名、文本；'
         'shown_known=true 时只列游戏界面实际显示的选项，false 时列全部（含各思潮变体，界面只显示其中一部分）')
 def _list_popups(ctx) -> dict:

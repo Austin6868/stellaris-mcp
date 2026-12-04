@@ -62,13 +62,15 @@ def handle_popups(ctx):
     decision = []
     for p in pops:
         opts = p.get("options") or []
-        if p.get("kind") in ("notification", "likely_notification") and len(opts) <= 1:
-            try:
-                A._answer_event(ctx, p["player_event_id"], 0)
-                print(f"auto-answered notification: {p.get('title')}")
-            except Exception as e:  # noqa: BLE001
+        if p.get("kind") in ("notification", "likely_notification") and len(opts) == 1:
+            # the option's absolute index, force when shown options are unknown, and the result checked (minister 2250: fixed
+            # option 0 was wrong, 'auto-answered' was printed while the popup stayed open)
+            r = A.actions_events.auto_answer_notification(ctx, p)
+            if r.get("ok"):
+                print(f"auto-answered notification: {p.get('title')} (option {r.get('index')})")
+            else:
                 decision.append(p)
-                print(f"could not auto-answer {p.get('title')}: {e}")
+                print(f"could not auto-answer {p.get('title')}: {r.get('output')}")
         else:
             decision.append(p)
     if decision:

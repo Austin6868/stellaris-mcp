@@ -132,6 +132,49 @@ def new_trade_order_ids(s) -> set:
         except OSError:
             pass
     return {i for i, d in cur.items() if now - _days(d) < NEW_ORDER_GRACE_DAYS}
+TRADE_ORDER_PRICES = ROSTER.parent / 'trade_order_prices.json'
+PRICE_DRIFT = 0.5  # report an order whose unit price moved more than 50% from the first price we saw for it
+
+
+def trade_order_prices(ctx, s) -> list:
+    """Per standing monthly order: unit price now (one-lot market dry-run, fee included) vs the first price recorded for it
+    (trade_order_prices.json), the order's monthly trade at today's price and, for buys, economy points per trade
+    (weight / unit price; buys count into economy power). Minister 2492.10: our own orders pushed prices far off -
+    alloys sold 5.98 -> 0.87, crystals bought 5.6 -> 18, minerals 2.5 -> 4.6, consumer goods 0.52 -> 1.92 - and trade
+    value fell 22.5k -> 1.9k in 18 months. One-lot quotes are spot prices; the month's execution moves them further."""
+    from . import actions_market, actions_planets
+    try:
+        rec = json.loads(TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        rec = {}
+    out, keep = [], {}
+    for o in actions_market._monthly_trades(s)[0]:
+        oid, r, side, amt = str(o['id']), o['resource'], o['side'], o['amount'] or 0.0
+        try:
+            m = actions_market._market(ctx, r, 1, side=side, dry_run=True)
+        except Exception:  # noqa: BLE001
+            m = {}
+        unit = m.get('trade_per_unit') if m.get('ok') else None
+        if not unit:
+            if oid in rec:
+                keep[oid] = rec[oid]
+            continue
+        first = rec.get(oid) or {'date': s.date, 'unit': unit}
+        keep[oid] = first
+        w = actions_planets._ECON_W.get(r)
+        row = {'id': oid, 'side': side, 'resource': r, 'amount': amt, 'unit_now': round(unit, 3), 'unit_first': first['unit'],
+               'first_seen': first['date'], 'trade_per_month_now': round(amt * unit * (-1 if side == 'buy' else 1)),
+               'drift': round(unit / first['unit'] - 1, 2) if first['unit'] else None}
+        if side == 'buy' and w:
+            row['points_per_trade'] = round(w / unit, 2)
+        out.append(row)
+    try:
+        TRADE_ORDER_PRICES.write_text(json.dumps(keep), encoding='utf-8')
+    except OSError:
+        pass
+    return out
+
+
 CAPPED_SINCE = ROSTER.parent / 'capped_since.json'
 
 
@@ -690,6 +733,27 @@ def collect(ctx, s) -> list:
                 {'fleet_id': d['fleet_id'], 'planet_id': d['planet_id']}, title='Construction order dropped', priority='HIGH')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'civilian order check failed: {type(e).__name__}: {e}', priority='LOW')
+    try:
+        from . import actions_strategic
+        offs = actions_strategic.market_state(s)
+        for row in trade_order_prices(ctx, s):
+            d = row['drift']
+            # Also the market's own offset from the base price (save market.fluctuations): catches orders that were already
+            # off when we first recorded them (all orders existing on 2492.12 got that date as their first price)
+            base_off = (offs.get(row['resource']) or {}).get('price_offset_pct', 0.0) / 100.0
+            bad_base = base_off > PRICE_DRIFT if row['side'] == 'buy' else base_off < -PRICE_DRIFT
+            if (d is None or abs(d) <= PRICE_DRIFT) and not bad_base:
+                continue
+            worse = bad_base or (d > 0) == (row['side'] == 'buy')
+            pts = f", {row['points_per_trade']} points per trade" if 'points_per_trade' in row else ''
+            since = f"{row['unit_first']:.2f} on {row['first_seen']} -> " if d and abs(d) > PRICE_DRIFT else ''
+            add('monthly_trade_price_drift', f"order {row['id']} ({row['side']} {row['amount']:.0f} {row['resource']}/month): unit price "
+                f"{since}{row['unit_now']:.2f} now, market {base_off:+.0%} from base ({'against' if worse else 'for'} us); "
+                f"{row['trade_per_month_now']:+d} trade/month at today's price{pts}. Our own monthly orders move the galactic "
+                'market price - resize or pause it (list_monthly_trades / set_monthly_trade)', {'order_id': row['id']},
+                title='Monthly trade price drift', priority='HIGH' if worse else 'LOW')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'trade price check failed: {type(e).__name__}: {e}', priority='LOW')
     try:
         qb = queued_build_costs(s)
         st_q = actions_economy.economy_state(s)

@@ -118,6 +118,8 @@ struct {
     const void* reinforce_a_vtbl = nullptr;
     const void* job_limit_vtbl = nullptr;
     const void* fav_job_vtbl = nullptr;
+    const void* bld_toggle_vtbl = nullptr;  // disable / enable building (toggle)
+    void** bld_tbl = nullptr;               // building table (from the command's validator; null = state not readable)
     const void* terraform_vtbl = nullptr;
     const void* election_vtbl = nullptr;
     void** job_tbl = nullptr;
@@ -1271,6 +1273,41 @@ int job_limit_raw(uint32_t job_id, int64_t limit_fixed, uint32_t player, bool dr
     }
 }
 
+// Building disabled flag (+0x1a8 bit 1) read from the building table; -1 = unknown (no table / no such building).
+int building_disabled(uint32_t building_id) {
+    if (!G.bld_tbl) return -1;
+    __try {
+        uint8_t* tbl = static_cast<uint8_t*>(*G.bld_tbl);
+        if (!tbl) return -1;
+        uint32_t idx = building_id & 0xffffff;
+        if (idx >= *reinterpret_cast<uint32_t*>(tbl + 0x20)) return -1;
+        uint8_t* data = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+        uint8_t* b = *reinterpret_cast<uint8_t**>(data + idx * 16 + 8);
+        if (!b || *reinterpret_cast<uint32_t*>(b + 8) != building_id) return -1;
+        return (*reinterpret_cast<uint32_t*>(b + 0x1a8) & 2) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+int bld_toggle_raw(uint32_t colony_id, uint32_t building_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.bld_toggle_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = colony_id;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = building_id;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the building toggle: %s", why_or("not our colony / no such building / cannot be disabled"));
+        else snprintf(msg, cap, "%s toggle of building %u on colony %u", dry ? "game accepts" : "posted", building_id, colony_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the building toggle command");
+        return -1;
+    }
+}
+
 int fav_job_raw(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         uint8_t* tbl = static_cast<uint8_t*>(*G.job_tbl);
@@ -1509,6 +1546,17 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("JobLimit", kJobLimit, &hits); p && hits == 1) G.job_limit_vtbl = scan::rel32(p + kJlVtbl);
     if (uint8_t* p = find_first("Terraform", kTerraform, &hits); p && hits == 1) G.terraform_vtbl = scan::rel32(p + kTfVtbl);
     if (uint8_t* p = find_first("ElectionSupport", kElectionSupport, &hits); p && hits == 1) G.election_vtbl = scan::rel32(p + kEsVtbl);
+    if (uint8_t* p = find_first("BuildingToggle", kBuildingToggle, &hits); p && hits == 1) {
+        G.bld_toggle_vtbl = scan::rel32(p + kBtVtbl);
+        // building table: the validator (vtable slot 0x40) opens with a fixed prologue and loads it rip-relative
+        __try {
+            const uint8_t* v = *reinterpret_cast<uint8_t* const*>(static_cast<const uint8_t*>(G.bld_toggle_vtbl) + 0x40);
+            if (v && memcmp(v, kBtValidatorPrologue, sizeof kBtValidatorPrologue) == 0)
+                G.bld_tbl = reinterpret_cast<void**>(scan::rel32(const_cast<uint8_t*>(v) + sizeof kBtValidatorPrologue));
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            G.bld_tbl = nullptr;
+        }
+    }
     if (uint8_t* p = find_first("FavoriteJob", kFavoriteJob, &hits); p && hits == 1) {
         G.fav_job_vtbl = scan::rel32(p + kFjVtbl);
         G.job_tbl = reinterpret_cast<void**>(scan::rel32(p + kFjJobTbl));
@@ -2221,6 +2269,23 @@ bool set_job_limit(uint32_t job_id, int64_t limit_fixed, uint32_t player, bool d
     return rc == 1;
 }
 
+
+bool toggle_building(uint32_t colony_id, uint32_t building_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.bld_toggle_vtbl)) { out = "building toggle not available (signature missing)"; return false; }
+    char msg[1700];
+    int before_state = building_disabled(building_id);
+    uint64_t before = commands::enqueue_count();
+    int rc = bld_toggle_raw(colony_id, building_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.bld_toggle_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("building toggle %u colony %u -> rc=%d %s", building_id, colony_id, rc, msg);
+    // state before the toggle (the command executes on a later frame): "disabled_before":0|1|-1 for the caller
+    char tail[64];
+    snprintf(tail, sizeof tail, " | disabled_before=%d", before_state);
+    out = std::string(msg) + tail;
+    return rc == 1;
+}
+
+int building_state(uint32_t building_id) { return building_disabled(building_id); }
 
 bool toggle_favorite_job(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry, std::string& out) {
     if (!(G.post && G.fav_job_vtbl && G.job_tbl)) { out = "favorite jobs not available (signature missing)"; return false; }

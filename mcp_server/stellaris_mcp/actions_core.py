@@ -119,7 +119,8 @@ _FACT_GROUPS_BY_ACTION = {
     **{a: ('leaders',) for a in ('recruit_leader', 'assign_leader', 'dismiss_leader', 'assign_envoy', 'assign_council',
                                  'support_candidate')},
     **{a: () for a in ('set_policy', 'set_edict', 'adopt_tradition', 'pick_ascension_perk', 'switch_research', 'set_citizenship',
-                       'set_species_right', 'set_agenda', 'add_civic', 'set_auto_research', 'market')},
+                       'set_species_right', 'set_agenda', 'add_civic', 'set_auto_research', 'market',
+                       'set_building_enabled')},  # its own read-back of the live flag is the check
     'start_operation': ('operations',), 'set_situation_approach': ('situations',),
     'propose_diplomacy': ('pacts',), 'answer_proposal': ('pacts',), 'declare_war': ('wars', 'pacts'), 'offer_peace': ('wars',),
     'set_war_goal': ('wars',), 'claim_system': ('claims',), 'resettle_pops': ('pops',), 'add_to_fleet_template': ('fleet_templates', 'queue'),

@@ -875,3 +875,36 @@ def _terraform(ctx, planet_id, to, dry_run: bool = False) -> dict:
             return {'ok': bool(r2.get('game_ok')), 'output': r2.get('output'), 'link_id': i, 'cost_energy': links[i]['energy'],
                     'years': round((links[i]['days'] or 0) / 360, 1), 'dry_run': False}
     return {'ok': False, 'output': (last or {}).get('output'), 'tried_links': cands, 'dry_run': bool(dry_run)}
+
+
+# ---------------- Disable / enable a building (2026-12-04; minister 2282: stop a foundry_2's volatile-mote upkeep) ----------------
+@action('set_building_enabled', '【会改动游戏】停用 / 启用一座建筑——和星球界面建筑上的"停用"按钮一样（游戏命令是切换，工具先读当前状态，'
+        '已经是目标状态就不发）。停用后不再付维护费、岗位也没了；游戏校验不让停的（首府、废墟等）给原因',
+        params={'planet_id': '星球 ID', 'building_id': '建筑 ID（list_planet_buildings / get_planet）', 'on': 'true = 启用，false = 停用',
+                'dry_run': '只校验，默认 false'})
+def _set_building_enabled(ctx, planet_id, building_id, on, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    p = (s._section('planets') or {}).get('planet', {}).get(str(int(planet_id))) or {}
+    col = p.get('colony')
+    if col is None or str(p.get('owner')) != str(s.player_country_id()):
+        return {'ok': False, 'output': f'planet {planet_id} is not our colony'}
+    want_disabled = not bool(on)
+    pipe = ctx.pipe()
+    st = pipe.request('building_state', building_id=int(building_id))
+    try:
+        cur = int(str(st.get('output')).strip())
+    except (TypeError, ValueError):
+        cur = -1
+    if cur == int(want_disabled):
+        return {'ok': True, 'output': f"building {building_id} is already {'disabled' if want_disabled else 'enabled'} - nothing sent",
+                'dry_run': bool(dry_run)}
+    r = pipe.request('building_toggle', colony_id=int(col), building_id=int(building_id), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if cur == -1:
+        out['warning'] = 'current state unknown (building table not resolved): the command TOGGLES - check the result'
+    if out['ok'] and not dry_run:
+        import time
+        time.sleep(0.5)
+        after = pipe.request('building_state', building_id=int(building_id)).get('output')
+        out['disabled_now'] = str(after).strip()
+    return out

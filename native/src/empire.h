@@ -49,6 +49,10 @@ bool reinforce_template(uint32_t template_id, uint32_t player, bool dry_run, std
 bool set_job_limit(uint32_t job_id, int64_t limit_fixed, uint32_t player, bool dry_run, std::string& out);
 // 收藏岗位（切换：同一岗位再投 = 取消）
 bool toggle_favorite_job(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry_run, std::string& out);
+// Disable / enable a building (the game's toggle command; validator gives the reason). out ends with " | disabled_before=0|1|-1".
+bool toggle_building(uint32_t colony_id, uint32_t building_id, uint32_t player, bool dry_run, std::string& out);
+// Live disabled flag of a building: 1 disabled, 0 enabled, -1 unknown.
+int building_state(uint32_t building_id);
 // 地形改造：link_id = terraform_link 按文件名顺序的序号
 bool terraform(uint32_t planet_id, uint32_t link_id, uint32_t player, bool dry_run, std::string& out);
 // Election: support a leader as candidate (costs unity; game validates)

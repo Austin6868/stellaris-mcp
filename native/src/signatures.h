@@ -1112,6 +1112,22 @@ inline constexpr const char* kJobLimit =
     "4C 89 7C 24 20 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 70 20 89 74 24 40 8B 5B 10 89 5C 24 44 48 89 7C 24 48";
 inline constexpr int kJlVtbl = 0x27;
 
+// ---------------- Disable / enable a building (2026-12-04, static, v4.6.1) ----------------
+// Command vtable 0x2579858 (0x30 bytes; constructor sub_786230): +0x20 country, +0x24 colony ID, +0x28 building ID.
+// Validator slot 0x40 = sub_7829d0(cmd, reason): CANNOT_DISABLE_BUILDING_NOT_VALID / _NOT_OWNER / _WRONG_TYPE / _RUINED.
+// Execute slot 0x48 = sub_7828e0: TOGGLES bit 1 of building +0x1a8 (1 = disabled), then updates the colony.
+// Anchor: the planet view's "can disable?" check (sub_16a47d0) fills the command on the stack and calls the validator.
+// Minister 2282: wanted to stop a foundry_2's volatile-mote upkeep (replace-downgrade is refused).
+inline constexpr const char* kBuildingToggle =
+    "8B 40 08 C7 44 24 38 FF FF FF FF 45 33 C0 44 89 44 24 3C C7 44 24 40 00 00 FF FF 66 44 89 44 24 44 44 88 44 24 46 "
+    "44 89 44 24 48 48 8D 15 ?? ?? ?? ?? 48 89 54 24 30 89 4C 24 50 89 5C 24 54 89 44 24 58 48 8B D6 48 8D 4C 24 30 E8";
+inline constexpr int kBtVtbl = 0x2e;
+// Validator prologue up to "mov rdx,[rip+building table]"; the rel32 follows (table: +0x18 data, +0x20 count, 16-byte cells,
+// +8 pointer; building +8 = ID, +0x1a8 flags).
+inline constexpr uint8_t kBtValidatorPrologue[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x20, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xA9,
+    0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xF1, 0x48, 0x8B, 0x15};
+
 // ---------------- 收藏岗位（favorite job，2026-12-02，静态） ----------------
 // 界面点岗位"收藏"（sub_133e1d0）投命令 0x256f9b0（0x30）：+0x20 国家、+0x24 殖民地 ID、+0x28 岗位类型对象（= 岗位对象 +0x18）。
 // 校验 sub_782850（查岗位类型、殖民地归属…）；执行 sub_eeabe0(殖民地, 岗位类型)：殖民地 +0x1060 的哈希表按 岗位类型 +0xb80（阶层键）存"该阶层的收藏岗位"——

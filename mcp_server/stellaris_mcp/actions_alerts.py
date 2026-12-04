@@ -213,6 +213,18 @@ def empty_zones(s) -> list:
     return out
 
 
+def _system_controller(s, sid) -> str | None:
+    """Controller of a system = controller of its first body (the star); None if unknown. Occupation shows here (see
+    list_wars occupation)."""
+    g = (s._section('galactic_object') or {}).get(str(sid)) or {}
+    pl = _as_list_any(g.get('planet'))
+    if not pl:
+        return None
+    star = ((s._section('planets') or {}).get('planet') or {}).get(str(pl[0])) or {}
+    c = star.get('controller')
+    return str(c) if c is not None else None
+
+
 def _snap_ctx(s):
     """An action context bound to snapshot s (no MCP server; never exports) for helpers that need ctx.pipe()."""
     from .actions_advisor import _SnapCtx
@@ -693,9 +705,17 @@ def _collect(ctx, s) -> list:
                 continue
             sid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
             if sid in owned_sys:
-                add('alert_hostile_in_system', f'{render(f.get("name")) or fid} ({render(cc.get("name")) or cid}, power '
-                    f'{_f_float(f.get("military_power")):.0f}) in our system {s._system_name(sid)}',
-                    {'fleet_id': int(fid), 'system_id': int(sid), 'country_id': cid})
+                text = (f'{render(f.get("name")) or fid} ({render(cc.get("name")) or cid}, power '
+                        f'{_f_float(f.get("military_power")):.0f}) in our system {s._system_name(sid)}')
+                ctrl = _system_controller(s, sid)
+                if ctrl is not None and ctrl != me:
+                    # the enemy already occupies the system (star controller): no new decision there; the fleet pacing
+                    # between two occupied systems stopped war_loop every few months (minister 2339, Cardorth 2736)
+                    add('hostile_in_occupied_system', text + ' (system occupied by the enemy)',
+                        {'fleet_id': int(fid), 'system_id': int(sid), 'country_id': cid}, title='Hostile fleet in occupied system',
+                        priority='MEDIUM')
+                else:
+                    add('alert_hostile_in_system', text, {'fleet_id': int(fid), 'system_id': int(sid), 'country_id': cid})
     # our fleets fighting
     _, mc = s.country(me)
     fighting = {}  # our fleet id -> set of opponent ids

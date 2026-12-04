@@ -272,10 +272,14 @@ def _governance_alerts(ctx, s, add) -> None:
         R = s._section('resolution') or {}
         for rid in _as_list_any(gc.get('voting')):
             res = R.get(str(rid)) or {}
-            voted = any(me in [str(x) for x in _as_list_any(res.get(k))] for k in ('supporters', 'opponents', 'abstain'))
+            # resolution.voting = {country: date of its vote}; supporters / opponents list the sides. Not voting counts as
+            # abstaining (minister 2494.03: vote_abstain on resolution 64 -> "United Nations of Earth is already abstaining").
+            voted = me in {str(k) for k in (res.get('voting') or {})} if isinstance(res.get('voting'), dict) else False
+            voted = voted or any(me in [str(x) for x in _as_list_any(res.get(k))] for k in ('supporters', 'opponents', 'abstain'))
             if not voted:
                 add('gc_vote_open', f"Galactic Community vote on {res.get('type')} (resolution {rid}), {gc.get('days')} days left - we have "
-                    "not voted: galactic_community / galactic_community_act {what: vote_support|vote_oppose|vote_abstain}",
+                    "not voted, which counts as abstaining; to support or oppose: galactic_community / galactic_community_act "
+                    "{what: vote_support|vote_oppose} (nothing to do if abstaining is intended)",
                     {'resolution_id': str(rid)}, title='Galactic Community vote', priority='HIGH')
     # 3) ruler and councillors close to the age where death chances start (defines LEADER_LIFESPAN_DEATH_CHANCE_AGE;
     #    species / trait lifespan modifiers are not modelled - the warning comes early rather than late)

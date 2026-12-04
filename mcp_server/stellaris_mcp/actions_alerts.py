@@ -883,8 +883,13 @@ def _collect(ctx, s) -> list:
             w = t.get('what')
             if w == 'idle_ship':
                 key = 'idle_construction_ship' if t.get('kind') == '建造船' else 'idle_science_ship'
-                add(key, f'{t.get("kind")} {t.get("name")} has no orders', {'fleet_id': int(t['fleet_id'])},
-                    title='Idle construction ship' if key == 'idle_construction_ship' else 'Idle science ship')
+                # science ships come home from a retreat with no orders and no automation (minister 2261 / 2264): MEDIUM, with
+                # the fix in the text (idle construction ships stay important via IMPORTANT)
+                add(key, f'{t.get("kind")} {t.get("name")} has no orders' + ('' if key == 'idle_construction_ship' else
+                    ' - re-enable automation (automate_science_ship) or give it a survey / special project'),
+                    {'fleet_id': int(t['fleet_id'])},
+                    title='Idle construction ship' if key == 'idle_construction_ship' else 'Idle science ship',
+                    priority=None if key == 'idle_construction_ship' else 'MEDIUM')
             elif w in ('leader_idle_paying_upkeep', 'envoy_idle'):
                 add('alert_unassigned_leader', f'{t.get("class") or "envoy"} {t.get("name")} has no post', {'leader_id': t['leader_id']})
             elif w == 'council_vacant':
@@ -1038,6 +1043,8 @@ def track_positions(s) -> dict:
         mstate = (f.get('movement_manager') or {}).get('state')
         if moving or (mstate not in (None, 'move_idle')) or _working_order(f.get('current_order')):
             now[fid] = {'system': sysid, 'since': s.date}
+            if moving and f.get('mia_type'):  # first date seen MIA (stalled_fleets alarms only after STALL_DAYS of it)
+                now[fid]['mia_since'] = prev.get('mia_since') or s.date
             continue
         now[fid] = {'system': sysid, 'since': prev['since'] if prev.get('system') == sysid else s.date}
     POSITIONS.parent.mkdir(parents=True, exist_ok=True)
@@ -1182,8 +1189,14 @@ def stalled_fleets(s) -> list:
         # 2442.05): only a fleet that is not in any system is really missing
         in_system = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')) not in ('4294967295', 'None')
         if mia in MIA_ALARM and not in_system:
-            out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': 'MIA', 'since': p['since'], 'days': 0,
-                        'why_it_should_move': [f'MIA: {MIA_ALARM[mia]}'], 'order': next(iter(f.get('current_order') or {}), None)})
+            # MIA is the normal state while a retreating ship travels home: alarm only after STALL_DAYS of it (minister
+            # 2261 / 2264: Armstrong and Sagan reported 'stuck at MIA (0 days)' the moment they retreated)
+            mia_since = p.get('mia_since') or p['since']
+            mia_days = _days(s.date) - _days(mia_since)
+            if mia_days >= STALL_DAYS:
+                out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': 'MIA', 'since': mia_since,
+                            'days': mia_days, 'why_it_should_move': [f'MIA: {MIA_ALARM[mia]}'],
+                            'order': next(iter(f.get('current_order') or {}), None)})
             continue
         if not reasons or fid in planned:
             continue

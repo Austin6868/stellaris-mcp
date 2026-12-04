@@ -187,7 +187,7 @@ def render_png(svg: str, stem: str, W: int, H: int) -> dict:
         png_p.unlink(missing_ok=True)
         subprocess.run([exe, '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', f'--user-data-dir={prof}',
                         f'--screenshot={png_p}', f'--window-size={W},{H}', svg_p.resolve().as_uri()],
-                       timeout=60, capture_output=True, check=False)
+                       timeout=60, capture_output=True, check=False, creationflags=subprocess.CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as e:
         return {'svg': str(svg_p), 'png': None, 'note': f'render failed: {e}'}
     # the launcher can return before the browser process has written the screenshot

@@ -370,3 +370,28 @@ def test_no_hardcoded_rva_tables_in_python():
             if rx.search(line) and not line.lstrip().startswith('#'):
                 bad.append(f'{f.relative_to(ROOT).as_posix()}:{i}')
     assert not bad, f'hard-coded RVA literals (go stale on game updates): {bad}'
+
+
+def test_subprocesses_do_not_open_console_windows():
+    """User 2483: "a terminal keeps appearing on my screen". tools/watchlist.py started its background refresh with
+    DETACHED_PROCESS; the venv python.exe is a launcher, and the real python.exe it starts got a new visible console.
+    Every subprocess call in our Python passes creationflags with CREATE_NO_WINDOW and never uses DETACHED_PROCESS.
+    Exception: launching the game / explorer.exe (GUI programs, and the explorer launch must stay outside our job)."""
+    allowed = {('mcp_server/stellaris_mcp/actions_lifecycle.py', 'explorer.exe'), ('tools/launch_game.py', 'gdpr'),
+               ('tools/reload_core.py', 'health_check')}  # run from a shell; the child shares that console
+    bad = []
+    files = [p for d in ('mcp_server', 'tools', '.claude/skills/stellaris-minister/scripts') for p in (ROOT / d).rglob('*.py')]
+    for p in files:
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.startswith('tools/re/'):
+            continue  # offline RE helpers, run by hand from a terminal
+        src = p.read_text(encoding='utf-8')
+        if 'DETACHED_PROCESS' in src or '0x00000008' in src:
+            bad.append(f'{rel}: DETACHED_PROCESS')
+        for node in ast.walk(ast.parse(src)):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ('Popen', 'run', 'call')
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == 'subprocess'):
+                seg = ast.get_source_segment(src, node) or ''
+                if 'CREATE_NO_WINDOW' not in seg and not any(rel == f and tok in seg for f, tok in allowed):
+                    bad.append(f'{rel}:{node.lineno}: subprocess.{node.func.attr} without CREATE_NO_WINDOW')
+    assert not bad, '\n'.join(bad)

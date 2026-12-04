@@ -34,8 +34,11 @@ def _refresh_in_background() -> None:
         if lock.exists() and time.time() - lock.stat().st_mtime < 60:
             return  # a refresh is already running
         lock.write_text('', encoding='utf-8')
-        flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'refresh'], creationflags=flags,
+        # CREATE_NO_WINDOW, not the detached-process flag: the venv python.exe is a launcher that starts the real python.exe;
+        # a detached launcher has no console, so Windows gave that child a NEW visible console window (user 2483: a terminal
+        # kept popping up). CREATE_NO_WINDOW gives a hidden console that the child inherits.
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'refresh'],
+                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     except OSError:
         pass

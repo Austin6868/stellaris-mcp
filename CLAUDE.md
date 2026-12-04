@@ -1322,3 +1322,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   the empire policy `orbital_bombardment`** (common/policies/00_policies.txt), set with set_policy - not a fleet button (two UI
   recording attempts searched the fleet panel for it; a grep of common/ for "bombard" would have found the policy first).
   `bombardment_status` reads the policy and the stances.
+- **Disable / enable a building (2026-12-04, static, v4.6.1)**: command vtable 0x2579858 (0x30): +0x20 country, +0x24 colony,
+  +0x28 building; validator sub_7829d0 gives the reason (CANNOT_DISABLE_BUILDING_*); execute TOGGLES building +0x1a8 bit 1.
+  Signature kBuildingToggle (planet view's "can disable?" check); the building table comes from the validator prologue to read
+  the live flag. Pipe ops `building_toggle` / `building_state`; MCP `set_building_enabled {planet_id, building_id, on}` reads the
+  state first and only toggles when it differs. [verified after core reload 2283.01, paused] state of Earth's foundry_2 (389) = 0,
+  dry-run accepted, bogus building -> "Invalid Building", on=true -> "already enabled, nothing sent". Real toggle: minister.

@@ -270,6 +270,12 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
         cid = str(int(country_id))
         if cid == str(s.player_country_id()) or cid not in s.known_country_ids():
             raise ValueError(f'国家 {cid} 不是已接触的他国')
+        # Campaign 8 (2208-2213): mission defaulted to 'improve' while first contact with Thek'Qlak was still in progress, so the
+        # envoy sat on improve_relations for 4.5 years and the first contact had no envoy (clues 0). Finish first contact first.
+        fc = next((f for f in _my_first_contacts(s) if f['country_id'] == int(cid) and f['status'] == 'in_progress'), None)
+        if fc and not dry_run:
+            raise ValueError(f'first contact {fc["first_contact_id"]} with {cid} is still in progress - send the envoy with '
+                             f'mission "first_contact" (first_contact_id {fc["first_contact_id"]}); improve / harm wait until it finishes')
         ty, task, target = 4, _ENVOY_TASK[mission], int(cid)
     r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

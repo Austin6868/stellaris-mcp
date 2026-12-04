@@ -73,9 +73,24 @@ def _power_bucket(theirs: float | None, ours: float | None) -> str | None:
     return '远弱于我'
 
 
+_REQUIRED_SECTIONS = ('date', 'player', 'country')
+_LOAD_TRIES = 8
+
+
 class Snapshot:
     def __init__(self, path: str | Path, fog: bool = True):
-        self.gs = GamestateFile.load(path)
+        # A dump read while the game is rewriting it lacks its first sections (minister 2284.03: no 'player', date None ->
+        # KeyError in ground_combat_status and war_loop exited). Re-read until the required sections are there.
+        import time
+        for i in range(_LOAD_TRIES):
+            self.gs = GamestateFile.load(path)
+            missing = [k for k in _REQUIRED_SECTIONS if k not in self.gs.index]
+            if not missing:
+                break
+            if i == _LOAD_TRIES - 1:
+                raise RuntimeError(f'gamestate dump {path} is incomplete after {_LOAD_TRIES} reads (missing {missing}); '
+                                   'the game may still be writing it - export again')
+            time.sleep(0.5)
         self.path = Path(path)
         self.fog = fog
 

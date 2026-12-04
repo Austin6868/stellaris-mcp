@@ -72,6 +72,13 @@ def handle_popups(ctx):
                 decision.append(p)
                 print(f"could not auto-answer {p.get('title')}: {r.get('output')}")
         else:
+            # the minister's standing answer for this event (set_standing_answer), e.g. the First Contact greeting action.1
+            r = A.actions_events.standing_answer(ctx, p)
+            if r is not None and r.get("ok"):
+                print(f"standing answer: {p.get('event')} {p.get('title')} -> option {r.get('option')}")
+                continue
+            if r is not None:
+                print(f"standing answer failed for {p.get('event')}: {r.get('output')}")
             decision.append(p)
     if decision:
         return "decision popup: " + str([(p.get("player_event_id"), p.get("title")) for p in decision])

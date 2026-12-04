@@ -66,6 +66,50 @@ def _popup_view(p: dict) -> dict:
             'options': [o for o in opts if o['shown']] if isinstance(shown, list) else opts}
 
 
+def _standing_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'standing_answers.json'
+
+
+def standing_answer(ctx, popup: dict) -> dict | None:
+    """Answer a DECISION popup from the minister's standing answers ({event key: option index or option key}, file
+    standing_answers.json, written with set_standing_answer). None = no standing answer for this event. The choice is the
+    minister's, stored once; the tool only applies it: absolute index, force when shown options are unknown, DANGER options
+    still refused, result checked. Minister 2310: First Contact greeting action.1 stopped war_loop every year or two and
+    was always answered 0 ('Hail fellow')."""
+    import json
+    try:
+        table = json.loads(_standing_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    want = table.get(str(popup.get('event') or popup.get('key')))
+    if want is None:
+        return None
+    try:
+        r = _answer_event(ctx, popup['player_event_id'], want, force=not popup.get('shown_known'))
+    except Exception as e:  # noqa: BLE001
+        return {'ok': False, 'option': want, 'output': f'{type(e).__name__}: {e}'}
+    return {'ok': bool(r.get('ok')), 'option': want, 'output': r.get('output')}
+
+
+@action('set_standing_answer', '设置 / 取消一个事件弹窗的"常备答案"（只记在本地文件 standing_answers.json）：war_loop 遇到这个事件就自动选这个选项，'
+        '只打一行日志、不停。用于每次都选同一项的重复弹窗（如首次接触问候 action.1）。带 DANGER 的选项照样会被拒',
+        params={'event': '事件 ID（list_popups 里的 event，如 action.1）', 'option': '选项 index（绝对序号）或内部名；不给 = 取消'})
+def _set_standing_answer(ctx, event, option=None) -> dict:
+    import json
+    p = _standing_path()
+    try:
+        table = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        table = {}
+    if option is None:
+        table.pop(str(event), None)
+    else:
+        table[str(event)] = int(option) if str(option).strip().lstrip('-').isdigit() else str(option)
+    p.write_text(json.dumps(table, ensure_ascii=False, indent=1), encoding='utf-8')
+    return {'ok': True, 'standing_answers': table}
+
+
 def auto_answer_notification(ctx, popup: dict) -> dict:
     """Close a notification-only popup with its one option. Returns {'ok', 'index', 'output'}; ok False = still open.
     Minister 2250: war_loop called answer_event(id, 0) - option indexes are ABSOLUTE (Comet Sighted country.999's only

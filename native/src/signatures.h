@@ -454,6 +454,15 @@ inline constexpr int kAdGlobal = 0x03;
 inline constexpr const char* kSbPlatformMake =
     "85 C0 74 ?? 44 39 40 20 74 ?? 48 8B 05 ?? ?? ?? ?? 8B 50 20 4C 8B C3 48 8B CF 48 89 74 24 20 E8 ?? ?? ?? ??";
 inline constexpr int kSbpFn = 0x20;
+// Defense platform buildable (2026-12-04, static, v4.6.1): kSbPlatformMake above is the "starbase from design" factory (wrong
+// for platforms). The platform buildable: vtable 0x258da28 (slot 0x60 = sub_c12df0 -> sub_8b6410: STARBASE_DEFENSE_PLATFORM_
+// CAPACITY_REACHED / _NOT_ENOUGH_CAP), ctor sub_bac890(this, starbase ID, design ref) = 0x548 bytes (+8 design ref copy, +0x540
+// starbase); save item buildable_defense_platform {ship_design_implementation, starbase}. Anchor: the AI (sub_cd8e80):
+// "mov esi,[r12+0x880]; mov ebx,[r12+8]; mov ecx,0x548; call new; ...; mov r8,r14; mov edx,ebx; mov rcx,rax; call ctor".
+// Queue = starbase +0x880. Minister 2241: platforms at Sol / Rammas were refused through build_ship.
+inline constexpr const char* kPlatformBuildable =
+    "41 8B B4 24 80 08 00 00 41 8B 5C 24 08 B9 48 05 00 00 E8 ?? ?? ?? ?? 48 89 85 08 05 00 00 4D 8B C6 8B D3 48 8B C8 E8 ?? ?? ?? ??";
+inline constexpr int kPbCtor = 0x27;
 // 数据库全局（布局同其他数据库：+0x58 指针数组、+0x64 条数、每项 +0x20 名字）。【已验证】2026-11-30 用 tools/re/peek.py
 // 从外部读内存核对首项名字：模块库首项 arkship_spinal_devastator_mount（132 项），建筑库首项 arkship_energy_hub（119 项），
 // 等级库首项 starbase_level_outpost（41 项），与 common/starbase_* 文件顺序一致。

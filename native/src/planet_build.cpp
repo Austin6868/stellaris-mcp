@@ -42,6 +42,8 @@ using VGetFn = void*(__fastcall*)(void* self);
 using SbSlotMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* type, int slot);
 using SbUpgradeMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* level);
 using SbPlatformMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* starbase, void* unused, void* design_ref);
+// Defense platform buildable (0x548) constructor: (this, starbase ID, design ref) - see signatures.h kPlatformBuildable.
+using PlatformCtorFn = void*(__fastcall*)(void* self, uint32_t starbase_id, void* design_ref);
 
 struct {
     AllocFn alloc = nullptr;
@@ -89,6 +91,7 @@ struct {
     SbSlotMakeFn sb_building = nullptr;
     SbUpgradeMakeFn sb_upgrade = nullptr;
     SbPlatformMakeFn sb_platform = nullptr;
+    PlatformCtorFn platform_ctor = nullptr;
     const void* army_buildable_vtbl = nullptr;
     const void* zone_buildable_vtbl = nullptr;
     const void* upgrade_buildable_vtbl = nullptr;
@@ -800,8 +803,16 @@ int platform_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool
         stage = 2;
         alignas(16) uint8_t c[0x30];
         fill_header(c, G.cmd_vtbl);
-        G.sb_platform(c, player, sb, nullptr, d);
-        void* b = *reinterpret_cast<void**>(c + 0x20);
+        // 2026-12-04 (v4.6.1): the old factory (sub_bd6140 -> sub_9d2b10 / sub_9d4450) makes the "starbase from design" buildable,
+        // which rejects platform designs without a reason. The defense platform buildable is its sibling (vtable 0x258da28,
+        // ctor sub_bac890; slot 0x60 checks STARBASE_DEFENSE_PLATFORM_CAPACITY_*), built like the AI does (sub_cd8e80):
+        // new 0x548, ctor(this, starbase ID, design ref), queue = starbase +0x880 (module queue, not the shipyard).
+        void* b = G.alloc(0x548);
+        memset(b, 0, 0x548);
+        G.platform_ctor(b, starbase_id, d);
+        *reinterpret_cast<void**>(c + 0x20) = b;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x2c) = *reinterpret_cast<uint32_t*>(sb + 0x880);
         stage = 3;
         int rc;
         int64_t cost[64];
@@ -1033,6 +1044,8 @@ bool init(void* alloc, void* post) {
     if (uint8_t* adb = find_one("ArmyDb", kArmyDb, &hits); adb && hits == 1) G.army_db = reinterpret_cast<void**>(scan::rel32(adb + kAdGlobal));
     if (uint8_t* m4 = find_one("SbPlatformMake", kSbPlatformMake, &hits); m4 && hits == 1)
         G.sb_platform = reinterpret_cast<SbPlatformMakeFn>(scan::rel32(m4 + kSbpFn));
+    if (uint8_t* m5 = find_one("PlatformBuildable", kPlatformBuildable, &hits); m5 && hits == 1)
+        G.platform_ctor = reinterpret_cast<PlatformCtorFn>(scan::rel32(m5 + kPbCtor));
     if (uint8_t* m3 = find_one("SbUpgradeMake", kSbUpgradeMake, &hits); m3 && hits == 1)
         G.sb_upgrade = reinterpret_cast<SbUpgradeMakeFn>(scan::rel32(m3 + kSbuFn));
     if (uint8_t* d1 = find_one("SbModuleDb", kSbModuleDb, &hits); d1 && hits == 1)
@@ -1183,7 +1196,7 @@ bool set_designation(uint32_t planet_id, const std::string& key, uint32_t player
 }
 
 bool build_platform(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry, std::string& out) {
-    if (!(G.sb_platform && G.cmd_vtbl && G.validate && G.copy && G.alloc && G.post && G.starbase_tbl && G.design_tbl && G.dr_tmp_vtbl &&
+    if (!(G.platform_ctor && G.cmd_vtbl && G.validate && G.copy && G.alloc && G.post && G.starbase_tbl && G.design_tbl && G.dr_tmp_vtbl &&
           G.dr_ctor && G.dr_dtor && G.dr_vtbl && G.dr_global_a && G.dr_global_b)) {
         out = "defense platforms not available (signature missing)";
         return false;

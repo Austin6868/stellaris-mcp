@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import actions_economy, actions_fleets, actions_planets, actions_reports, actions_war
+from . import actions_economy, actions_fleets, actions_leaders, actions_planets, actions_reports, actions_war
 from .actions_core import _as_list_any, _f_float, _leader_pool, action
 from .actions_alerts import ROSTER, _days
 
@@ -220,7 +220,8 @@ def leader_vacancies(s) -> dict:
     if big:
         out['planets_without_governor'] = {'count': len(big), 'largest': [f'{n} #{pid} ({pops:.0f} pops)' for pops, n, pid in big[:5]]}  # id: two colonies can share a name (minister 2474)
     idle_env = [s._leader_name(lid) for lid, l in mine.items() if l.get('class') == 'envoy'
-                and (not isinstance(l.get('location'), dict) or l['location'].get('type') in (None, 'none'))]
+                and (not isinstance(l.get('location'), dict) or l['location'].get('type') in (None, 'none')
+                     or actions_leaders._stale_first_contact_post(s, l['location']))]
     if idle_env and envoy_has_work(s):
         out['idle_envoys'] = idle_env
 

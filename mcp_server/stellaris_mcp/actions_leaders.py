@@ -49,7 +49,7 @@ def _list_leaders(ctx, max_age_s: float = 60) -> dict:
         # were reported as idle leaders paying upkeep)
         cl = v.get('council_location')
         row['council_seat'] = cl.get('id') if isinstance(cl, dict) and cl.get('type') else None
-        row['idle'] = not isinstance(v.get('location'), dict) and row['council_seat'] is None
+        row['idle'] = (not isinstance(v.get('location'), dict) or bool(_stale_first_contact_post(s, v.get('location'))))             and row['council_seat'] is None
         row['is_ruler'] = str(c.get('ruler')) == str(k)
         ours.append(row)
     return {'snapshot_date': s.date, 'our_leaders': ours,
@@ -152,6 +152,17 @@ def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool
 _ENVOY_TASK = {'improve': 0, 'harm': 1}
 
 
+
+def _stale_first_contact_post(s, loc) -> str | None:
+    """Status of the first contact an envoy is posted to, when that contact is no longer in progress (else None).
+    Campaign 8 (2220): Thek'Qlak finished first contact from their side, ours went 'aborted', and the envoy stayed posted
+    to the dead record - not reported as idle."""
+    if not isinstance(loc, dict) or loc.get('type') != 'first_contact_system':
+        return None
+    fc = ((s._section('first_contacts') or {}).get('contacts') or {}).get(str(loc.get('id')))
+    st = (fc or {}).get('status') if isinstance(fc, dict) else 'missing'
+    return None if st == 'in_progress' else str(st or 'missing')
+
 def _my_first_contacts(s) -> list:
     """存档 first_contacts.contacts 里 owner = 我方的记录（我方对别人的首次接触进度）。"""
     me = str(s.player_country_id())
@@ -202,6 +213,9 @@ def _list_envoys(ctx, max_age_s: float = 60) -> dict:
             row['country'] = render(names.get(str(loc.get('id'))))
         elif loc.get('type') == 'first_contact_system':
             row['first_contact_id'] = loc.get('id')
+            stale = _stale_first_contact_post(s, loc)
+            if stale:
+                row['assignment'] = f'idle (posted to a first contact that is {stale})'
             fc = next((f for f in _my_first_contacts(s) if str(f['first_contact_id']) == str(loc.get('id'))), None)
             if fc:
                 from .localisation import render

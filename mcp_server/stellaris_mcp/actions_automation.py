@@ -151,9 +151,10 @@ def _list_fleet_automation_options(ctx) -> dict:
 @action('automate_fleet', '【会改动游戏】舰队自动化——和舰队面板"自动化"一样（科学船：探索 / 勘测 / 异常…；建造船：自动建采矿站 / 研究站 / 观察站）。'
         '游戏校验不按船种限制勾选项，这里只放行该船种的项',
         params={'fleet_id': '我方科学船 / 建造船舰队 ID', 'options': '勾选项列表（list_fleet_automation_options 的 option 名），'
-                'options 省略时：科学船 = 探索 + 勘测 + 异常，建造船 = 采矿站 + 研究站', 'dry_run': '只校验，默认 false'})
-def _automate_fleet(ctx, fleet_id, options=None, dry_run: bool = False) -> dict:
-    s = ctx.snapshot(60)
+                'options 省略时：科学船 = 探索 + 勘测 + 异常，建造船 = 采矿站 + 研究站', 'dry_run': '只校验，默认 false',
+                'force': '舰队还有手动指令 / 排队指令时也照样开（会把它们清掉），默认 false'})
+def _automate_fleet(ctx, fleet_id, options=None, dry_run: bool = False, force: bool = False) -> dict:
+    s = ctx.snapshot(5)
     own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id(), include_stations=False, _skip_fog=True)}
     f = own.get(str(int(fleet_id)))
     if not f:
@@ -174,6 +175,15 @@ def _automate_fleet(ctx, fleet_id, options=None, dry_run: bool = False) -> dict:
         if hit[1] and not actions_diplomacy._dlc_trigger_installed(hit[1]):
             raise ValueError(f'{o} 需要未安装的 DLC（{hit[1]}）')
         internal.append(hit[0])
+    # Campaign 8 (2200.05, minister): turning on station automation wiped the construction ship's manual station orders
+    # (Io / Jupiter) and the automation did not rebuild them. Refuse while manual orders are pending unless force.
+    raw = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    queued = sum(len(_as_list_any(v)) for v in (raw.get('order') or {}).values()) if isinstance(raw.get('order'), dict) else 0
+    cur = str(f.get('order') or '')
+    manual = bool(cur) and 'automate' not in cur and cur not in ('none', 'idle')
+    if (manual or queued) and not force and not dry_run:
+        raise ValueError(f'fleet {fleet_id} still has orders (current: {cur or "none"}, queued: {queued}); turning on automation '
+                         'clears them and the automation may not redo them. Let them finish first, or pass force=true')
     r = ctx.pipe().request('automate_fleet', fleet_id=int(fleet_id), options=','.join(internal), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'options': internal,
             'fleet_class': f.get('class'), 'previous_order': f.get('order')}

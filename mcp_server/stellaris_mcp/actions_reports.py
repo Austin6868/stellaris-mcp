@@ -3,7 +3,7 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
-from . import actions_fleets, actions_government, actions_leaders, actions_planets
+from . import actions_economy, actions_fleets, actions_government, actions_leaders, actions_planets
 from .actions_core import _as_list_any, _f_float, _f_int, _system_owners, action
 
 
@@ -440,7 +440,7 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
                 busy.add(str(it.get('queue')))
         from .localisation import render
         cols = s._section('colony') or {}
-        for pid, p in ((s._section('planets') or {}).get('planet') or {}).items():
+        for pid, p, _cid, _col in actions_economy._plan_colonies(s):  # our colonies only (not a walk over every planet)
             if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None and p.get('build_queue') is not None:
                 # 殖民中（colony 带 colonizing_species）不能建造，界面报 "Planet is under colonization"——不算空闲（大臣 2213 报）
                 if 'colonizing_species' in (cols.get(str(p.get('colony'))) or {}):

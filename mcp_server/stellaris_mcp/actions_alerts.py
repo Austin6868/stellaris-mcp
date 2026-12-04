@@ -28,7 +28,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy', 'idle_stockpiles',
              'civilian_under_attack',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
              'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
@@ -786,6 +786,24 @@ def _collect(ctx, s) -> list:
                 add('alert_set_war_goal', f'war {wid}: we are the main defender without a war goal (set_war_goal)', {'war_id': wid})
     except Exception:  # noqa: BLE001
         pass
+    # Stockpiles idle while every colony's build queue is empty (2234-2251: alloys 4.4k -> 7.3k, minerals 5k -> 5.6k, three
+    # empty queues, colonies stuck at 3 for 30 years; told three patrols in a row). Once per game year (the year is in the id).
+    try:
+        st_i = actions_economy.economy_state(s)
+        items = ((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}
+        busy = {str(it.get('queue')) for it in (items.values() if isinstance(items, dict) else []) if isinstance(it, dict)}
+        cols = list(actions_economy._plan_colonies(s))
+        empty = [render(p.get('name')) for _pid, p, _cid, col in cols
+                 if str(p.get('build_queue')) not in busy and 'colonizing_species' not in col]
+        idle = {r: st_i['stock'].get(r, 0.0) for r in ('minerals', 'alloys')
+                if st_i['stock'].get(r, 0.0) > 24 * max(_f_float(st_i['income'].get(r)), 1.0)}
+        if cols and len(empty) == len(cols) and idle:
+            add('idle_stockpiles', 'nothing is being built on any colony while ' + ', '.join(f'{r} {v:.0f} (> 24 months of income)'
+                for r, v in idle.items()) + ' sit idle - turn stock into growth: growth_report / list_build_options / '
+                'list_zone_slots / upgrade_report (building, starbase upgrades) / list_colony_targets',
+                {'year': str(s.date)[:4]}, title='Idle stockpiles, empty build queues', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'idle stockpile check failed: {type(e).__name__}: {e}', priority='LOW')
     # First contacts in progress with no envoy working them (minister 2250: Mineral Extraction Operation since 2220 and Imari
     # Interstellar Autocracy since 2249.12 sat unworked - no contact means no diplomacy, claims or subjects)
     try:

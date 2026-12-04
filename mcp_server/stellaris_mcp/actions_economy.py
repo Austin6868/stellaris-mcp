@@ -210,7 +210,12 @@ def _plan_colonies(s):
     me = str(s.player_country_id())
     P = (s._section('planets') or {}).get('planet') or {}
     C = s._section('colony') or s._section('colonies') or {}
-    for pid, p in P.items():
+    if hasattr(P, 'keys_matching'):  # lazily parsed: pre-filter on the raw owner line (parsed owner still checked)
+        import re
+        pairs = ((pid, P.get(pid)) for pid in P.keys_matching(re.compile(rb'\n\t\t\towner=' + me.encode() + rb'\r?\n')))
+    else:
+        pairs = P.items()
+    for pid, p in pairs:
         if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None:
             col = C.get(str(p['colony'])) or {}
             if not col.get('colonizing_species'):

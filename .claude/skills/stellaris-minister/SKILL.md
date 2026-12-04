@@ -231,9 +231,17 @@ for 75 years.
   (2478.09 computed 13,354.7 vs saved 13,352.8). The 2473-78 drop of ~600 was exactly cutting a 60 crystal + 20 gas
   buy (800 points) minus a re-added 400 energy buy. Points per trade change with prices - 2478: CG ~2.9, food ~1.6,
   energy ~1.1, crystals / gas ~0.8, motes ~0.46, minerals ~0.28, alloys ~0.2; always re-price with a market dry_run
-  (points per trade = weight / buy unit price). Unverified: that the end-of-game tally uses the month's buys the same
-  way (formula-derived, not seen on the victory screen), and how fast big buys push prices up. When to bank vs buy is
-  a judgement call for the emperor, not a rule here.
+  (points per trade = weight / buy unit price). The tally timing was measured at the 2500 tally (next paragraph).
+  When to bank vs buy is a judgement call for the emperor, not a rule here.
+  MEASURED AT THE CAMPAIGN 6 TALLY (2500.01.01, see retro_campaign6.md): the saved economy_power refreshes monthly
+  and lags one month - at any date it equals the budget of the previous month's 1st (gross output + the monthly buys
+  executed that day). The tally used the budget executed on (victory_year-1).12.01; November's bigger fill was
+  already overwritten. One-off market purchases do not count at all (only monthly orders). A fill on 11.01 pushes
+  prices and drains trade, so it weakens the 12.01 fill that counts. Mechanism, not a rule: the buy that scores is the
+  one executing on (victory_year-1).12.01; an order posted 11.02-11.30 executes first on 12.01. `final_buy_plan`
+  sizes it from whole-order quotes; `economy_power_refresh` shows the refresh log.
+  Trade value above its cap (55-60k) is lost, so banking past the cap gains nothing: spend the overflow on things
+  that raise production (buildings, districts) rather than on buys that only score in the month they execute.
   BUT only the score at victory_year counts. Monthly buys inflate the interim score and leave nothing behind, so
   mid-game bank the trade (and unity) and put resources into permanent growth (pops, jobs, habitats, traditions /
   perks / colony ascension); switch the big monthly buys (and score-only edicts like farming/capacity subsidies)

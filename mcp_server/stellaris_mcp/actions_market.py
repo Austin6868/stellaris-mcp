@@ -208,10 +208,23 @@ def _final_buy_plan(ctx, budget=None, resources=None, max_age_s: float = 120) ->
             orders.append({'resource': r, 'units': units, 'trade_cost': round(cost), 'points': units * W[r],
                            'points_per_trade': round(units * W[r] / cost, 2), 'avg_unit_price': round(cost / units, 3)})
     orders.sort(key=lambda x: -x['points'])
-    return {'snapshot_date': s.date, 'budget': round(B), 'trade_stock': round(have), 'spent': round(spent),
+    # Measured at the campaign 6 tally (2500.01.01): economy_power = the budget executed on the previous month's 1st, and
+    # the tally read the (victory_year-1).12.01 budget; one-off purchases do not count. So the scoring fill is 12.01 only.
+    schedule = None
+    try:
+        import re
+        m = re.search(r'\bvictory_year=(\d+)', s.path.read_text('utf-8', errors='replace'))
+        if m:
+            y = 2200 + int(m.group(1)) - 1
+            schedule = (f'post these monthly orders between {y}.11.02 and {y}.11.30 so they execute only on {y}.12.01 (the budget '
+                        f'the tally reads), then remove them on {y}.12.02; a fill on {y}.11.01 pushes prices and drains trade for '
+                        'nothing; one-off market buys do not count')
+    except OSError:
+        pass
+    return {'snapshot_date': s.date, 'budget': round(B), 'trade_stock': round(have), 'spent': round(spent), 'schedule': schedule,
             'points': sum(o['points'] for o in orders), 'orders': orders,
             'quote_reach_units': {r: (c[-1][0] if c else 0) for r, c in curves.items()},
             'note': 'Quotes are today\'s whole-order dry-runs and reach only what today\'s trade stock can pay. A monthly order '
                     'executes again every 1st and the price recovers slowly (2498.03 test: 5000 consumer goods/month pushed the '
                     'buy price 1.9 -> 5.6; the month cost 23,265) - place it for the month(s) that count and remove it right after. '
-                    'Economy power is refreshed from the previous month\'s budget (economy_power_refresh).'}
+                    'Economy power is the budget of the previous month\'s 1st (economy_power_refresh); see schedule.'}

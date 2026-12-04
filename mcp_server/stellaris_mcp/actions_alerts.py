@@ -29,7 +29,9 @@ IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
              'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock',
-             'civilian_under_attack'}
+             'civilian_under_attack',
+             # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
+             'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
 # save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
@@ -717,7 +719,8 @@ def _collect(ctx, s) -> list:
         for i, area in enumerate(('physics', 'society', 'engineering')):
             a = (rq.get('areas') or {}).get(area) or {}
             if not a.get('count') and not bits & (1 << i):
-                add(f'alert_{area}_research', f'{area}: no research in progress and auto research off', {'area': area}, priority='MEDIUM')
+                add(f'alert_{area}_research', f'{area}: no research in progress and auto research off - every day idle is lost '
+                    'research (research_advice / set_research, or set_auto_research)', {'area': area}, priority='HIGH')
     except Exception:  # noqa: BLE001
         pass
     # wars: exhaustion, missing defender war goal

@@ -1327,6 +1327,13 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   Vurul 72, Hraztan 118 went to Cardorth, although at 2350.04 their galactic_object.claims listed only owner 0 (us) - so either Cardorth's
   claims live elsewhere or the rule is not claim-based. Afterwards each lost system has a claim {owner 0, date 2350.06.25, claims 10}
   (automatic claim on lost territory). Do not predict status-quo outcomes from galactic_object.claims alone. TODO: find the real rule.
+- **Defense platforms, second correction (2026-12-04, static, v4.6.1)**: neither sub_bd6140 ("starbase from design" buildable) nor
+  build_ship (shipyard queue; refused at Sol / Rammas, minister 2241) is right. Save item buildable_defense_platform {design, starbase}:
+  vtable 0x258da28 (slot 0x60 -> sub_8b6410 STARBASE_DEFENSE_PLATFORM_CAPACITY_*), ctor sub_bac890(this, starbase ID, design ref),
+  0x548 bytes, queued at starbase +0x880 - exactly what the AI does (sub_cd8e80; signature kPlatformBuildable). Platform capacity
+  per level (ship_sizes/00_starbases.txt): outpost 3, starport 6, starhold 9, fortress 12, citadel 15. [verified dry-run after core
+  reload 2241.12, paused] small platform 553 alloys accepted at Sol (0), Rammas (93, no shipyard) and an outpost; medium 1059
+  "Lacking 151". Real order: minister.
 - **Launch a finished council agenda (2026-12-04, static, v4.6.1)**: launching is manual (game hint core.116); the agenda stops
   progressing once full. The launch command (kAgendaLaunch, vtable 0x257c9b0) checks neither progress nor cost (validator: country /
   government vtbl[0x38] / council valid), so posting it early would skip the early-launch unity cost (that is another button and

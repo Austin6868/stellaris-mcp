@@ -682,6 +682,12 @@ def _collect(ctx, s) -> list:
         now = live_sys.get(str(r['fleet_id']))
         if r['system'] != 'MIA' and now is not None and pos.get('system') and now != pos['system']:
             continue  # moved since the dump
+        if r['system'] == 'MIA':
+            # an MIA fleet cannot be ordered: a notice, not a stop (minister 2343.09)
+            add('fleet_mia_overdue', f"{r['name']} ({r['fleet_id']}) MIA since {r['since']} ({r['days']} days) and past its expected "
+                f"arrival: {'; '.join(r['why_it_should_move'])} - it cannot be ordered while MIA; disband it if it never returns",
+                {'fleet_id': r['fleet_id']}, title='Fleet MIA overdue', priority='MEDIUM')
+            continue
         add('fleet_stalled', f"{r['name']} ({r['fleet_id']}) stuck at {r['system']} since {r['since']} ({r['days']} days), "
             f"order {r['order']}; should move: {'; '.join(r['why_it_should_move'])}", {'fleet_id': r['fleet_id']}, title='Fleet stalled')
     for d in leader_changes(s):
@@ -1266,7 +1272,12 @@ def stalled_fleets(s) -> list:
             # 2261 / 2264: Armstrong and Sagan reported 'stuck at MIA (0 days)' the moment they retreated)
             mia_since = p.get('mia_since') or p['since']
             mia_days = _days(s.date) - _days(mia_since)
-            if mia_days >= STALL_DAYS:
+            # alarm only once it is overdue: STALL_DAYS past the expected arrival (movement_manager.path.date), or 180 days
+            # MIA without one. Minister 2343.09: 1st / 2nd Fleet after emergency FTL, due 2343.08.26, stopped war_loop at 64
+            # days; Armstrong (2274) was really stuck (due 2274.06, still MIA years later).
+            due = ((f.get('movement_manager') or {}).get('path') or {}).get('date')
+            overdue = (_days(s.date) - _days(due)) >= STALL_DAYS if due else mia_days >= 180
+            if overdue:
                 out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': 'MIA', 'since': mia_since,
                             'days': mia_days, 'why_it_should_move': [f'MIA: {MIA_ALARM[mia]}'],
                             'order': next(iter(f.get('current_order') or {}), None)})

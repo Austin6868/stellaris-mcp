@@ -164,6 +164,15 @@ def upgrade_summary(ctx, s) -> dict:
     return {'date': s.date, 'rows': rows}
 
 
+def invalidate_upgrade_cache() -> None:
+    """Drop the cached upgrade summary after an upgrade order (it was reused for up to 30 game days and kept listing the
+    building just upgraded - minister 2240)."""
+    try:
+        UPGRADE_CACHE.unlink()
+    except OSError:
+        pass
+
+
 def cached_upgrade_summary(s, max_days: int = UPGRADE_CACHE_DAYS) -> dict:
     """upgrade_summary for the hook: recomputed at most every max_days game days (a reload / older date recomputes)."""
     try:

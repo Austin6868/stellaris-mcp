@@ -284,10 +284,20 @@ def _list_building_upgrades(ctx, planet_id=None) -> dict:
     pids = [str(int(planet_id))] if planet_id is not None else [k for k, v in P.items() if isinstance(v, dict)
                                                                 and str(v.get('owner')) == me and v.get('colony') is not None]
     pipe = ctx.pipe()
+    # Upgrades already queued (construction item buildable_planet_upgrade_building {building, planet, upgrade_building}):
+    # the game's dry-run accepts a second order for the same building (minister 2240: Dis colony_shelter was listed again
+    # after its upgrade was queued, then refused once it had become building_capital).
+    queued = set()
+    for it in (((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}).values():
+        u = (it or {}).get('buildable_planet_upgrade_building') if isinstance(it, dict) else None
+        if isinstance(u, dict) and u.get('upgrade_building') is not None:
+            queued.add(str(u['upgrade_building']))
     out = []
     for pid in pids:
         col = C.get(str(P[pid]['colony'])) or {}
         for bid in col.get('buildings_cache') or []:
+            if str(bid) in queued:
+                continue
             t = (B.get(str(bid)) or {}).get('type')
             for to in ups.get(t, []):
                 r = pipe.request('upgrade_building', planet_id=int(pid), building_id=int(bid), type=to, dry_run=True)
@@ -301,6 +311,9 @@ def _list_building_upgrades(ctx, planet_id=None) -> dict:
                 'dry_run': '只校验，默认 false'})
 def _upgrade_building(ctx, planet_id, building_id, to: str, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('upgrade_building', planet_id=int(planet_id), building_id=int(building_id), type=str(to), dry_run=bool(dry_run))
+    if r.get('game_ok') and not dry_run:
+        from . import actions_advisor
+        actions_advisor.invalidate_upgrade_cache()
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 

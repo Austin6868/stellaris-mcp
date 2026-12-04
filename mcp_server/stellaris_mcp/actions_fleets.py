@@ -464,6 +464,9 @@ def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=N
     r = ctx.pipe().request('starbase_build', kind=kind, starbase_id=int(sid), type=type, slot=int(slot), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'kind': kind, 'type': type, 'slot': slot,
            'dry_run': bool(dry_run)}
+    if out['ok'] and not dry_run:
+        from . import actions_advisor
+        actions_advisor.invalidate_upgrade_cache()
     if kind == 'upgrade' and e.get('level') == 'starbase_level_outpost':
         cap = starbase_capacity(s)
         after = cap['used'] + cap['queued_from_outpost'] + 1

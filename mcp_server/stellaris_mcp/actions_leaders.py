@@ -361,3 +361,73 @@ def _support_candidate(ctx, leader_id, dry_run: bool = False) -> dict:
     _, c = s.country(None)
     r = ctx.pipe().request('support_candidate', leader_id=int(leader_id), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'next_election': c.get('next_election'), 'dry_run': bool(dry_run)}
+
+
+# ---------------- Standing policy: fill vacant governor posts (minister 2321: four governors died in 2317-2321; each stopped
+# war_loop and the fix was always the same: a pool official of the founder species -> recruit -> assign) ----------------
+def _policy_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'standing_policies.json'
+
+
+def standing_policies() -> dict:
+    import json
+    try:
+        return json.loads(_policy_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+@action('set_auto_governor', '常备处理开关（只记在本地文件 standing_policies.json）：开着时 war_loop 发现殖民地没有总督，就从领袖池挑一个'
+        '指定物种的官员（等级最高的）招募并派去，只打一行日志；没有人选或付不起凝聚力就照旧停下。元首 / 议会 / 舰队指挥官空缺不管',
+        params={'on': 'true 开 / false 关', 'species_id': '物种 ID（默认建国物种）'})
+def _set_auto_governor(ctx, on, species_id=None) -> dict:
+    import json
+    pol = standing_policies()
+    if bool(on):
+        if species_id is None:
+            s = ctx.snapshot(600)
+            _, c = s.country(None)
+            species_id = c.get('founder_species_ref')
+        pol['auto_governor'] = {'species': str(species_id)}
+    else:
+        pol.pop('auto_governor', None)
+    _policy_path().write_text(json.dumps(pol, indent=1), encoding='utf-8')
+    return {'ok': True, 'standing_policies': pol}
+
+
+def auto_fill_governors(ctx, s) -> dict:
+    """Apply the auto_governor policy to snapshot s: {'filled': [lines], 'failed': [lines]} ('failed' -> caller stops).
+    Recruit and assign go straight to the pipe (the raw game commands, no save comparison); a governor's location id is
+    the colony id, a vacancy is a colony that no leader of ours sits on."""
+    import time
+    from . import actions_economy
+    pol = standing_policies().get('auto_governor')
+    out = {'filled': [], 'failed': []}
+    if not pol:
+        return out
+    mine, pool = _leader_pool(s)
+    on = {str((l.get('location') or {}).get('id')) for l in mine.values()
+          if isinstance(l.get('location'), dict) and l['location'].get('type') == 'planet'}
+    vacant = [(pid, p, cid) for pid, p, cid, _col in actions_economy._plan_colonies(s) if str(cid) not in on and str(pid) not in on]
+    cands = sorted(((lid, l) for lid, l in pool.items() if l.get('class') == 'official' and str(l.get('species')) == pol['species']),
+                   key=lambda x: -int(x[1].get('level') or 0))
+    pipe = ctx.pipe()
+    from .localisation import render
+    for pid, p, _cid in vacant:
+        name = render(p.get('name')) or pid
+        if not cands:
+            out['failed'].append(f'no official of species {pol["species"]} in the leader pool for {name}')
+            continue
+        lid, _l = cands.pop(0)
+        r = pipe.request('recruit_leader', leader_id=int(lid), dry_run=False)
+        if not r.get('game_ok'):
+            out['failed'].append(f'recruit {lid} for {name}: {r.get("output")}')
+            continue
+        time.sleep(0.3)  # the recruit executes on a later frame
+        a = pipe.request('assign_leader', leader_id=int(lid), type=1, target=int(pid), task=10, dry_run=False)
+        if a.get('game_ok'):
+            out['filled'].append(f'{s._leader_name(lid)} ({lid}) recruited and made governor of {name} ({pid})')
+        else:
+            out['failed'].append(f'assign {lid} to {name}: {a.get("output")} (recruited, still unassigned)')
+    return out

@@ -424,6 +424,17 @@ def main():
             for a in new:
                 print(f"ALERT-BAR {'!' if a['important'] else '-'} {a['title']}: {a['detail']}")
             important = [a for a in new if a['important']]
+            # the minister's standing policy (set_auto_governor): a governor's death is handled here when every vacant colony
+            # got a new governor; anything else (ruler, council, commander, no candidate, no unity) still stops
+            if any(a['key'] == 'leader_lost' and 'post was: governor of' in a['detail'] for a in important) \
+                    and A.actions_leaders.standing_policies().get('auto_governor'):
+                fill = A.actions_leaders.auto_fill_governors(ctx, s)
+                for line in fill['filled']:
+                    print(f"auto governor: {line}")
+                if not fill['failed']:
+                    important = [a for a in important if not (a['key'] == 'leader_lost' and 'post was: governor of' in a['detail'])]
+                else:
+                    important.append({'title': 'Auto governor failed', 'detail': '; '.join(fill['failed'])})
             if important:
                 return stop("new important alerts:\n" + "\n".join(f"{a['title']}: {a['detail']}" for a in important))
         except Exception as e:  # noqa: BLE001

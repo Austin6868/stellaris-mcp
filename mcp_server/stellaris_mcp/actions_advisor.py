@@ -221,7 +221,7 @@ def leader_vacancies(s) -> dict:
         out['planets_without_governor'] = {'count': len(big), 'largest': [f'{n} #{pid} ({pops:.0f} pops)' for pops, n, pid in big[:5]]}  # id: two colonies can share a name (minister 2474)
     idle_env = [s._leader_name(lid) for lid, l in mine.items() if l.get('class') == 'envoy'
                 and (not isinstance(l.get('location'), dict) or l['location'].get('type') in (None, 'none'))]
-    if idle_env:
+    if idle_env and envoy_has_work(s):
         out['idle_envoys'] = idle_env
 
     def cost(lvl):
@@ -263,6 +263,21 @@ def upgrade_lines(summary: dict) -> list:
         out.append(line + f" [{r.get('tool')}]")
     return out
 
+
+
+def envoy_has_work(s) -> bool:
+    """True when an envoy could be sent anywhere: a contacted regular empire (improve / harm / spy network) or a first
+    contact of ours in progress. Campaign 8 (2200-2206): the only contact was pirates, yet 'idle envoys' was listed every turn."""
+    me = str(s.player_country_id())
+    C = s._section('country') or {}
+    rel = ((C.get(me) or {}).get('relations_manager') or {}).get('relation')
+    for r in _as_list_any(rel):
+        if isinstance(r, dict) and r.get('contact') == 'yes' and (C.get(str(r.get('country'))) or {}).get('type') == 'default':
+            return True
+    for fc in ((s._section('first_contacts') or {}).get('contacts') or {}).values():
+        if isinstance(fc, dict) and str(fc.get('owner')) == me and fc.get('status') == 'in_progress':
+            return True
+    return False
 
 def vacancy_lines(v: dict) -> list:
     out = []

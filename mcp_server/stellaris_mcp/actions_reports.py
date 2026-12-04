@@ -415,11 +415,13 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
     # 3) 领袖 / 议会
     try:
         ll = actions_leaders._list_leaders(ctx)
+        from . import actions_advisor
+        envoy_work = actions_advisor.envoy_has_work(s)
         for l in ll.get('our_leaders') or []:
             if l.get('idle') and not l.get('is_ruler') and l.get('class') != 'envoy':
                 todo.append({'what': 'leader_idle_paying_upkeep', 'leader_id': l['leader_id'], 'name': l.get('name'), 'class': l.get('class'),
                              'unity_upkeep_base': l.get('unity_upkeep_base'), 'hint': 'assign_leader / assign_council，用不上就 dismiss_leader'})
-            elif l.get('idle') and l.get('class') == 'envoy':
+            elif l.get('idle') and l.get('class') == 'envoy' and envoy_work:
                 todo.append({'what': 'envoy_idle', 'leader_id': l['leader_id'], 'name': l.get('name'),
                              'hint': 'assign_envoy improve / spy_network / first_contact（使节不付维护费）'})
     except Exception as e:  # noqa: BLE001

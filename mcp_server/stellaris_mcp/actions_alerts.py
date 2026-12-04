@@ -27,7 +27,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open',
              'civilian_under_attack'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
@@ -148,6 +148,74 @@ def capped_resources(s, st=None) -> list:
     except OSError:
         pass
     return [(r, text + f' (full since {since[r]})') for r, text in out if _days(s.date) - _days(since[r]) >= CAPPED_FOR_DAYS]
+
+
+LEADER_AGE_WARN_YEARS = 5  # warn this many years before the define age where leader death chances start rising
+
+
+def _leader_age(s, l) -> int | None:
+    """Leader age in years: the save keeps the birth date in `date` (`age` is 0 in 4.x saves)."""
+    born = _days(l.get('date'))
+    if not born:
+        return None
+    return int((_days(s.date) - born) / 360)
+
+
+def _governance_alerts(ctx, s, add) -> None:
+    """Over-capacity, uncast Galactic Community vote, old ruler / councillors (all game rules, no situation-specific thresholds)."""
+    import re
+    from . import config
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    # 1) capacities: going over costs upkeep (naval) / influence (starbases); naval max is the game's live value
+    try:
+        r = ctx.pipe().request('empire_stats')
+        used, mx = _f_float(c.get('used_naval_capacity')), _f_float(r.get('naval_capacity_max'))
+        if mx and used > mx:
+            add('over_capacity', f'naval capacity {used:.0f} / {mx:.0f} ({(used / mx - 1) * 100:.0f}% over): every ship costs more upkeep - '
+                'anchorages / disband / stop building', {'kind': 'naval'}, title='Over naval capacity', priority='HIGH')
+    except Exception:  # noqa: BLE001
+        pass
+    su, sc = _f_float(c.get('starbase_capacity_used')), _f_float(c.get('starbase_capacity'))
+    if sc and su > sc:
+        add('over_capacity', f'starbase capacity {su:.0f} / {sc:.0f}: every starbase over the cap costs influence upkeep - '
+            'downgrade spare starbases to outposts or raise the cap', {'kind': 'starbase'}, title='Over starbase capacity', priority='HIGH')
+    # 2) Galactic Community: a resolution is up for vote and we have not voted
+    gc = s._section('galactic_community') or {}
+    if me in [str(m) for m in _as_list_any(gc.get('members'))]:
+        R = s._section('resolution') or {}
+        for rid in _as_list_any(gc.get('voting')):
+            res = R.get(str(rid)) or {}
+            voted = any(me in [str(x) for x in _as_list_any(res.get(k))] for k in ('supporters', 'opponents', 'abstain'))
+            if not voted:
+                add('gc_vote_open', f"Galactic Community vote on {res.get('type')} (resolution {rid}), {gc.get('days')} days left - we have "
+                    "not voted: galactic_community / galactic_community_act {what: vote_support|vote_oppose|vote_abstain}",
+                    {'resolution_id': str(rid)}, title='Galactic Community vote', priority='HIGH')
+    # 3) ruler and councillors close to the age where death chances start (defines LEADER_LIFESPAN_DEATH_CHANCE_AGE;
+    #    species / trait lifespan modifiers are not modelled - the warning comes early rather than late)
+    try:
+        txt = (config.GAME_DIR / 'common' / 'defines' / '00_defines.txt').read_text(encoding='utf-8-sig', errors='replace')
+        death_age = int(re.search(r'LEADER_LIFESPAN_DEATH_CHANCE_AGE\s*=\s*(\d+)', txt).group(1))
+    except (OSError, AttributeError):
+        death_age = 80
+    L = s._section('leaders') or {}
+    CP = s._section('council_positions') or {}
+    CP = CP.get('council_positions', CP)
+    posts = {str(c.get('ruler')): 'ruler'}
+    for pos in _as_list_any((c.get('government') or {}).get('council_positions')):
+        lid = (CP.get(str(pos)) or {}).get('leader')
+        if lid is not None:
+            posts.setdefault(str(lid), (CP.get(str(pos)) or {}).get('type') or 'council')
+    for lid, l in L.items():
+        if not isinstance(l, dict) or str(l.get('country')) != me:
+            continue
+        cl = l.get('council_location') if isinstance(l.get('council_location'), dict) else {}
+        post = posts.get(str(lid)) or (f"council seat {cl.get('id')}" if cl.get('type') == 'council_position' else None)
+        age = _leader_age(s, l)
+        if post and age is not None and age >= death_age - LEADER_AGE_WARN_YEARS:
+            add('leader_old', f"{s._leader_name(lid)} ({post}, {l.get('class')} L{l.get('level')}) is {age}: death chances start at "
+                f"{death_age} and rise every year - line up a successor (leader_vacancies / list_council)",
+                {'leader_id': str(lid)}, title='Leader near end of life', priority='MEDIUM')
 
 
 def _domestic_alerts(s, add) -> None:
@@ -544,6 +612,12 @@ def collect(ctx, s) -> list:
                 add('alert_set_war_goal', f'war {wid}: we are the main defender without a war goal (set_war_goal)', {'war_id': wid})
     except Exception:  # noqa: BLE001
         pass
+    # (user 2471: three generic reminders) 1) over capacity, 2) a Galactic Community vote we have not cast,
+    # 3) ruler / councillors near the age where death chances start
+    try:
+        _governance_alerts(ctx, s, add)
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'governance checks failed: {type(e).__name__}: {e}', priority='LOW')
     # idle ships / leaders / council / traditions / perks / popups (idle_report)
     try:
         idle = actions_reports._idle_report(ctx, 600)

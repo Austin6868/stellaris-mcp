@@ -1327,6 +1327,12 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   Vurul 72, Hraztan 118 went to Cardorth, although at 2350.04 their galactic_object.claims listed only owner 0 (us) - so either Cardorth's
   claims live elsewhere or the rule is not claim-based. Afterwards each lost system has a claim {owner 0, date 2350.06.25, claims 10}
   (automatic claim on lost territory). Do not predict status-quo outcomes from galactic_object.claims alone. TODO: find the real rule.
+- **Downgrade a starbase (2026-12-04, static, v4.6.1)**: command vtable 0x25b53e0 (0x28): +0x20 starbase ID, +0x24 country; found via the
+  starbase view's STARBASE_DOWNGRADE_DIALOG (the dialog embeds the command at +0x330). Validator slot 0x40 -> sub_8b7680(starbase, country,
+  reason, 1) gives the game's reason; execute -> sub_8b74c0 ("Starbase downgrade loop"). Signature kStarbaseDowngrade. Pipe op
+  `starbase_downgrade`; MCP `downgrade_starbase`. starbase_build upgrade from an outpost warns when save starbase_capacity_used + queued
+  outpost upgrades + 1 > starbase_capacity (minister 2220: 6/4). [verified dry-run after core reload 2221.11, paused] six starports accepted,
+  an outpost -> "This station cannot be downgraded any further!". Real downgrade untested (minister may keep them for anchorages).
 - **Disable / enable a building (2026-12-04, static, v4.6.1)**: command vtable 0x2579858 (0x30): +0x20 country, +0x24 colony,
   +0x28 building; validator sub_7829d0 gives the reason (CANNOT_DISABLE_BUILDING_*); execute TOGGLES building +0x1a8 bit 1.
   Signature kBuildingToggle (planet view's "can disable?" check); the building table comes from the validator prologue to read

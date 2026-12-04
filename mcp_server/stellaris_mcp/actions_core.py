@@ -331,7 +331,7 @@ def _with_confirmation(fn, name, skip_verify_if=None):
         # diff of pops / stockpiles that just moved with the running game
         if skip_verify_if is not None and skip_verify_if(ctx, *args, **kwargs):
             res = fn(ctx, *args, **kwargs)
-            if isinstance(res, dict):
+            if isinstance(res, dict) and 'confirmed' not in res:  # an action that read back its own result set 'confirmed'
                 res.setdefault('note', 'nothing to do: no before/after save comparison')
             return res
         groups = _FACT_GROUPS_BY_ACTION.get(name)

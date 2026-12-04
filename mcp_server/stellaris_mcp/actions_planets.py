@@ -881,7 +881,10 @@ def _terraform(ctx, planet_id, to, dry_run: bool = False) -> dict:
 @action('set_building_enabled', '【会改动游戏】停用 / 启用一座建筑——和星球界面建筑上的"停用"按钮一样（游戏命令是切换，工具先读当前状态，'
         '已经是目标状态就不发）。停用后不再付维护费、岗位也没了；游戏校验不让停的（首府、废墟等）给原因',
         params={'planet_id': '星球 ID', 'building_id': '建筑 ID（list_planet_buildings / get_planet）', 'on': 'true = 启用，false = 停用',
-                'dry_run': '只校验，默认 false'})
+                'dry_run': '只校验，默认 false'},
+        # the save has no field for it (no before/after diff possible): the action reads the live flag back and sets
+        # 'confirmed' itself (minister 2283: confirmed=false + warning after a successful disable)
+        skip_verify_if=lambda ctx, *a, **k: True)
 def _set_building_enabled(ctx, planet_id, building_id, on, dry_run: bool = False) -> dict:
     s = ctx.snapshot(60)
     p = (s._section('planets') or {}).get('planet', {}).get(str(int(planet_id))) or {}
@@ -897,7 +900,7 @@ def _set_building_enabled(ctx, planet_id, building_id, on, dry_run: bool = False
         cur = -1
     if cur == int(want_disabled):
         return {'ok': True, 'output': f"building {building_id} is already {'disabled' if want_disabled else 'enabled'} - nothing sent",
-                'dry_run': bool(dry_run)}
+                'dry_run': bool(dry_run), 'confirmed': True}
     r = pipe.request('building_toggle', colony_id=int(col), building_id=int(building_id), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
     if cur == -1:
@@ -905,6 +908,11 @@ def _set_building_enabled(ctx, planet_id, building_id, on, dry_run: bool = False
     if out['ok'] and not dry_run:
         import time
         time.sleep(0.5)
-        after = pipe.request('building_state', building_id=int(building_id)).get('output')
-        out['disabled_now'] = str(after).strip()
+        after = str(pipe.request('building_state', building_id=int(building_id)).get('output')).strip()
+        out['disabled_now'] = after
+        out['confirmed'] = after == str(int(want_disabled))
+        if not out['confirmed']:
+            out['warning'] = f'live flag reads {after} after the toggle (wanted {int(want_disabled)}) - check before sending again'
+    elif out['ok'] is False:
+        out['confirmed'] = False
     return out

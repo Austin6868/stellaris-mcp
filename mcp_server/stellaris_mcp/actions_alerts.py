@@ -28,7 +28,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'colony_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
              'civilian_under_attack',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
              'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
@@ -39,8 +39,7 @@ ALERT_COVERAGE = {
     'alert_election': ('derived', 'next_election within a year -> support_candidate {leader_id}'),
     'alert_council_election': ('derived', 'same as alert_election (council elections follow the empire election)'),
     'alert_available_council_agenda': ('derived', 'no agenda set -> list_agendas / set_agenda'),
-    'alert_council_agenda_ready_for_activation': ('not_derived', 'progress is in the save, the launch cost formula is not modelled; '
-                                                  'list_agendas shows progress. Launch tool not opened (it may bypass the early-launch cost)'),
+    'alert_council_agenda_ready_for_activation': ('derived', 'agenda_ready (live progress / cost from the core) -> launch_agenda'),
     'alert_can_upgrade_government': ('derived', 'free civic points -> list_civics / add_civic'),
     'alert_inactive_civics': ('not_derived', 'a civic whose potential no longer holds; list_civics flags civics it cannot evaluate'),
     'alert_cannot_afford_monthly_trade': ('derived', 'monthly market trades cost more trade value than we have -> list_monthly_trades / set_monthly_trade'),
@@ -868,6 +867,13 @@ def _collect(ctx, s) -> list:
                     f"{', '.join(f'{k} {v:.0f}' for k, v in buys.items())} costing {-st['monthly_trades_effect']['trade']:.0f}/month - "
                     'when trade runs out these buys stop (and the economy power they add); cut or resize them '
                     '(list_monthly_trades / set_monthly_trade)', {'resource': r}, title='Monthly trades will run out', priority='HIGH')
+            elif r == 'trade' and months is not None and months < 6:
+                # Campaign 8, 2301.01: trade 856 left at -110/month (~8 months) while the monthly trades were a net gain - the
+                # drain was the local-deficit logistics (169/month); the MEDIUM line did not stop war_loop.
+                add('trade_runs_out', f'trade value {have:.0f} left, {n:.1f}/month (~{months:.1f} months); the monthly trades are '
+                    f"{st['monthly_trades_effect'].get('trade', 0.0):+.0f}/month, so the drain is upkeep / local-deficit logistics "
+                    '(planet_deficit_logistics: fix the local deficits of the colonies) - what happens at 0 is not verified',
+                    {'resource': r}, title='Trade value runs out', priority='HIGH')
             elif months is not None and months < 3 and r not in ('trade', 'influence', 'unity'):
                 # 2243.08: consumer goods 46 left at -24/month (~2 months) was only a MEDIUM line and war_loop ran on; a
                 # shortage hits stability / jobs, so stop while there is still time to fix it

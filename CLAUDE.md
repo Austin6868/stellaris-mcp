@@ -1322,6 +1322,11 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   the empire policy `orbital_bombardment`** (common/policies/00_policies.txt), set with set_policy - not a fleet button (two UI
   recording attempts searched the fleet panel for it; a grep of common/ for "bombard" would have found the policy first).
   `bombardment_status` reads the policy and the stances.
+- **Status quo peace is not "unclaimed systems come back" (2350.06.25, observed)**: war 16777221 (Cardorth vs Cradon, we were a defensive
+  ally) ended status quo. Earth / Sol, Sirius and the other occupied colony systems came back, but the habitat systems Fouahiri 54, Ibleen 60,
+  Vurul 72, Hraztan 118 went to Cardorth, although at 2350.04 their galactic_object.claims listed only owner 0 (us) - so either Cardorth's
+  claims live elsewhere or the rule is not claim-based. Afterwards each lost system has a claim {owner 0, date 2350.06.25, claims 10}
+  (automatic claim on lost territory). Do not predict status-quo outcomes from galactic_object.claims alone. TODO: find the real rule.
 - **Disable / enable a building (2026-12-04, static, v4.6.1)**: command vtable 0x2579858 (0x30): +0x20 country, +0x24 colony,
   +0x28 building; validator sub_7829d0 gives the reason (CANNOT_DISABLE_BUILDING_*); execute TOGGLES building +0x1a8 bit 1.
   Signature kBuildingToggle (planet view's "can disable?" check); the building table comes from the validator prologue to read

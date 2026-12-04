@@ -27,7 +27,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock',
              'civilian_under_attack'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
@@ -672,6 +672,18 @@ def collect(ctx, s) -> list:
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'civilian order check failed: {type(e).__name__}: {e}', priority='LOW')
     try:
+        qb = queued_build_costs(s)
+        st_q = actions_economy.economy_state(s)
+        for r, v in qb['cost'].items():
+            have = st_q['stock'].get(r, 0.0)
+            if v > have:
+                add('queued_builds_exceed_stock', f"{qb['orders']} queued construction orders will cost {r} {v:.0f}, stock {have:.0f} "
+                    f"(net {st_q['net'].get(r, 0.0) + st_q['monthly_trades_effect'].get(r, 0.0):+.0f}/month; each order is charged when "
+                    'it starts) - buy ahead (market / set_monthly_trade) or trim the queues', {'resource': r},
+                    title='Queued builds exceed stock', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'queued build cost check failed: {type(e).__name__}: {e}', priority='LOW')
+    try:
         _governance_alerts(ctx, s, add)
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'governance checks failed: {type(e).__name__}: {e}', priority='LOW')
@@ -831,6 +843,43 @@ def _build_targets(f: dict) -> list:
                     if isinstance(b, dict):
                         out.append((str((b.get('deposit_holder') or {}).get('id')), b.get('class')))
     return out
+
+
+def queued_build_costs(s) -> dict:
+    """{'cost': {resource: total}, 'orders': n, 'unpriced': n} for our constructors' build orders (current + queued).
+    A queued order carries no cost in the save; the game charges it when the order starts (the current order then shows
+    `resources`). Queued ones are priced from a current order of the same station class seen in the same snapshot.
+    2491.02: dozens of 100-mineral stations took minerals from ~3400 to 404 while the monthly net looked fine."""
+    me = str(s.player_country_id())
+    _, mc = s.country(me)
+    F = s._section('fleet') or {}
+    price, pending = {}, []
+    for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
+        f = F.get(str(x.get('fleet')) if isinstance(x, dict) else None) or {}
+        if f.get('ship_class') != 'shipclass_constructor':
+            continue
+        for key in ('current_order', 'order'):
+            stack = [f.get(key)]
+            while stack:
+                o = stack.pop()
+                if isinstance(o, list):
+                    stack.extend(o)
+                elif isinstance(o, dict):
+                    for b in _as_list_any(o.get('build_orbital_station_order')):
+                        if not isinstance(b, dict):
+                            continue
+                        if isinstance(b.get('resources'), dict) and b.get('in_progress') != 'yes':
+                            price.setdefault(b.get('class'), {r: _f_float(v) for r, v in b['resources'].items()})
+                        if key == 'order':
+                            pending.append(b.get('class'))
+    cost, unpriced = {}, 0
+    for cls in pending:
+        if cls not in price:
+            unpriced += 1
+            continue
+        for r, v in price[cls].items():
+            cost[r] = cost.get(r, 0.0) + v
+    return {'cost': cost, 'orders': len(pending), 'unpriced': unpriced}
 
 
 def dropped_civilian_orders(s) -> list:

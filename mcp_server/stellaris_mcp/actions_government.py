@@ -527,10 +527,37 @@ def _list_agendas(ctx, max_age_s: float = 60) -> dict:
             row['uncertain'] = '条件里有工具看不懂的触发器，界面列表里核对一下'
         (unavailable if allow is False else rows).append(row)
     return {'current': gov.get('council_agenda'), 'progress': _f_or_none(gov.get('council_agenda_progress')),
+            'live': agenda_live(ctx),
             'available': rows, 'unavailable_allow_failed': [r['agenda'] for r in unavailable],
             'note': '选：run_action set_agenda {agenda}。换议程保留已有进度（游戏 effect 说明原文）；但当前议程进度已满（可启动）时界面不让换。'
-                    '进度 = 每位议员每月 10 + 技能 0.5/级（defines），议员越多越快。'
-                    '启动：2328.07 观察到进度满后议程自己进了"已启动"，没有我们的命令；提前花凝聚力启动暂不提供（游戏校验不查花费，没核实）'}
+                    '进度 = 每位议员每月 10 + 技能 0.5/级（defines），议员越多越快。live = 游戏实时的进度 / 花费 / 能否启动。'
+                    '启动要手动（游戏提示 core.116："议程完成后在议会页启动，再选新议程"）：ready=1 时 run_action launch_agenda。'
+                    '提前花凝聚力启动不提供'}
+
+
+def agenda_live(ctx) -> dict | None:
+    """Live {progress, cost, ready} of the current agenda from the game (pipe op agenda_state); None when unavailable."""
+    import json
+    try:
+        r = ctx.pipe().request('agenda_state')
+        d = json.loads(r.get('output') or '{}')
+        return d if d.get('ready', -1) >= 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@action('launch_agenda', '【会改动游戏】启动已完成的议会议程——和议会页"Launch Agenda"按钮一样（完成后启动免费，启动后要再选新议程）。'
+        '只在进度 >= 花费时放行：游戏的启动命令本身不查进度，提前启动（界面要付凝聚力）不提供',
+        params={'dry_run': '只校验，默认 false'})
+def _launch_agenda(ctx, dry_run: bool = False) -> dict:
+    # Minister 2226 (campaign 8): Infinite Opportunities sat finished for years - launching is manual. The DLL refuses
+    # unless the game's own "ready" check (sub_6f5f90: progress >= cost) passes.
+    before = agenda_live(ctx)
+    r = ctx.pipe().request('council_agenda', launch=True, dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'before': before}
+    if out['ok'] and not dry_run:
+        out['next_step'] = 'pick a new agenda: list_agendas -> set_agenda {agenda}'
+    return out
 
 
 @action('set_agenda', '【会改动游戏】选议会议程——和议会界面议程列表点一项一样（游戏校验）',

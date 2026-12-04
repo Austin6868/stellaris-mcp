@@ -26,6 +26,9 @@ using ShownFn = uint8_t(__fastcall*)(void* edict, void* scope);
 using ObjFn = void(__fastcall*)(void* self);
 using CanRecruitFn = uint8_t(__fastcall*)(void* country, void* leader, void* reasons);
 
+using AgendaReadyFn = bool (*)(void* gov);
+using AgendaCostFn = int64_t* (*)(void* council, int64_t* out, void* country, int zero);
+
 struct {
     PostFn post = nullptr;
     void*(__fastcall* alloc)(size_t) = nullptr;
@@ -110,6 +113,10 @@ struct {
     const void* ar_vtbl = nullptr;
     int ar_flag_off = -1;
     const void* agenda_launch_vtbl = nullptr;
+    AgendaReadyFn agenda_ready = nullptr;  // sub_6f5f90(government): progress >= cost
+    AgendaCostFn agenda_cost = nullptr;    // sub_4e5be0
+    uint32_t gov_off = 0;                  // country -> government (0x1db0)
+    uint8_t agenda_prog_off = 0;           // government -> progress int64 (0x68)
     const void* reform_vtbl = nullptr;
     const void* pa_set_vtbl = nullptr;
     const void* mt_new_vtbl = nullptr;
@@ -1008,17 +1015,53 @@ int auto_research_raw(int area, bool on, uint32_t player, bool dry, char* msg, s
     }
 }
 
+// Agenda progress / cost / ready for our country (x100000 fixed point -> double). Returns 0 ok, -1 unavailable / exception.
+int agenda_state(double* progress, double* cost, int* ready) {
+    *progress = -1; *cost = -1; *ready = -1;
+    if (!(G.agenda_ready && G.agenda_cost && G.gov_off && G.agenda_prog_off)) return -1;
+    __try {
+        uint8_t* me = static_cast<uint8_t*>(actions::player_object());
+        if (!me) return -1;
+        uint8_t* gov = *reinterpret_cast<uint8_t**>(me + G.gov_off);
+        if (!gov) return -1;
+        *ready = G.agenda_ready(gov) ? 1 : 0;
+        *progress = static_cast<double>(*reinterpret_cast<int64_t*>(gov + G.agenda_prog_off)) / 100000.0;
+        void* council = *reinterpret_cast<void**>(gov + 0x60);
+        void* country = *reinterpret_cast<void**>(gov + 8);
+        if (council && country) {
+            int64_t tmp = 0;
+            int64_t* c = G.agenda_cost(council, &tmp, country, 0);
+            if (c) *cost = static_cast<double>(*c) / 100000.0;
+        }
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 // 议程：what 0 = 选议程（key），1 = 启动当前议程
 int agenda_raw(int what, const char* key, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         if (what == 1) {
+            // The launch command itself is free and unchecked: only launch a FINISHED agenda (early launch costs unity).
+            double prog = -1, cost = -1;
+            int ready = -1;
+            if (agenda_state(&prog, &cost, &ready) != 0 || ready < 0) {
+                snprintf(msg, cap, "cannot read the agenda progress (signature missing) - launch refused");
+                return 0;
+            }
+            if (ready == 0) {
+                snprintf(msg, cap, "agenda not finished: progress %.1f / cost %.1f (early launch costs unity and is not supported)", prog, cost);
+                return 0;
+            }
             alignas(16) uint8_t c[0x28];
             memset(c, 0, sizeof c);
             fill_header(c, G.agenda_launch_vtbl);
             *reinterpret_cast<uint32_t*>(c + 0x20) = player;
             int rc = validate_post(c, dry);
-            if (!rc) snprintf(msg, cap, "game rejected launching the agenda: %s", why_or("(no reason text) not ready / cannot afford early launch"));
-            else snprintf(msg, cap, dry ? "game accepts launching the current agenda" : "council agenda launched");
+            if (!rc) snprintf(msg, cap, "game rejected launching the agenda: %s", why_or("(no reason text)"));
+            else snprintf(msg, cap, "%s (progress %.1f / cost %.1f)", dry ? "game accepts launching the current agenda" : "council agenda launched",
+                          prog, cost);
             return rc;
         }
         alignas(16) uint8_t c[0x58];
@@ -1548,6 +1591,22 @@ bool init(void* alloc, void* post) {
         G.ar_vtbl = scan::rel32(p + kArVtbl);
     }
     if (uint8_t* p = find_first("AgendaLaunch", kAgendaLaunch, &hits); p && hits == 1) G.agenda_launch_vtbl = scan::rel32(p + kAlVtbl);
+    if (uint8_t* p = find_first("AgendaReady", kAgendaReady, &hits); p && hits == 1) {
+        __try {
+            uint8_t* fn = static_cast<uint8_t*>(scan::rel32(p + kArdCall));
+            if (fn && memcmp(fn, kAgendaReadyBody, sizeof kAgendaReadyBody) == 0 && fn[kArdCostCall] == 0xE8
+                    && fn[kArdProgCmp] == 0x48 && fn[kArdProgCmp + 1] == 0x39 && fn[kArdProgCmp + 2] == 0x4B) {
+                G.agenda_ready = reinterpret_cast<AgendaReadyFn>(fn);
+                G.agenda_cost = reinterpret_cast<AgendaCostFn>(scan::rel32(fn + kArdCostCall + 1));
+                G.agenda_prog_off = fn[kArdProgCmp + 3];
+                G.gov_off = *reinterpret_cast<uint32_t*>(p + kArdGovOff);
+            } else {
+                bridge::log::write("agenda ready: sub_6f5f90 body does not match, launch disabled");
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            G.agenda_ready = nullptr;
+        }
+    }
     if (uint8_t* p = find_first("PlanetAutoSetting", kPlanetAutoSetting, &hits); p && hits == 1) G.pa_set_vtbl = scan::rel32(p + kPasVtbl);
     if (uint8_t* p = find_first("MonthlyTradeEdit", kMonthlyTradeEdit, &hits); p && hits == 1) {
         G.mt_edit_vtbl = scan::rel32(p + kMteEditVtbl);
@@ -2162,6 +2221,15 @@ bool set_auto_research(int area, bool on, uint32_t player, bool dry, std::string
     return rc == 1;
 }
 
+
+std::string agenda_state_json() {
+    double prog = -1, cost = -1;
+    int ready = -1;
+    agenda_state(&prog, &cost, &ready);
+    char b[160];
+    snprintf(b, sizeof b, "{\"progress\":%.3f,\"cost\":%.3f,\"ready\":%d}", prog, cost, ready);
+    return b;
+}
 
 bool council_agenda(bool launch, const std::string& key, uint32_t player, bool dry, std::string& out) {
     const void* vt = launch ? G.agenda_launch_vtbl : G.agenda_set_vtbl;

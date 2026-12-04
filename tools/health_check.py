@@ -140,6 +140,9 @@ class Checker:
             r = self.c.request('starbase_downgrade', starbase_id=NO_SUCH_ID, dry_run=True)
             self.record('starbase_downgrade: bogus starbase rejected', r.get('ok') and r.get('game_ok') is False
                         and 'rejected' in str(r.get('output')), repr(r.get('output')))
+            r = self.c.request('agenda_state')
+            self.record('agenda_state: progress / cost / ready readable', r.get('ok') and '"ready":-1' not in str(r.get('output'))
+                        and '"cost":' in str(r.get('output')), repr(r.get('output')))
             r = self.c.request('pick_perk', perk='ap_no_such_perk_xyz', dry_run=True)
             self.record('pick_perk: unknown perk rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == 'unknown ascension perk', repr(r.get('output')))

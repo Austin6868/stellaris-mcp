@@ -1112,6 +1112,24 @@ inline constexpr const char* kJobLimit =
     "4C 89 7C 24 20 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 70 20 89 74 24 40 8B 5B 10 89 5C 24 44 48 89 7C 24 48";
 inline constexpr int kJlVtbl = 0x27;
 
+// ---------------- Agenda ready check (2026-12-04, static, v4.6.1) ----------------
+// The launch command (kAgendaLaunch) validates only "country valid / government vtbl[0x38] / council valid": it does NOT
+// check progress and launch is free, so posting it early would skip the early-launch unity cost (the early button posts a
+// different command, vtable 0x257ceb8, validator sub_78a900). The UI's "Agenda is ready to launch" tooltip (sub_14c3200)
+// calls sub_6f5f90(government) = council valid && government +0x68 (progress, int64 x100000) >= *sub_4e5be0(council
+// = government +0x60, &tmp, country = government +8, 0) (agenda cost). Anchor: that tooltip code; +0x12 = disp32 of
+// "mov rsi,[rax+0x1db0]" (country -> government), +0x2c = rel32 of the call to sub_6f5f90.
+inline constexpr const char* kAgendaReady =
+    "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B D8 48 8B B0 ?? ?? ?? ?? 48 8B 4E 60 48 8B 11 FF 52 08 84 C0 0F 84 ?? ?? ?? ?? "
+    "48 8B CE E8 ?? ?? ?? ?? 84 C0 74 ?? 48 8D 05 ?? ?? ?? ??";
+inline constexpr int kArdGovOff = 0x12;
+inline constexpr int kArdCall = 0x2c;
+// sub_6f5f90 body up to the cost call (E8 at +0x27); +0x2f = "48 39 4B <disp8>" cmp [gov+progress], rcx.
+inline constexpr uint8_t kAgendaReadyBody[] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x8B, 0x49, 0x60, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x08, 0x84, 0xC0, 0x74};
+inline constexpr int kArdCostCall = 0x27;
+inline constexpr int kArdProgCmp = 0x2f;
+
 // ---------------- Downgrade a starbase (2026-12-04, static, v4.6.1) ----------------
 // Starbase view's downgrade button (sub_162e180) opens STARBASE_DOWNGRADE_DIALOG with a command embedded at dialog +0x330
 // (vtable 0x25b53e0, 0x28 bytes): +0x20 starbase ID (starbase entry +8), +0x24 country ID (player manager +0x20).

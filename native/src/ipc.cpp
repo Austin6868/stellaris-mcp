@@ -787,6 +787,10 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return empire::reform_civics(keys, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "agenda_state") {
+        auto r = mainthread::run_task([](std::string& out) { out = empire::agenda_state_json(); return true; }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "council_agenda") {
         // {launch: true} 或 {agenda: key}, dry_run
         auto l = req.find("launch");

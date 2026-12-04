@@ -153,8 +153,9 @@ _STANCES = {'passive': 0, 'aggressive': 1, 'evasive': 2}
 @action('set_fleet_stance', '【会改动游戏】设置舰队姿态——和舰队界面姿态按钮一样（游戏校验）。【坑】同一暂停里先 move_fleet 再改姿态，移动令会被取消（大臣 2410.06）——先改姿态再移动。aggressive = 主动攻击敌舰和敌方恒星基地；'
         'passive = 不主动交战（存档里不写 fleet_stance 就是它；游牧事件送的舰队默认被动）；evasive = 躲避战斗。'
         '舰队在敌方星系不开打时先检查这个',
-        params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'stance': 'aggressive / passive / evasive', 'dry_run': '只校验，默认 false'})
-def _set_fleet_stance(ctx, fleet_ids, stance: str, dry_run: bool = False) -> dict:
+        params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'stance': 'aggressive / passive / evasive', 'dry_run': '只校验，默认 false',
+                'force': 'evasive 对军事舰队也照发（实测不生效，见说明），默认 false'})
+def _set_fleet_stance(ctx, fleet_ids, stance: str, dry_run: bool = False, force: bool = False) -> dict:
     if stance not in _STANCES:
         raise ValueError('stance 只能是 aggressive / passive / evasive')
     s = ctx.snapshot(120)
@@ -163,12 +164,22 @@ def _set_fleet_stance(ctx, fleet_ids, stance: str, dry_run: bool = False) -> dic
     out = []
     for fid in _id_list(fleet_ids):
         before = (F.get(str(fid)) or {}).get('fleet_stance') or 'passive'
+        if stance == 'evasive' and (F.get(str(fid)) or {}).get('ship_class') == 'shipclass_military' and not force:
+            # Observed 2342.05 -> 2343.05: evasive (2) sent to 1st / 2nd Fleet came back "stance set to 2" with confirmed=false,
+            # and both stayed aggressive for a year (then met a 3.7k Cardorth fleet). Civilian ships are evasive by default; the
+            # UI only cycles through the stances a fleet may use, our command skips that list. Not reverse-engineered: TODO(RE).
+            out.append({'fleet_id': fid, 'was': before, 'ok': False, 'refused_by_tool': True,
+                        'output': 'evasive is not applied to military fleets (observed 2342-43); use passive (no engagement on '
+                                  'its own) and move the fleet away, or force=true to send it anyway'})
+            continue
         r = pipe.request('fleet_stance', fleet_id=int(fid), stance=_STANCES[stance], dry_run=bool(dry_run))
         out.append({'fleet_id': fid, 'was': before, 'ok': bool(r.get('game_ok')), 'output': r.get('output'),
                     'already': before == stance})
     res = {'results': out, 'dry_run': bool(dry_run)}
-    if all(o['already'] for o in out):
+    if all(o.get('already') for o in out):
         res['already_in_state'] = True  # 本来就是这个姿态：存档不会有变化，核对层别报"没变化"
+    if out and all(o.get('refused_by_tool') for o in out):
+        res['refused_by_tool'] = True  # nothing was sent: skip the save comparison
     return res
 
 

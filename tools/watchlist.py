@@ -22,7 +22,26 @@ def _snapshot():
     return Snapshot(config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt')
 
 
-def _check_text() -> str:
+STALE_OK_S = 600  # a hook may show the previous text while a background refresh runs (speed, 2466)
+
+
+def _refresh_in_background() -> None:
+    """Recompute the hook text in a detached process (the hook must not block the minister's turn for ~6 s)."""
+    import subprocess
+    lock = Path(tempfile.gettempdir()) / 'stellaris_watchlist_refresh.lock'
+    try:
+        import time
+        if lock.exists() and time.time() - lock.stat().st_mtime < 60:
+            return  # a refresh is already running
+        lock.write_text('', encoding='utf-8')
+        flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'refresh'], creationflags=flags,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    except OSError:
+        pass
+
+
+def _check_text(allow_stale: bool = False) -> str:
     dump = config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt'
     from stellaris_mcp import actions_plans
     stamp = [p.stat().st_mtime_ns if p.exists() else 0 for p in (dump, watchlist.STORE, actions_plans.STORE)]
@@ -32,6 +51,10 @@ def _check_text() -> str:
         c = json.loads(cache.read_text(encoding='utf-8'))
         if c.get('key') == key:
             return c['text']
+        import time
+        if allow_stale and time.time() - cache.stat().st_mtime < STALE_OK_S:
+            _refresh_in_background()
+            return '（以下是上一份快照的提醒，后台正在按最新快照重算）' + chr(10) + c['text']
     except (FileNotFoundError, ValueError):
         pass
     # Watchlist + campaign plans (actions_plans): both injected into every minister turn
@@ -69,6 +92,14 @@ def main(argv):
         print(json.dumps(watchlist.add(note, check, until), ensure_ascii=False))
     elif cmd == 'rm':
         print('removed' if watchlist.remove(int(argv[2])) else 'not found')
+    elif cmd == 'refresh':
+        try:
+            _check_text()
+        finally:
+            try:
+                (Path(tempfile.gettempdir()) / 'stellaris_watchlist_refresh.lock').unlink()
+            except OSError:
+                pass
     elif cmd == 'check':
         if '--hook' in argv:
             event = argv[argv.index('--hook') + 1]
@@ -81,7 +112,7 @@ def main(argv):
                 if 'wait_month' not in json.dumps(payload.get('tool_input') or {}, ensure_ascii=False):
                     return
             try:
-                text = _check_text()
+                text = _check_text(allow_stale=True)
             except Exception as e:  # noqa: BLE001
                 text = f'【盯办清单】检查失败：{type(e).__name__}: {e}'
             if text:

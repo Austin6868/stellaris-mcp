@@ -60,9 +60,9 @@ class _Frame:
         return self.d
 
 
-def _put_kv(fr: _Frame, key: str, op: bytes, val) -> None:
-    if op != b'=':
-        val = {'_op': op.decode(), '_value': val}
+def _put_kv(fr: _Frame, key: str, op, val) -> None:
+    if op not in ('=', b'='):
+        val = {'_op': op.decode() if isinstance(op, bytes) else op, '_value': val}
     if fr.d is None:
         fr.d = {}
     _put(fr.d, key, val)
@@ -80,12 +80,19 @@ def _attach(parent: _Frame, attach: tuple, val) -> None:
         _put_kv(parent, attach[1], attach[2], {'_tag': attach[3], '_value': val})
 
 
+_TOKEN_S = re.compile(r'[^\s{}=<>!"]+|[{}]|"(?:[^"\\]|\\.)*"|[<>!]?=|[<>]', re.S)
+_OPS_S = frozenset(('=', '>', '<', '>=', '<=', '!='))
+
+
 def parse_bytes(data: bytes):
     """把一段 Clausewitz 文本解析成 Python 结构（顶层视为一个块）。
-    Iterative (explicit stack of open blocks) - no recursion, so nesting depth is not limited by the Python stack."""
-    toks = _TOKEN.findall(data)
+    Iterative (explicit stack of open blocks) - no recursion, so nesting depth is not limited by the Python stack.
+    Speed (2464, 50 MB dumps): the section is decoded once and tokenized as str (no per-token decode), bare words come
+    first in the token regex, and the hot helpers are inlined - about 1.5x faster than the bytes tokenizer."""
+    toks = _TOKEN_S.findall(data.decode('utf-8', 'replace'))
     n = len(toks)
     pos = 0
+    ops = _OPS_S
     stack = [_Frame(top=True)]
     while True:
         fr = stack[-1]
@@ -96,38 +103,53 @@ def parse_bytes(data: bytes):
             _attach(stack[-1], fr.attach, fr.result())
             continue
         t = toks[pos]
-        if t == b'}':
+        if t == '}':
             pos += 1
             if fr.top:
                 continue  # stray '}' at top level: ignore
             stack.pop()
             _attach(stack[-1], fr.attach, fr.result())
             continue
-        if t == b'{':
+        if t == '{':
             pos += 1
             stack.append(_Frame(('item',)))
             continue
-        if pos + 1 < n and toks[pos + 1] in _OPS:
-            key, op = _scalar(t), toks[pos + 1]
+        nxt = toks[pos + 1] if pos + 1 < n else None
+        if nxt in ops:
+            key = t[1:-1] if t[:1] == '"' else t
+            op = nxt
             pos += 2
             if pos >= n:
                 continue  # dangling "key =" at end of input: dropped (as before)
             v = toks[pos]
             pos += 1
-            if v == b'{':
+            if v == '{':
                 stack.append(_Frame(('kv', key, op)))
-            elif pos < n and toks[pos] == b'{':
+            elif pos < n and toks[pos] == '{':
                 pos += 1
-                stack.append(_Frame(('kv_tag', key, op, _scalar(v))))
+                stack.append(_Frame(('kv_tag', key, op, v[1:-1] if v[:1] == '"' else v)))
             else:
-                _put_kv(fr, key, op, _scalar(v))
+                val = v[1:-1] if v[:1] == '"' else v
+                if op != '=':
+                    val = {'_op': op, '_value': val}
+                d = fr.d
+                if d is None:
+                    d = fr.d = {}
+                if key in d:  # repeated key -> Repeated (inlined _put)
+                    cur = d[key]
+                    if isinstance(cur, Repeated):
+                        cur.append(val)
+                    else:
+                        d[key] = Repeated([cur, val])
+                else:
+                    d[key] = val
             continue
         pos += 1
-        if pos < n and toks[pos] == b'{':  # tag + block: rgb { ... }
+        if nxt == '{':  # tag + block: rgb { ... }
             pos += 1
-            stack.append(_Frame(('item_tag', _scalar(t))))
+            stack.append(_Frame(('item_tag', t[1:-1] if t[:1] == '"' else t)))
         else:
-            fr.items.append(_scalar(t))
+            fr.items.append(t[1:-1] if t[:1] == '"' else t)
 
 
 def parse_text(text: str):

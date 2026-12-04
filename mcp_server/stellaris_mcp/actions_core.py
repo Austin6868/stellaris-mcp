@@ -65,19 +65,46 @@ def _with_arg_check(orig, f, name):
     return w
 
 
-def _facts(s) -> dict:
+# Fact groups a write action can change (speed, 2464: computing every group parses ~3.6 s of the save, twice per write).
+# 'stockpile' and the country-only lists are always included (cheap); unknown actions get every group.
+_FACT_GROUPS_BY_ACTION = {
+    **{a: ('fleets',) for a in ('move_fleet', 'merge_fleets', 'split_fleet', 'park_fleet', 'set_fleet_stance', 'attack_fleet',
+                                'land_armies', 'build_station', 'survey_system', 'outpost', 'automate_fleet', 'automate_science_ship',
+                                'upgrade_fleet', 'emergency_retreat', 'disband_fleet', 'disband_ship', 'embark_armies',
+                                'research_project', 'build_megastructure', 'build_habitat', 'build_observation_post')},
+    **{a: ('queue',) for a in ('build', 'build_zone', 'upgrade_building', 'starbase_build', 'recruit_army', 'reinforce_fleets',
+                               'build_defense_platform', 'colonize', 'upgrade_defense_platforms', 'terraform')},
+    **{a: ('leaders',) for a in ('recruit_leader', 'assign_leader', 'dismiss_leader', 'assign_envoy', 'assign_council',
+                                 'support_candidate')},
+    **{a: () for a in ('set_policy', 'set_edict', 'adopt_tradition', 'pick_ascension_perk', 'switch_research', 'set_citizenship',
+                       'set_species_right', 'set_agenda', 'add_civic', 'set_auto_research', 'market')},
+    'start_operation': ('operations',), 'set_situation_approach': ('situations',),
+    'propose_diplomacy': ('pacts',), 'answer_proposal': ('pacts',), 'declare_war': ('wars', 'pacts'), 'offer_peace': ('wars',),
+    'set_war_goal': ('wars',), 'claim_system': ('claims',), 'resettle_pops': ('pops',), 'add_to_fleet_template': ('fleet_templates', 'queue'),
+    'set_job_limit': ('job_limits',), 'set_monthly_trade': ('monthly_trades',), 'ascend_colony': ('ascension',),
+}
+
+
+def _facts(s, groups=None) -> dict:
     """写操作前后对比用的关键事实（我方）：库存、建造队列、舰队指令、领袖岗位、法令、政策、传统 / 天赋、谍报行动、局势做法、
-    物种公民身份、协定、战争目标、宣称、巨构、研究队列。每项都是可比较的扁平 dict / set。"""
+    物种公民身份、协定、战争目标、宣称、巨构、研究队列。每项都是可比较的扁平 dict / set。
+    groups = the expensive groups to compute (None = all); stockpile and the country-only lists are always computed."""
     from collections import Counter
     me = str(s.player_country_id())
     _, c = s.country(me)
     out = {}
+
+    def g(name):
+        return groups is None or name in groups
     try:
-        out['stockpile'] = {k: round(float(v), 1) for k, v in (s.empire_summary(me).get('stockpile') or {}).items()}
+        # straight from the country's economy module (empire_summary computes the whole overview: ~3 s on a 2464 save)
+        from .gamestate import _resources
+        econ = ((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources')
+        out['stockpile'] = {k: round(float(v), 1) for k, v in (_resources(econ) or {}).items()}
     except Exception:  # noqa: BLE001
         out['stockpile'] = {}
     q = Counter()
-    for it in ((s._section('construction').get('item_mgr') or {}).get('items') or {}).values():
+    for it in (((s._section('construction').get('item_mgr') or {}).get('items') or {}).values() if g('queue') else ()):
         if not isinstance(it, dict) or str(it.get('paying_country')) not in (me, 'None') and it.get('paying_country') is not None:
             continue
         for k, v in it.items():
@@ -86,19 +113,22 @@ def _facts(s) -> dict:
                                                  'ship_design', 'design', 'level') if v.get(x) is not None), '')
                 where = next((str(v[x]) for x in ('planet', 'starbase', 'colony') if v.get(x) is not None), '')
                 q[f'{k}:{what}@{where}'] += 1
-    out['queue'] = dict(q)
+    if g('queue'):
+        out['queue'] = dict(q)
     fl = {}
-    fsec = s._section('fleet') or {}
-    for f in s.fleets_of(me, include_stations=False, _skip_fog=True):
+    fsec = (s._section('fleet') or {}) if g('fleets') else {}
+    for f in (s.fleets_of(me, include_stations=False, _skip_fog=True) if g('fleets') else ()):
         raw = fsec.get(str(f['fleet_id'])) or {}
         stance = raw.get('fleet_stance') or 'passive'  # 存档省略默认值
         # 排队的后续指令在 fleet.order（按住 Shift 追加的），当前指令里看不到；order_id 每下一单 +1（2026-12-01 大臣报追加建站被误判未确认）
         queued = sum(len(_as_list_any(v)) for v in (raw.get('order') or {}).values()) if isinstance(raw.get('order'), dict) else 0
         fl[str(f['fleet_id'])] = (f"{f.get('order')}/{f.get('sub_order')}->{f.get('heading_to')} [{stance}] "
                                   f"queued={queued} order_id={raw.get('order_id')}")
-    out['fleets'] = fl
-    out['leaders'] = {}
-    for lid, l in (s._section('leaders') or {}).items():
+    if g('fleets'):
+        out['fleets'] = fl
+    if g('leaders'):
+        out['leaders'] = {}
+    for lid, l in ((s._section('leaders') or {}) if g('leaders') else {}).items():
         if isinstance(l, dict) and str(l.get('country')) == me:
             loc = l.get('location') if isinstance(l.get('location'), dict) else {}
             out['leaders'][str(lid)] = f"{loc.get('assignment') or loc.get('type')}:{loc.get('id')}"
@@ -107,38 +137,39 @@ def _facts(s) -> dict:
     out['traditions'] = sorted(_as_list_any(c.get('traditions')))
     out['perks'] = sorted(_as_list_any(c.get('ascension_perks')))
     out['research_queue'] = {k: str(v) for k, v in (c.get('tech_status') or {}).items() if str(k).endswith('_queue')}
-    out['operations'] = sorted(f"{k}:{v.get('type')}" for k, v in ((s._section('espionage_operations') or {}).get('operations') or {}).items()
+    out['operations'] = [] if not g('operations') else sorted(f"{k}:{v.get('type')}" for k, v in ((s._section('espionage_operations') or {}).get('operations') or {}).items()
                                if isinstance(v, dict) and str(v.get('spy_network')) in
                                {str(n) for n, x in (s._section('spy_networks') or {}).items() if isinstance(x, dict) and str(x.get('owner')) == me})
-    out['situations'] = {str(k): str(v.get('approach')) for k, v in ((s._section('situations') or {}).get('situations') or {}).items()
+    out['situations'] = {} if not g('situations') else {str(k): str(v.get('approach')) for k, v in ((s._section('situations') or {}).get('situations') or {}).items()
                          if isinstance(v, dict) and str(v.get('country')) == me}
     rights = ((c.get('modules') or {}).get('standard_species_rights_module') or {})
     out['citizenship'] = {str(e.get('species_index')): str(e.get('citizenship')) for e in
                           [rights.get('primary'), rights.get('built_species'), rights.get('default')] + _as_list_any(rights.get('species_rights'))
                           if isinstance(e, dict)}
     pacts = {}
-    for r in s._relations(me):
+    for r in (s._relations(me) if g('pacts') else ()):
         keys = sorted(k for k in ('defensive_pact', 'research_agreement', 'commercial_pact', 'non_aggression_pledge', 'embassy',
                                   'migration_access', 'guarantee', 'alliance', 'closed_borders') if r.get(k) not in (None, 'no'))
         if keys:
             pacts[str(r.get('country'))] = ','.join(keys)
     out['pacts'] = pacts
     out['wars'] = {}
-    for wid, w in (s._section('war') or {}).items():
+    for wid, w in ((s._section('war') or {}) if g('wars') else {}).items():
         if not isinstance(w, dict):
             continue
         att = [str(x.get('country')) for x in _as_list_any(w.get('attackers')) if isinstance(x, dict)]
         dfn = [str(x.get('country')) for x in _as_list_any(w.get('defenders')) if isinstance(x, dict)]
         if me in att or me in dfn:
             out['wars'][str(wid)] = f"att={w.get('attacker_war_goal')} def={w.get('defender_war_goal')}"
-    out['claims'] = sorted(str(sid) for sid, g in (s._section('galactic_object') or {}).items() if isinstance(g, dict)
-                           and any(isinstance(x, dict) and str(x.get('owner')) == me for x in _as_list_any(g.get('claims'))))
+    out['claims'] = [] if not g('claims') else sorted(str(sid) for sid, go in (s._section('galactic_object') or {}).items()
+                                                       if isinstance(go, dict) and any(isinstance(x, dict) and str(x.get('owner')) == me
+                                                                                       for x in _as_list_any(go.get('claims'))))
     out['megastructures'] = sorted(str(x) for x in _as_list_any(c.get('owned_megastructures')))
     # 人口组规模（迁移 / 人口控制核对用；只在月结算时自然变化）
-    _pg = s._section('pop_groups') or {}
+    _pg = (s._section('pop_groups') or {}) if g('pops') else {}
     out['pops'] = {}
-    _cols = s._section('colony') or {}
-    _P = (s._section('planets') or {}).get('planet') or {}
+    _cols = (s._section('colony') or {}) if g('pops') else {}
+    _P = ((s._section('planets') or {}).get('planet') or {}) if g('pops') else {}
     for _p in _P.values():
         if not isinstance(_p, dict) or str(_p.get('owner')) != me or _p.get('colony') is None:
             continue
@@ -148,7 +179,7 @@ def _facts(s) -> dict:
                 out['pops'][str(_gid)] = str(round(float(_g.get('size') or 0)))
     # 舰队模板（大臣 2211 报：加船后 confirmed=false，模板不在对比范围里）
     out['fleet_templates'] = {}
-    for _tid in [str(x) for x in _as_list_any((c.get('fleet_template_manager') or {}).get('fleet_template'))]:
+    for _tid in ([str(x) for x in _as_list_any((c.get('fleet_template_manager') or {}).get('fleet_template'))] if g('fleet_templates') else []):
         _t = (s._section('fleet_template') or {}).get(_tid) or {}
         out['fleet_templates'][_tid] = ','.join(
             f"{((e.get('ship_design_implementation') or {}).get('design'))}"
@@ -156,17 +187,17 @@ def _facts(s) -> dict:
             f"x{e.get('count')}"
             for e in _as_list_any(_t.get('fleet_template_design')) if isinstance(e, dict))
     # 岗位上限（set_job_limit 核对用）：我方殖民地每个有上限的岗位 → workforce_limit / max_workforce
-    _mycols = {str(p.get('colony')) for p in ((s._section('planets') or {}).get('planet') or {}).values()
+    _mycols = {str(p.get('colony')) for p in (((s._section('planets') or {}).get('planet') or {}) if g('job_limits') else {}).values()
                if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None}
-    out['job_limits'] = {str(jid): f"{j.get('workforce_limit')}/{j.get('max_workforce')}"
+    out['job_limits'] = {} if not g('job_limits') else {str(jid): f"{j.get('workforce_limit')}/{j.get('max_workforce')}"
                          for jid, j in (s._section('pop_jobs') or {}).items()
                          if isinstance(j, dict) and str(j.get('planet')) in _mycols and str(j.get('max_workforce')) not in ('-1', 'None')}
-    out['monthly_trades'] = sorted(
+    out['monthly_trades'] = [] if not g('monthly_trades') else sorted(
         f"{(t.get('trade_data') or {}).get('trade_type')}:{(t.get('trade_data') or {}).get('resource')}:{t.get('amount')}@{t.get('price')}#{t.get('id')}"
         for t in _as_list_any((s._section('market') or {}).get('monthly_trades'))
         if isinstance(t, dict) and str((t.get('trade_data') or {}).get('country')) == me)
-    cols = s._section('colony') or {}
-    out['ascension'] = {str(pid): str((cols.get(str(p.get('colony'))) or {}).get('ascension_tier'))
+    cols = (s._section('colony') or {}) if g('ascension') else {}
+    out['ascension'] = {} if not g('ascension') else {str(pid): str((cols.get(str(p.get('colony'))) or {}).get('ascension_tier'))
                         for pid, p in ((s._section('planets') or {}).get('planet') or {}).items()
                         if isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None}
     return out
@@ -194,6 +225,58 @@ def _diff_facts(a: dict, b: dict) -> list[str]:
     return ch
 
 
+def _write_marker():
+    from . import config
+    return config.SAVE_DIR / 'mcp_last_write.marker'
+
+
+def _mark_write() -> None:
+    try:
+        p = _write_marker()
+        p.write_text('', encoding='utf-8')
+    except OSError:
+        pass
+
+
+def _game_date_key(d) -> tuple:
+    """'2466.2.30' (game.log) and '2466.02.30' (save) compare equal."""
+    try:
+        return tuple(int(x) for x in str(d).split('.'))
+    except ValueError:
+        return (str(d),)
+
+
+def _before_snapshot(ctx):
+    """(snapshot to compare a write against or None, game_running).
+    - Running game (pause state read through the pipe, ~10 ms): no comparison - the save changes on its own (2465: a no-op
+      stance change came back "confirmed") and two exports cost ~5 s.
+    - Paused: reuse the current dump when no write was recorded after it (mcp_last_write.marker) and the game date still
+      equals the dump date (one ~0.8 s probe); otherwise export a fresh one."""
+    import os
+    from . import actions_events, config
+    try:
+        paused = actions_events._is_paused(ctx.pipe())
+    except Exception:  # noqa: BLE001
+        paused = None
+    if paused is False:
+        return None, True
+    dump = config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt'
+    try:
+        cur = ctx.snapshot(None)
+        dm = os.stat(dump).st_mtime
+        try:
+            wm = os.stat(_write_marker()).st_mtime
+        except OSError:
+            wm = 0.0
+        if cur is not None and wm < dm:
+            live = ctx.console.exec_lines(['effect log = "mcp_before_probe"']).game_date
+            if _game_date_key(live) == _game_date_key(cur.date):
+                return cur, False
+    except Exception:  # noqa: BLE001
+        pass
+    return ctx.snapshot(0), False
+
+
 def _with_confirmation(fn, name, skip_verify_if=None):
     import functools
 
@@ -208,10 +291,24 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             if isinstance(res, dict):
                 res.setdefault('note', 'nothing to do: no before/after save comparison')
             return res
+        groups = _FACT_GROUPS_BY_ACTION.get(name)
         try:
-            before = _facts(ctx.snapshot(0))
+            bsnap, running = _before_snapshot(ctx)
+        except Exception:  # noqa: BLE001
+            bsnap, running = None, False
+        if running:
+            # A running game changes fleets / stockpiles on its own: the comparison is noise (a no-op stance change came back
+            # "confirmed", 2465) and costs two exports. Skip it and say so.
+            res = fn(ctx, *args, **kwargs)
+            _mark_write()
+            if isinstance(res, dict):
+                res.setdefault('note', 'not verified against the save: the game is running (pause to get a before/after check)')
+            return res
+        try:
+            before = _facts(bsnap, groups) if bsnap is not None else None
         except Exception:  # noqa: BLE001
             before = None
+        _mark_write()
         res = fn(ctx, *args, **kwargs)
         if not isinstance(res, dict) or before is None:
             return res
@@ -221,11 +318,11 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             return res
         import time
         changes = []
-        for i in range(3):  # 命令在下一帧执行；【已验证 2026-12-01】暂停时也执行（舰队姿态改了、日期没动）
+        for i in range(2):  # 命令在下一帧执行；【已验证 2026-12-01】暂停时也执行（舰队姿态改了、日期没动）
             if i:
                 time.sleep(0.5)
             try:
-                changes = _diff_facts(before, _facts(ctx.snapshot(0)))
+                changes = _diff_facts(before, _facts(ctx.snapshot(0), groups))
             except Exception as e:  # noqa: BLE001
                 changes = [f'(对比失败：{type(e).__name__}: {e})']
                 break

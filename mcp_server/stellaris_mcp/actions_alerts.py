@@ -27,7 +27,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out',
              'civilian_under_attack'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
@@ -626,6 +626,14 @@ def collect(ctx, s) -> list:
             months = have / -n if n else None
             if months is not None and months < 1:
                 add('alert_resource_shortage', f'{r}: {have:.0f} left, {n:.1f}/month (< 1 month)', {'resource': r})
+            elif r == 'trade' and months is not None and months < 6 and st['monthly_trades_effect'].get('trade', 0.0) < 0:
+                # 2485.11: trade 35k -> 1.7k in five years, -437/month with 1318/month of standing buys; only a MEDIUM line,
+                # and when trade runs out the buys stop and the economy power they add (energy / minerals / motes) drops
+                buys = {k: v for k, v in st['monthly_trades_effect'].items() if k != 'trade' and v > 0}
+                add('monthly_trades_run_out', f'trade value {have:.0f} left, {n:.1f}/month (~{months:.0f} months) with standing buys '
+                    f"{', '.join(f'{k} {v:.0f}' for k, v in buys.items())} costing {-st['monthly_trades_effect']['trade']:.0f}/month - "
+                    'when trade runs out these buys stop (and the economy power they add); cut or resize them '
+                    '(list_monthly_trades / set_monthly_trade)', {'resource': r}, title='Monthly trades will run out', priority='HIGH')
             elif months is not None and months < 12:
                 add('alert_negative_income', f'{r}: {have:.0f} left, {n:.1f}/month (~{months:.0f} months)', {'resource': r},
                     priority='MEDIUM')

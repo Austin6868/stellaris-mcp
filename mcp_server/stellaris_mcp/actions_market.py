@@ -141,3 +141,77 @@ def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=
         time.sleep(0.6)
         out['now'] = _list_monthly_trades(ctx, 0)
     return out
+
+
+# ---------------- end-game buy planner (minister 2498.04, plan #15) ----------------
+PLAN_RESOURCES = ('energy', 'minerals', 'food', 'consumer_goods', 'alloys', 'volatile_motes', 'exotic_gases', 'rare_crystals')
+MONTHLY_MAX_UNITS = 20000  # game: "Max amount of 20000 per trade exceeded."
+
+
+def _cost_curve(ctx, resource: str, steps: int = 30) -> list:
+    """[(units, trade cost)] from whole-order market dry-runs (fee and the order's own price push included), on a grid up to
+    MONTHLY_MAX_UNITS. Stops at the first refused or non-increasing quote: a dry-run above our trade stock is refused or
+    capped (2497.01: energy 300 / 400 lots quoted the same 17,250), so the curve only reaches what we can pay today."""
+    one = _market(ctx, resource, 1, side='buy', dry_run=True)
+    lot = one.get('units')
+    if not one.get('ok') or not lot:
+        return []
+    max_lots = MONTHLY_MAX_UNITS // lot
+    grid = sorted({max(1, round(max_lots * (i + 1) / steps)) for i in range(steps)})
+    out, prev = [], 0.0
+    for n in grid:
+        m = _market(ctx, resource, n, side='buy', dry_run=True)
+        cost = m.get('trade_cost')
+        if not m.get('ok') or cost is None or cost <= prev:
+            break
+        out.append((n * lot, cost))
+        prev = cost
+    return out
+
+
+@action('final_buy_plan', '结算前最后一单规划（只读）：给定贸易值预算，按市场 dry-run 的整单报价（含手续费和这单自己把价格推高的部分），把钱分到'
+        '能量 / 矿物 / 食物 / 消费品 / 合金 / 战略资源上，让经济分（买入量 × 权重）最多；给出每张单买多少、花多少、换多少分。'
+        '报价只能算到现有贸易值能付得起的量（超出的游戏会拒绝），单张月度单上限 20000 个',
+        params={'budget': '贸易值预算（默认 = 现有贸易值）', 'resources': '逗号分隔的资源（默认全部可买的）',
+                'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _final_buy_plan(ctx, budget=None, resources=None, max_age_s: float = 120) -> dict:
+    from . import actions_economy, actions_planets
+    s = ctx.snapshot(max_age_s)
+    have = actions_economy.economy_state(s)['stock'].get('trade', 0.0)
+    B = float(budget) if budget is not None else have
+    res = [r.strip() for r in str(resources).split(',')] if resources else list(PLAN_RESOURCES)
+    W = actions_planets._ECON_W
+    curves = {r: c for r in res if W.get(r) and (c := _cost_curve(ctx, r))}
+    idx = {r: -1 for r in curves}  # index into the curve; -1 = nothing bought
+    spent = 0.0
+    while True:  # greedy on marginal points per trade (cost curves are convex: each unit costs more than the last)
+        best = None
+        for r, c in curves.items():
+            i = idx[r] + 1
+            if i >= len(c):
+                continue
+            u0, c0 = c[idx[r]] if idx[r] >= 0 else (0, 0.0)
+            du, dc = c[i][0] - u0, c[i][1] - c0
+            if spent + dc > B or dc <= 0:
+                continue
+            ratio = du * W[r] / dc
+            if best is None or ratio > best[0]:
+                best = (ratio, r, dc)
+        if best is None:
+            break
+        idx[best[1]] += 1
+        spent += best[2]
+    orders = []
+    for r, i in idx.items():
+        if i >= 0:
+            units, cost = curves[r][i]
+            orders.append({'resource': r, 'units': units, 'trade_cost': round(cost), 'points': units * W[r],
+                           'points_per_trade': round(units * W[r] / cost, 2), 'avg_unit_price': round(cost / units, 3)})
+    orders.sort(key=lambda x: -x['points'])
+    return {'snapshot_date': s.date, 'budget': round(B), 'trade_stock': round(have), 'spent': round(spent),
+            'points': sum(o['points'] for o in orders), 'orders': orders,
+            'quote_reach_units': {r: (c[-1][0] if c else 0) for r, c in curves.items()},
+            'note': 'Quotes are today\'s whole-order dry-runs and reach only what today\'s trade stock can pay. A monthly order '
+                    'executes again every 1st and the price recovers slowly (2498.03 test: 5000 consumer goods/month pushed the '
+                    'buy price 1.9 -> 5.6; the month cost 23,265) - place it for the month(s) that count and remove it right after. '
+                    'Economy power is refreshed from the previous month\'s budget (economy_power_refresh).'}

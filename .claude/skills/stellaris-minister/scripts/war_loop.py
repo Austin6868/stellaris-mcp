@@ -392,6 +392,12 @@ def main():
                     set_paused(False)
                     resumed_once = True
                     last_change = time.time()
+        # Pick up tool fixes made while the loop runs (2498.04: the loop kept the code it started with, so the economy power
+        # tracker added later never ran in it). Same mechanism as the MCP server: modules reload in place, so A stays valid.
+        try:
+            server._maybe_reload()
+        except Exception as e:  # noqa: BLE001
+            print(f"hot reload failed, keeping the loaded code: {type(e).__name__}: {e}")
         s = base = ctx.snapshot(0)  # the step's only dump; taken while the game runs (battles, leashes, vision refresh)
         lr = A._enforce_pursuit_leashes(ctx)
         for a in lr.get("actions") or []:

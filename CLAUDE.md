@@ -1327,6 +1327,13 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   Vurul 72, Hraztan 118 went to Cardorth, although at 2350.04 their galactic_object.claims listed only owner 0 (us) - so either Cardorth's
   claims live elsewhere or the rule is not claim-based. Afterwards each lost system has a claim {owner 0, date 2350.06.25, claims 10}
   (automatic claim on lost territory). Do not predict status-quo outcomes from galactic_object.claims alone. TODO: find the real rule.
+- **Launch a finished council agenda (2026-12-04, static, v4.6.1)**: launching is manual (game hint core.116); the agenda stops
+  progressing once full. The launch command (kAgendaLaunch, vtable 0x257c9b0) checks neither progress nor cost (validator: country /
+  government vtbl[0x38] / council valid), so posting it early would skip the early-launch unity cost (that is another button and
+  command, 0x257ceb8). The DLL calls the UI's ready check sub_6f5f90(government = country +0x1db0): progress (government +0x68,
+  int64 x100000) >= *sub_4e5be0(council, &tmp, country, 0); refuses otherwise. Pipe op `agenda_state` {progress, cost, ready};
+  MCP `launch_agenda`, list_agendas `live`. [verified after core reload 2227.10, paused] progress 7174.835 = save, cost 7168 =
+  @base_agenda_cost 7000 x (1 + 0.001 x (empire size 124 - 100)), ready 1, dry-run accepted. Real launch: minister.
 - **Downgrade a starbase (2026-12-04, static, v4.6.1)**: command vtable 0x25b53e0 (0x28): +0x20 starbase ID, +0x24 country; found via the
   starbase view's STARBASE_DOWNGRADE_DIALOG (the dialog embeds the command at +0x330). Validator slot 0x40 -> sub_8b7680(starbase, country,
   reason, 1) gives the game's reason; execute -> sub_8b74c0 ("Starbase downgrade loop"). Signature kStarbaseDowngrade. Pipe op

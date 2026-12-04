@@ -39,7 +39,7 @@ def _date_key(d) -> tuple:
         return (0,)
 
 
-CONDS = ('fleet_in_system', 'no_enemy_fleets_in', 'stock_at_least')
+CONDS = ('fleet_in_system', 'no_enemy_fleets_in', 'stock_at_least', 'net_at_least')
 
 
 def _fleet_system(s, fid) -> str | None:
@@ -84,6 +84,13 @@ def _cond(s, c: dict) -> tuple:
         _, mc = s.country(str(s.player_country_id()))
         have = _f_float((((mc.get('modules') or {}).get('standard_economy_module') or {}).get('resources') or {}).get(c['resource']))
         return have >= float(c['amount']), f'{c["resource"]} {have:.0f} (need {c["amount"]})'
+    if k == 'net_at_least':
+        # structural monthly net (budget income - expenses, monthly market trades excluded; minister 2467: plan #13 waits for
+        # consumer goods net >= +800, which a stock check cannot express); with_trades=true includes the standing trades
+        from . import actions_economy
+        st = actions_economy.economy_state(s)
+        net = st['net'].get(c['resource'], 0.0) + (st['monthly_trades_effect'].get(c['resource'], 0.0) if c.get('with_trades') else 0.0)
+        return net >= float(c['amount']), f'{c["resource"]} net {net:+.0f}/month (need {float(c["amount"]):+.0f})'
     raise ValueError(f'unknown cond {k!r}; use one of {CONDS} or a watchlist {{check: ...}} alarm')
 
 
@@ -180,7 +187,8 @@ def fleet_steps() -> dict:
 
 @action('plan_add', '新建一个多步计划（作战 / 施政），存在本地文件 plans.json，跨上下文压缩保留：每轮（watchlist hook）和 war_loop 每次 STOP 都会列出'
         '到期的步骤和下一步。步骤按顺序：{do: 要做什么, after?: 游戏日期, when?: 条件, fleet_ids?: [涉及的舰队]}（带 fleet_ids 的步骤会显示在战时舰队监控里）。条件：{cond: fleet_in_system, fleet_id, system_id} / '
-        '{cond: no_enemy_fleets_in, system_id}（只看我方视野内）/ {cond: stock_at_least, resource, amount}，或 watchlist 的 {check: ...}（警报触发时到期）。'
+        '{cond: no_enemy_fleets_in, system_id}（只看我方视野内）/ {cond: stock_at_least, resource, amount} / {cond: net_at_least, resource, amount, '
+        'with_trades?}（结构月净收入，默认不含每月市场单），或 watchlist 的 {check: ...}（警报触发时到期）。'
         '只记在本地文件，不改游戏',
         params={'title': '计划名', 'steps': '[{do, after?, when?}] 或字符串列表'})
 def _plan_add(ctx, title: str, steps) -> dict:

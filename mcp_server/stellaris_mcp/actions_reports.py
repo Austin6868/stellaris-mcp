@@ -726,6 +726,65 @@ def research_cost_mult() -> dict:
     return {'mult': max(r) if r else None, 'samples': len(r)}
 
 
+_RESEARCH = ('physics_research', 'society_research', 'engineering_research')
+
+
+@action('research_report', '研究体检（只读）：每颗星球的研究岗位（已填 / 上限 / 我们设的上限）、实际研究产出和每个岗位的出力、平民（失业）人数；'
+        '全国研究收入按来源拆分（基础值、轨道研究站、各类研究员岗位…）、科技花费倍率，以及前置已满足但还没抽到的经济科技',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _research_report(ctx, max_age_s: float = 120) -> dict:
+    """Minister 2220 (campaign 8): research ~92/month after 20 years, tier-1 economy techs still missing - where is it stuck?"""
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    cats = actions_economy._job_categories()
+    research_cats = {'planet_physicists', 'planet_biologists', 'planet_engineers', 'planet_researchers'}
+    research_jobs = {j for j, cat in cats.items() if cat in research_cats}
+    by_col = {}
+    for jid, j in (s._section('pop_jobs') or {}).items():
+        if isinstance(j, dict):
+            by_col.setdefault(str(j.get('planet')), []).append((jid, j))
+    planets = []
+    for pid, p, cid, col in actions_economy._plan_colonies(s):
+        rows, civ = [], 0.0
+        for _jid, j in by_col.get(str(cid), []):
+            ty = j.get('type')
+            if ty == 'civilian':
+                civ += max(0.0, _f_float(j.get('workforce')))
+            elif ty in research_jobs:
+                mx = _f_float(j.get('max_workforce')) / 100
+                lim = _f_float(j.get('workforce_limit')) / 100
+                rows.append({'job': ty, 'filled': round(_f_float(j.get('workforce')) / 100, 2), 'max': round(mx, 2),
+                             'our_cap': round(lim, 2) if 0 <= lim < mx - 0.01 else None})
+        prod = col.get('produces') or {}
+        out = {k: round(_f_float(prod.get(k)), 1) for k in _RESEARCH if _f_float(prod.get(k))}
+        filled = sum(r['filled'] for r in rows)
+        planets.append({'planet_id': int(pid), 'planet': render(p.get('name')), 'pops': round(_f_float(col.get('num_pops'))),
+                        'unemployed_civilians': round(civ), 'research_jobs': rows, 'research_jobs_filled': round(filled, 2),
+                        'research_output': out,
+                        'output_per_filled_job': round(sum(out.values()) / filled, 2) if filled else None})
+    planets.sort(key=lambda x: -sum(x['research_output'].values()))
+    inc = ((c.get('budget') or {}).get('current_month') or {}).get('income') or {}
+    sources = {}
+    for src, v in inc.items():
+        if isinstance(v, dict):
+            got = {k: round(_f_float(v.get(k)), 1) for k in _RESEARCH if _f_float(v.get(k))}
+            if got:
+                sources[src] = got
+    total = {k: round(sum(x.get(k, 0) for x in sources.values()), 1) for k in _RESEARCH}
+    try:
+        adv = _research_advice(ctx, max_age_s=max_age_s)
+        missing = [{'tech': x['tech'], 'tier': x.get('tier'), 'area': x.get('area')} for x in adv.get('economy_techs_not_drawn_yet') or []][:12]
+    except Exception as e:  # noqa: BLE001
+        missing = f'research_advice failed: {e}'
+    return {'snapshot_date': s.date, 'total_per_month': total, 'income_by_source': sources, 'planets': planets,
+            'tech_cost_mult': research_cost_mult(), 'economy_techs_not_drawn_yet': missing,
+            'note': ('output_per_filled_job = colony research / filled research jobs (includes building and modifier bonuses; '
+                     'compare planets). More research: fill research zones (list_zone_slots / build_zone zone_research), '
+                     'move unemployed civilians into research jobs, research buildings, research edicts / traditions; '
+                     'find_modifier_sources {pattern: "research"} lists the sources of research modifiers')}
+
+
 @action('research_advice','研究建议（只读）：三个领域当前可选项按经济价值排序——类别、花费、修正、它解锁 / 被引用的东西（建筑 / 区域 / 组件…）、'
         '它是哪些经济科技的前置；另列"已满足前置但还没抽到"的低级经济科技（如 tech_mining_1 → tech_mineral_purification_1）。'
         '胜利分里军力 0 分、科技实力 ×0.25、经济实力 ×1：和平期优先经济科技',

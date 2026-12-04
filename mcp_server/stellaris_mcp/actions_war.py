@@ -692,9 +692,14 @@ def _route(s, src, dst):
         if isinstance(r, dict) and r.get('wars') is not None:
             war.add(str(r.get('country')))
 
+    # Countries whose type is hostile by definition (crisis ai_empire, marauders, ...) are always fair game: their
+    # "closed borders" do not keep warships out (minister 2486.09: Contingency-held Sargas 38 reported unreachable,
+    # two jumps from our Ekavira)
+    hostile = _hostile_owner_ids(s)
+
     def ok(sysid):
         o = owners.get(str(sysid))
-        return o is None or o == me or o in war or o not in closed
+        return o is None or o == me or o in war or o in hostile or o not in closed
 
     src, dst = str(src), str(dst)
     prev = {src: None}
@@ -747,6 +752,9 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
                 'note': '没有不经过关闭边境的航道。办法：外交让对方开放边境（action_open_borders 由对方决定）/ 与其交战 / 走别的路'}
     out = {'reachable': True, 'jumps': len(path) - 1,
            'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path]}
+    dst_owner = owners.get(str(to_system))
+    if dst_owner and dst_owner in actions_fleets._at_war_with(s) | _hostile_owner_ids(s):
+        out['destination'] = f'enemy / hostile system ({cname(dst_owner)}): reachable for warships; civilian orders there are refused'
     # 路上有非帝国（怪物 / 事件 / 海盗…）的军用舰队：民用船（建造 / 科学 / 殖民）下前哨 / 建站等指令时游戏寻路会绕开，
     # 绕不开就报 "There is no route for the selected fleet to reach this system."（2226.12 大臣报：Ijax 里事件陨石 asteroid_faction
     # 挡住 Ampal Dir 唯一出口，建造船 Amazon 对 4 个目标都报没路，移动命令 dry-run 却通过、本工具也说可达）
@@ -755,6 +763,13 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
         out['hostile_fleets_on_path'] = hz
         out['warning'] = '路上有非帝国的军用舰队：军舰能走，民用船的建造 / 勘测指令很可能报"没路"（游戏寻路避开敌对舰队）'
     return out
+
+
+def _hostile_owner_ids(s) -> set:
+    """Country IDs whose country type is hostile by definition (common/country_types faction.hostile = yes)."""
+    from . import actions_alerts
+    htypes = actions_alerts._hostile_country_types()
+    return {str(cid) for cid, c in s.countries().items() if isinstance(c, dict) and c.get('type') in htypes}
 
 
 def _enemy_warfleets(s, systems: set) -> list:

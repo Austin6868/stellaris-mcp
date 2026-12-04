@@ -28,7 +28,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy', 'idle_stockpiles', 'colony_occupied',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
              'civilian_under_attack',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
              'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
@@ -903,6 +903,17 @@ def _collect(ctx, s) -> list:
                     title='Colony occupied', priority='HIGH')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'occupation check failed: {type(e).__name__}: {e}', priority='LOW')
+    # Council agenda finished but not launched: launching is manual and the agenda stops progressing once full
+    # (campaign 8: Infinite Opportunities sat finished for 26 years; 2240.01 the next one was full again, unnoticed).
+    try:
+        from . import actions_government
+        live = actions_government.agenda_live(ctx)
+        if live and live.get('ready') == 1:
+            add('agenda_ready', f"council agenda is finished ({live['progress']:.0f} / {live['cost']:.0f}) and waits to be "
+                'launched - it no longer progresses: run_action launch_agenda, then list_agendas -> set_agenda',
+                {}, title='Agenda ready to launch', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'agenda check failed: {type(e).__name__}: {e}', priority='LOW')
     # First contacts in progress with no envoy working them (minister 2250: Mineral Extraction Operation since 2220 and Imari
     # Interstellar Autocracy since 2249.12 sat unworked - no contact means no diplomacy, claims or subjects)
     try:

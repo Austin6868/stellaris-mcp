@@ -16,6 +16,7 @@ their posts (leader_roster.json) and report anyone who disappears; dismiss_leade
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from . import actions_economy, actions_events, actions_fleets, actions_reports, actions_war
@@ -893,6 +894,27 @@ def _days(d) -> int:
         return 0
 
 
+_WORK_ORDER = re.compile(r'survey|research|build|colonize|excavat|archae|land_armies|special_project')
+
+
+def _working_order(order) -> bool:
+    """True when a fleet's current order (or a nested sub_order) is work done in place rather than movement.
+    Order names seen in 4.6 saves: survey_planet_order, research_anomaly_order, build_orbital_station_order,
+    colonize_planet_order, build_megastructure_fleet_order, land_armies_order (movement: move_to_system_point_order,
+    orbit_planet_order, follow_order, merge_fleet_order, return_fleet_order, automate_fleet_order wrapper)."""
+    stack = [order]
+    while stack:  # explicit stack: orders nest through sub_order
+        o = stack.pop()
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if k.endswith('_order') and _WORK_ORDER.search(k):
+                    return True
+                stack.append(v)
+        elif isinstance(o, list):
+            stack.extend(o)
+    return False
+
+
 def track_positions(s) -> dict:
     """Update and return {fleet_id: {system, since}} for our military / transport fleets from snapshot s (persisted).
     'since' = the first snapshot date the fleet was seen in its current system. A snapshot older than the stored data
@@ -916,7 +938,13 @@ def track_positions(s) -> dict:
         sysid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
         prev = old.get(fid) or {}
         moving = sysid in ('4294967295', 'None')  # between systems = travelling: restart the clock
-        now[fid] = {'system': sysid, 'since': prev['since'] if prev.get('system') == sysid and not moving else s.date}
+        # Working in place (surveying, anomaly research, building, colonizing, landing) restarts the clock too: in 4.6 a
+        # science ship surveys a 12-14 planet system for 600+ days, and the moment it set off for the next system it was
+        # reported as stalled (minister 2202.07-08, war_loop stopped twice)
+        if moving or _working_order(f.get('current_order')):
+            now[fid] = {'system': sysid, 'since': s.date}
+            continue
+        now[fid] = {'system': sysid, 'since': prev['since'] if prev.get('system') == sysid else s.date}
     POSITIONS.parent.mkdir(parents=True, exist_ok=True)
     POSITIONS.write_text(json.dumps(now), encoding='utf-8')
     return now

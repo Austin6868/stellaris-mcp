@@ -129,6 +129,17 @@ def _maybe_reload() -> None:
         return
     if cur == _mtimes:
         return
+    # Compile every changed module first: a file caught half-edited (2026-12-04, twice: a patch broke actions_alerts.py /
+    # actions_economy.py for a minute) must not be reloaded. Keep the loaded code and retry on the next call.
+    for name, mt in cur.items():
+        if _mtimes.get(name) != mt:
+            try:
+                path = _PKG_DIR / f'{name}.py'
+                compile(path.read_text(encoding='utf-8'), str(path), 'exec')
+            except (SyntaxError, OSError, UnicodeDecodeError) as e:
+                import sys as _err
+                print(f'hot reload skipped: {name}.py does not compile ({e}); keeping the loaded code', file=_err.stderr)
+                return
     import importlib
     import sys as _sys
     pkg = __package__

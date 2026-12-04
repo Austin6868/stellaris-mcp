@@ -714,7 +714,11 @@ def _collect(ctx, s) -> list:
         minerals_tight = False
     P = (s._section('planets') or {}).get('planet') or {}
     COL = s._section('colony') or s._section('colonies') or {}
-    for pid, p in P.items():
+    if hasattr(P, 'keys_matching'):  # our planets only, not a parse of every planet (parsed owner checked below)
+        pairs = [(k, P.get(k)) for k in P.keys_matching(re.compile(rb'\n\t\t\towner=' + me.encode() + rb'\r?\n'))]
+    else:
+        pairs = list(P.items())
+    for pid, p in pairs:
         if not (isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None):
             continue
         col = COL.get(str(p['colony'])) or {}

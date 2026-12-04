@@ -94,7 +94,7 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
             'force_peace': {k: w.get(k) for k in ('attacker_force_peace', 'attacker_force_peace_date',
                                                    'defender_force_peace', 'defender_force_peace_date') if w.get(k) is not None} or None,
             'battles': len(battles),
-            'last_battles': [{**{k: b.get(k) for k in ('date', 'type', 'system')}, **battle_from_our_side(b, side)} for b in battles[-3:]],
+            'last_battles': [{**{k: b.get(k) for k in ('date', 'type', 'system')}, **battle_from_our_side(b, side, me)} for b in battles[-3:]],
             'occupation': _war_occupation(s, me, enemies, occ),
         })
     return {'snapshot_date': s.date, 'wars': out,

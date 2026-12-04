@@ -297,10 +297,29 @@ def _shipyard_queue(s, starbase_id) -> int:
     return int(q)
 
 
+def _default_shipyard(s) -> int:
+    """Our starbase with a shipyard in a system we still control: the capital's (0) when free, else the first such one.
+    Minister 2347: list_fleet_upgrades defaulted to starbase 0 while Sol was occupied."""
+    from . import actions_alerts
+    me = str(s.player_country_id())
+    free = []
+    for sb_id, e in actions_fleets._our_starbases(s).items():
+        if (e['entry'] or {}).get('shipyard_build_queue') is None:
+            continue
+        ctrl = actions_alerts._system_controller(s, e.get('system_id'))
+        if ctrl in (None, me):
+            free.append(int(sb_id))
+    if not free:
+        raise ValueError('no shipyard of ours in a system we control')
+    return 0 if 0 in free else free[0]
+
+
 @action('list_fleet_upgrades', '哪些军事舰队现在能在某个恒星基地升级到最新设计（只读，游戏逐个校验：有没有可升级的、能不能到、是否已在升级）',
-        params={'starbase_id': '有船坞的我方恒星基地 ID，默认 0（Sol）'})
-def _list_fleet_upgrades(ctx, starbase_id=0) -> dict:
+        params={'starbase_id': '有船坞的我方恒星基地 ID，默认 = 首都的；首都星系被占时取第一个没被占的'})
+def _list_fleet_upgrades(ctx, starbase_id=None) -> dict:
     s = ctx.snapshot(120)
+    if starbase_id is None:
+        starbase_id = _default_shipyard(s)
     q = _shipyard_queue(s, starbase_id)
     pipe = ctx.pipe()
     out = []

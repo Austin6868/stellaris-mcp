@@ -865,8 +865,11 @@ def _collect(ctx, s) -> list:
         cols = list(actions_economy._plan_colonies(s))
         empty = [render(p.get('name')) for _pid, p, _cid, col in cols
                  if str(p.get('build_queue')) not in busy and 'colonizing_species' not in col]
+        # only stocks that are still growing: a reserve that is being drawn down is not idle (minister 2347: alloys kept for
+        # three habitat colony ships while occupied foundries had turned alloys to -4/month; it stopped war_loop 4 times)
         idle = {r: st_i['stock'].get(r, 0.0) for r in ('minerals', 'alloys')
-                if st_i['stock'].get(r, 0.0) > 24 * max(_f_float(st_i['income'].get(r)), 1.0)}
+                if st_i['stock'].get(r, 0.0) > 24 * max(_f_float(st_i['income'].get(r)), 1.0)
+                and st_i['net'].get(r, 0.0) + st_i['monthly_trades_effect'].get(r, 0.0) > 0}
         if cols and len(empty) == len(cols) and idle:
             add('idle_stockpiles', 'nothing is being built on any colony while ' + ', '.join(f'{r} {v:.0f} (> 24 months of income)'
                 for r, v in idle.items()) + ' sit idle - turn stock into growth: growth_report / list_build_options / '

@@ -119,6 +119,7 @@ struct {
     const void* job_limit_vtbl = nullptr;
     const void* fav_job_vtbl = nullptr;
     const void* bld_toggle_vtbl = nullptr;  // disable / enable building (toggle)
+    const void* sb_downgrade_vtbl = nullptr;  // downgrade a starbase
     void** bld_tbl = nullptr;               // building table (from the command's validator; null = state not readable)
     const void* terraform_vtbl = nullptr;
     const void* election_vtbl = nullptr;
@@ -1273,6 +1274,23 @@ int job_limit_raw(uint32_t job_id, int64_t limit_fixed, uint32_t player, bool dr
     }
 }
 
+int sb_downgrade_raw(uint32_t starbase_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x28];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.sb_downgrade_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = starbase_id;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = player;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the starbase downgrade: %s", why_or("no such starbase / not ours"));
+        else snprintf(msg, cap, "%s downgrade of starbase %u", dry ? "game accepts" : "posted", starbase_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the starbase downgrade command");
+        return -1;
+    }
+}
+
 // Building disabled flag (+0x1a8 bit 1) read from the building table; -1 = unknown (no table / no such building).
 int building_disabled(uint32_t building_id) {
     if (!G.bld_tbl) return -1;
@@ -1546,6 +1564,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("JobLimit", kJobLimit, &hits); p && hits == 1) G.job_limit_vtbl = scan::rel32(p + kJlVtbl);
     if (uint8_t* p = find_first("Terraform", kTerraform, &hits); p && hits == 1) G.terraform_vtbl = scan::rel32(p + kTfVtbl);
     if (uint8_t* p = find_first("ElectionSupport", kElectionSupport, &hits); p && hits == 1) G.election_vtbl = scan::rel32(p + kEsVtbl);
+    if (uint8_t* p = find_first("StarbaseDowngrade", kStarbaseDowngrade, &hits); p && hits == 1) G.sb_downgrade_vtbl = scan::rel32(p + kSbdVtbl);
     if (uint8_t* p = find_first("BuildingToggle", kBuildingToggle, &hits); p && hits == 1) {
         G.bld_toggle_vtbl = scan::rel32(p + kBtVtbl);
         // building table: the validator (vtable slot 0x40) opens with a fixed prologue and loads it rip-relative
@@ -2286,6 +2305,17 @@ bool toggle_building(uint32_t colony_id, uint32_t building_id, uint32_t player, 
 }
 
 int building_state(uint32_t building_id) { return building_disabled(building_id); }
+
+bool downgrade_starbase(uint32_t starbase_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.sb_downgrade_vtbl)) { out = "starbase downgrade not available (signature missing)"; return false; }
+    char msg[1700];
+    uint64_t before = commands::enqueue_count();
+    int rc = sb_downgrade_raw(starbase_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.sb_downgrade_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("starbase downgrade %u -> rc=%d %s", starbase_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
 
 bool toggle_favorite_job(uint32_t colony_id, uint32_t job_id, uint32_t player, bool dry, std::string& out) {
     if (!(G.post && G.fav_job_vtbl && G.job_tbl)) { out = "favorite jobs not available (signature missing)"; return false; }

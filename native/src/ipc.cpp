@@ -643,6 +643,16 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task([=](std::string& out) { return empire::toggle_building(C, B, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "starbase_downgrade") {
+        bool hs = false;
+        double sb = num(req, "starbase_id", -1, &hs);
+        if (!hs || sb < 0) return error_response(id, "starbase_downgrade needs starbase_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t S = static_cast<uint32_t>(sb);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::downgrade_starbase(S, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "building_state") {
         bool hb = false;
         double bid = num(req, "building_id", -1, &hb);

@@ -462,8 +462,47 @@ def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=N
     else:
         raise ValueError('kind 只能是 module / building / upgrade')
     r = ctx.pipe().request('starbase_build', kind=kind, starbase_id=int(sid), type=type, slot=int(slot), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'kind': kind, 'type': type, 'slot': slot,
-            'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'kind': kind, 'type': type, 'slot': slot,
+           'dry_run': bool(dry_run)}
+    if kind == 'upgrade' and e.get('level') == 'starbase_level_outpost':
+        cap = starbase_capacity(s)
+        after = cap['used'] + cap['queued_from_outpost'] + 1
+        out['starbase_capacity'] = dict(cap, after_this=after)
+        if after > cap['limit']:
+            # Minister 2220: upgraded outposts until capacity was 6/4; every starbase over the limit costs influence upkeep.
+            out['warning'] = (f"starbase capacity would be {after:g}/{cap['limit']:g} (used {cap['used']:g} + "
+                              f"{cap['queued_from_outpost']} queued outpost upgrades + this one); each starbase over the limit "
+                              "raises influence upkeep. downgrade_starbase undoes it")
+    return out
+
+
+def starbase_capacity(s) -> dict:
+    """Starbase capacity from the save (country starbase_capacity_used / starbase_capacity; only starbases above outpost count)
+    plus our queued outpost -> starport upgrades (construction item buildable_starbase_upgrade on one of our starbases)."""
+    _, c = s.country(None)
+    mine = _our_starbases(s)
+    queued = 0
+    for it in (((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}).values():
+        u = (it or {}).get('buildable_starbase_upgrade') if isinstance(it, dict) else None
+        if isinstance(u, dict) and str(u.get('starbase')) in mine                 and (mine[str(u.get('starbase'))]['entry'] or {}).get('level') == 'starbase_level_outpost':
+            queued += 1
+    return {'used': _f_float(c.get('starbase_capacity_used')), 'limit': _f_float(c.get('starbase_capacity')),
+            'queued_from_outpost': queued}
+
+
+@action('downgrade_starbase', '【会改动游戏】降级恒星基地——和恒星基地界面的降级按钮一样（游戏校验：我方、不在战斗中、不是最低级）。'
+        '超出恒星基地容量时用来减影响力维护费；降级会拆掉超出新等级槽位的模块 / 建筑',
+        params={'starbase_id': '我方恒星基地 ID', 'dry_run': '只校验，默认 false'})
+def _downgrade_starbase(ctx, starbase_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    mine = _our_starbases(s)
+    sid = str(int(starbase_id))
+    if sid not in mine:
+        raise ValueError(f'starbase {sid} is not ours')
+    e = mine[sid]['entry'] or {}
+    r = ctx.pipe().request('starbase_downgrade', starbase_id=int(sid), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'level_before': e.get('level'),
+            'modules': e.get('modules'), 'buildings': e.get('buildings'), 'starbase_capacity': starbase_capacity(s)}
 
 
 # ---------------- 舰队模板（2026-12-02，静态分析；大臣优先级第一） ----------------

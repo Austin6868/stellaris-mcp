@@ -124,7 +124,7 @@ _FACT_GROUPS_BY_ACTION = {
     'start_operation': ('operations',), 'set_situation_approach': ('situations',),
     'propose_diplomacy': ('pacts',), 'answer_proposal': ('pacts',), 'declare_war': ('wars', 'pacts'), 'offer_peace': ('wars',),
     'set_war_goal': ('wars',), 'claim_system': ('claims',), 'resettle_pops': ('pops',), 'add_to_fleet_template': ('fleet_templates', 'queue'),
-    'set_job_limit': ('job_limits',), 'set_monthly_trade': ('monthly_trades',), 'ascend_colony': ('ascension',),
+    'set_job_limit': ('job_limits',), 'downgrade_starbase': ('starbases',), 'set_monthly_trade': ('monthly_trades',), 'ascend_colony': ('ascension',),
 }
 
 
@@ -158,6 +158,18 @@ def _facts(s, groups=None) -> dict:
                 q[f'{k}:{what}@{where}'] += 1
     if g('queue'):
         out['queue'] = dict(q)
+    if g('starbases'):
+        # starbase levels + capacity (downgrade_starbase executes on a later day; the level change shows in the next dump)
+        sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+        go = s._section('galactic_object') or {}
+        lv = {}
+        for sysid in s.owned_system_ids():
+            for sb in _as_list_any((go.get(sysid) or {}).get('starbases')):
+                e = sm.get(str(sb))
+                if isinstance(e, dict):
+                    lv[str(sb)] = e.get('level')
+        out['starbases'] = lv
+        out['starbase_capacity'] = f"{c.get('starbase_capacity_used')}/{c.get('starbase_capacity')}"
     fl = {}
     fsec = (s._section('fleet') or {}) if g('fleets') else {}
     for f in (s.fleets_of(me, include_stations=False, _skip_fog=True) if g('fleets') else ()):

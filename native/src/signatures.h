@@ -1112,6 +1112,19 @@ inline constexpr const char* kJobLimit =
     "4C 89 7C 24 20 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 70 20 89 74 24 40 8B 5B 10 89 5C 24 44 48 89 7C 24 48";
 inline constexpr int kJlVtbl = 0x27;
 
+// ---------------- Downgrade a starbase (2026-12-04, static, v4.6.1) ----------------
+// Starbase view's downgrade button (sub_162e180) opens STARBASE_DOWNGRADE_DIALOG with a command embedded at dialog +0x330
+// (vtable 0x25b53e0, 0x28 bytes): +0x20 starbase ID (starbase entry +8), +0x24 country ID (player manager +0x20).
+// Validator slot 0x40 = sub_1ec9540(cmd, reason) -> sub_8b7680(starbase, country, reason, 1): STARBASE_DOWNGRADE_MOBILE /
+// CONSTRUCTION_NOT_OWNER / STARBASE_DOWNGRADE_ALREADY_LOWEST_LEVEL / STARBASE_DOWNGRADE_IN_COMBAT / STARBASE_IN_USE.
+// Execute slot 0x48 = sub_1ec94d0 -> sub_8b74c0(starbase) ("Starbase downgrade loop at level"). Clone slot 0x60 = sub_cf7230.
+// Anchor: the dialog filling that embedded command (rbx = dialog). Minister 2220: starbase capacity 6/4 after over-upgrading.
+inline constexpr const char* kStarbaseDowngrade =
+    "C7 83 38 03 00 00 FF FF FF FF 44 89 AB 3C 03 00 00 C7 83 40 03 00 00 00 00 FF FF 66 C7 83 44 03 00 00 00 00 "
+    "C6 83 46 03 00 00 00 44 89 AB 48 03 00 00 48 8D 05 ?? ?? ?? ?? 48 89 83 30 03 00 00 89 BB 50 03 00 00 41 8B 47 08 "
+    "89 83 50 03 00 00 89 BB 54 03 00 00";
+inline constexpr int kSbdVtbl = 0x35;
+
 // ---------------- Disable / enable a building (2026-12-04, static, v4.6.1) ----------------
 // Command vtable 0x2579858 (0x30 bytes; constructor sub_786230): +0x20 country, +0x24 colony ID, +0x28 building ID.
 // Validator slot 0x40 = sub_7829d0(cmd, reason): CANNOT_DISABLE_BUILDING_NOT_VALID / _NOT_OWNER / _WRONG_TYPE / _RUINED.

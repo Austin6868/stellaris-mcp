@@ -72,6 +72,48 @@ def action_vtbl_names() -> dict:
                 names[fn] = nm
             if names[fn]:
                 out[hex(va + (o - raw) - 0x70)] = names[fn]
+    # Second pass: action classes whose name function is dynamic (slot 0x70 is not 'lea rax, name; ret'). Their constructors
+    # call the action base constructor with the action number: 'mov edx, <id>; call <base ctor>; ... lea rax, <vtable>', and
+    # the registry (sub_185940) pairs numbers with names: 'lea r8, "action_xxx"; mov edx, <id>'. Campaign 8, 2335: Thek'Qlak's
+    # invite to federation (4.6.1 vtable 0x259d400, id 0x2ebd) showed as unknown.
+    tx = next((x for x in secs if x[0] == '.text'), None)
+    if tx and rd:
+        t_va, t_raw, t_rsize = tx[1], tx[3], tx[4]
+        r_va, r_rsize = rd[1], rd[4]
+        code = data[t_raw:t_raw + t_rsize]
+        reg = {}
+        i = code.find(bytes((0x4C, 0x8D, 0x05)))
+        while i >= 0:
+            if code[i + 7] == 0xBA:
+                so = off(t_va + i + 7 + struct.unpack_from('<i', code, i + 3)[0])
+                if so is not None:
+                    s = data[so:so + 80].split(bytes(1), 1)[0]
+                    if s.startswith(b'action_') and s.replace(b'_', b'').isalnum():
+                        reg[struct.unpack_from('<I', code, i + 8)[0]] = s.decode()
+            i = code.find(bytes((0x4C, 0x8D, 0x05)), i + 1)
+        cands, targets = [], {}
+        i = code.find(bytes((0xBA,)))
+        while 0 <= i < len(code) - 10:
+            if code[i + 5] == 0xE8:
+                aid = struct.unpack_from('<I', code, i + 1)[0]
+                if aid in reg:
+                    tgt = t_va + i + 10 + struct.unpack_from('<i', code, i + 6)[0]
+                    targets[tgt] = targets.get(tgt, 0) + 1
+                    cands.append((i, aid, tgt))
+            i = code.find(bytes((0xBA,)), i + 1)
+        base = max(targets, key=targets.get) if targets else None
+        known = set(out.values())
+        for i, aid, tgt in cands:
+            if tgt != base or reg[aid] in known:
+                continue
+            win = code[i + 10:i + 0x100]
+            j = win.find(bytes((0x48, 0x8D, 0x05)))
+            while j >= 0:
+                vt = t_va + i + 10 + j + 7 + struct.unpack_from('<i', win, j + 3)[0]
+                if r_va <= vt < r_va + r_rsize:
+                    out.setdefault(hex(vt), reg[aid])
+                    break
+                j = win.find(bytes((0x48, 0x8D, 0x05)), j + 1)
     try:
         cache.write_text(json.dumps(out), encoding='utf-8')
     except OSError:

@@ -11,6 +11,7 @@
 
 #include "actions.h"
 #include "commands.h"
+#include "diplo_view.h"
 #include "events.h"
 #include "market.h"
 #include "planet_build.h"
@@ -1169,6 +1170,18 @@ std::string handle(const std::string& line) {
         uint32_t p = static_cast<uint32_t>(pid);
         int i = static_cast<int>(idx);
         auto r = mainthread::run_task([p, i, force](std::string& out) { return events::answer(p, i, force, out); }, 15000);
+        return task_response(id, r);
+    }
+    if (op->second.str == "diplo_windows") {
+        std::string list;
+        auto r = mainthread::run_task([&list](std::string& out) { list = diplo_view::list_json(); out = "ok"; return true; }, 15000);
+        if (!r.executed) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"windows\":" + list + "}";
+    }
+    if (op->second.str == "close_diplo_window") {
+        double sq = num(req, "seq", 0, nullptr);
+        uint64_t S = sq > 0 ? static_cast<uint64_t>(sq) : 0;
+        auto r = mainthread::run_task([=](std::string& out) { return diplo_view::close(S, out); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "list_popups") {

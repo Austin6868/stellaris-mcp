@@ -281,6 +281,15 @@ def main():
         except Exception as e:  # noqa: BLE001
             print(f"diplo_pending failed: {e}")
         try:
+            # Minister 2328: a notification window (Ok only, e.g. Pledge Secret Fealty) froze the game unseen
+            wins = [w for w in (A._list_diplo_windows(ctx).get("windows") or []) if w.get("open") == 1]
+            if wins:
+                out.append("incoming diplomacy window(s) open: " + "; ".join(
+                    f"#{w['seq']} {w.get('action')} from {w.get('from')}" + (" (waits for an answer)" if w.get("pending_answer") else "")
+                    for w in wins) + " - close_diplo_window {seq} / answer_proposal")
+        except Exception as e:  # noqa: BLE001
+            print(f"diplo_windows failed: {e}")
+        try:
             snap = ctx.snapshot(0)
             msgs = [m for m in (snap.events() or {}).get("messages") or [] if m.get("date") == snap.date]
             if msgs:

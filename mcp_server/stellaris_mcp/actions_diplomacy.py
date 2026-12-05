@@ -191,6 +191,42 @@ def _list_diplomatic_proposals(ctx) -> dict:
             'note': '答复：run_action answer_proposal {key, accept: true/false}。不答复的提案到期会自动作废'}
 
 
+@action('list_diplo_windows', '外交窗口（只读，读游戏内存）：本核心加载以来打开过的"外交来函"窗口（incoming_diplomacy_view，提案和只有 Ok 的通知，'
+        '如对方宣誓秘密效忠），带是否还开着、行动名、双方、状态。这类窗口会让游戏停住，list_popups 看不到',
+        params={})
+def _list_diplo_windows(ctx) -> dict:
+    """Minister 2328 (campaign 8): a 'Pledge Secret Fealty' notification (Ok only) froze the game; nothing listed it."""
+    r = ctx.pipe().request('diplo_windows')
+    rows = r.get('windows')
+    if rows is None:
+        return {'available': False, 'note': r.get('error') or 'core without the incoming-diplomacy hook (reload the core)'}
+    names = action_vtbl_names()
+    for row in rows:
+        vt = hex(int(row.get('action_vtbl_rva') or 0))
+        row['action'] = names.get(vt) or _ACTION_VTBLS.get(vt) or f'unknown ({vt})'
+        # status 1 = still waiting for our answer (same field the pending-proposal table uses)
+        row['pending_answer'] = row.get('status') == 1
+    return {'available': True, 'windows': rows,
+            'note': 'close_diplo_window {seq} closes one (seq omitted = newest open). A window still waiting for an answer '
+                    '(pending_answer) should be answered with answer_proposal instead - closing it may count as declining'}
+
+
+@action('close_diplo_window', '【会改动游戏】关闭一个外交来函窗口——和点窗口上的 Ok / 关闭一样（调窗口自己的关闭函数）。'
+        '还在等答复的提案默认不关（关闭可能等于拒绝），要关须 force=true；先用 answer_proposal 答复',
+        params={'seq': 'list_diplo_windows 里的 seq（省略 = 最新一个开着的）', 'force': '对等答复的提案也关，默认 false'})
+def _close_diplo_window(ctx, seq=None, force: bool = False) -> dict:
+    rows = _list_diplo_windows(ctx).get('windows') or []
+    open_rows = [x for x in rows if x.get('open') == 1 and (seq is None or int(x['seq']) == int(seq))]
+    if not open_rows:
+        raise ValueError('no such open incoming diplomacy window (list_diplo_windows)')
+    row = open_rows[-1]
+    if row.get('pending_answer') and not force:
+        raise ValueError(f"window #{row['seq']} ({row['action']}) still waits for an answer: answer_proposal {{key: '{row['key']}', "
+                         "accept}} first, or force=true to just close it (may count as declining)")
+    r = ctx.pipe().request('close_diplo_window', seq=int(row['seq']))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'window': row}
+
+
 @action('answer_proposal', '【会改动游戏】答复对方的外交提案——和外交答复窗口点"接受 / 拒绝"一样（游戏校验提案是否还在）',
         params={'key': 'list_diplomatic_proposals 里的 key（字符串）', 'accept': 'true 接受 / false 拒绝', 'dry_run': '只校验，默认 false'})
 def _answer_proposal(ctx, key, accept: bool, dry_run: bool = False) -> dict:

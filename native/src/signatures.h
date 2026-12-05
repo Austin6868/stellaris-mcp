@@ -1121,6 +1121,16 @@ inline constexpr const char* kJobLimit =
     "4C 89 7C 24 20 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 70 20 89 74 24 40 8B 5B 10 89 5C 24 44 48 89 7C 24 48";
 inline constexpr int kJlVtbl = 0x27;
 
+// ---------------- Incoming diplomacy window (2026-12-04, static, v4.6.1; see diplo_view.h) ----------------
+// sub_a2ffa0(ui, action, u8, extra): opens an incoming_diplomacy_view (factory sub_12b6d30). Whole function as anchor.
+inline constexpr const char* kDiploViewOpen =
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 49 8B D9 41 0F B6 F8 48 8B F2 48 8B E9 E8 ?? ?? ?? ?? "
+    "4C 8B C3 48 8B D6 48 8B CD E8 ?? ?? ?? ?? 44 0F B6 C7 48 8B D6 48 8B C8 48 8B D8 E8 ?? ?? ?? ?? 48 8B D3 48 8B CD "
+    "E8 ?? ?? ?? ?? 48 8B 6C 24 38 48 8B C3 48 8B 5C 24 30 48 8B 74 24 40 48 83 C4 20 5F C3";
+// mov [rsp+8],rbx / mov [rsp+10h],rbp / mov [rsp+18h],rsi - three whole instructions, no rip-relative operands
+inline constexpr uint8_t kDiploViewOpenPrologue[15] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10,
+                                                       0x48, 0x89, 0x74, 0x24, 0x18};
+
 // ---------------- Agenda ready check (2026-12-04, static, v4.6.1) ----------------
 // The launch command (kAgendaLaunch) validates only "country valid / government vtbl[0x38] / council valid": it does NOT
 // check progress and launch is free, so posting it early would skip the early-launch unity cost (the early button posts a

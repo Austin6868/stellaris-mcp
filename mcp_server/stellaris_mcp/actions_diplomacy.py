@@ -255,7 +255,10 @@ def _list_diplo_windows(ctx) -> dict:
 
 @action('close_diplo_window', '【会改动游戏】关闭一个外交来函窗口——和点窗口上的 Ok / 关闭一样（调窗口自己的关闭函数）。'
         '还在等答复的提案默认不关（关闭可能等于拒绝），要关须 force=true；先用 answer_proposal 答复',
-        params={'seq': 'list_diplo_windows 里的 seq（省略 = 最新一个开着的）', 'force': '对等答复的提案也关，默认 false'})
+        params={'seq': 'list_diplo_windows 里的 seq（省略 = 最新一个开着的）', 'force': '对等答复的提案也关，默认 false'},
+        # Closing a window changes no save state: the save comparison only reported 'no change' (minister 2347.12). The
+        # action confirms itself by reading the window list back.
+        skip_verify_if=lambda ctx, *a, **k: True)
 def _close_diplo_window(ctx, seq=None, force: bool = False) -> dict:
     rows = _list_diplo_windows(ctx).get('windows') or []
     open_rows = [x for x in rows if x.get('open') == 1 and (seq is None or int(x['seq']) == int(seq))]
@@ -266,7 +269,11 @@ def _close_diplo_window(ctx, seq=None, force: bool = False) -> dict:
         raise ValueError(f"window #{row['seq']} ({row['action']}) still waits for an answer: answer_proposal {{key: '{row['key']}', "
                          "accept}} first, or force=true to just close it (may count as declining)")
     r = ctx.pipe().request('close_diplo_window', seq=int(row['seq']))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'window': row}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'window': row}
+    if out['ok']:
+        after = next((x for x in _list_diplo_windows(ctx).get('windows') or [] if x.get('seq') == row['seq']), None)
+        out['confirmed'] = bool(after) and after.get('open') == 0
+    return out
 
 
 @action('answer_proposal', '【会改动游戏】答复对方的外交提案——和外交答复窗口点"接受 / 拒绝"一样（游戏校验提案是否还在）',

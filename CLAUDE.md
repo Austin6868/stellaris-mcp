@@ -1333,8 +1333,9 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   signature kDiploViewOpen) to record (view, vtable, action). Close = view->vtbl[0x38] (the view's accept / decline handlers end with
   "jmp [vtbl+0x38]"; sub_a308f0 closes panels with vtbl[0x70] (shown?) then vtbl[0x38]). Pipe ops diplo_windows / close_diplo_window;
   MCP list_diplo_windows / close_diplo_window (refuses a window whose action status is 1 = waiting for our answer unless force).
-  Only windows opened after the core loaded are known. [verified after core reload 2331.04] hook installed, list empty, health 41/41;
-  a real window not seen yet.
+  Only windows opened after the core loaded are known. [verified after core reload 2331.04] hook installed, health 41/41.
+  [verified in play, minister 2347.12.21] war_loop named window #1 action_pledge_secret_fealty on a frozen date; close_diplo_window
+  closed it and the game ran on. The close skips the save comparison and confirms by reading the window list back.
 - **Defense platforms, second correction (2026-12-04, static, v4.6.1)**: neither sub_bd6140 ("starbase from design" buildable) nor
   build_ship (shipyard queue; refused at Sol / Rammas, minister 2241) is right. Save item buildable_defense_platform {design, starbase}:
   vtable 0x258da28 (slot 0x60 -> sub_8b6410 STARBASE_DEFENSE_PLATFORM_CAPACITY_*), ctor sub_bac890(this, starbase ID, design ref),

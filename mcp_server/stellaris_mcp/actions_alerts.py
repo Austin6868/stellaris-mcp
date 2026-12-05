@@ -498,10 +498,15 @@ def _domestic_alerts(s, add) -> None:
                 # Known alternating fill (motes, 2436-37): if the two-month average still keeps the resource from falling,
                 # list it without stopping war_loop (minister 2437: it stopped the loop every other month)
                 avg = (f['last_month'] + f['this_month']) / 2
-                if abs(f['this_month']) >= 0.95 * abs(f['ordered']) and st['net'].get(f['resource'], 0.0) + avg >= 0:
-                    add('monthly_trade_alternating', f"{f['resource']}: order {f['ordered']:+.0f} ran this month but not last month; two-month "
-                        f"average {avg:+.0f} with structural net {st['net'].get(f['resource'], 0.0):+.0f} keeps the stock "
-                        f"({st['stock'].get(f['resource'], 0.0):.0f}) from falling", {'resource': f['resource']},
+                # Minister 2358 (campaign 8): it still stopped war_loop about every other month. Important only when the
+                # two-month average is under half the order, or the stock lasts < 3 months at the structural net + average.
+                r_net = st['net'].get(f['resource'], 0.0) + avg
+                r_have = st['stock'].get(f['resource'], 0.0)
+                short_runway = r_net < 0 and r_have / -r_net < 3
+                if abs(avg) >= 0.5 * abs(f['ordered']) and not short_runway:
+                    add('monthly_trade_alternating', f"{f['resource']}: order {f['ordered']:+.0f} not filled every month; two-month "
+                        f"average {avg:+.0f} (>= half the order), structural net {st['net'].get(f['resource'], 0.0):+.0f}, stock "
+                        f"{r_have:.0f}", {'resource': f['resource']},
                         title='Monthly trade runs every other month', priority='LOW')
                     continue
                 add('monthly_trade_not_filled', f"{f['resource']}: monthly order {f['ordered']:+.0f} but last month executed {f['last_month']:+.0f} "

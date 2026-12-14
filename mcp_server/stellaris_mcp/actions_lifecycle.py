@@ -209,22 +209,57 @@ def _pid_alive(pid: int) -> bool:
         k32.CloseHandle(h)
 
 
-def _launch_detached(argv: list, cwd: str) -> str:
+def _write_shortcut(path: str, target: str, arguments: str, cwd: str, show: int = 7) -> None:
+    """Write a .lnk (IShellLink through pywin32, which the mcp package already requires on Windows).
+    show: 1 normal, 3 maximised, 7 minimised and not activated - the only three values a shortcut can hold."""
+    import pythoncom
+    from win32com.shell import shell
+    pythoncom.CoInitialize()
+    try:
+        link = pythoncom.CoCreateInstance(shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink)
+        link.SetPath(target)
+        link.SetArguments(arguments)
+        link.SetWorkingDirectory(cwd)
+        link.SetShowCmd(show)
+        link.QueryInterface(pythoncom.IID_IPersistFile).Save(path, 0)
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def _launch_detached(argv: list, cwd: str, name: str = 'stellaris_mcp_launch') -> str:
     """在我们的进程树 / 作业对象之外启动游戏。
     【根因，2026-12-02】大臣 2410–2411 两次 load_game 后游戏 1–2 分钟内消失（桥接日志没有 detached、没有崩溃转储 = 被 TerminateProcess）：
     mcp Python SDK（mcp/os/win32/utilities.py）把 stdio 服务器放进 KILL_ON_JOB_CLOSE、不许脱离的作业对象，服务器 Popen 出来的游戏也在里面；
     大臣用 mcpcall.py 一次一个服务器，调用结束 → 作业关闭 → 游戏被一起杀掉（时间点正好是 load_game 返回后）。
-    办法：写个 .bat 交给 explorer.exe 打开（真正启动发生在资源管理器外壳进程里，不在我们的作业里）。"""
+    办法：写个快捷方式（最初是 .bat）交给 explorer.exe 打开（真正启动发生在资源管理器外壳进程里，不在我们的作业里）。"""
     import os
     import subprocess
     import tempfile
     # 【实测 2026-12-02】CREATE_BREAKAWAY_FROM_JOB 在嵌套作业里"成功"但孙进程照样被杀，所以直接走 explorer（实测作业关闭后存活）
-    bat = os.path.join(tempfile.gettempdir(), 'stellaris_mcp_launch.bat')
-    quoted = ' '.join(f'"{a}"' if ' ' in a else a for a in argv[1:])
-    with open(bat, 'w', encoding='ascii', errors='replace', newline='') as fh:
-        fh.write('@echo off' + chr(13) + chr(10) + f'cd /d "{cwd}"' + chr(13) + chr(10) + f'start "" "{argv[0]}" {quoted}' + chr(13) + chr(10))
-    subprocess.Popen(['explorer.exe', bat], close_fds=True)
+    # A shortcut, not a .bat: explorer ran the .bat in a visible console that took the foreground for a moment (the
+    # user, 2026-12-14: "focus is stolen a lot"). A .lnk starts the program itself, with show command 7
+    # (SW_SHOWMINNOACTIVE): no console, and a window that honours the startup show command opens minimised without
+    # being activated (load_game un-minimises the game with show_no_activate).
+    lnk = os.path.join(tempfile.gettempdir(), name + '.lnk')
+    _write_shortcut(lnk, argv[0], subprocess.list2cmdline(argv[1:]), cwd)
+    subprocess.Popen(['explorer.exe', lnk], close_fds=True)
     return 'launched via explorer.exe (outside our job object)'
+
+
+def _restore_layout() -> str:
+    """Side layout after a relaunch: strip the game's caption, tile the chat window, start the dock - exactly
+    `tools/launch_game.py --place-only`. 2026-12-14: load_game left a captioned, undocked game (the user: "window
+    does not look docked"); the dock had died with the Claude app's self-update, and only launch_game.py started
+    it. Runs through explorer like the game: a dock started inside our job object dies with the server."""
+    import sys
+    from pathlib import Path
+    script = Path(__file__).resolve().parents[2] / 'tools' / 'launch_game.py'
+    if not script.exists():
+        return f'layout not restored: {script} is missing'
+    exe = Path(sys.executable).with_name('pythonw.exe')
+    _launch_detached([str(exe if exe.exists() else sys.executable), str(script), '--place-only'], str(script.parent.parent),
+                     name='stellaris_mcp_layout')
+    return 'window layout + dock restored (tools/launch_game.py --place-only, detached)'
 
 
 def _game_processes() -> int:
@@ -330,6 +365,10 @@ def _load_game_locked(ctx, target, meta) -> dict:
     hwnd = keyboard.find_game_window()
     if hwnd:  # 后台启动的游戏会最小化
         keyboard.show_no_activate(hwnd)
+    try:
+        steps.append(_restore_layout())
+    except Exception as e:  # noqa: BLE001
+        steps.append(f'layout not restored: {e}')
     s = None
     for _ in range(5):  # 刚进局时导出存档偶尔访问冲突（被 SEH 兜住），稍等重试
         _t.sleep(4)

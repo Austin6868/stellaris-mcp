@@ -439,6 +439,25 @@ def test_nothing_takes_the_focus_from_the_user():
     assert not bad, '\n'.join(bad)
 
 
+def test_detached_launch_does_not_open_a_console():
+    """User 2026-12-14: "focus is stolen a lot". The out-of-job launch wrote a .bat and had explorer open it: measured,
+    a Windows Terminal window took the foreground for 0.3 s on every load_game / layout restore. The launch goes
+    through a shortcut with show command 7 (minimised, not activated); nothing writes a batch file to run it."""
+    bad = []
+    files = [p for d in ('mcp_server', 'tools', '.claude/skills/stellaris-minister/scripts') for p in (ROOT / d).rglob('*.py')]
+    for p in files:
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.startswith('tools/re/'):
+            continue
+        for node in ast.walk(ast.parse(p.read_text(encoding='utf-8'))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.lower().endswith(('.bat', '.vbs')):
+                bad.append(f'{rel}:{node.lineno}: {node.value!r}')
+    assert not bad, '\n'.join(bad)
+    src = (ROOT / 'mcp_server/stellaris_mcp/actions_lifecycle.py').read_text(encoding='utf-8')
+    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == '_write_shortcut')
+    assert 'show: int = 7' in (ast.get_source_segment(src, fn) or '') and 'SetShowCmd(show)' in (ast.get_source_segment(src, fn) or '')
+
+
 def test_research_buffer_is_not_compared_as_stockpile():
     """Paused writes reported 'stockpile physics_research -62.6' (campaign 9, 2202): the research entries of the country
     stockpile are a buffer the game clears on the next payment, not something the write spent."""

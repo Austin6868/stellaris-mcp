@@ -17,6 +17,7 @@ Usage (.venv\\Scripts\\python tools\\launch_game.py ...):
                        shares its taskbar entry and is hidden / shown with it)
 """
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -125,8 +126,10 @@ def main() -> None:
 
     if not args.place_only and not running:
         exe = config.GAME_DIR / 'stellaris.exe'
-        subprocess.Popen([str(exe), '-gdpr-compliant'], cwd=str(config.GAME_DIR))
-        print('launched', exe)
+        # through explorer, like load_game: a game started as our child sits in the caller's process tree / job and
+        # goes down with it (2026-12-14: closed when the Claude app updated itself; docs/re_notes.md)
+        from stellaris_mcp.actions_lifecycle import _launch_detached
+        print('launched', exe, '-', _launch_detached([str(exe), '-gdpr-compliant'], str(config.GAME_DIR)))
         time.sleep(5)
         # the window is re-created once while loading (the handle changes), so place again at the main menu
         place(not args.no_chat)
@@ -139,5 +142,7 @@ def main() -> None:
 
 
 if __name__ == '__main__':
+    if sys.stdout is None:                                # pythonw (load_game restores the layout windowless)
+        sys.stdout = sys.stderr = open(os.devnull, 'w', encoding='utf-8')
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     main()

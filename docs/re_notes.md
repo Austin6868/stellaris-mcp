@@ -1606,3 +1606,42 @@ Verified in the autosaves (`autosave_2207.07.01`, `2208.01.01`, `2208.07.01`):
   but it is still inferred from saves, not read from the game code (TODO(RE) stays). Tool texts now state (a) only.
 - 2208.09.02 (minister, live): `queue_cancel` on an unstarted item (Earth, item 134217738) = `confirmed: true`, queue
   order updated, minerals +400 = 100% refund. `queue_move` has not been used on a real game yet.
+
+## 2026-12-14: the game closed at 05:41 with the Claude app's self-update; load_game left it undocked
+Verified (Windows event logs, bridge log):
+- `Microsoft-Windows-AppXDeploymentServer/Operational` 05:41:20.295: `RegisterByPackageFamilyName` on
+  `Claude_pzs8sxrjxfjjc` with `ForceApplicationShutdownOption`, updating 18.35363.2.0 -> 19.9903.1.0; 05:41:56 the
+  package's services are terminated and restarted.
+- Application log 05:41:53.77: WER `AppHangB1` (consent key `AppHangXProcB1`, hang type 2097152) for stellaris.exe
+  pid 30096, "stopped interacting with Windows and was closed". Report:
+  `C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppHang_stellaris.exe_3588...`. No Paradox crash folder.
+- Bridge log: last line of pid 30096 is 05:30:53.761, a complete line at the end of a `can_adopt_tradition` burst, no
+  detach line. So the log stopping at 05:30 = the minister's calls stopped (usage limit), not the moment of death.
+- That game process started 02:50:50 local. `tools/launch_game.py` started the game with a plain `Popen` (child of the
+  calling Claude session); `load_game` goes through explorer (`_launch_detached`).
+- `tasklist /apps`: only `claude.exe` / `RuntimeBroker.exe` carry the Claude package identity; python children of a
+  session do not.
+Not verified: that pid 30096 was a descendant of the Claude app (likely: started with launch_game.py after the 4.6.2
+relocation) and how the forced shutdown reached it (job object / window close: a guess). Natural experiment: the game
+started by `load_game` at 14:09 (parent = explorer's cmd) should survive the next app update.
+Changes: `launch_game.py` now starts the game through `_launch_detached` too (import checked; the launch itself was
+not run, the campaign was live). `load_game` ends with `_restore_layout()` = `tools/launch_game.py --place-only`
+through explorer under pythonw (caption stripped, chat tiled, dock started): after the 14:09 load the game had its
+caption back (window 2016x1431, bottom off screen), the chat window was not tiled and no dock ran, because only
+launch_game.py did those. Verified live: dock stopped, `_restore_layout()` called, dock back within 12 s with a dead
+parent (outside the Claude tree), layout game (0,0,2000,1392) / chat (2000,0,3440,1392). The `load_game` end-to-end
+path with the new step has not run yet.
+Focus (the user, same day: "focus is stolen a lot"). Measured with a WinEvent watcher (EVENT_SYSTEM_FOREGROUND + new
+top-level windows + cursor jumps):
+- Normal play by the minister (bridge calls every few seconds, hooks, scripts): no foreground change, no new window,
+  no cursor jump in about eight minutes.
+- The out-of-job launch (`_launch_detached`: a .bat opened by explorer) put a Windows Terminal window in the foreground
+  for 0.3 s (14:18:09.923 -> 14:18:10.216). It ran on every `load_game`, and since this morning on every layout restore.
+- Fix: `_launch_detached` writes a shortcut (`_write_shortcut`, IShellLink through pywin32, show command 7 =
+  SW_SHOWMINNOACTIVE) and has explorer open that. Verified: the program starts about 1 s later with explorer as its
+  parent, arguments with spaces arrive intact, and the watcher logs no foreground change and no new window.
+  Static check `test_detached_launch_does_not_open_a_console`.
+Not verified: whether the game itself takes the foreground when it starts or finishes loading (no relaunch was run on
+the live campaign). With show command 7 a window that honours the startup show command opens minimised and not
+activated, and `load_game` already un-minimises with `show_no_activate`. Watch the next `load_game`.
+The watcher cannot see keyboard focus moving between panes inside the Claude window (one top-level window).

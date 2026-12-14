@@ -1254,6 +1254,50 @@ def expansion_cost_base() -> float | None:
     return _EXPANSION_BASE[0]
 
 
+_OUTPOST_ALLOYS: list = []
+
+
+def outpost_alloy_base() -> float | None:
+    """@outpost_cost of the game's scripted variables: the alloys of ship size starbase_outpost before cost modifiers
+    (campaign 9, 2214.03: 100 in the file, 89.9 charged). Read from the files, never assumed; None when not found."""
+    if not _OUTPOST_ALLOYS:
+        val = None
+        try:
+            from . import config
+            for f in sorted((config.GAME_DIR / 'common' / 'scripted_variables').glob('*.txt')):
+                m = re.search(r'^\s*@outpost_cost\s*=\s*([0-9.]+)', f.read_text(encoding='utf-8-sig', errors='replace'), re.M)
+                if m:
+                    val = float(m.group(1))
+                    break
+        except (OSError, ValueError):
+            val = None
+        _OUTPOST_ALLOYS.append(val)
+    return _OUTPOST_ALLOYS[0]
+
+
+def _outpost_base_price() -> dict:
+    """{'influence': EXPANSION_COST_BASE, 'alloys': @outpost_cost} from the game files; a missing value is left out."""
+    return {r: v for r, v in (('influence', expansion_cost_base()), ('alloys', outpost_alloy_base())) if v}
+
+
+_BASE_PRICE_SOURCE = ('game files EXPANSION_COST_BASE + @outpost_cost (base values next to our border: distance adds '
+                      'influence, cost modifiers change both)')
+
+
+def outpost_price(s) -> tuple:
+    """(price {resource: amount}, source text) of one more outpost, for an order that is not in the snapshot yet: a started
+    outpost order in this snapshot, else the last started one seen (civilian_orders.json), else the game files' base values.
+    Campaign 9, 2214: the payment note of `outpost append` named influence only and the queued order was dropped for alloys."""
+    for _fid, _f, _key, b in _constructor_orders(s):
+        if (b.get('class') == 'shipclass_starbase' and isinstance(b.get('resources'), dict) and b['resources']
+                and b.get('in_progress') != 'yes'):
+            return {r: _f_float(v) for r, v in b['resources'].items()}, 'an outpost order that has just been paid'
+    seen = (_civ_state(s).get('_price') or {}).get('shipclass_starbase')
+    if isinstance(seen, dict) and seen:
+        return {r: _f_float(v) for r, v in seen.items()}, 'the last outpost order that was paid (distance changes the influence part)'
+    return _outpost_base_price(), _BASE_PRICE_SOURCE
+
+
 def _civ_state(s) -> dict:
     """civilian_orders.json, or {} when it is missing or from a later date than the snapshot (another campaign / a reload)."""
     try:
@@ -1293,7 +1337,8 @@ def queued_build_costs(s) -> dict:
     starts (the current order then shows `resources`) and drops it without a message when the stock is short at that
     moment (campaign 9, 2205: a queued outpost vanished with influence 74 against 75). Queued ones are priced from
     1) a started order of the same class in this snapshot, 2) the last started order seen (civilian_orders.json `_price`),
-    3) outposts only: EXPANSION_COST_BASE of the defines, a floor (distance adds to it). 2) and 3) are marked estimated.
+    3) outposts only: EXPANSION_COST_BASE influence + @outpost_cost alloys of the game files, base values (distance adds
+    influence, modifiers change both). 2) and 3) are marked estimated.
     2491.02: dozens of 100-mineral stations took minerals from ~3400 to 404 while the monthly net looked fine."""
     price, pending = {}, []
     for _fid, _f, key, b in _constructor_orders(s):
@@ -1307,9 +1352,9 @@ def queued_build_costs(s) -> dict:
         if isinstance(seen.get(cls), dict) and seen[cls]:
             price[cls] = {r: _f_float(v) for r, v in seen[cls].items()}
             estimated[cls] = 'last started order of this kind'
-        elif cls == 'shipclass_starbase' and expansion_cost_base():
-            price[cls] = {'influence': expansion_cost_base()}
-            estimated[cls] = 'defines EXPANSION_COST_BASE (a floor: next to our border, before distance and modifiers)'
+        elif cls == 'shipclass_starbase' and _outpost_base_price():
+            price[cls] = _outpost_base_price()
+            estimated[cls] = _BASE_PRICE_SOURCE
     cost, unpriced, by_class = {}, 0, {}
     for cls in pending:
         by_class[cls] = by_class.get(cls, 0) + 1
@@ -1343,8 +1388,9 @@ def queued_build_shortfalls(s) -> list:
                     'constructor gets there, or cancel the order you cannot pay' + (f' [priced from: {est}]' if est else ''))
         else:
             text = (f"{qb['orders']} queued construction orders will cost {r} {v:.0f}, stock {have:.0f} (net {net:+.0f}/month; "
-                    'each order is charged when it starts and dropped if it cannot be paid) - buy ahead (market / '
-                    'set_monthly_trade) or trim the queues')
+                    'each order is charged when it starts and dropped if it cannot be paid'
+                    + (f', {outposts} of them outpost(s): an outpost costs alloys as well as influence' if r == 'alloys' and outposts else '')
+                    + ') - buy ahead (market / set_monthly_trade) or trim the queues')
         out.append({'resource': r, 'cost': round(v, 1), 'stock': round(have, 1), 'net': round(net, 2), 'orders': qb['orders'],
                     'outposts': outposts, 'estimated': bool(qb['estimated']), 'text': text})
     return out
@@ -1388,9 +1434,10 @@ def dropped_civilian_orders(s) -> list:
         return system in owned if cls == 'shipclass_starbase' else p.get('shipclass_orbital_station') is not None
 
     try:
-        influence = actions_economy.economy_state(s)['stock'].get('influence')
+        stock = actions_economy.economy_state(s)['stock']
+        influence, alloys = stock.get('influence'), stock.get('alloys')
     except Exception:  # noqa: BLE001 - the report must not fail on the economy read
-        influence = None
+        influence = alloys = None
     dropped = [d for d in old.get('_dropped') or []
                if isinstance(d, dict) and not built(d.get('planet_id'), d.get('class'))
                and (d.get('planet_id'), d.get('class')) not in queued_anywhere
@@ -1406,7 +1453,8 @@ def dropped_civilian_orders(s) -> list:
                             'system': s._system_name(system), 'class': cls,
                             'kind': 'outpost' if cls == 'shipclass_starbase' else cls,
                             'last_queued': old.get('_date'), 'noticed': s.date,
-                            'influence_when_noticed': round(influence, 1) if influence is not None else None})
+                            'influence_when_noticed': round(influence, 1) if influence is not None else None,
+                            'alloys_when_noticed': round(alloys, 1) if alloys is not None else None})
     state = {'_date': s.date, '_price': price, '_dropped': dropped}
     state.update(now)
     try:
@@ -1421,12 +1469,14 @@ def dropped_order_text(d: dict) -> str:
     """One line for a dropped construction order (shared by game_alerts, idle_report and the per-turn hook)."""
     why = 'the game cancels a build order it cannot carry out (hostile fleet there, no route) and every order queued behind it'
     if d.get('kind') == 'outpost':
-        base = expansion_cost_base()
-        inf = d.get('influence_when_noticed')
-        why = ('an outpost is paid when its order starts' + (f' (influence {base:.0f} or more)' if base else '')
-               + (f'; influence was {inf:.0f} when this was noticed' if inf is not None else '')
-               + ' - short of influence at that moment, a hostile fleet there or no route all drop it without a message, '
-               'with every order queued behind it')
+        base, ab = expansion_cost_base(), outpost_alloy_base()
+        inf, al = d.get('influence_when_noticed'), d.get('alloys_when_noticed')
+        cost = ' and '.join(x for x in (f'influence {base:.0f} or more' if base else '', f'alloys about {ab:.0f}' if ab else '') if x)
+        why = ('an outpost is paid when its order starts' + (f' ({cost})' if cost else '')
+               + (f'; influence was {inf:.0f}' + (f', alloys {al:.0f}' if al is not None else '') + ' when this was noticed'
+                  if inf is not None else '')
+               + ' - short of influence or alloys at that moment, a hostile fleet there or no route all drop it without a '
+               'message, with every order queued behind it')
     return (f"{d['fleet']} lost its {d['kind']} order at {d['system']} (planet {d['planet_id']}) without building it, between "
             f"{d.get('last_queued')} and {d.get('noticed')}: {why}. Ignore this if you replaced or cancelled the order yourself; "
             'otherwise re-check with outpost / build_station {dry_run: true} and re-issue')

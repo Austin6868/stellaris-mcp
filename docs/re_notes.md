@@ -1789,3 +1789,20 @@ check" / "Failed fit check", so "starts with 'not enough resources'" is not "aff
 as unaffordable. Now `under_construction` per starbase (kind, type, slot, progress, days_left), queued slots are not
 free, `*_unaffordable_count` counts resource-only refusals, and `starbase_build` refuses a queued slot in Python with
 the progress. Unit test `tests/unit/test_starbase_queue.py`.
+
+## 2026-12-14: an outpost is paid in alloys too; a queued one is dropped for either resource
+Minister, campaign 9. 2213.12.01 `outpost append` (Eliathion) answered ok with a payment note about influence only (90
+against 75). The same tick 275 alloys went into `starbase_build` (300 -> 25). When the constructor finished Guram the
+Eliathion order vanished: fleet idle on 2214.03.01, influence untouched. Re-ordered non-append: `stockpile alloys -89.9`,
+`stockpile influence -75.0` (verified in the action's `changes`).
+- Cost source: `common/ship_sizes/00_starbases.txt` `starbase_outpost` `resources.cost.alloys = @outpost_cost`
+  (`scripted_variables/03_scripted_variables_ships.txt`: 100), category `starbases`; 89.9 charged = a cost modifier of
+  ours. Influence = defines `EXPANSION_COST_BASE` plus distance. Bio-ship / machine variants exist in the file; not handled.
+- `actions_alerts.outpost_price(s)`: a just-paid outpost order in the snapshot, else civilian_orders.json `_price`
+  (last paid one: here influence 75, alloys 90), else the two file values. `queued_build_costs` uses the same fallback.
+- `outpost append` `payment`: `this_outpost_cost`, `queue_total_cost` (whole constructor queue + this order), `stock`,
+  `net_per_month`; `queue_payment_warning` names every short resource.
+- Every write action checked against the save (`_with_confirmation`, paused game only): when it lowered a stockpile that
+  the queued construction orders now cannot pay, the result carries `queued_orders_warning`. It comes after the spend
+  (the generic wrapper does not know costs beforehand): the minister can still buy the resource or cancel before unpausing.
+- Built and unit-tested (tests/unit/test_outpost_alloys.py).

@@ -555,13 +555,15 @@ def test_queued_outpost_that_cannot_be_paid_is_reported(tmp_path, monkeypatch):
 
     monkeypatch.setattr(A, 'CIV_ORDERS', tmp_path / 'civilian_orders.json')
     monkeypatch.setattr(A, '_EXPANSION_BASE', [75.0])
+    monkeypatch.setattr(A, '_OUTPOST_ALLOYS', [100.0])
     monkeypatch.setattr(A.actions_economy, 'economy_state',
-                        lambda s: {'stock': {'influence': 74.0}, 'net': {'influence': 3.0}, 'monthly_trades_effect': {}})
+                        lambda s: {'stock': {'influence': 74.0, 'alloys': 300.0}, 'net': {'influence': 3.0},
+                                   'monthly_trades_effect': {}})
     queued = {'build_orbital_station_order': {'deposit_holder': {'type': '0', 'id': '316'}, 'order_id': '7',
                                               'class': 'shipclass_starbase'}}
     s1 = Snap('2205.07.01', queued)
     qb = A.queued_build_costs(s1)
-    assert qb['cost'] == {'influence': 75.0} and qb['unpriced'] == 0 and 'shipclass_starbase' in qb['estimated']
+    assert qb['cost'] == {'influence': 75.0, 'alloys': 100.0} and qb['unpriced'] == 0 and 'shipclass_starbase' in qb['estimated']
     short = A.queued_build_shortfalls(s1)
     assert [w['resource'] for w in short] == ['influence'] and 'at least 75' in short[0]['text']
     assert A.dropped_civilian_orders(s1) == []
@@ -569,7 +571,8 @@ def test_queued_outpost_that_cannot_be_paid_is_reported(tmp_path, monkeypatch):
     d = A.dropped_civilian_orders(s2)
     assert [(x['fleet_id'], x['planet_id'], x['kind']) for x in d] == [('409', '316', 'outpost')]
     assert A.dropped_civilian_orders(s2) == d, 'a second caller on the same snapshot must see the same drops'
-    assert 'influence was 74' in A.dropped_order_text(d[0]) and 'Sirius' in A.construction_text(s2)
+    assert 'influence was 74, alloys 300' in A.dropped_order_text(d[0]) and 'Sirius' in A.construction_text(s2)
+    assert 'influence or alloys' in A.dropped_order_text(d[0])
     assert A.dropped_civilian_orders(Snap('2205.10.11', None)) == d, 'still shown a few days later'
     assert A.dropped_civilian_orders(Snap('2205.10.21', None, owned=['7'])) == [], 'built = no longer reported'
     for rel, needle in (('tools/watchlist.py', 'construction_text('),

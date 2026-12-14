@@ -351,6 +351,22 @@ def _before_snapshot(ctx):
     return ctx.snapshot(0), False
 
 
+def _queued_orders_starved(before, after, snap) -> list:
+    """Texts for the resources this write action spent that the constructors' queued orders can no longer pay from the
+    stock. Campaign 9, 2213.12: 275 alloys went into starbase_build with an outpost queued; the game dropped the outpost
+    when its turn came and the only warning arrived on the next prompt, after the clock was running again."""
+    try:
+        b, a = (before or {}).get('stockpile') or {}, (after or {}).get('stockpile') or {}
+        spent = {r for r, v in a.items() if r in b and v < b[r] - 0.05}
+        if not spent or snap is None:
+            return []
+        from . import actions_alerts
+        return [f"this action spent {w['resource']}: {w['text']}"
+                for w in actions_alerts.queued_build_shortfalls(snap) if w['resource'] in spent]
+    except Exception:  # noqa: BLE001 - a note on a finished action; never fail the action on it
+        return []
+
+
 def _with_confirmation(fn, name, skip_verify_if=None):
     import functools
 
@@ -395,18 +411,23 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             # running game would only show the game ticking and flag a false "it probably succeeded"
             return res
         import time
-        changes = []
+        changes, asnap, after = [], None, None
         for i in range(2):  # 命令在下一帧执行；【已验证 2026-12-01】暂停时也执行（舰队姿态改了、日期没动）
             if i:
                 time.sleep(0.5)
             try:
-                changes = _diff_facts(before, _facts(ctx.snapshot(0), groups))
+                asnap = ctx.snapshot(0)
+                after = _facts(asnap, groups)
+                changes = _diff_facts(before, after)
             except Exception as e:  # noqa: BLE001
                 changes = [f'(对比失败：{type(e).__name__}: {e})']
                 break
             if changes:
                 break
         res['changes'] = changes
+        starved = _queued_orders_starved(before, after, asnap)
+        if starved:
+            res['queued_orders_warning'] = starved
         res['confirmed'] = bool(changes)
         read_back = res.pop('read_back_confirmed', None)
         if not changes and read_back:

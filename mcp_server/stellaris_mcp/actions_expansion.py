@@ -48,29 +48,43 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
 
 def _queued_outpost_payment(s) -> dict:
     """What an appended outpost order will have to pay, from the snapshot taken before the order (campaign 9, 2205: a queued
-    outpost was dropped without a message, influence 74 against 75 when its turn came). The game computes the real cost
-    (distance, modifiers); the floor is the defines' EXPANSION_COST_BASE, nothing is derived beyond that."""
+    outpost was dropped without a message, influence 74 against 75 when its turn came; 2214: another one was dropped for
+    alloys while this note named influence only). An outpost costs influence and alloys; the price comes from
+    actions_alerts.outpost_price (a paid order, else the game files' base values), nothing is derived beyond that. Every
+    resource of the whole construction queue plus this order is compared with the stock."""
     try:
         from . import actions_alerts, actions_economy
         st = actions_economy.economy_state(s)
-        have = st['stock'].get('influence', 0.0)
-        net = st['net'].get('influence', 0.0) + st['monthly_trades_effect'].get('influence', 0.0)
-        base = actions_alerts.expansion_cost_base()
-        before = actions_alerts.queued_build_costs(s)['by_class'].get('shipclass_starbase', 0)
-        pay = {'influence_now': round(have, 1), 'influence_net_per_month': round(net, 2), 'outpost_cost_floor': base,
-               'outposts_already_queued': before, 'as_of': s.date,
-               'note': 'a queued outpost is paid when the constructor starts that order, not now; if influence is short at '
-                       'that moment the game drops the order without a message (idle_report / the turn reminder report it)'}
+        price, source = actions_alerts.outpost_price(s)
+        qb = actions_alerts.queued_build_costs(s)
+        before = qb['by_class'].get('shipclass_starbase', 0)
+        need = dict(qb['cost'])
+        for r, v in price.items():
+            need[r] = need.get(r, 0.0) + v
+        stock = {r: st['stock'].get(r, 0.0) for r in need}
+        net = {r: st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0) for r in need}
+        pay = {'this_outpost_cost': {r: round(v, 1) for r, v in price.items()}, 'priced_from': source,
+               'queued_orders_before': qb['orders'], 'outposts_already_queued': before,
+               'queue_total_cost': {r: round(v, 1) for r, v in need.items()},
+               'stock': {r: round(v, 1) for r, v in stock.items()},
+               'net_per_month': {r: round(v, 2) for r, v in net.items()},
+               'influence_now': round(st['stock'].get('influence', 0.0), 1),
+               'outpost_cost_floor': actions_alerts.expansion_cost_base(), 'as_of': s.date,
+               'note': 'a queued outpost is paid (influence and alloys) when the constructor starts that order, not now; if '
+                       'either is short at that moment the game drops the order without a message (idle_report / the turn '
+                       'reminder report it). Alloys spent elsewhere in the meantime count against it'}
         out = {'payment': pay}
-        need = base * (before + 1) if base else None
-        if need is not None and have < need:
-            months = (need - have) / net if net > 0 else None
+        short = []
+        for r in sorted(need):
+            if stock[r] < need[r]:
+                months = (need[r] - stock[r]) / net[r] if net[r] > 0 else None
+                short.append(f'{r} {need[r]:.0f} needed, stock {stock[r]:.0f}, net {net[r]:+.1f}/month'
+                             + (f' = about {months:.0f} month(s) of income away' if months is not None else ' and it is not growing'))
+        if short:
             out['queue_payment_warning'] = (
-                f'{before + 1} queued outpost(s) need influence {need:.0f} or more (floor {base:.0f} each, more with distance), '
-                f'stock {have:.0f}, net {net:+.1f}/month'
-                + (f' = about {months:.0f} month(s) of income away' if months is not None else ' and it is not growing')
-                + '. The order is dropped silently if influence is short when the constructor starts it: make sure the '
-                'influence is there by then, or cancel it')
+                f'the construction queue with this order ({qb["orders"] + 1} order(s), {before + 1} outpost(s)) needs more than '
+                'the stock holds: ' + '; '.join(short) + '. An order is dropped silently if a resource is short when the '
+                'constructor starts it: make sure it is there by then, or cancel the order')
         return out
     except Exception as e:  # noqa: BLE001 - the order is already issued; never fail the action on the note
         return {'payment': {'error': f'{type(e).__name__}: {e}'}}

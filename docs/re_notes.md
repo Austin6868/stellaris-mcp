@@ -1452,8 +1452,13 @@ restored the window with `ShowWindow(SW_RESTORE)` (activates), `launch_game.py` 
   15.4. Threshold `SCREEN_CHANGED` = 8.
 - Static check: `test_nothing_takes_the_focus_from_the_user` (only `keyboard.focus` / `run_console_line`, the M0
   SendInput fallback, and the full-screen launch may activate a window).
-- Not verified: the complete `new_game` run with these pieces (Play was not pressed: the minister starts campaign 9);
-  the side-layout launch without `SetForegroundWindow` (the game was not restarted).
+- Verified end to end (2026-12-14 03:41, minister's `run_action new_game`, first run on fd81488): ok, steps
+  `clicked New Game` / `clicked the first empire of the list` / `Select (RETURN)` / `Play (RETURN)` /
+  `in game after 9s` / `closed the origin intro window (posted RETURN)`; UNE, 2200.01.01, no `warning`.
+  The two failures before it (03:16:58, steps `clicked Select` / `clicked Play`, client 1625x1155) were the old
+  fraction clicks on the stretched window.
+- In-game health check on 4.6.2 right after: 41 pass / 0 fail / 0 skip (write actions: rejection paths only).
+- Not verified: the side-layout launch without `SetForegroundWindow` (the game was not restarted).
 
 ### Hook roles for a session in the wrong checkout (2026-12-14)
 `start_session` from a worktree session lands in the worktree even with `use_worktree: false`, and the hooks took the role

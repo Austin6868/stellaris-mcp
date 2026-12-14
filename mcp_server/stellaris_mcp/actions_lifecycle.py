@@ -40,6 +40,14 @@ def _all_saves() -> list:
     return rows
 
 
+@action('lifecycle_status', 'Read-only: where the game is. state = in_game / front_end (main menu) / other (loading), and '
+        'in_game = true when a campaign is running (session setup check)')
+def _lifecycle_status(ctx) -> dict:
+    st = _lifecycle(ctx.pipe())
+    state = st.get('state') or 'unknown'
+    return {'state': state, 'in_game': state == 'in_game'}
+
+
 @action('list_saves', '本地存档列表（只读）：最新的在前，带存档名、帝国名、游戏日期。云存档不在本地，列不出来',
         params={'limit': '最多列多少个，默认 20', 'folder': '只看这个帝国文件夹（save 字段斜杠前那段）'})
 def _list_saves(ctx, limit: int = 20, folder: str | None = None) -> dict:

@@ -21,7 +21,7 @@ from pathlib import Path
 Rect = tuple[int, int, int, int]            # left, top, right, bottom
 
 DEFAULT_CHAT_WIDTH = 1440                   # pixels left for the Claude app in the side layout
-MIN_GAME_WIDTH = 1280                       # same limits as kMinTrackW / kMinTrackH in native/src/mainthread.cpp
+MIN_GAME_WIDTH = 1280                       # smallest game size the side layout is planned for
 MIN_GAME_HEIGHT = 720
 MIN_CHAT_WIDTH = 400                        # below this there is no room worth tiling the chat app into
 GRIP_PROP = 'stellaris_mcp_grips'           # window property read by the bridge core: Alt-drag moves / resizes
@@ -122,20 +122,33 @@ def follow_right(leader_old: Rect, leader_new: Rect, follower: Rect, min_width: 
     return _mirror(follow_left(_mirror(leader_old), _mirror(leader_new), _mirror(follower), min_width, min_height))
 
 
-def dock_plan(settled: tuple[Rect, Rect] | None, game: Rect, chat: Rect, dragging: bool) -> tuple[str, Rect | None]:
+def beside_left(chat: Rect, size: tuple[int, int], bounds: Rect | None = None) -> Rect:
+    """Rect of a window of fixed `size` docked on the LEFT of the chat window: right edge on the chat's left edge,
+    tops aligned; moved up when it would otherwise reach below `bounds` (never above the top of `bounds`)."""
+    top = chat[1]
+    if bounds is not None:
+        top = max(bounds[1], min(top, bounds[3] - size[1]))
+    return (chat[0] - size[0], top, chat[0], top + size[1])
+
+
+def dock_plan(settled: tuple[Rect, Rect] | None, game: Rect, chat: Rect, dragging: bool,
+              game_size: tuple[int, int] | None = None, bounds: Rect | None = None) -> tuple[str, Rect | None]:
     """Next step of the dock: ('game' | 'chat', rect to give that window), ('none', None) or ('wait', None).
 
     `settled` = the (game, chat) rects after the dock's previous step, None when the pair has just been docked.
-    The game window only changes when the user drags it (Alt-drag, see enable_grips), so a changed game rect
-    leads and the chat window follows; otherwise a changed chat window leads and the game follows. While a mouse
-    button is held (`dragging`) the game is only moved along, not resized: every resize makes the game rebuild its
-    UI, so that happens once, when the button is released ('wait' = keep `settled`, ask again)."""
+    The running game is never resized: its back buffer keeps the size it was launched with, a resize from outside
+    only stretches the picture and leaves the mouse hit-testing behind (2026-12-14, docs/re_notes.md). So the game
+    keeps `game_size` (the window size that matches its render size; None = the size it has) and is only moved:
+    - the user Alt-dragged the game (see enable_grips): the chat window follows;
+    - anything else changed (chat moved, resized, its left edge dragged): the game is put beside the chat window;
+    - a game window with the wrong size gets `game_size` back, once the mouse button is released ('wait')."""
     if settled == (game, chat):                             # nothing moved (also: a window that refused its target)
         return ('none', None)
-    if settled is not None and game != settled[0]:
+    size = game_size or size_of(game)
+    if settled is not None and game != settled[0] and size_of(game) == size:
         target = follow_right(settled[0], game, chat, MIN_CHAT_WIDTH)
         return ('chat', target) if target != chat else ('none', None)
-    target = follow_left(settled[1] if settled else chat, chat, game, MIN_GAME_WIDTH, MIN_GAME_HEIGHT)
+    target = beside_left(chat, size, bounds)
     if target == game:
         return ('none', None)
     if dragging and size_of(target) != size_of(game):
@@ -197,6 +210,7 @@ if sys.platform == 'win32':
 SW_HIDE = 0
 SW_SHOWNA = 8
 SW_RESTORE = 9
+SW_SHOWNOACTIVATE = 4
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
@@ -263,7 +277,8 @@ def place_game(hwnd: int, origin: tuple[int, int], size: tuple[int, int]) -> Rec
 
     SDL answers WM_WINDOWPOSCHANGING with the size it computed for a captioned window (2016x1431 for a 2000x1392
     client), so the size only sticks with SWP_NOSENDCHANGING (verified on 4.6.2)."""
-    user32.ShowWindow(hwnd, SW_RESTORE)
+    if user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
+        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)          # restore without taking the focus
     strip_caption(hwnd)
     enable_grips(hwnd)
     user32.SetWindowPos(hwnd, None, origin[0], origin[1], size[0], size[1],
@@ -272,8 +287,8 @@ def place_game(hwnd: int, origin: tuple[int, int], size: tuple[int, int]) -> Rec
 
 
 def set_game_rect(hwnd: int, rect: Rect) -> None:
-    """Move / resize the game window without activating it. A new size reaches the game as an SDL resize event
-    and it re-lays out its UI (verified on 4.6.2 at the main menu)."""
+    """Move the game window without activating it. Only pass a new size to give the window its render size back:
+    the game does not re-lay out for a size it did not choose (stretched picture, hit-testing left behind)."""
     user32.SetWindowPos(hwnd, None, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1],
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING)
 
@@ -288,7 +303,7 @@ def set_visible_rect(hwnd: int, target: Rect) -> None:
 
 def enable_grips(hwnd: int) -> None:
     """Mark the caption-less game window for the bridge core (native/src/mainthread.cpp): while Alt is held a drag
-    moves the window and a drag near an edge resizes it."""
+    moves the window (no resizing: the game cannot follow a new size while it runs)."""
     user32.SetPropW(hwnd, GRIP_PROP, 1)
 
 
@@ -319,7 +334,8 @@ def stack_behind(hwnd: int, front: int) -> None:
 
 def place_tiled(hwnd: int, target: Rect) -> Rect:
     """Move an ordinary app window so that its *visible* frame covers `target`."""
-    user32.ShowWindow(hwnd, SW_RESTORE)                      # un-maximise / un-minimise first
+    if user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
+        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)          # un-maximise / un-minimise, focus stays where it is
     left, top, right, bottom = target
     flags = SWP_NOZORDER | SWP_NOACTIVATE
     user32.SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags)

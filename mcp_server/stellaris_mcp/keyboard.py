@@ -19,6 +19,7 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_SCANCODE = 0x0008
 SW_RESTORE = 9
+SW_SHOWNOACTIVATE = 4
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
@@ -193,6 +194,13 @@ def focus(hwnd: int) -> bool:
             return True
         time.sleep(0.02)
     return False
+
+
+def show_no_activate(hwnd: int) -> None:
+    """Un-minimise the window without giving it the focus (a game launched in the background starts minimised).
+    A visible window is left alone, so is one the dock has hidden on purpose."""
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
 
 
 def force_english_layout(hwnd: int) -> None:

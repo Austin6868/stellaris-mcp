@@ -2,8 +2,9 @@
 
 Why: started from a background process (script / terminal) stellaris.exe comes up minimised at an arbitrary
 position. The game reads its window mode and resolution at start, so a layout change is written into the
-settings files before launch (tools/window_layout.py). While the game runs a side layout is applied to the live
-window instead (the game re-lays out its UI); going back to full screen needs the game closed.
+settings files before launch (tools/window_layout.py). A running game keeps the size it was launched with (its
+back buffer is never re-created: a window resized from outside shows a stretched picture and clicks land beside
+the buttons), so every layout change needs the game closed. Nothing here takes the focus in the side layout.
 
 Usage (.venv\\Scripts\\python tools\\launch_game.py ...):
   (no args)            launch with the layout the settings already hold, then place the windows
@@ -25,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mcp_server'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import window_dock  # noqa: E402
 import window_layout as wl  # noqa: E402
-from stellaris_mcp import config, keyboard  # noqa: E402
+from stellaris_mcp import config, game_ui, keyboard  # noqa: E402
 
 CHAT_EXE = 'claude.exe'
 
@@ -70,10 +71,10 @@ def place(tile_chat: bool, timeout: float = 120.0, size: tuple[int, int] | None 
     if size[0] >= screen_size()[0]:                       # full-screen layout: as before, no restyling
         wl.user32.ShowWindow(hwnd, wl.SW_RESTORE)
         wl.user32.SetWindowPos(hwnd, None, 0, 0, size[0], size[1], wl.SWP_NOZORDER)
+        wl.user32.SetForegroundWindow(hwnd)               # full screen: the game is the only thing to look at
         rect = wl.window_rect(hwnd)
     else:
-        rect = wl.place_game(hwnd, (work[0], work[1]), size)
-    wl.user32.SetForegroundWindow(hwnd)
+        rect = wl.place_game(hwnd, (work[0], work[1]), size)   # side layout: the focus stays with the chat
     print(f'game window {rect}, client {wl.client_size(hwnd)}, settings size {size}')
     chat = wl.chat_rect_for(work, size)
     if tile_chat and chat:
@@ -109,15 +110,15 @@ def main() -> None:
     args = ap.parse_args()
 
     running = game_running()
-    live_size = None                                      # side layout asked for while the game runs
+    live_size = game_ui.render_size() if running else None   # a running game keeps its render size
     if args.layout:
         w, h, windowed = wanted_layout(args.layout)
         if running or args.place_only:
-            if not windowed or not side_layout():
-                raise SystemExit(f'layout {args.layout}: close the game first (switching between full screen and '
-                                 'a window is read at start; the game rewrites the settings on exit)')
-            live_size = (w, h)
-            print(f'game is running: its window is resized live to {w}x{h} (settings files left alone)')
+            have = live_size or wl.current_game_size(config.USER_DIR)
+            if not windowed or not side_layout(have) or have != (w, h):
+                raise SystemExit(f'layout {args.layout} = {w}x{h}, the game runs at {have}: close the game first '
+                                 '(window mode and resolution are read at start; a window resized from outside '
+                                 'only shows a stretched picture)')
         elif wl.current_game_size(config.USER_DIR) != (w, h):
             wl.apply_display_settings(config.USER_DIR, w, h, windowed)
             print(f'display settings written: {w}x{h} {"windowed" if windowed else "borderless"}')

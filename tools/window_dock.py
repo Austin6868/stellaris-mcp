@@ -2,10 +2,10 @@
 
 While this runs (started by `launch_game.py` in the side layout, windowless via pythonw):
 - the game has no taskbar / Alt-Tab entry of its own;
-- it stays glued to the left edge of the Claude window and takes its top and height: moving the Claude window
-  moves the game, dragging the Claude window's left edge is the splitter between the two;
-- Alt-drag inside the game moves the pair, Alt-drag near a game edge resizes the game (bridge core,
-  native/src/mainthread.cpp) and the Claude window follows;
+- it stays glued to the left edge of the Claude window, tops aligned, and keeps its own size: moving or resizing
+  the Claude window moves the game. The game is never resized while it runs (its picture would only be stretched
+  and clicks would land beside the buttons); a new size = `launch_game.py --layout side:<chat width>`;
+- Alt-drag inside the game moves the pair (bridge core, native/src/mainthread.cpp);
 - minimising the Claude window hides the game, restoring it brings the game back;
 - activating either window raises the other one with it.
 If the Claude window goes away the game becomes an ordinary window again; the dock ends when the game exits.
@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mcp_server'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import window_layout as wl  # noqa: E402
-from stellaris_mcp import keyboard  # noqa: E402
+from stellaris_mcp import game_ui, keyboard  # noqa: E402
 
 CHAT_EXE = 'claude.exe'
 MUTEX_NAME = 'stellaris_mcp_window_dock'
@@ -79,6 +79,7 @@ class Dock:
         self.mode = 'free'
         self.settled: tuple[wl.Rect, wl.Rect] | None = None     # (game, chat) rects after the last glue step
         self.last_fg: int | None = None
+        self.game_size: tuple[int, int] | None = None           # window size that matches the game's render size
         self.game_lost_at: float | None = None
 
     def alive(self, hwnd: int | None) -> bool:
@@ -89,6 +90,7 @@ class Dock:
         if not self.alive(self.game):
             self.game = keyboard.find_game_window() or find_game_any()
             self.mode, self.settled = 'free', None              # a new window starts undocked
+            self.game_size = None
             if not self.game:
                 self.game_lost_at = self.game_lost_at or time.time()
                 return time.time() - self.game_lost_at < GAME_GONE_GRACE_S
@@ -135,9 +137,23 @@ class Dock:
             self.last_fg = fg
         return True
 
+    def fixed_game_size(self, game: wl.Rect) -> tuple[int, int] | None:
+        """The window size the game must keep = its render size (system.log) plus the window frame. A size the game
+        took by itself afterwards (resolution changed in its settings menu) becomes the new truth."""
+        now = wl.size_of(game)
+        if self.game_size is None:
+            rendered = game_ui.render_size()
+            if rendered:
+                client = wl.client_size(self.game)
+                self.game_size = (rendered[0] + now[0] - client[0], rendered[1] + now[1] - client[1])
+        elif self.settled is not None and wl.size_of(self.settled[0]) == self.game_size != now:
+            self.game_size = now
+        return self.game_size
+
     def glue(self) -> None:
         game, chat = wl.window_rect(self.game), wl.visible_rect(self.chat)
-        who, target = wl.dock_plan(self.settled, game, chat, wl.left_button_down())
+        who, target = wl.dock_plan(self.settled, game, chat, wl.left_button_down(), self.fixed_game_size(game),
+                                   wl.work_area())
         if who == 'wait':
             return
         if who == 'game':

@@ -1,101 +1,224 @@
-"""开新局时点游戏界面按钮（主菜单 New Game → 选帝国 Select → 游戏设置 Play）。
+"""Start a new game through the front-end UI (main menu New Game -> Select -> Play) without taking the focus.
 
-为什么要点界面：前端"开新局"标志（DLL launch_new_game）能直接让游戏开局，但玩家帝国是在选帝国界面点 Select 时才写进游戏设置的，
-这一步的函数还没逆向出来（TODO(RE)：CSelectEmpireDesignView 的 "next" 按钮回调）。直接置位开出来的是没有玩家的观察者局（2026-11-30 实测）。
-所以这里用鼠标点这三个按钮，每步之后用管道核对结果。
+Why the UI at all: the front-end "new game" flag (DLL launch_new_game) starts a game directly, but the player empire
+is only written into the game setup when Select is pressed in the empire dialog, and that callback is not reverse
+engineered (TODO(RE): the "next" button of CSelectEmpireDesignView). Setting the flag alone gives an observer game
+without a player (verified 2026-11-30). So the three buttons are operated and every step is checked.
 
-坐标是游戏客户区的比例，2026-11-30 在本机 3440x1440 无边框窗口、默认界面缩放下量的（电脑操控截图）。
-换分辨率 / 界面缩放后要重新量。游戏设置（难度、铁人、星系大小、胜利年份）沿用上次开局时界面里的选择（游戏自己记住），
-帝国用选帝国列表默认选中的那个（列表第一项 = 联合国 UNE）。
+Input model (verified 2026-12-14 on 4.6.2 at the main menu, docs/re_notes.md "Focus-free input"):
+- Keys: posted WM_KEYDOWN / WM_KEYUP reach the game while another window has the focus (keyboard.post_key).
+  RETURN = Select in the empire dialog and Play in the game-details dialog, ESCAPE = back. The main menu's
+  New Game button has no shortcut, so that one needs the mouse.
+- Mouse: the engine polls the real cursor position; posted button messages are accepted without focus as long as
+  the real cursor is on the target. A click = park the cursor, post MOVE / DOWN / UP, put the cursor back
+  (about half a second). The foreground window never changes, so the user's typing is not interrupted.
+- Coordinates: the game hit-tests in back-buffer pixels. The back buffer is created at launch (`Resolution=WxH`
+  in logs/system.log) and does NOT follow a later resize of the window from outside: the picture is stretched,
+  the hit-testing is not. Clicks are therefore only issued while the client area equals the render size.
+
+Game settings (difficulty, ironman, galaxy size, victory year) are whatever the game remembers from the last
+setup; the empire is the one selected by default in the list (first entry = United Nations of Earth).
 """
 from __future__ import annotations
 
 import ctypes
+import re
+import struct
 import time
 from ctypes import wintypes
 
-from . import keyboard
+from . import config, keyboard
 
-user32 = ctypes.windll.user32
+u32 = ctypes.WinDLL('user32', use_last_error=True)       # own handles: argtypes set here stay local to this module
+gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
+for _f in (u32.GetDC, gdi32.CreateCompatibleDC, gdi32.CreateCompatibleBitmap, gdi32.SelectObject):
+    _f.restype = ctypes.c_void_p
+u32.GetDC.argtypes = [ctypes.c_void_p]
+u32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+u32.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+u32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+u32.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+u32.ClientToScreen.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.POINT)]
+u32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+u32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+gdi32.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+gdi32.DeleteDC.argtypes = [ctypes.c_void_p]
+gdi32.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p,
+                            ctypes.c_void_p, ctypes.c_uint]
 
-# 客户区比例（x, y）
-NEW_GAME_BUTTON = (0.0408, 0.3155)   # 主菜单左侧 "New Game"
-SELECT_BUTTON = (0.6384, 0.7256)     # 选帝国对话框右下 "Select"
-PLAY_BUTTON = (0.6384, 0.7256)       # 游戏设置对话框右下 "Play"（和 Select 同一位置）
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0200, 0x0201, 0x0202
+MK_LBUTTON = 0x0001
+PW_FULL = 3                              # PW_CLIENTONLY | PW_RENDERFULLCONTENT: works for a covered D3D window
+VK_RETURN, SC_RETURN = 0x0D, 0x1C
+VK_ESCAPE, SC_ESCAPE = 0x1B, 0x01
 
-MOUSEEVENTF_MOVE = 0x0001
-MOUSEEVENTF_LEFTDOWN = 0x0002
-MOUSEEVENTF_LEFTUP = 0x0004
-MOUSEEVENTF_ABSOLUTE = 0x8000
-MOUSEEVENTF_VIRTUALDESK = 0x4000
+# Main menu (interface/frontend: CENTER_LEFT anchored, gui scale 1.0): the New Game button's centre is 140 px from
+# the left edge and 266 px above the vertical middle. Checked at 3440x1440 (140, 454) and 2000x1392 (140, 430).
+NEW_GAME_X = 140
+NEW_GAME_ABOVE_MIDDLE = 266
+# Empire dialog: the list is anchored to the top left corner; rows are 70 px high, below Random and Create New.
+# The list remembers the row that was selected last (2026-12-14: a test click on Voor Technocracy was still
+# selected the next time the dialog opened), so the first row is clicked every time.
+EMPIRE_ROW_X = 150
+FIRST_EMPIRE_ROW_Y = 262
+
+HOVER_S = 0.15                           # cursor parked -> the engine has seen the hover (it polls once per frame)
+PRESS_S = 0.10
+RELEASE_S = 0.20
+SCREEN_CHANGED = 8.0                     # mean abs pixel difference of the middle of the screen; the animated menu
+#                                          background alone gives about 1.6, a dialog opening well over 10
 
 
-def _client_to_screen(hwnd: int, fx: float, fy: float) -> tuple[int, int]:
+def client_size(hwnd: int) -> tuple[int, int]:
     r = wintypes.RECT()
-    user32.GetClientRect(hwnd, ctypes.byref(r))
-    p = wintypes.POINT(int(r.right * fx), int(r.bottom * fy))
-    user32.ClientToScreen(hwnd, ctypes.byref(p))
-    return p.x, p.y
+    u32.GetClientRect(hwnd, ctypes.byref(r))
+    return r.right, r.bottom
 
 
-def _mouse(flags: int, x: int = 0, y: int = 0) -> keyboard.INPUT:
-    inp = keyboard.INPUT()
-    inp.type = 0  # INPUT_MOUSE
-    inp.u.mi = keyboard.MOUSEINPUT(x, y, 0, flags, 0, 0)
-    return inp
+def parse_render_size(log_text: str) -> tuple[int, int] | None:
+    """The last `Resolution=WxH` of a system.log text: the back-buffer size of that run of the game."""
+    found = re.findall(r'\bResolution=(\d+)x(\d+)', log_text)
+    return (int(found[-1][0]), int(found[-1][1])) if found else None
 
 
-def click(hwnd: int, fx: float, fy: float) -> None:
-    """把游戏窗口切到前台，在客户区比例 (fx, fy) 处左键单击。前台不是游戏就抛 FocusLost。"""
+def render_size() -> tuple[int, int] | None:
+    """Back-buffer size of the running game (logs/system.log is rewritten at every launch). None when unknown."""
     try:
-        user32.SetProcessDPIAware()
-    except Exception:
-        pass
-    if not keyboard.focus(hwnd):
-        raise keyboard.FocusLost('could not bring the game window to the front')
-    x, y = _client_to_screen(hwnd, fx, fy)
-    vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)    # SM_XVIRTUALSCREEN / SM_YVIRTUALSCREEN
-    vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)    # SM_CXVIRTUALSCREEN / SM_CYVIRTUALSCREEN
-    ax = int((x - vx) * 65535 / max(vw - 1, 1))
-    ay = int((y - vy) * 65535 / max(vh - 1, 1))
-    absf = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
-    keyboard._send([_mouse(MOUSEEVENTF_MOVE | absf, ax, ay)])
-    time.sleep(0.15)
-    if user32.GetForegroundWindow() != hwnd:
-        raise keyboard.FocusLost('game window lost focus before the click')
-    keyboard._send([_mouse(MOUSEEVENTF_LEFTDOWN | absf, ax, ay)])
-    time.sleep(0.08)
-    keyboard._send([_mouse(MOUSEEVENTF_LEFTUP | absf, ax, ay)])
+        return parse_render_size((config.USER_DIR / 'logs' / 'system.log').read_text('utf-8', errors='replace'))
+    except OSError:
+        return None
+
+
+def grab(hwnd: int) -> tuple[bytes, int, int]:
+    """The game's client area as BGRA bytes (PrintWindow: needs neither focus nor an uncovered window)."""
+    w, h = client_size(hwnd)
+    sdc = u32.GetDC(None)
+    mdc = gdi32.CreateCompatibleDC(sdc)
+    bmp = gdi32.CreateCompatibleBitmap(sdc, w, h)
+    try:
+        gdi32.SelectObject(mdc, bmp)
+        u32.PrintWindow(hwnd, mdc, PW_FULL)
+        header = struct.pack('<IiiHHIIiiII', 40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        gdi32.GetDIBits(mdc, bmp, 0, h, buf, header, 0)
+    finally:
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mdc)
+        u32.ReleaseDC(None, sdc)
+    return buf.raw, w, h
+
+
+def middle_difference(a: tuple[bytes, int, int], b: tuple[bytes, int, int]) -> float:
+    """Mean absolute difference of the middle third x middle half of two grabs (sampled). 255 when sizes differ."""
+    (pa, w, h), (pb, w2, h2) = a, b
+    if (w, h) != (w2, h2) or not w or not h:
+        return 255.0
+    x0, x1 = w // 3, 2 * w // 3
+    total = count = 0
+    for y in range(h // 4, 3 * h // 4, 4):
+        ra, rb = pa[(y * w + x0) * 4:(y * w + x1) * 4:7], pb[(y * w + x0) * 4:(y * w + x1) * 4:7]
+        total += sum(abs(p - q) for p, q in zip(ra, rb))
+        count += len(ra)
+    return total / max(count, 1)
+
+
+def wait_screen_change(hwnd: int, before: tuple[bytes, int, int], timeout_s: float) -> bool:
+    """True as soon as the middle of the game's picture differs clearly from `before` (a dialog opened / changed)."""
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        time.sleep(0.3)
+        if middle_difference(before, grab(hwnd)) > SCREEN_CHANGED:
+            return True
+    return False
+
+
+def click(hwnd: int, x: int, y: int) -> None:
+    """Left click at client pixel (x, y) of the game without activating it: the real cursor is parked on the point
+    for about half a second (the engine reads the real cursor position) and then put back where it was."""
+    p = wintypes.POINT(x, y)
+    u32.ClientToScreen(hwnd, ctypes.byref(p))
+    old = wintypes.POINT()
+    u32.GetCursorPos(ctypes.byref(old))
+    lp = (y << 16) | (x & 0xFFFF)
+    try:
+        u32.SetCursorPos(p.x, p.y)
+        u32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp)
+        time.sleep(HOVER_S)
+        u32.SetCursorPos(p.x, p.y)                       # the user may have nudged the mouse meanwhile
+        u32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp)
+        u32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp)
+        time.sleep(PRESS_S)
+        u32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lp)
+        time.sleep(RELEASE_S)
+    finally:
+        u32.SetCursorPos(old.x, old.y)
 
 
 def new_game_from_menu(pipe, wait_s: float = 120.0) -> dict:
-    """在主菜单里开新局：New Game → Select → Play，然后等游戏进局并确认有玩家国家。返回步骤记录。"""
-    steps = []
+    """Main menu -> New Game -> Select -> Play, then wait until the game is running. Returns the step log.
+    Never takes the focus; the mouse cursor jumps into the game window twice for about half a second (New Game,
+    then the first empire of the list = United Nations of Earth while no custom empire is listed above it)."""
+    steps: list[str] = []
 
     def state() -> str:
         import json
         out = pipe.request('lifecycle_status').get('output') or '{}'
         return json.loads(out).get('state', 'unknown')
 
+    def fail(error: str) -> dict:
+        return {'ok': False, 'steps': steps, 'error': error}
+
     if state() != 'front_end':
         raise RuntimeError('not in the main menu (run exit_to_menu first)')
     hwnd = keyboard.find_game_window()
     if not hwnd:
         raise RuntimeError('game window not found')
-    for name, (fx, fy), pause in (('New Game', NEW_GAME_BUTTON, 4.0), ('Select', SELECT_BUTTON, 4.0), ('Play', PLAY_BUTTON, 0.5)):
-        click(hwnd, fx, fy)
-        steps.append(f'clicked {name}')
-        time.sleep(pause)
+    try:
+        u32.SetProcessDPIAware()
+    except Exception:  # noqa: BLE001
+        pass
+    keyboard.show_no_activate(hwnd)
+    size, rendered = client_size(hwnd), render_size()
+    if rendered and rendered != size:
+        return fail(f'the game window is {size[0]}x{size[1]} but the game renders {rendered[0]}x{rendered[1]}: its '
+                    'picture is stretched and clicks would land beside the buttons. Give the window its render size '
+                    'back (the dock, tools/window_dock.py, does that) or restart the game with tools/launch_game.py')
+
+    menu = grab(hwnd)
+    for attempt in (1, 2):
+        click(hwnd, NEW_GAME_X, size[1] // 2 - NEW_GAME_ABOVE_MIDDLE)
+        if wait_screen_change(hwnd, menu, 5.0):
+            steps.append('clicked New Game' + (' (second try)' if attempt == 2 else ''))
+            break
+    else:
+        return fail('the empire dialog did not open after two clicks on New Game (is the game window hidden, or is '
+                    'another dialog open in the menu?)')
+    time.sleep(1.0)
+    click(hwnd, EMPIRE_ROW_X, FIRST_EMPIRE_ROW_Y)
+    steps.append('clicked the first empire of the list')
+    time.sleep(0.8)
+    empire_dialog = grab(hwnd)
+    keyboard.post_key(hwnd, VK_RETURN, SC_RETURN)
+    if not wait_screen_change(hwnd, empire_dialog, 6.0):
+        keyboard.post_key(hwnd, VK_ESCAPE, SC_ESCAPE)
+        return fail('RETURN did not take the empire dialog to the game details (closed the dialog again)')
+    steps.append('Select (RETURN)')
+    time.sleep(1.0)
+    keyboard.post_key(hwnd, VK_RETURN, SC_RETURN)
+    steps.append('Play (RETURN)')
     t0 = time.time()
     while time.time() - t0 < wait_s:
         time.sleep(2)
         try:
             if state() == 'in_game':
                 break
-        except Exception:  # 载入期间管道可能暂时不响应
+        except Exception:  # noqa: BLE001  (the pipe may not answer while the game loads)
             pass
     else:
-        return {'ok': False, 'steps': steps, 'error': 'game did not start within %ds (a click may have missed; check the screen)' % wait_s}
+        return fail('the game did not start within %ds after Play' % wait_s)
     steps.append('in game after %.0fs' % (time.time() - t0))
     time.sleep(3)
     info = pipe.request('game_info')

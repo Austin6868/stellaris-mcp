@@ -396,3 +396,33 @@ def test_subprocesses_do_not_open_console_windows():
                 if 'CREATE_NO_WINDOW' not in seg and not any(rel == f and tok in seg for f, tok in allowed):
                     bad.append(f'{rel}:{node.lineno}: subprocess.{node.func.attr} without CREATE_NO_WINDOW')
     assert not bad, '\n'.join(bad)
+
+
+def test_nothing_takes_the_focus_from_the_user():
+    """User 2026-12-14: "whenever game is made active it interrupts my typing". new_game brought the game to the
+    foreground to click, load_game restored it with SW_RESTORE (which activates). Input goes to the game as posted
+    messages (keyboard.post_key, game_ui.click); windows are shown with SW_SHOWNOACTIVATE / SW_SHOWNA.
+    Allowed: keyboard.focus (the M0 SendInput fallback, STELLARIS_TRIGGER=keyboard) and the full-screen launch."""
+    allowed = {('mcp_server/stellaris_mcp/keyboard.py', 'focus'), ('mcp_server/stellaris_mcp/keyboard.py', 'run_console_line'),
+               ('tools/launch_game.py', 'place')}
+    activating = {'SetForegroundWindow', 'SetActiveWindow', 'SetFocus', 'BringWindowToTop', 'SwitchToThisWindow'}
+    bad = []
+    files = [p for d in ('mcp_server', 'tools', '.claude/skills/stellaris-minister/scripts') for p in (ROOT / d).rglob('*.py')]
+    for p in files:
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.startswith('tools/re/'):
+            continue
+        src = p.read_text(encoding='utf-8')
+        for fn in [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)]:
+            if (rel, fn.name) in allowed:
+                continue
+            for node in ast.walk(fn):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', '')
+                seg = ast.get_source_segment(src, node) or ''
+                if name in activating or name == 'focus':
+                    bad.append(f'{rel}:{node.lineno}: {name} in {fn.name}')
+                elif name == 'ShowWindow' and not any(tok in seg for tok in ('SW_HIDE', 'SW_SHOWNA', 'SW_SHOWNOACTIVATE')):
+                    bad.append(f'{rel}:{node.lineno}: ShowWindow that activates in {fn.name}: {seg}')
+    assert not bad, '\n'.join(bad)

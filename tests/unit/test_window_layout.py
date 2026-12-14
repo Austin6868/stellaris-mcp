@@ -102,20 +102,44 @@ def test_chat_follows_the_game_window():
 
 def test_dock_plan():
     assert WL.dock_plan((GAME, CHAT), GAME, CHAT, False) == ('none', None)
-    # just docked, game somewhere else with another height: it is glued to the chat window
-    assert WL.dock_plan(None, (466, 0, 2166, 1200), CHAT, False) == ('game', (300, 0, 2000, 1392))
+    # just docked, game somewhere else: it is glued to the chat window and keeps its size
+    assert WL.dock_plan(None, (466, 0, 2166, 1200), CHAT, False) == ('game', (300, 0, 2000, 1200))
     # chat dragged: the game moves along at once, even while the button is down
     moved = (2100, 10, 3540, 1402)
     assert WL.dock_plan((GAME, CHAT), GAME, moved, True) == ('game', (100, 10, 2100, 1402))
-    # splitter dragged: one game resize, when the button is released
+    # the chat's left edge dragged or its height changed: the game is moved, never resized
     split = (1800, 0, 3440, 1392)
-    assert WL.dock_plan((GAME, CHAT), GAME, split, True) == ('wait', None)
-    assert WL.dock_plan((GAME, CHAT), GAME, split, False) == ('game', (0, 0, 1800, 1392))
-    # the user dragged the game: the chat follows, live
-    assert WL.dock_plan((GAME, CHAT), (0, 0, 1800, 1392), CHAT, True) == ('chat', (1800, 0, 3440, 1392))
+    assert WL.dock_plan((GAME, CHAT), GAME, split, True) == ('game', (-200, 0, 1800, 1392))
+    assert WL.dock_plan((GAME, CHAT), GAME, (2000, 100, 3440, 900), False) == ('game', (0, 100, 2000, 1492))
+    # the user dragged the game (Alt-drag): the chat follows, live
+    assert WL.dock_plan((GAME, CHAT), (100, 50, 2100, 1442), CHAT, True) == ('chat', (2100, 50, 3540, 1442))
     # a window that refused its target (settled = the facts) is not pushed again and again
     stuck = ((0, 0, 1800, 1392), (1900, 0, 3440, 1392))
     assert WL.dock_plan(stuck, stuck[0], stuck[1], False) == ('none', None)
+
+
+def test_dock_never_leaves_the_game_stretched():
+    """2026-12-14: the game keeps its launch back buffer; a window of another size shows a stretched picture and
+    hit-tests beside the buttons. The dock gives the render size back and never plans another size."""
+    size, work = (2000, 1392), (0, 0, 3440, 1392)
+    shrunk, chat = (1134, 102, 2759, 1257), (2759, 102, 3440, 1257)
+    # wrong size: corrected when the mouse button is up; moved up so that it does not reach below the work area
+    assert WL.dock_plan(None, shrunk, chat, True, size, work) == ('wait', None)
+    assert WL.dock_plan(None, shrunk, chat, False, size, work) == ('game', (759, 0, 2759, 1392))
+    # a game whose size changed is never taken as "the user dragged it" (the chat does not adapt to a wrong size)
+    assert WL.dock_plan((GAME, CHAT), (0, 0, 1800, 1392), CHAT, False, size, work) == ('game', GAME)
+    for chat_now in ((1800, 0, 3440, 1392), (2000, 0, 3000, 1000), (2300, 40, 3740, 900)):
+        who, target = WL.dock_plan((GAME, CHAT), GAME, chat_now, False, size, work)
+        assert who == 'none' or (who == 'game' and WL.size_of(target) == size), chat_now
+    assert WL.beside_left((2000, 500, 3440, 900), size, work) == (0, 0, 2000, 1392)
+    assert WL.beside_left((2000, 500, 3440, 900), size) == (0, 500, 2000, 1892)
+
+
+def test_render_size_from_system_log():
+    from stellaris_mcp import game_ui
+    log = '[x] Resolution=1920x1080\n\tsomething\n\tResolution=2000x1392\n\tMultisampling=0\n'
+    assert game_ui.parse_render_size(log) == (2000, 1392)
+    assert game_ui.parse_render_size('no such line') is None
 
 
 def test_game_resize_skips_sdl_size_veto():

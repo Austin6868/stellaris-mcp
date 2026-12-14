@@ -1407,6 +1407,8 @@ Verified on 4.6.2 (2026-12-14, 3440x1440 screen, work area 3440x1392):
   not reserve space for a foreign child window. Static reasoning, not tried.
 
 ### Drag and resize of the docked game (2026-12-14, verified live on 4.6.2 at the main menu)
+**SUPERSEDED the same day by "Focus-free input, and why the running game is never resized" below: the resize claims
+in this section are wrong (the picture is only stretched). Kept for the mechanism (grip prop, subclass proc).**
 Corrects the first version of this section: the windowed game CAN be resized while it runs.
 - An outside `SetWindowPos` with a new size makes the game re-lay out its UI, and mouse hit-testing stays right (hover
   highlight checked at 2166x1372). `launch_game.py --layout side[:w]` on a running windowed game now just resizes it.
@@ -1421,6 +1423,37 @@ Corrects the first version of this section: the windowed game CAN be resized whi
   the dock then pushes it left instead. A window that refused its target is not re-glued in a loop (`settled` pair).
 - Not verified: resize in the middle of a campaign (many open windows), whether the game writes the new size to its
   settings on exit, simulation speed while hidden.
+
+### Focus-free input, and why the running game is never resized (2026-12-14, verified live on 4.6.2, main menu)
+User: "whenever game is made active it interrupts my typing", then "maybe actuation (mouse + keyboard) could be focus
+free too?". Causes: `new_game` called `keyboard.focus` (Alt tap + `SetForegroundWindow`) to click New Game, `load_game`
+restored the window with `ShowWindow(SW_RESTORE)` (activates), `launch_game.py` set the game foreground.
+- Keyboard: `PostMessage(WM_KEYDOWN / WM_KEYUP)` reaches the game without focus (`keyboard.post_key`). Main menu:
+  RETURN = Select in the empire dialog and Play in the game details, ESC = back. New Game has no shortcut.
+- Mouse: the engine does not take the position from the message; it polls the real cursor (`GetCursorPos`) every
+  frame. Posted `WM_MOUSEMOVE / WM_LBUTTONDOWN / WM_LBUTTONUP` do work on an unfocused window when the real cursor is
+  parked on the target first: `game_ui.click` = save cursor, `SetCursorPos`, post move / down / up (0.15 / 0.10 / 0.20 s
+  apart), restore cursor; 0.45 s in all. Foreground window unchanged, checked for New Game and for an empire row.
+  A click with no cursor jump at all would need an in-process hook of `GetCursorPos` (IAT): not built.
+- The back buffer keeps the launch size (`system.log`: last `Resolution=WxH`, `game_ui.render_size`). An outside
+  resize does NOT re-lay out the UI: the picture is stretched into the window and hit-testing stays in back-buffer
+  pixels, so clicks at window coordinates miss (the "hover highlight at 2166x1372" check above was luck: a wide
+  button). Hence: `dock_plan` never resizes the game and gives a wrong-sized window its render size back
+  (`window_dock.fixed_game_size`); the core's grips are move-only (Alt-drag = `HTCAPTION`, no edge codes, no
+  `WM_GETMINMAXINFO`); `launch_game.py --layout` refuses another size while the game runs; `new_game_from_menu`
+  refuses when client size != render size. A new size = close the game, `launch_game.py --layout side:<chat width>`.
+- Click targets in render pixels (UI scale 1.0): New Game = (140, H/2 - 266) (the menu is vertically centred);
+  the empire list is top-left anchored, first prescripted row (United Nations of Earth) = (150, 262), rows 70 px.
+  The list remembers the last selected row (a test click on Voor Technocracy was still selected when the dialog was
+  reopened), so `new_game_from_menu` clicks the first row every time and `new_game` warns when the started empire
+  is not the UNE (custom empires would be listed above it: not checked, the user has none).
+- Screen checks: `game_ui.middle_difference` (mean abs difference of the middle of two PrintWindow grabs). Idle menu
+  drift <= 2.3 over 6 s, dialog drift <= 1.3; menu -> empire dialog 37.8, dialog -> game details 33.6, row change
+  15.4. Threshold `SCREEN_CHANGED` = 8.
+- Static check: `test_nothing_takes_the_focus_from_the_user` (only `keyboard.focus` / `run_console_line`, the M0
+  SendInput fallback, and the full-screen launch may activate a window).
+- Not verified: the complete `new_game` run with these pieces (Play was not pressed: the minister starts campaign 9);
+  the side-layout launch without `SetForegroundWindow` (the game was not restarted).
 
 ### Hook roles for a session in the wrong checkout (2026-12-14)
 `start_session` from a worktree session lands in the worktree even with `use_worktree: false`, and the hooks took the role

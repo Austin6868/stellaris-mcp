@@ -98,32 +98,15 @@ void drain() {
 
 // ---- window grips (2026-12-14) ----
 // In the side layout the game window has no caption and no frame (tools/window_layout.py strips them and sets the
-// window property below). While Alt is held the whole window acts as a caption (drag = move) and a band along its
-// edges as a resize border; without Alt nothing changes for the game. SDL pins a non-resizable window to its own
-// size, so for a window with the property WM_GETMINMAXINFO / WM_WINDOWPOSCHANGING bypass SDL's window procedure.
-// The game follows the new size by itself (it re-lays out its UI on SDL's resize event; verified on 4.6.2).
+// window property below). While Alt is held the whole window acts as a caption (drag = move); without Alt nothing
+// changes for the game. There is deliberately no resize border: the game keeps the back buffer it was launched
+// with, a window resized from outside only gets a stretched picture while the mouse hit-testing stays in
+// back-buffer pixels (found 2026-12-14: clicks landed beside the buttons). A new size = restart with new settings.
+// SDL pins a non-resizable window in WM_WINDOWPOSCHANGING (it answers with the size of a captioned window), so for
+// a window with the property that message bypasses SDL's window procedure.
 const wchar_t kGripProp[] = L"stellaris_mcp_grips";
-const int kGripBand = 16;
-const LONG kMinTrackW = 1280;
-const LONG kMinTrackH = 720;
 
 bool grips_on(HWND hwnd) { return GetPropW(hwnd, kGripProp) != nullptr; }
-
-LRESULT grip_hit(HWND hwnd, LPARAM lp) {
-    RECT r{};
-    if (!GetWindowRect(hwnd, &r)) return HTCLIENT;
-    const int x = static_cast<short>(LOWORD(lp));
-    const int y = static_cast<short>(HIWORD(lp));
-    const bool left = x < r.left + kGripBand;
-    const bool right = x >= r.right - kGripBand;
-    const bool top = y < r.top + kGripBand;
-    const bool bottom = y >= r.bottom - kGripBand;
-    if (top) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
-    if (bottom) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
-    if (left) return HTLEFT;
-    if (right) return HTRIGHT;
-    return HTCAPTION;
-}
 
 LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_msg && g_msg != 0) {
@@ -132,16 +115,7 @@ LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
         case WM_NCHITTEST:
-            if ((GetAsyncKeyState(VK_MENU) & 0x8000) && grips_on(hwnd)) return grip_hit(hwnd, lp);
-            break;
-        case WM_GETMINMAXINFO:
-            if (grips_on(hwnd)) {
-                DefWindowProcW(hwnd, msg, wp, lp);
-                auto* info = reinterpret_cast<MINMAXINFO*>(lp);
-                info->ptMinTrackSize.x = kMinTrackW;
-                info->ptMinTrackSize.y = kMinTrackH;
-                return 0;
-            }
+            if ((GetAsyncKeyState(VK_MENU) & 0x8000) && grips_on(hwnd)) return HTCAPTION;
             break;
         case WM_WINDOWPOSCHANGING:
             if (grips_on(hwnd)) return DefWindowProcW(hwnd, msg, wp, lp);

@@ -92,9 +92,9 @@ def _exit_to_menu(ctx, confirm: bool = False) -> dict:
     return {'ok': False, 'error': '30 秒内没回到主菜单', 'state': _lifecycle(pipe).get('state')}
 
 
-@action('new_game', '【会改动游戏】在主菜单开新局：点 New Game → Select（列表默认的帝国 = 联合国 UNE）→ Play。'
+@action('new_game', '【会改动游戏】在主菜单开新局：点 New Game → 选帝国列表第一行（联合国 UNE，开局后核对帝国名）→ Select→ Play。'
         '难度 / 铁人 / 星系大小 / 胜利年份沿用游戏记住的上次设置（现在：ensign、非铁人、medium、victory_year 300），开局后读出来给你核对。'
-        '会短暂把游戏窗口切到前台并点鼠标。在局里时先 save_game + exit_to_menu',
+        '不抢焦点（按键和点击都是投递给游戏窗口的消息）；鼠标指针会两次跳到游戏窗口上各约半秒再回来（点 New Game、点帝国列表第一行）。窗口被拉伸（大小 ≠ 渲染分辨率）时拒绝执行。在局里时先 save_game + exit_to_menu',
         params={})
 def _new_game(ctx) -> dict:
     import re as _re
@@ -138,6 +138,9 @@ def _new_game(ctx) -> dict:
         return res
     _, c = s.country(me)
     res.update({'date': s.date, 'player_country': me, 'empire': render(c.get('name')), 'settings': settings})
+    if 'United Nations of Earth' not in str(res['empire']) and '联合国' not in str(res['empire']):
+        res['warning'] = (f"the empire is {res['empire']!r}, not the United Nations of Earth: the first row of the "
+                          'empire list was something else. exit_to_menu and report it to the tool maker')
     return res
 
 
@@ -318,7 +321,7 @@ def _load_game_locked(ctx, target, meta) -> dict:
     steps.append(f'in game after {_t.time() - t0:.0f}s')
     hwnd = keyboard.find_game_window()
     if hwnd:  # 后台启动的游戏会最小化
-        keyboard.user32.ShowWindow(hwnd, 9)
+        keyboard.show_no_activate(hwnd)
     s = None
     for _ in range(5):  # 刚进局时导出存档偶尔访问冲突（被 SEH 兜住），稍等重试
         _t.sleep(4)

@@ -29,6 +29,12 @@ import os as _os  # noqa: E402
 FAIR_PLAY = _os.environ.get('STELLARIS_FAIR_PLAY', '1') != '0'
 _FAIR_OK = [re.compile(x) for x in (r'^game_paused( (true|false))?$', r'^(game_)?speed [1-5]$', r'^help( [a-z_]+)?$',
                                      r'^debug_dumpgamestate [A-Za-z0-9_]*$', r'^effect log = "[^"]*"$')]
+# Leader capacity (2026-12-14): the cap is not in the save, and the leaders screen shows it. The only `trigger` lines
+# let through read our own country's country_<class>_cap_add modifiers, behind `is_scope_type = country is_ai = no`
+# (the console scope is whatever is selected in the game; is_ai = no pins it to the player's country).
+_CAP_CHECK = r'check_modifier_value = \{ modifier = country_[a-z]+_cap_add value [<>=] -?\d+ \}'
+_FAIR_OK.append(re.compile(r'^trigger AND = \{ is_scope_type = country is_ai = no (NOR = \{ (' + _CAP_CHECK + r' )+\}|'
+                           + _CAP_CHECK + r') \}$'))
 
 
 class FairPlayError(ValueError):

@@ -24,6 +24,152 @@ def _leader_row(s, lid: str, l: dict) -> dict:
             'assigned_to': ({'type': loc.get('type'), 'id': loc.get('id')} if loc else None)}
 
 
+# ---------------- leader capacity (per class; the "3 / 3" on the leaders screen) ----------------
+# Not in the save. cap = leader_capacity of the class (common/leader_classes) + country_<class>_cap_add
+# + country_leader_cap_add; the two modifiers are read with console `trigger check_modifier_value` on our own country
+# (read-only; whitelisted in console.py). One probe when every modifier is 0, which is the usual case.
+_cap_cache: dict = {}
+
+
+def _class_base_caps() -> dict:
+    """{class: leader_capacity} for the classes that have one (envoys have none)."""
+    from . import config
+    from .clausewitz import parse_bytes
+    out: dict = {}
+    for f in sorted((config.GAME_DIR / 'common' / 'leader_classes').glob('*.txt')):
+        try:
+            d = parse_bytes(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(d, dict):
+            continue
+        for k, v in d.items():
+            if not isinstance(v, dict) or 'leader_capacity' not in v:
+                continue
+            n = v['leader_capacity']
+            if isinstance(n, str) and n.startswith('@'):
+                n = d.get(n)
+            try:
+                n = int(float(n))
+            except (TypeError, ValueError):
+                continue
+            if n > 0:
+                out[k] = n
+    return out
+
+
+def _cap_trigger(body: str) -> str:
+    return 'trigger AND = { is_scope_type = country is_ai = no ' + body + ' }'
+
+
+def _cap_check(mod: str, op: str, n: int) -> str:
+    return 'check_modifier_value = { modifier = %s value %s %d }' % (mod, op, n)
+
+
+def _cap_true(ctx, lines: list) -> list:
+    outs = ctx.console.exec_lines(lines).outputs
+    if len(outs) != len(lines):
+        raise RuntimeError('no console output for the capacity probes (pipe mode only)')
+    return ['Trigger returned: TRUE' in (o or '') for o in outs]
+
+
+_CAP_PROBE_RANGE = range(-3, 7)      # `value > k` for these k: reads -3 .. 7 exactly
+
+
+def _leader_caps(ctx, s) -> dict:
+    """{'max': {class: n}, 'source': ...} or {'max': None, 'why': ...}. Cached per game month."""
+    key = (s.date or '')[:7]
+    if key in _cap_cache:
+        return _cap_cache[key]
+    base = _class_base_caps()
+    if not base:
+        return {'max': None, 'why': 'no leader_capacity found in common/leader_classes'}
+    mods = ['country_leader_cap_add'] + ['country_%s_cap_add' % c for c in base]
+    try:
+        zero = ' '.join(_cap_check(m, '>', 0) + ' ' + _cap_check(m, '<', 0) for m in mods)
+        if _cap_true(ctx, [_cap_trigger('NOR = { ' + zero + ' }')])[0]:
+            add = dict.fromkeys(mods, 0)
+        else:
+            # either a modifier is non-zero, or the console scope is not our country (something selected in the game)
+            if not _cap_true(ctx, [_cap_trigger(_cap_check(mods[0], '>', -99))])[0]:
+                return {'max': None, 'why': 'the console scope is not our country right now (something is selected in '
+                                            'the game window); deselect and ask again'}
+            lines = [_cap_trigger(_cap_check(m, '>', k)) for m in mods for k in _CAP_PROBE_RANGE]
+            hits = _cap_true(ctx, lines)
+            n = len(_CAP_PROBE_RANGE)
+            add = {m: _CAP_PROBE_RANGE[0] + sum(hits[i * n:(i + 1) * n]) for i, m in enumerate(mods)}
+    except Exception as e:  # noqa: BLE001
+        return {'max': None, 'why': f'capacity probe failed: {type(e).__name__}: {e}'}
+    res = {'max': {c: b + add['country_%s_cap_add' % c] + add['country_leader_cap_add'] for c, b in base.items()},
+           'source': 'class base (game files) + country_<class>_cap_add + country_leader_cap_add (read from the game)'}
+    _cap_cache.clear()
+    _cap_cache[key] = res
+    return res
+
+
+# game rule should_count_towards_leader_cap (common/game_rules/00_rules.txt)
+_CAP_FREE_TRAITS = {'leader_trait_rift_warped', 'leader_trait_spiritual_prodigy', 'leader_trait_golden_generation',
+                    'leader_trait_paladin', 'leader_trait_nomadic_sage'}
+_CAP_FREE_FLAGS = {'hired_admiral_merc_leader', 'temp_contestant_admiral'}
+_CAP_FREE_RULER_TRAITS = {'leader_trait_ruler_machine_intelligence', 'leader_trait_ruler_hive_mind'}
+
+
+def _counts_towards_cap(l: dict, is_ruler: bool) -> bool:
+    traits = l.get('traits')
+    traits = set(traits) if isinstance(traits, (list, tuple)) else ({traits} if traits else set())
+    flags = l.get('flags')
+    flags = set(flags) if isinstance(flags, dict) else set()
+    if l.get('class') == 'envoy' or l.get('hidden') in ('yes', True) or l.get('tier') == 'leader_tier_legendary':
+        return False
+    if traits & _CAP_FREE_TRAITS or flags & _CAP_FREE_FLAGS:
+        return False
+    try:
+        base_skill = int(l.get('level') or 0)
+    except (TypeError, ValueError):
+        base_skill = 0
+    if 'leader_trait_eager' in traits and base_skill < 4:
+        return False
+    return not (is_ruler and traits & _CAP_FREE_RULER_TRAITS)
+
+
+_CAP_PENALTY = ('Over the cap of a class: every leader of that class gains XP x 0.85 ^ (leaders over the cap) '
+                '(define LEADER_CAPACITY_XP_SCALE) and their upkeep goes up (the amount is only in the game tooltip). '
+                'Hiring is not blocked.')
+
+
+def _leader_capacity(ctx, s, mine: dict) -> dict:
+    """{class: {used, max, free}} for our leaders, plus who does not count."""
+    _, c = s.country(None)
+    ruler = str(c.get('ruler'))
+    caps = _leader_caps(ctx, s)
+    mx = caps.get('max') or {}
+    used: dict = dict.fromkeys(mx, 0)
+    exempt = []
+    for lid, l in mine.items():
+        cls = l.get('class')
+        if cls == 'envoy':
+            continue
+        if _counts_towards_cap(l, str(lid) == ruler):
+            used[cls] = used.get(cls, 0) + 1
+        else:
+            exempt.append(int(lid))
+    out: dict = {'by_class': {}}
+    for cls in sorted(used):
+        row = {'used': used[cls], 'max': mx.get(cls)}
+        if mx.get(cls) is not None:
+            row['free'] = mx[cls] - used[cls]
+            if row['free'] < 0:
+                row['over_by'] = -row['free']
+                row['xp_mult'] = round(0.85 ** -row['free'], 3)
+        out['by_class'][cls] = row
+    if exempt:
+        out['not_counted_leader_ids'] = exempt
+    if caps.get('max') is None:
+        out['max_unknown_because'] = caps.get('why')
+    out['note'] = _CAP_PENALTY
+    return out
+
+
 @action('list_leaders', '领袖（只读）：我方领袖（职业、等级、特质、当前岗位）和领袖池里可招募的人（游戏校验能否招募）',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _list_leaders(ctx, max_age_s: float = 60) -> dict:
@@ -52,7 +198,7 @@ def _list_leaders(ctx, max_age_s: float = 60) -> dict:
         row['idle'] = (not isinstance(v.get('location'), dict) or bool(_stale_first_contact_post(s, v.get('location'))))             and row['council_seat'] is None
         row['is_ruler'] = str(c.get('ruler')) == str(k)
         ours.append(row)
-    return {'snapshot_date': s.date, 'our_leaders': ours,
+    return {'snapshot_date': s.date, 'leader_capacity': _leader_capacity(ctx, s, mine), 'our_leaders': ours,
             'recruitable_pool': pool_rows,
             'note': '招募：run_action recruit_leader {leader_id}；指派：run_action assign_leader {leader_id, fleet_id}（指挥官→军事舰队、科学家→科学船）'}
 
@@ -68,7 +214,18 @@ def _recruit_leader(ctx, leader_id, dry_run: bool = False) -> dict:
     if lid not in pool:
         raise ValueError(f'领袖 {lid} 不在领袖池里（池里：{sorted(pool)}）')
     r = ctx.pipe().request('recruit_leader', leader_id=int(lid), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    # The game does not refuse a hire over the cap; it only applies the penalty. Say so before the unity is spent.
+    cls = pool[lid].get('class')
+    cap = _leader_capacity(ctx, s, mine)['by_class'].get(cls) if _counts_towards_cap(pool[lid], False) else None
+    if cap:
+        after = cap['used'] + 1
+        out['leader_capacity'] = {'class': cls, 'used_now': cap['used'], 'used_after': after, 'max': cap.get('max')}
+        if cap.get('max') is not None and after > cap['max']:
+            out['over_cap_warning'] = (f'{cls}: {after} / {cap["max"]} after this hire, {after - cap["max"]} over the cap. '
+                                       f'Every {cls} then gains XP x {0.85 ** (after - cap["max"]):.2f} and costs more '
+                                       'upkeep. The game allows it; raise the cap or dismiss someone to avoid it.')
+    return out
 
 
 @action('dismiss_leader', '【会改动游戏，不可逆】解雇一名我方领袖——和领袖界面 Dismiss 一样（游戏校验、扣解雇花费）。'

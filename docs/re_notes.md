@@ -1482,3 +1482,23 @@ a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_
   last body was done (campaign 9: Barnard's Star 7/7 unsurveyed with planets 169 and 166 finished, `surveyed_by=0`).
 - Now only True overrides; otherwise per planet from the save (`planet_surveyed_hint`). Static check
   `test_system_not_fully_surveyed_does_not_blank_its_planets`. Outpost readiness / `game_check` were never affected.
+
+## 2026-12-14 Leader capacity (used / max per class) [verified live on 4.6.2, campaign 9]
+- The per-class cap is **not in the save**. cap = `leader_capacity` of the class (`common/leader_classes/00_base_classes.txt`,
+  `@base_leader_cap = 3` for official / commander / scientist; envoy has none) + `country_<class>_cap_add`
+  + `country_leader_cap_add` (the README there: the latter raises every class).
+- Loc commands cannot read it: `[Root.modifier:...]` / `[Root.trigger:...]` = "Unknown property". The console
+  `trigger check_modifier_value = { modifier = X value > N }` can, but over the pipe only the last output line comes
+  back (`Trigger returned: TRUE|FALSE`), so a value costs one probe per threshold (0.3 s each while the game runs).
+  An unknown modifier name returns TRUE for `> -1` and logs "Invalid modifier for check_modifier_value".
+- `actions_leaders._leader_caps`: one combined probe "all four modifiers are 0" (the usual case), a threshold scan
+  only when it is not; cached per game month. The lines are wrapped in `AND = { is_scope_type = country is_ai = no ... }`
+  because the console scope is the selected object. `console._FAIR_OK` lets exactly these `trigger` lines through
+  (`tests/unit/test_fair_console.py`); every other `trigger` stays refused (fog).
+- Who counts: game rule `should_count_towards_leader_cap` (`common/game_rules/00_rules.txt`), replicated in
+  `_counts_towards_cap` from the save fields class / tier / traits / flags / level (envoys, legendary tier, eager
+  below skill 4, mercenary admirals ... do not count).
+- Over the cap: XP x `LEADER_CAPACITY_XP_SCALE` (0.85) ^ leaders over, plus more upkeep for that class (loc
+  `LEADER_CAPACITY_PENALTY`; the upkeep amount was not found in script or defines: TODO(RE) if it matters). The game
+  does not refuse the hire, so `recruit_leader` adds `over_cap_warning` itself.
+- Live at 2202: all four modifiers 0 -> 3 per class.

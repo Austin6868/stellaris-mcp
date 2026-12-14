@@ -1555,3 +1555,25 @@ Verified from saves (minister's lost outpost, 2205) and live on 2206.05.09 (a70a
   itself: the text says so.
 - Static-only: the positive path (a real dropped order) is covered by
   `test_queued_outpost_that_cannot_be_paid_is_reported`, not yet seen live.
+
+## Build queue: reorder / cancel a queued item (2026-12-14, game 4.6.2)
+- Minister request (campaign 9, 2207): `queue_move {planet_id, item_id, to | position}`, `queue_cancel {planet_id, item_id}`.
+- Static (not from a UI recording): the queue row widget (item id at widget +0x2f8) has an X and two arrows. Handlers:
+  sub_16c9990 X click, sub_16c9a70 X tooltip, sub_16c9b30 arrow tooltip (dl ? down : up), sub_16c9c50 up click,
+  sub_16c9dd0 down click (the two click handlers are byte-identical apart from rip displacements; each asks an input
+  object, vtable slot 0x28 = a held modifier, and posts "all the way" or "one step").
+- Five commands, 0x28 bytes, standard header, +0x20 country, +0x24 queue item id (= save `construction.item_mgr` key).
+  Vtables 0xb8 apart on 4.6.2 (notes only, resolved from signatures): 0x25b78b8 to bottom, 0x25b7970 down one,
+  0x25b7a28 to top, 0x25b7ae0 up one, 0x25b7b98 remove. Validate = slot 0x40 `(cmd, PdxString* reason)`:
+  `CANNOT_CHANGE_BUILDING_PRIO_TOP` for the first item, `CANNOT_CHANGE_BUILDING_PRIO_NOT_OURS` for a foreign queue.
+  Execute of up / down = swap two ids in the queue's id array (queue +0x20, count +0x2c), a no-op at the end or for a
+  missing item. Execute of remove = item vtable slot 0x38, then the item is dropped. The refund amount was not read.
+- Signatures: `kQueueCancelTip` (1 hit), `kQueueMoveTip` (1 hit), `kQueueMoveClick` (**2 hits by design**; the log line
+  says "2 expected"). The one-step vtable of each click hit is matched against the tooltip handler's up / down vtable
+  to tell the handlers apart; all five vtables must be distinct or the feature stays off
+  ("build queue reorder / cancel: resolved" in the bridge log).
+- Native: `planet_build::queue_item(item_id, op, count, player, dry, out)`, pipe op
+  `queue_item {item_id, move: remove|top|up|down|bottom, count, dry_run}`. Python: `queue_move`, `queue_cancel` in
+  `actions_planets.py` (planet must be ours, item must be in that planet's queue), fact group `queue_order` (the
+  `queue` counter cannot see a reorder). The refund of a cancel = the stockpile lines of `changes` (paused game).
+- Planet queues only; a shipyard queue uses the same commands (same row widget) but has no Python action yet.

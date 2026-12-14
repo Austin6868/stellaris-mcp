@@ -1244,4 +1244,53 @@ inline constexpr const char* kElectionSupport =
     "44 89 65 F0 48 8D 0D ?? ?? ?? ?? 48 89 4D D8 BF FF FF FF FF 48 85 C0 75 ?? 44 8B F7 89 7D F8 EB ?? 44 8B 70 20 44 89 75 F8 48 85 DB 74 ?? 8B 7B 20";
 inline constexpr int kEsVtbl = 0x31;
 
+// ---------------- Build queue: reorder / cancel a queued item (2026-12-14, static, game 4.6.2) ----------------
+// The row widget of a build queue (planet or shipyard; item id at widget+0x2f8) has an X and two arrows. Five commands,
+// all 0x28 bytes with the standard header: +0x20 country (player), +0x24 queue item id (= the save's
+// construction.item_mgr key). Their vtables follow CAddBuildableToQueueCommand's, 0xb8 apart (4.6.2: 0x25b78b8 bottom,
+// 0x25b7970 down one, 0x25b7a28 top, 0x25b7ae0 up one, 0x25b7b98 remove). Validate = slot 0x40 (cmd, PdxString* reason):
+// up / top refuse the first item with CANNOT_CHANGE_BUILDING_PRIO_TOP, all refuse a queue of another country
+// (CANNOT_CHANGE_BUILDING_PRIO_NOT_OURS). Execute = slot 0x48: up / down swap two ids in the queue's id array
+// (queue+0x20, count +0x2c), remove calls the item's vtable slot 0x38 and then drops it (refund not read: measured from
+// the save by the Python layer).
+// kQueueCancelTip = the X button's tooltip handler sub_16c9a70 (validate only; the click handler sub_16c9990 calls it first).
+inline constexpr const char* kQueueCancelTip =
+    "40 53 48 83 EC 50 48 8B D9 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 40 5C 41 "
+    "8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 48 8B 54 C8 08 48 85 D2 74 ?? 44 39 42 20 74 ?? 48 "
+    "8B 15 ?? ?? ?? ?? 8B 83 F8 02 00 00 48 85 D2 B9 FF FF FF FF 74 ?? 8B 4A 20 C7 44 24 28 FF FF FF FF 45 33 C0 44 89 "
+    "44 24 2C C7 44 24 30 00 00 FF FF 66 44 89 44 24 34 44 88 44 24 36 44 89 44 24 38 89 4C 24 40 89 44 24 44 48 8D 05 "
+    "?? ?? ?? ?? 48 89 44 24 20 33 D2 48 8D 4C 24 20 E8 ?? ?? ?? ?? 90 48 83 C4 50 5B C3";
+inline constexpr int kQctVtbl = 0x98;  // lea rax, remove-from-queue command vtable
+
+// kQueueMoveTip = the arrows' tooltip handler sub_16c9b30 (dl ? down one : up one, validate only).
+inline constexpr const char* kQueueMoveTip =
+    "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 48 8B EC 48 83 EC 50 49 8B F0 0F B6 DA 48 8B F9 48 8B 0D ?? ?? ?? "
+    "?? E8 ?? ?? ?? ?? 4C 8B 0D ?? ?? ?? ?? 4D 85 C9 74 ?? 8B 50 5C 8B C2 25 FF FF FF 00 41 3B 41 20 73 ?? 8B C8 48 03 "
+    "C9 49 8B 41 18 4C 8B 4C C8 08 4D 85 C9 74 ?? 41 39 51 20 74 ?? 4C 8B 0D ?? ?? ?? ?? 8B 87 F8 02 00 00 B9 FF FF FF "
+    "FF 84 DB 74 ?? 4D 85 C9 74 ?? 41 8B 49 20 C7 45 D8 FF FF FF FF 33 D2 89 55 DC C7 45 E0 00 00 FF FF 66 89 55 E4 88 "
+    "55 E6 89 55 E8 89 4D F0 89 45 F4 48 8D 05 ?? ?? ?? ?? 48 89 45 D0 48 8B D6 48 8D 4D D0 E8 ?? ?? ?? ?? 90 EB ?? 4D "
+    "85 C9 74 ?? 41 8B 49 20 C7 45 D8 FF FF FF FF 33 D2 89 55 DC C7 45 E0 00 00 FF FF 66 89 55 E4 88 55 E6 89 55 E8 89 "
+    "4D F0 89 45 F4 48 8D 05 ?? ?? ?? ?? 48 89 45 D0 48 8B D6 48 8D 4D D0 E8 ?? ?? ?? ?? 90 48 8B 5C 24 60 48 8B 74 24 "
+    "68 48 8B 7C 24 70 48 83 C4 50";
+inline constexpr int kQmtDownVtbl = 0xa6;  // lea rax, move-down-one command vtable
+inline constexpr int kQmtUpVtbl = 0xec;    // lea rax, move-up-one command vtable
+
+// kQueueMoveClick = the arrows' click handlers sub_16c9c50 (up) and sub_16c9dd0 (down). They are byte-identical apart
+// from rip displacements, so this pattern has exactly TWO hits. Each handler asks an input object (vtable slot 0x28;
+// a held modifier key) and posts "all the way" (first lea) or "one step" (second lea). The one-step vtable tells the
+// two hits apart: it must equal kQueueMoveTip's vtable for that direction.
+inline constexpr const char* kQueueMoveClick =
+    "48 89 5C 24 08 48 89 74 24 18 48 89 7C 24 20 55 41 56 41 57 48 8B EC 48 83 EC 50 48 8B F9 48 8B 0D ?? ?? ?? ?? E8 "
+    "?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 40 5C 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 "
+    "48 8B 42 18 48 8B 5C C8 08 48 85 DB 74 ?? 44 39 43 20 74 ?? 48 8B 1D ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 8B 88 00 "
+    "01 00 00 48 8B 01 FF 50 28 8B BF F8 02 00 00 84 C0 74 ?? 48 85 DB 75 ?? BB FF FF FF FF EB ?? 8B 5B 20 C7 45 D8 FF "
+    "FF FF FF 33 F6 89 75 DC C7 45 E0 00 00 FF FF 66 89 75 E4 40 88 75 E6 89 75 E8 89 5D F0 89 7D F4 4C 8D 3D ?? ?? ?? "
+    "?? 4C 89 7D D0 33 D2 48 8D 4D D0 E8 ?? ?? ?? ?? EB ?? 48 85 DB 75 ?? BB FF FF FF FF EB ?? 8B 5B 20 C7 45 D8 FF FF "
+    "FF FF 33 F6 89 75 DC C7 45 E0 00 00 FF FF 66 89 75 E4 40 88 75 E6 89 75 E8 89 5D F0 89 7D F4 4C 8D 3D ?? ?? ?? ?? "
+    "4C 89 7D D0 33 D2 48 8D 4D D0 E8 ?? ?? ?? ?? 84 C0 74 ?? B9 28 00 00 00 E8 ?? ?? ?? ?? 48 89 45 28 C7 40 08 FF FF "
+    "FF FF 89 70 0C C7 40 10 00 00 FF FF 66 C7 40 14 00 00 C6 40 16 00 89 70 18 89 58 20 89 78 24 4C 89 38 33 D2 48 8B "
+    "C8 E8 ?? ?? ?? ?? 90 4C 8D 5C 24 50 49 8B 5B 20 49 8B 73 30 49 8B 7B 38 49 8B E3 41 5F 41 5E 5D C3";
+inline constexpr int kQmcFarVtbl = 0xbb;    // lea r15, move-to-top / move-to-bottom command vtable
+inline constexpr int kQmcStepVtbl = 0x106;  // lea r15, move-up-one / move-down-one command vtable
+
 }  // namespace bridge::sig

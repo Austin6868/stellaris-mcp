@@ -161,6 +161,9 @@ class Checker:
             r = self.c.request('set_designation', planet_id=NO_SUCH_ID, designation='col_mining', dry_run=True)
             self.record('set_designation: bogus planet rejected', r.get('ok') and r.get('game_ok') is False
                         and 'no such planet' in str(r.get('output')), repr(r.get('output')))
+            r = self.c.request('queue_item', item_id=NO_SUCH_ID, move='up', dry_run=True)
+            self.record('queue_item: bogus item rejected', r.get('ok') and r.get('game_ok') is False
+                        and 'exception' not in str(r.get('output')), repr(r.get('output')))
             r = self.c.request('fleet_target_order', order='survey', fleet_id=NO_SUCH_ID, target_type=3, target_id=-1,
                                system_id=0, dry_run=True)
             self.record('fleet_target_order: bogus fleet rejected', r.get('ok') and r.get('game_ok') is False
@@ -183,6 +186,7 @@ class Checker:
                       'pick_perk: unknown perk rejected', 'edict: unknown edict rejected',
                       'recruit_leader: bogus leader rejected', 'assign_leader: bogus leader rejected',
                       'set_designation: bogus planet rejected', 'fleet_target_order: bogus fleet rejected',
+                      'queue_item: bogus item rejected',
                       'diplo_pending returns a list', 'diplo_answer: bogus key rejected'):
                 self.record(n, None, 'not in game')
 

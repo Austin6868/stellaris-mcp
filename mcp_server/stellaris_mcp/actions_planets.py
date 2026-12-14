@@ -962,3 +962,86 @@ def _planet_queue(ctx, planet_id=None, max_age_s: float = 60) -> dict:
             'queue_done_in_days_est': max((r['done_in_days_est'] for r in rows), default=0), 'queue': rows,
             'note': 'position 1 is built first; one item at a time. *_days_est assume one progress point per day '
                     '(not verified against build-speed modifiers). Items are paid when queued (cost shown)'}
+
+
+# ---------------- Reorder / cancel a queued item (2026-12-14; minister, campaign 9: "queue_move / queue_cancel") ----------------
+# The arrows and the X on a build-queue row: five game commands (signatures.h kQueueCancelTip ...), +0x20 country,
+# +0x24 item id. The game validates (not our queue, already first / last); the tool adds what the UI implies: the item
+# must be in the queue of the planet named, and that planet must be ours.
+
+def _queue_move_plan(order: list, item_id, to=None, position=None) -> dict:
+    """order = item ids in build order. -> {'noop': True, 'position'} or {'move', 'count', 'from_position',
+    'to_position', 'expected_order'}; 'move' is the native op (top / bottom = one command, up / down = count steps)."""
+    order = [str(i) for i in order]
+    iid = str(item_id)
+    if iid not in order:
+        raise ValueError(f'item {iid} is not in this queue (queue: {order})')
+    if (to is None) == (position is None):
+        raise ValueError('give exactly one of: to (top | bottom | up | down) or position (1 = built first)')
+    cur, n = order.index(iid), len(order)
+    if position is not None:
+        target = min(max(int(position), 1), n) - 1
+    else:
+        t = str(to).strip().lower()
+        if t not in ('top', 'bottom', 'up', 'down'):
+            raise ValueError(f"to must be top | bottom | up | down, not {to!r}")
+        target = {'top': 0, 'bottom': n - 1, 'up': max(cur - 1, 0), 'down': min(cur + 1, n - 1)}[t]
+    if target == cur:
+        return {'noop': True, 'position': cur + 1}
+    expected = [i for i in order if i != iid]
+    expected.insert(target, iid)
+    if abs(target - cur) == 1:
+        move, count = ('up' if target < cur else 'down'), 1
+    elif target == 0:
+        move, count = 'top', 1
+    elif target == n - 1:
+        move, count = 'bottom', 1
+    else:
+        move, count = ('up' if target < cur else 'down'), abs(target - cur)
+    return {'move': move, 'count': count, 'from_position': cur + 1, 'to_position': target + 1, 'expected_order': expected}
+
+
+def _our_queue(s, planet_id):
+    pid, planet, _colony = _our_planet(s, planet_id)
+    if str(planet.get('owner')) != str(s.player_country_id()):
+        raise ValueError(f'planet {pid} is not ours')
+    return pid, s.build_queue_rows(planet, pid)
+
+
+@action('queue_move', '【会改动游戏】Move an item inside a planet build queue - the same as the arrows on a queue row (the game '
+        'validates). Give `to` (top | bottom | up | down) or `position` (1 = built first). Nothing is paid or refunded; '
+        'progress already made on an item stays with it. See planet_queue for the item ids',
+        params={'planet_id': 'our planet', 'item_id': 'queue item id (planet_queue / get_planet build_queue rows)',
+                'to': 'top | bottom | up | down', 'position': 'target position, 1 = built first (instead of `to`)',
+                'dry_run': 'validate only, default false'})
+def _queue_move(ctx, planet_id, item_id, to=None, position=None, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(30)
+    pid, rows = _our_queue(s, planet_id)
+    plan = _queue_move_plan([r['item_id'] for r in rows], item_id, to, position)
+    if plan.get('noop'):
+        return {'ok': True, 'already_in_state': True, 'dry_run': bool(dry_run), 'planet_id': pid, 'item_id': str(item_id),
+                'output': f"item {item_id} is already at position {plan['position']} of {len(rows)} - nothing sent"}
+    r = ctx.pipe().request('queue_item', item_id=int(item_id), move=plan['move'], count=int(plan['count']), dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'planet_id': pid,
+            'item_id': str(item_id), 'from_position': plan['from_position'], 'to_position': plan['to_position'],
+            'sent': {'move': plan['move'], 'count': plan['count']}, 'expected_order': plan['expected_order'],
+            'note': 'the order after the command is in `changes` (queue_order) when the game is paused; planet_queue shows it too'}
+
+
+@action('queue_cancel', '【会改动游戏】Cancel one item of a planet build queue - the same as the X on a queue row (the game '
+        'validates). What the game gives back shows as the stockpile lines in `changes` (paused game only); progress '
+        'on the item is lost. See planet_queue for the item ids',
+        params={'planet_id': 'our planet', 'item_id': 'queue item id (planet_queue / get_planet build_queue rows)',
+                'dry_run': 'validate only, default false'})
+def _queue_cancel(ctx, planet_id, item_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(30)
+    pid, rows = _our_queue(s, planet_id)
+    row = next((r for r in rows if r['item_id'] == str(item_id)), None)
+    if row is None:
+        raise ValueError(f"item {item_id} is not in the queue of planet {pid} (queue: {[r['item_id'] for r in rows]})")
+    r = ctx.pipe().request('queue_item', item_id=int(item_id), move='remove', dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'planet_id': pid,
+            'item_id': str(item_id),
+            'cancelled': {k: row.get(k) for k in ('position', 'kind', 'key', 'name', 'zone', 'progress', 'cost')},
+            'note': '`cost` is what was paid when the item was queued; the refund is the stockpile change in `changes` '
+                    '(only measured while the game is paused)'}

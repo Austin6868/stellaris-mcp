@@ -124,6 +124,7 @@ _FACT_GROUPS_BY_ACTION = {
     'start_operation': ('operations',), 'set_situation_approach': ('situations',),
     'propose_diplomacy': ('pacts',), 'answer_proposal': ('pacts',), 'declare_war': ('wars', 'pacts'), 'offer_peace': ('wars',),
     'set_war_goal': ('wars',), 'claim_system': ('claims',), 'resettle_pops': ('pops',), 'add_to_fleet_template': ('fleet_templates', 'queue'),
+    'queue_move': ('queue_order',), 'queue_cancel': ('queue', 'queue_order'),
     'set_job_limit': ('job_limits',), 'downgrade_starbase': ('starbases',), 'set_monthly_trade': ('monthly_trades',), 'ascend_colony': ('ascension',),
 }
 
@@ -165,6 +166,17 @@ def _facts(s, groups=None) -> dict:
                 q[f'{k}:{what}@{where}'] += 1
     if g('queue'):
         out['queue'] = dict(q)
+    if g('queue_order'):
+        # build order of our planets' queues: all that queue_move changes (the 'queue' counter cannot see a reorder)
+        _queues = ((s._section('construction').get('queue_mgr') or {}).get('queues') or {})
+        out['queue_order'] = {}
+        for _pl in ((s._section('planets') or {}).get('planet') or {}).values():
+            if not isinstance(_pl, dict) or str(_pl.get('owner')) != me or _pl.get('build_queue') is None:
+                continue
+            _q = _queues.get(str(_pl['build_queue']))
+            _ids = _as_list_any(_q.get('items')) if isinstance(_q, dict) else []
+            if _ids:
+                out['queue_order'][str(_pl['build_queue'])] = ' > '.join(str(i) for i in _ids)
     if g('starbases'):
         # starbase levels + capacity (downgrade_starbase executes on a later day; the level change shows in the next dump)
         sm = (s._section('starbase_mgr') or {}).get('starbases') or {}

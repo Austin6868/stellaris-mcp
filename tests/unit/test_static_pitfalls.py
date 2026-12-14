@@ -583,3 +583,33 @@ def test_planet_build_queue_is_listed_in_build_order():
     assert rows[1]['key'] == 'building_factory_1' and rows[1]['zone'] == '173' and rows[1]['cost'] == {'minerals': 400.0}
     assert rows[1]['what']['planet_building']['planet'] == '3', 'the save stores the colony id there: show the planet id'
     assert isinstance(rows[0]['what'], dict), 'an object, not a JSON string'
+
+
+def test_queue_move_plan_and_its_before_after_check():
+    """queue_move (campaign 9, 2207): `position` becomes the game's own commands (top / bottom = one command, otherwise
+    single steps), an item that is already there sends nothing, and the save comparison looks at the build ORDER - the
+    'queue' counter (what is queued where) is the same before and after a reorder."""
+    import pytest
+    from stellaris_mcp import actions_core
+    from stellaris_mcp.actions_planets import _queue_move_plan as plan
+
+    q = ['31', '5', '12', '40']
+    assert plan(q, 12, to='top') == {'move': 'top', 'count': 1, 'from_position': 3, 'to_position': 1, 'expected_order': ['12', '31', '5', '40']}
+    assert plan(q, '31', position=3)['move'] == 'down' and plan(q, '31', position=3)['count'] == 2
+    assert plan(q, '31', position=3)['expected_order'] == ['5', '12', '31', '40']
+    assert plan(q, '40', position=2) == {'move': 'up', 'count': 2, 'from_position': 4, 'to_position': 2, 'expected_order': ['31', '40', '5', '12']}
+    assert plan(q, '5', to='up')['move'] == 'up' and plan(q, '5', to='up')['count'] == 1, 'one step up is the arrow, not shift-click'
+    assert plan(q, '5', position=99)['move'] == 'bottom'
+    assert plan(q, '31', to='top') == {'noop': True, 'position': 1}
+    assert plan(q, '40', to='down') == {'noop': True, 'position': 4}
+    for bad in ({'to': 'top', 'position': 1}, {}, {'to': 'sideways'}):
+        with pytest.raises(ValueError):
+            plan(q, '5', **bad)
+    with pytest.raises(ValueError):
+        plan(q, '999', to='top')
+
+    assert 'queue_order' in actions_core._FACT_GROUPS_BY_ACTION['queue_move']
+    assert {'queue', 'queue_order'} <= set(actions_core._FACT_GROUPS_BY_ACTION['queue_cancel'])
+    a = {'queue_order': {'77': '31 > 5 > 12'}, 'stockpile': {'minerals': 100.0}}
+    b = {'queue_order': {'77': '12 > 31 > 5'}, 'stockpile': {'minerals': 100.0}}
+    assert actions_core._diff_facts(a, b) == ['queue_order 77: 31 > 5 > 12 -> 12 > 31 > 5']

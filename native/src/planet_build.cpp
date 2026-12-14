@@ -107,8 +107,10 @@ struct {
     uint8_t(__fastcall* ct_potential)(void* ctype, void* scope) = nullptr;
     ObjFn scope_ctor = nullptr;
     ObjFn scope_dtor = nullptr;
+    // build queue reorder / cancel: 0 remove, 1 to top, 2 up one, 3 down one, 4 to bottom
+    const void* queue_vtbl[5] = {};
 } G;
-bool g_ready_district = false, g_ready_building = false, g_ready_ship = false;
+bool g_ready_district = false, g_ready_building = false, g_ready_ship = false, g_ready_queue = false;
 void** g_district_candidate = nullptr;
 void** g_building_candidates[16] = {};
 int g_n_building_candidates = 0;
@@ -943,6 +945,42 @@ int starbase_raw(int kind, uint32_t starbase_id, const char* key, size_t klen, i
     }
 }
 
+// Build queue: reorder / cancel one queued item, the arrows and the X on a queue row (signatures.h kQueueCancelTip ...).
+// op: 0 remove, 1 to top, 2 up one, 3 down one, 4 to bottom. count = how many one-step commands to post (up / down only;
+// an extra step at the end of the queue does nothing in the game's execute function).
+int queue_item_raw(uint32_t item_id, int op, int count, uint32_t player, bool dry, char* msg, size_t cap) {
+    static const char* const kOpName[5] = {"remove", "move to top", "move up", "move down", "move to bottom"};
+    __try {
+        alignas(16) uint8_t c[0x30];
+        fill_header(c, G.queue_vtbl[op]);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = item_id;
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        game::pdx_string_make(rs, "");
+        void** vt = *reinterpret_cast<void***>(c);
+        bool ok = reinterpret_cast<ValidateFn>(vt[0x40 / 8])(c, rs) != 0;
+        char why[1500];
+        game::pdx_string_plain(rs, why, sizeof why);
+        game::pdx_string_free(rs);
+        if (!ok) {
+            snprintf(msg, cap, "game rejected %s for queue item %u: %s", kOpName[op], item_id,
+                     why[0] ? why : "(no reason text) no such item / not our queue");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts %s for queue item %u", kOpName[op], item_id); return 1; }
+        for (int i = 0; i < count; ++i) {
+            auto* heap = static_cast<uint8_t*>(G.alloc(0x28));
+            memcpy(heap, c, 0x28);
+            G.post(heap, 0);
+        }
+        snprintf(msg, cap, "queue item %u: %s posted (x%d)", item_id, kOpName[op], count);
+        return 1;
+    } __except (record_fault(GetExceptionInformation())) {
+        snprintf(msg, cap, "exception at rva 0x%llx", (unsigned long long)g_fault_rva);
+        return -1;
+    }
+}
+
 bool posted_check(uint64_t before) {
     return commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.cmd_vtbl;
 }
@@ -1087,6 +1125,54 @@ bool init(void* alloc, void* post) {
         bridge::log::write("building db: %d candidate global(s) from the template", g_n_building_candidates);
     }
     ensure_dbs();
+    // Build queue reorder / cancel: five command vtables from three UI handlers (signatures.h). The click pattern must hit
+    // exactly twice (up handler, down handler); the one-step vtable of each hit says which one it is.
+    if (uint8_t* qc = find_one("QueueCancelTip", kQueueCancelTip, &hits); qc && hits == 1)
+        G.queue_vtbl[0] = scan::rel32(qc + kQctVtbl);
+    const void* tip_down = nullptr;
+    const void* tip_up = nullptr;
+    if (uint8_t* qt = find_one("QueueMoveTip", kQueueMoveTip, &hits); qt && hits == 1) {
+        tip_down = scan::rel32(qt + kQmtDownVtbl);
+        tip_up = scan::rel32(qt + kQmtUpVtbl);
+    }
+    {
+        scan::Range text = scan::main_text();
+        uint8_t* end = text.begin + text.size;
+        uint8_t* p = text.begin;
+        const void* far_v[2] = {};
+        const void* step_v[2] = {};
+        int n = 0;
+        while (p && p < end && n < 3) {
+            int h = 0;
+            scan::Range r{p, static_cast<size_t>(end - p)};
+            uint8_t* m = scan::find(r, kQueueMoveClick, &h);
+            if (!m) break;
+            if (n < 2) {
+                far_v[n] = scan::rel32(m + kQmcFarVtbl);
+                step_v[n] = scan::rel32(m + kQmcStepVtbl);
+            }
+            ++n;
+            p = m + 1;
+        }
+        bridge::log::write("sig QueueMoveClick: %d hit(s) (2 expected: the up and the down handler)", n);
+        if (n == 2 && tip_up && tip_down && tip_up != tip_down) {
+            for (int i = 0; i < 2; ++i) {
+                if (step_v[i] == tip_up && step_v[1 - i] == tip_down) {
+                    G.queue_vtbl[1] = far_v[i];
+                    G.queue_vtbl[2] = step_v[i];
+                    G.queue_vtbl[3] = step_v[1 - i];
+                    G.queue_vtbl[4] = far_v[1 - i];
+                }
+            }
+        }
+        // five different vtables, or none
+        bool all = true;
+        for (int i = 0; i < 5; ++i)
+            for (int j = 0; j < 5; ++j)
+                if (!G.queue_vtbl[i] || (i != j && G.queue_vtbl[i] == G.queue_vtbl[j])) all = false;
+        g_ready_queue = all && G.alloc && G.post;
+        bridge::log::write("build queue reorder / cancel: %s", g_ready_queue ? "resolved" : "NOT resolved");
+    }
     g_ready_district = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.district_vtbl && G.planet_tbl &&
                        g_district_candidate;
     g_ready_building = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.planet_tbl && G.colony_tbl &&
@@ -1203,6 +1289,24 @@ bool set_designation(uint32_t planet_id, const std::string& key, uint32_t player
         rc = 0;
     }
     if (!dry) bridge::log::write("set_designation planet %u '%s' -> rc=%d %s", planet_id, key.c_str(), rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool queue_item(uint32_t item_id, int op, int count, uint32_t player, bool dry, std::string& out) {
+    if (!g_ready_queue) { out = "build queue reorder / cancel not available (signature missing)"; return false; }
+    if (op < 0 || op > 4) { out = "unknown queue operation"; return false; }
+    if (op != 2 && op != 3) count = 1;
+    if (count < 1 || count > 64) { out = "count must be 1..64"; return false; }
+    char msg[1600];
+    uint64_t before = commands::enqueue_count();
+    int rc = queue_item_raw(item_id, op, count, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry &&
+        !(commands::enqueue_count() >= before + static_cast<uint64_t>(count) && commands::last_enqueued_vtbl() == G.queue_vtbl[op])) {
+        snprintf(msg, sizeof msg, "posted but the game did not enqueue it");
+        rc = 0;
+    }
+    if (!dry) bridge::log::write("queue_item %u op %d x%d -> rc=%d %s", item_id, op, count, rc, msg);
     out = msg;
     return rc == 1;
 }

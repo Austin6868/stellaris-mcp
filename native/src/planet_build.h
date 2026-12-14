@@ -35,6 +35,10 @@ bool build_platform(uint32_t starbase_id, uint32_t design_id, uint32_t player, b
 // 星球规划方向：key = 殖民地类型键（col_mining / col_research …），空串 = 自动
 bool set_designation(uint32_t planet_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 
+// Build queue row: op 0 remove (the X), 1 to top, 2 up one, 3 down one, 4 to bottom; item_id = the save's
+// construction.item_mgr key. count = number of one-step commands (up / down only). The game checks the queue is ours.
+bool queue_item(uint32_t item_id, int op, int count, uint32_t player, bool dry_run, std::string& out);
+
 // 舰队模板加船（舰队管理器"+"）：模板 ID = 存档 fleet_template 的键
 bool fleet_template_add(uint32_t template_id, uint32_t design_id, int count, bool remove, uint32_t player, bool dry_run, std::string& out);
 

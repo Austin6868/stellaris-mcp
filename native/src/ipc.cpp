@@ -292,6 +292,22 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return planet_build::fleet_template_add(T, D, count, remove, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "queue_item") {
+        // {item_id, move: remove|top|up|down|bottom, count (up / down), dry_run}
+        bool hi = false;
+        double iid = num(req, "item_id", -1, &hi);
+        auto mv = req.find("move");
+        std::string how = (mv != req.end() && mv->second.kind == json::Value::String) ? mv->second.str : "";
+        int qop = how == "remove" ? 0 : how == "top" ? 1 : how == "up" ? 2 : how == "down" ? 3 : how == "bottom" ? 4 : -1;
+        if (!hi || iid < 0 || qop < 0) return error_response(id, "queue_item needs item_id and move (remove|top|up|down|bottom)");
+        int count = static_cast<int>(num(req, "count", 1));
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t I = static_cast<uint32_t>(iid);
+        auto r = mainthread::run_task(
+            [=](std::string& out) { return planet_build::queue_item(I, qop, count, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "set_designation") {
         // {planet_id, designation(空 = 自动), dry_run}
         bool hp = false;

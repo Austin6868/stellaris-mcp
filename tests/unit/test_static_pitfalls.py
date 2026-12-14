@@ -437,3 +437,17 @@ def test_nothing_takes_the_focus_from_the_user():
                 elif name == 'ShowWindow' and not any(tok in seg for tok in ('SW_HIDE', 'SW_SHOWNA', 'SW_SHOWNOACTIVATE')):
                     bad.append(f'{rel}:{node.lineno}: ShowWindow that activates in {fn.name}: {seg}')
     assert not bad, '\n'.join(bad)
+
+
+def test_research_buffer_is_not_compared_as_stockpile():
+    """Paused writes reported 'stockpile physics_research -62.6' (campaign 9, 2202): the research entries of the country
+    stockpile are a buffer the game clears on the next payment, not something the write spent."""
+    from stellaris_mcp import actions_core
+    assert actions_core._is_research_buffer('physics_research')
+    assert actions_core._is_research_buffer('society_research')
+    assert actions_core._is_research_buffer('engineering_research')
+    assert not actions_core._is_research_buffer('unity')
+    assert not actions_core._is_research_buffer('minerals')
+    src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'actions_core.py').read_text(encoding='utf-8')
+    assert "if not _is_research_buffer(k)}" in src
+

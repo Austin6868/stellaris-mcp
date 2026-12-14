@@ -128,6 +128,10 @@ _FACT_GROUPS_BY_ACTION = {
 }
 
 
+def _is_research_buffer(resource) -> bool:
+    return str(resource).endswith('_research')
+
+
 def _facts(s, groups=None) -> dict:
     """写操作前后对比用的关键事实（我方）：库存、建造队列、舰队指令、领袖岗位、法令、政策、传统 / 天赋、谍报行动、局势做法、
     物种公民身份、协定、战争目标、宣称、巨构、研究队列。每项都是可比较的扁平 dict / set。
@@ -143,7 +147,10 @@ def _facts(s, groups=None) -> dict:
         # straight from the country's economy module (empire_summary computes the whole overview: ~3 s on a 2464 save)
         from .gamestate import _resources
         econ = ((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources')
-        out['stockpile'] = {k: round(float(v), 1) for k, v in (_resources(econ) or {}).items()}
+        # *_research is not a stockpile the player spends: the entries grow by the monthly research income and the game
+        # drops them the next time anything is paid for, so a paused set_edict / outpost / adopt_tradition reported
+        # "stockpile physics_research -62.6" while tech progress kept its normal pace (minister, campaign 9, 2202)
+        out['stockpile'] = {k: round(float(v), 1) for k, v in (_resources(econ) or {}).items() if not _is_research_buffer(k)}
     except Exception:  # noqa: BLE001
         out['stockpile'] = {}
     q = Counter()

@@ -1502,3 +1502,17 @@ a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_
   `LEADER_CAPACITY_PENALTY`; the upkeep amount was not found in script or defines: TODO(RE) if it matters). The game
   does not refuse the hire, so `recruit_leader` adds `over_cap_warning` itself.
 - Live at 2202: all four modifiers 0 -> 3 per class.
+
+## 2026-12-14 Research entries in the country stockpile are a buffer, not a stockpile
+- Observed (minister, campaign 9, game paused, same game date before and after): `set_edict`, `build_outpost` and
+  `adopt_tradition` returned `changes` with `stockpile physics_research / society_research / engineering_research`
+  down by whole multiples of the monthly research income (1x, 3x, about 4x = months since the previous payment).
+  A building order seconds after an outpost showed none; `launch_agenda` / `set_agenda` (free) showed none.
+- Verified: tech progress was not affected (tech_physics_1 +97.8 over 6 monthly ticks at 15.67 a month), and a dump
+  taken after a write has no `*_research` keys in `standard_economy_module.resources` at all.
+- Static-only reading: the monthly tick adds the research income to the resources block like any other resource and
+  the game drops it the next time the country pays for something. Mechanism not traced in the binary.
+- Fix: `actions_core._facts` leaves `*_research` out of the stockpile comparison (`_is_research_buffer`).
+- Still open: the same `set_edict map_the_stars` showed unity -5.1 against a script cost of 10 (`@Edict1Cost`).
+  `list_edicts` shows the script base value; which modifier halves it here is not known. TODO(RE).
+

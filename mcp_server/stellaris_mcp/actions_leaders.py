@@ -48,7 +48,7 @@ def _leader_row(s, lid: str, l: dict) -> dict:
 # ---------------- leader capacity (per class; the "3 / 3" on the leaders screen) ----------------
 # Not in the save. cap = leader_capacity of the class (common/leader_classes) + country_<class>_cap_add
 # + country_leader_cap_add; the two modifiers are read with console `trigger check_modifier_value` on our own country
-# (read-only; whitelisted in console.py). One probe when every modifier is 0, which is the usual case.
+# (read-only; whitelisted in console.py). One probe when nothing changed since the last read.
 _cap_cache: dict = {}
 
 
@@ -97,6 +97,33 @@ def _cap_true(ctx, lines: list) -> list:
 _CAP_PROBE_RANGE = range(-3, 7)      # `value > k` for these k: reads -3 .. 7 exactly
 
 
+def _cap_hint_path():
+    import os
+    import tempfile
+    from pathlib import Path
+    return Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()) / 'stellaris_mcp' / 'leader_cap_hint.json'
+
+
+def _cap_hint_load(mods: list) -> dict | None:
+    """Last values read, for a one-probe re-check (a wrong or foreign hint only costs the full scan again)."""
+    import json
+    try:
+        d = json.loads(_cap_hint_path().read_text(encoding='utf-8'))
+        return {m: int(d[m]) for m in mods}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cap_hint_save(add: dict) -> None:
+    import json
+    try:
+        f = _cap_hint_path()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(add), encoding='utf-8')
+    except OSError:
+        pass
+
+
 def _leader_caps(ctx, s) -> dict:
     """{'max': {class: n}, 'source': ...} or {'max': None, 'why': ...}. Cached per game month."""
     key = (s.date or '')[:7]
@@ -107,11 +134,15 @@ def _leader_caps(ctx, s) -> dict:
         return {'max': None, 'why': 'no leader_capacity found in common/leader_classes'}
     mods = ['country_leader_cap_add'] + ['country_%s_cap_add' % c for c in base]
     try:
-        zero = ' '.join(_cap_check(m, '>', 0) + ' ' + _cap_check(m, '<', 0) for m in mods)
-        if _cap_true(ctx, [_cap_trigger('NOR = { ' + zero + ' }')])[0]:
-            add = dict.fromkeys(mods, 0)
+        # Each probe holds the game for ~0.3 s and the scan is 10 per modifier, so first ask one question: do the
+        # values read last time (all zero when nothing is remembered, the usual case) still hold? True only when
+        # every modifier equals its remembered value and the console scope is our country.
+        hint = _cap_hint_load(mods) or dict.fromkeys(mods, 0)
+        same = ' '.join(_cap_check(m, '>', hint[m]) + ' ' + _cap_check(m, '<', hint[m]) for m in mods)
+        if _cap_true(ctx, [_cap_trigger('NOR = { ' + same + ' }')])[0]:
+            add = hint
         else:
-            # either a modifier is non-zero, or the console scope is not our country (something selected in the game)
+            # either a modifier changed, or the console scope is not our country (something selected in the game)
             if not _cap_true(ctx, [_cap_trigger(_cap_check(mods[0], '>', -99))])[0]:
                 return {'max': None, 'why': 'the console scope is not our country right now (something is selected in '
                                             'the game window); deselect and ask again'}
@@ -119,6 +150,7 @@ def _leader_caps(ctx, s) -> dict:
             hits = _cap_true(ctx, lines)
             n = len(_CAP_PROBE_RANGE)
             add = {m: _CAP_PROBE_RANGE[0] + sum(hits[i * n:(i + 1) * n]) for i, m in enumerate(mods)}
+            _cap_hint_save(add)
     except Exception as e:  # noqa: BLE001
         return {'max': None, 'why': f'capacity probe failed: {type(e).__name__}: {e}'}
     res = {'max': {c: b + add['country_%s_cap_add' % c] + add['country_leader_cap_add'] for c, b in base.items()},

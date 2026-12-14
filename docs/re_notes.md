@@ -1645,3 +1645,20 @@ Not verified: whether the game itself takes the foreground when it starts or fin
 the live campaign). With show command 7 a window that honours the startup show command opens minimised and not
 activated, and `load_game` already un-minimises with `show_no_activate`. Watch the next `load_game`.
 The watcher cannot see keyboard focus moving between panes inside the Claude window (one top-level window).
+
+## 2026-12-14: `effect` / `trigger` console commands cost ~0.33 s of main-thread time each (not a frame-rate problem)
+Minister report: paused `exec_console game_paused true` = elapsed 0.37 s, tick 25 s, read as "3 frames a second".
+Verified from the bridge log (`ipc exec ... <ms>` = time on the game's main thread, 30k calls since 12-03):
+- `effect ...` avg 323 ms (min 258), `trigger ...` avg 312 ms, an unknown command 311 ms; `game_paused` 0.4 - 14 ms,
+  `debug_dumpgamestate` 12 ms, `help` 65 ms. At the main menu the same `effect log` takes 1 - 7 ms. Paused or running
+  makes no difference. Other main-thread ops (`game_info`, `list_popups`) take 1 - 5 ms, so the frame rate is fine.
+- Why the game's console needs 0.3 s for these in a loaded game: TODO(RE), not looked at.
+- So the 0.37 s was the acknowledgement line (`effect log = "mcp_ack_<nonce>"`) every batch ends with, and
+  `wait_month.py` sent two effects a second (probe + ack): the main thread was held ~40 % of a wait.
+Changed (Python only): a date-probe line (`effect log = "mcp_*probe"` / `war_loop_probe`) is no longer sent in pipe
+mode, the acknowledgement carries the date (1 effect instead of 2); `wait_month.py` probes every 1 - 5 s depending on
+the distance to the target (`nap`); leader capacity re-checks the values read last time with one `NOR` probe
+(`%LOCALAPPDATA%\stellaris_mcp\leader_cap_hint.json`) instead of 10 probes per modifier every game month (167
+triggers in 15 minutes of play before). Unit tests: `tests/unit/test_console_cost.py`.
+Not done: a native date read (would remove the remaining effect per probe and per batch); needs the date's location
+in the game state, TODO(RE).

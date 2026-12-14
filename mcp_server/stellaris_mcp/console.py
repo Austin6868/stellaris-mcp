@@ -37,6 +37,13 @@ _FAIR_OK.append(re.compile(r'^trigger AND = \{ is_scope_type = country is_ai = n
                            + _CAP_CHECK + r') \}$'))
 
 
+# Date probes (2026-12-14): every `effect` / `trigger` console command holds the game's main thread for about 0.33 s in
+# a loaded game (0.26 s at best, measured over 30k calls; `game_paused` takes 0.4 ms). A caller that only wants the
+# date used to pay that twice (its own `effect log` + the acknowledgement); the acknowledgement alone carries the date.
+_DATE_PROBE = re.compile(r'^effect log = "(?:mcp_[a-z_]*probe|war_loop_probe)"$')
+_PROBE_OUT = '(date probe: answered by the acknowledgement line)'
+
+
 class FairPlayError(ValueError):
     pass
 
@@ -147,6 +154,9 @@ class GameConsole:
             if config.TRIGGER == 'pipe':
                 # M3：经注入 DLL 的命名管道在游戏主线程上同步执行，直接拿到控制台输出
                 for c in cmds + [ack_cmd]:
+                    if c is not ack_cmd and _DATE_PROBE.match(c):
+                        outputs.append(_PROBE_OUT)
+                        continue
                     r = _pipe().exec_console(c, timeout_ms=int(timeout * 1000))
                     if not r.get('ok'):
                         raise ConsoleError(f'桥接没有执行这条命令：{r.get("error")}（命令：{c}；'

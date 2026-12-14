@@ -18,6 +18,20 @@ def ym(d):
     y, m = d.split('.')[:2]
     return int(y) * 12 + int(m)
 
+def dn(d):
+    y, m, dd = (d.split('.') + ['1'])[:3]
+    return int(y) * 360 + (int(m) - 1) * 30 + int(dd)
+
+def nap(prev, cur, target):
+    """Seconds until the next date probe. Each probe holds the game's main thread ~0.33 s, so probe once a second only
+    for the last days before the target; further out, sleep for about half the time left (5 s at most, so a popup
+    that froze the date is still noticed within the 15 s limit)."""
+    if not prev or not cur or cur[1] <= prev[1]:
+        return 1.0
+    rate = (cur[1] - prev[1]) / max(cur[0] - prev[0], 0.05)      # game days per second
+    left = (target if DAYS else (target - 1) * 30 + 1) - cur[1]
+    return min(5.0, max(1.0, (left - 3) / rate * 0.5))
+
 async def console(s, line):
     r = await s.call_tool('exec_console', {'lines': [line]})
     t = '\n'.join(getattr(c, 'text', '') for c in r.content)
@@ -36,9 +50,12 @@ async def main():
             target = ym(start) + (DAYS or MONTHS)
             t0 = time.time()
             last, last_change, stalled = start, time.time(), False
+            prev = cur = None
             while time.time() - t0 < 600:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(nap(prev, cur, target))
                 d = (await console(s, 'effect log = "mcp_month_probe"')).get('game_date')
+                if d:
+                    prev, cur = cur, (time.time(), dn(d))
                 if d and ym(d) >= target:
                     break
                 if d and d != last:

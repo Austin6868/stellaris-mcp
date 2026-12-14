@@ -85,6 +85,56 @@ def _check_text(allow_stale: bool = False) -> str:
     return text
 
 
+HOOK_STALE_S = 6 * 3600  # a dump older than this means no game is running
+
+
+def _norm_cwd(payload: dict) -> str:
+    return str(payload.get('cwd') or '').replace(chr(92), '/').lower()
+
+
+def is_worktree_session(payload: dict, env=None) -> bool:
+    """True for tool-maker sessions (cwd inside .claude/worktrees); STELLARIS_WATCHLIST_HOOK=always disables the gate."""
+    env = os.environ if env is None else env
+    if env.get('STELLARIS_WATCHLIST_HOOK', '').lower() == 'always':
+        return False
+    return '/.claude/worktrees/' in _norm_cwd(payload) + '/'
+
+
+def stale_notice(dump: Path, now: float):
+    """Short notice when the dump is missing or older than HOOK_STALE_S, else None."""
+    import time
+    try:
+        mtime = dump.stat().st_mtime
+    except OSError:
+        return '[watchlist] snapshot is missing; no reminders until a game is running - run_action watchlist_check to read the list'
+    if now - mtime <= HOOK_STALE_S:
+        return None
+    when = time.strftime('%Y-%m-%d %H:%M', time.localtime(mtime))
+    return (f'[watchlist] snapshot is stale (dump last written {when}); no reminders until a game is running '
+            '- run_action watchlist_check to read the list')
+
+
+def dedupe_text(text: str, session_id, tmpdir: Path) -> str:
+    """Return text, or a one-line 'unchanged' note when this session already got identical text."""
+    import hashlib
+    if not session_id:
+        return text
+    safe = ''.join(c for c in str(session_id) if c.isalnum() or c in '-_')
+    f = Path(tmpdir) / f'stellaris_watchlist_last_{safe}.txt'
+    digest = hashlib.sha1(text.encode('utf-8')).hexdigest()
+    try:
+        if f.read_text(encoding='utf-8').strip() == digest:
+            head = text.strip().split(chr(10), 1)[0][:80]
+            return f'[watchlist] unchanged since the last reminder in this session (snapshot {head})'
+    except OSError:
+        pass
+    try:
+        f.write_text(digest, encoding='utf-8')
+    except OSError:
+        pass
+    return text
+
+
 def main(argv):
     sys.stdout.reconfigure(encoding='utf-8')
     cmd = argv[1] if len(argv) > 1 else 'list'
@@ -109,18 +159,28 @@ def main(argv):
     elif cmd == 'check':
         if '--hook' in argv:
             event = argv[argv.index('--hook') + 1]
-            if event == 'PostToolUse':
-                # 只在推进游戏时间的命令（wait_month）之后提醒，别的工具调用不出声
-                try:
-                    payload = json.loads(sys.stdin.read() or '{}')
-                except ValueError:
+            try:
+                payload = json.loads(sys.stdin.read() or '{}')
+                if not isinstance(payload, dict):
                     payload = {}
+            except (ValueError, OSError):
+                payload = {}
+            if is_worktree_session(payload):
+                return
+            if event == 'PostToolUse':
+                # only remind after commands that advance game time (wait_month); other tool calls stay silent
                 if 'wait_month' not in json.dumps(payload.get('tool_input') or {}, ensure_ascii=False):
                     return
-            try:
-                text = _check_text(allow_stale=True)
-            except Exception as e:  # noqa: BLE001
-                text = f'【盯办清单】检查失败：{type(e).__name__}: {e}'
+            import time
+            dump = config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt'
+            text = stale_notice(dump, time.time())
+            if text is None:
+                try:
+                    text = _check_text(allow_stale=True)
+                except Exception as e:  # noqa: BLE001
+                    text = f'【盯办清单】检查失败：{type(e).__name__}: {e}'
+                if text:
+                    text = dedupe_text(text, payload.get('session_id'), Path(tempfile.gettempdir()))
             if text:
                 print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}, ensure_ascii=False))
         else:

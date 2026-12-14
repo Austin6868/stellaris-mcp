@@ -1,4 +1,9 @@
 {
+  "env": {
+    "CLAUDE_CODE_DISABLE_1M_CONTEXT": "1",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "75"
+  },
   "hooks": {
     "UserPromptSubmit": [
       {"hooks": [{"type": "command", "timeout": 30,
@@ -7,6 +12,14 @@
     "PostToolUse": [
       {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "timeout": 30,
         "command": "\"C:/Users/you/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"C:/Users/you/Desktop/Repos/stellaris-mcp/tools/watchlist.py\" check --hook PostToolUse"}]}
+    ],
+    "PreCompact": [
+      {"matcher": "manual|auto", "hooks": [{"type": "command", "timeout": 15,
+        "command": "\"C:/Users/you/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"C:/Users/you/Desktop/Repos/stellaris-mcp/tools/compact_hooks.py\" precompact"}]}
+    ],
+    "SessionStart": [
+      {"matcher": "compact", "hooks": [{"type": "command", "timeout": 15,
+        "command": "\"C:/Users/you/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"C:/Users/you/Desktop/Repos/stellaris-mcp/tools/compact_hooks.py\" sessionstart"}]}
     ]
   }
 }

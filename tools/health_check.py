@@ -18,7 +18,8 @@ from stellaris_mcp.pipe import BridgeError, PipeClient  # noqa: E402
 
 # 不存在的 ID（u32 最大值附近），用来走一遍各条玩家指令的构造 + 游戏合法性检查，必然被拒，不改动游戏
 NO_SUCH_ID = 4294967290
-HELP_RUN = 'run\n - Runs the specified file with lsit of commands'  # 游戏原文（含拼写错误 lsit）
+HELP_PROBE = 'help effect'  # v4.6.2 answers 'Unknown command' to 'help run'; 'help effect' still prints its help text
+HELP_EXPECT = 'execute effect'
 
 
 class Checker:
@@ -55,8 +56,8 @@ class Checker:
                     and w.get('stopping') is False and time.time() - t0 < 2.0, json.dumps(w))
 
         # 3. 控制台：固定文本
-        r = self.c.exec_console('help run')
-        self.record('console: help run text', r.get('ok') and r.get('game_ok') and r.get('output') == HELP_RUN,
+        r = self.c.exec_console(HELP_PROBE)
+        self.record('console: help effect text', r.get('ok') and r.get('game_ok') and HELP_EXPECT in (r.get('output') or ''),
                     repr(r.get('output')))
         r = self.c.exec_console('mcp_health_check_no_such_command')
         self.record('console: unknown command rejected',
@@ -190,23 +191,23 @@ class Checker:
         off = self.c.request('record_commands', on=False)
         self.record('command recorder toggles', on.get('recording') is True and off.get('recording') is False)
 
-        # 7. 并发：4 个客户端各 5 次 help run，全部得到同样的固定文本
+        # 7. 并发：4 个客户端各 5 次 help effect，全部包含帮助文本
         outs, errs = [], []
 
         def worker():
             try:
                 cl = PipeClient()
                 for _ in range(5):
-                    outs.append(cl.exec_console('help run').get('output'))
+                    outs.append(cl.exec_console(HELP_PROBE).get('output'))
             except Exception as e:  # noqa: BLE001
                 errs.append(str(e))
 
         ts = [threading.Thread(target=worker) for _ in range(4)]
         [t.start() for t in ts]
         [t.join() for t in ts]
-        bad = sorted({repr(o)[:80] for o in outs if o != HELP_RUN})
+        bad = sorted({repr(o)[:80] for o in outs if HELP_EXPECT not in (o or '')})
         self.record('concurrent clients (4x5)', not errs and len(outs) == 20 and not bad,
-                    f'{len(outs)} replies, {len(errs)} errors, {len(outs) - sum(o == HELP_RUN for o in outs)} wrong text'
+                    f'{len(outs)} replies, {len(errs)} errors, {len(outs) - sum(HELP_EXPECT in (o or '') for o in outs)} wrong text'
                     + (f'; wrong: {bad}' if bad else '') + (f'; errors: {errs[:2]}' if errs else ''))
         return self.finish()
 

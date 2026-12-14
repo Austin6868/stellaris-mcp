@@ -1716,3 +1716,34 @@ last_month_pops pops_change } }`; only the player's rows are returned. Demands a
 with textual `$VAR$` substitution. Not available: whether a demand is met (the game evaluates the trigger: `met` is
 null), faction leader, unity yield, suppressed / promoted flags. Some `title_text` keep raw `$ref$` placeholders.
 Faction commands (suppress / promote / embrace) are not built.
+
+## 2026-12-14: direction of a pending proposal; answer_proposal refuses what is not addressed to us
+Minister report, campaign 9, 2211.03.01: two rows in `list_diplomatic_proposals` (list "b", keys 5<<32 and 8<<32, key_low 0,
+state 1, party_a 1 = League Tendor, party_b 0 = us, embassy + non-aggression pact) 16 days after it had sent the same two
+offers to Tendor; it read them as its own outgoing offers, and `answer_proposal ... dry_run` said "game accepts accept".
+
+Static only (4.6.2 disassembly, no live sample was pending when I looked):
+- Action object: +0x20 = sender, +0x24 = recipient (vtbl[0xa8] writes +0x20, vtbl[0xb0] writes +0x24). `propose_raw` does
+  a8(me), b0(target), so our offers carry sender = us.
+- Propose command execute `sub_affae0` -> `sub_7cecc0(country(+0x20), action)`; its telemetry names country(+0x20)
+  "local_player_is_sender". Normal path `sub_7d0aa0(recipient = country(+0x24), action)`: clones the action, key =
+  (++counter at gamestate+0x168) << 32 | recipient id, status 1, then either the immediate path (action vtbl[0xe0] true, or
+  recipient is AI and the global at rva 0x335b144 is set) or an append to the RECIPIENT's table B (+0x1dc8: array +0x1dd0,
+  count +0x1ddc, 16-byte entries); if the recipient is the local player it also calls `sub_3c49d0(ui, entry)`.
+- Other path (action vtbl[0xc0] true and an object behind sender+0x20b8 says yes; my inference: a federation vote):
+  `sub_7d10f0(sender, action, member list)` files it in the SENDER's table A (+0x1df8: array +0x1e00, count +0x1e0c,
+  48-byte entries), key low half = sender id. TODO(RE): what table A rows are in practice; never seen one live.
+- The answer command finds the country from the key's low half and scans that country's table B. Nothing checks who posts
+  the answer: with a key from another country's table the game would answer in that country's name.
+- "They are currently considering another offer from us" (`sub_a508b0`) scans the table B of the new action's recipient.
+
+Reading: a row in OUR table B with party_b = key_low = us was sent TO us by party_a. So the minister's two rows were, by the
+game's own code, Tendor's offers to us; our offers sat in Tendor's table, which the tool does not read. Live facts that fit
+and do not prove it: the bridge log shows no `diplo_answer` on 2026-12-14, yet by 2211.05 both the embassy and the pact
+exist (`list_diplomatic_options` offers action_recall_embassy / action_break_non_aggression_pact), i.e. the AI accepted ours;
+`list_diplo_windows` stayed empty, so an AI offer to the player is a notification first, not an open window (`kDiploViewOpen`
+only sees the window when it opens). Not verified: an incoming offer seen in the game UI next to its row.
+
+Tool: `_proposal_direction` adds proposer / answerer / direction (to_us, from_us, unknown) / awaiting_us to every row;
+`answer_proposal` re-reads the table and refuses, dry run included, any key that is missing or not awaiting_us (static check
+`test_answer_proposal_only_answers_what_is_addressed_to_us`). econsum / warsum / war_loop print only the rows to answer.

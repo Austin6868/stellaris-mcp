@@ -70,7 +70,13 @@ async def main():
             pp = await call(s, 'run_action', {'name': 'list_popups', 'params': {}})
             print('POPUPS', [(x['player_event_id'], x['event']) for x in pp.get('popups', [])])
             dp = await call(s, 'run_action', {'name': 'list_diplomatic_proposals', 'params': {}})
-            print('PROPOSALS', [(x.get('key'), x.get('action'), x.get('party_a'), x.get('party_b')) for x in dp.get('pending') or []])
+            # only the ones waiting for OUR answer; anything else in our tables is shown apart and is not answerable
+            pend = dp.get('pending') or []
+            print('PROPOSALS to answer', [(x.get('key'), x.get('action'), 'from', x.get('proposer_name') or x.get('proposer'))
+                                          for x in pend if x.get('awaiting_us')])
+            other = [(x.get('key'), x.get('action'), x.get('direction')) for x in pend if not x.get('awaiting_us')]
+            if other:
+                print('PROPOSALS not ours to answer', other)
             es = await call(s, 'run_action', {'name': 'empire_stats', 'params': {}})
             print('NAVAL', es.get('naval_capacity_used'), '/', es.get('naval_capacity_max'), 'wars', es.get('wars_in_progress'))
 

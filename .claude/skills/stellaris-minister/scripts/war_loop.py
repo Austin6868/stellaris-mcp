@@ -274,10 +274,10 @@ def main():
         """Why the date stopped without a player_event popup: pending diplomatic proposals, plus today's game messages."""
         out = []
         try:
-            pend = A._list_diplomatic_proposals(ctx).get("pending") or []
+            pend = [p for p in A._list_diplomatic_proposals(ctx).get("pending") or [] if p.get("awaiting_us")]
             if pend:
-                out.append("pending diplomatic proposal(s): " + "; ".join(
-                    f"{p.get('action')} from {p.get('party_a_name') or p.get('party_a')} (key {p.get('key')})" for p in pend))
+                out.append("diplomatic proposal(s) waiting for our answer: " + "; ".join(
+                    f"{p.get('action')} from {p.get('proposer_name') or p.get('proposer')} (key {p.get('key')})" for p in pend))
         except Exception as e:  # noqa: BLE001
             print(f"diplo_pending failed: {e}")
         try:

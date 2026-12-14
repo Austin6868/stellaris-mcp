@@ -208,8 +208,38 @@ _ACTION_VTBLS = {
 }
 
 
-@action('list_diplomatic_proposals', '挂在我方国家上、还没结果的外交提案（只读，直接读游戏内存）：带行动名、双方国家（party_a / party_b）、key（answer_proposal 用）。'
-        '【注意】key 低 32 位（key_low）不是发起方：我方发出的求和也是 0。哪一方是发起方没核实；如果是对方发给我们的，可以 answer_proposal 接受',
+def _proposal_direction(row: dict, me) -> dict:
+    """Who proposed and who must answer one row of the pending tables.
+
+    Static, 4.6.2 (docs/re_notes.md 2026-12-14 "direction of a pending proposal"): the propose command files a clone of the
+    action in the RECIPIENT's table B under key = counter << 32 | recipient id; the action's +0x20 (party_a) is the sender,
+    +0x24 (party_b) the recipient. The answer command finds the country by the key's low half and never checks who posts
+    the answer, so this filter is the only thing between the tool and answering in another empire's name.
+    Table A (list "a") holds actions the table owner sent itself (seen on the vote path only: TODO(RE)); never ours to answer.
+    """
+    a, b, low = row.get('party_a'), row.get('party_b'), row.get('key_low')
+    mine = (lambda x: x is not None and me is not None and str(x) == str(me))
+    to_owner = row.get('list') == 'b' and b is not None and b == low and a != b and (me is None or mine(b))
+    if to_owner:
+        direction = 'to_us'
+    elif mine(a) or row.get('list') == 'a':
+        direction = 'from_us'
+    else:
+        direction = 'unknown'
+    return {'proposer': a, 'answerer': b, 'direction': direction,
+            'awaiting_us': direction == 'to_us' and row.get('state') == 1}
+
+
+def _player_id(ctx):
+    try:
+        return ctx.snapshot(86400).player_country_id()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@action('list_diplomatic_proposals', '还没结果的外交提案（只读，直接读游戏内存我方的两张表）：行动名、proposer（发起方）/ answerer（应答方）、'
+        'direction（to_us = 对方发给我们、等我们答复；from_us = 我方发出的）、awaiting_us（只有 true 的才能 answer_proposal）、key。'
+        '我方发给别国的提案挂在对方的表里，这里看不到（list_diplomatic_options 会说对方正在考虑）',
         params={})
 def _list_diplomatic_proposals(ctx) -> dict:
     from .localisation import render
@@ -218,6 +248,7 @@ def _list_diplomatic_proposals(ctx) -> dict:
     if rows is None:
         return {'available': False, 'note': '读不到（特征码缺失或不在游戏中）'}
     names = {}
+    me = _player_id(ctx)
     try:
         s = ctx.snapshot(300)
         for cid, c in s.countries().items():
@@ -229,8 +260,10 @@ def _list_diplomatic_proposals(ctx) -> dict:
         row['action'] = action_vtbl_names().get(row.get('vtbl_rva')) or _ACTION_VTBLS.get(row.get('vtbl_rva')) or             '未知（' + str(row.get('vtbl_rva')) + '）'
         for k in ('party_a', 'party_b'):
             row[k + '_name'] = names.get(str(row.get(k)))
-    return {'available': True, 'pending': rows,
-            'note': '答复：run_action answer_proposal {key, accept: true/false}。不答复的提案到期会自动作废'}
+        row.update(_proposal_direction(row, me))
+        row['proposer_name'], row['answerer_name'] = row.get('party_a_name'), row.get('party_b_name')
+    return {'available': True, 'pending': rows, 'awaiting_us': sum(1 for x in rows if x.get('awaiting_us')),
+            'note': '答复：run_action answer_proposal {key, accept: true/false}，只对 awaiting_us = true 的行。不答复的提案到期会自动作废'}
 
 
 @action('list_diplo_windows', '外交窗口（只读，读游戏内存）：本核心加载以来打开过的"外交来函"窗口（incoming_diplomacy_view，提案和只有 Ok 的通知，'
@@ -276,9 +309,18 @@ def _close_diplo_window(ctx, seq=None, force: bool = False) -> dict:
     return out
 
 
-@action('answer_proposal', '【会改动游戏】答复对方的外交提案——和外交答复窗口点"接受 / 拒绝"一样（游戏校验提案是否还在）',
+@action('answer_proposal', '【会改动游戏】答复对方发给我们的外交提案——和外交答复窗口点"接受 / 拒绝"一样（游戏校验提案是否还在）。'
+        '只接受 list_diplomatic_proposals 里 awaiting_us = true 的 key：游戏自己不查是谁在答复，别的 key 一律拒绝',
         params={'key': 'list_diplomatic_proposals 里的 key（字符串）', 'accept': 'true 接受 / false 拒绝', 'dry_run': '只校验，默认 false'})
 def _answer_proposal(ctx, key, accept: bool, dry_run: bool = False) -> dict:
+    # The game's answer command takes any key and answers in that country's name (it resolves the country from the key).
+    # The UI only ever offers the player the proposals addressed to the player: same filter here, dry run included.
+    row = next((x for x in _list_diplomatic_proposals(ctx).get('pending') or [] if str(x.get('key')) == str(key)), None)
+    if row is None:
+        raise ValueError(f'no pending proposal with key {key} in our tables (list_diplomatic_proposals)')
+    if not row.get('awaiting_us'):
+        raise ValueError(f"proposal {key} ({row.get('action')}) is not ours to answer: direction {row.get('direction')}, "
+                         f"proposer {row.get('proposer')}, answerer {row.get('answerer')}, state {row.get('state')}")
     r = ctx.pipe().request('diplo_answer', key=str(key), accept=bool(accept), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 

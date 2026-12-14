@@ -41,7 +41,8 @@ async def main():
             g = await call(s, 'run_action', {'name': 'list_ground_forces', 'params': {'max_age_s': 60}})
             print(' GROUND', [(x['name'], x['armies'], x['health']) for x in g.get('our_planets', [])], 'landed', g.get('enemy_landed_on_our_planets'))
             dp = await call(s, 'run_action', {'name': 'list_diplomatic_proposals', 'params': {}})
-            print(' PROPOSALS', dp.get('pending'))
+            print(' PROPOSALS to answer', [(x.get('key'), x.get('action'), 'from', x.get('proposer_name') or x.get('proposer'))
+                                           for x in dp.get('pending') or [] if x.get('awaiting_us')])
             rs = await call(s, 'get_research', {'max_age_s': 60})
             print(' RESEARCH idle:', [k for k, v in (rs.get('current') or {}).items() if not v])
 

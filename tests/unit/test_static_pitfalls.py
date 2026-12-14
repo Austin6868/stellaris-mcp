@@ -653,3 +653,21 @@ def test_no_code_swallowed_by_a_trailing_comment():
             if tok.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT):
                 prev = tok
     assert not bad, 'code hidden behind a comment:\n' + '\n'.join(bad)
+
+
+def test_answer_proposal_only_answers_what_is_addressed_to_us():
+    """Minister 2211.03 (campaign 9): answer_proposal passed any key to the game, and the game's answer command never checks
+    who answers (it finds the country from the key). A tool that posts an answer must first see `awaiting_us` on the row,
+    dry run included; the refusal comes before the pipe request."""
+    src = (ROOT / 'mcp_server/stellaris_mcp/actions_diplomacy.py').read_text(encoding='utf-8')
+    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == '_answer_proposal')
+    body = ast.get_source_segment(src, fn)
+    assert "'awaiting_us'" in body and body.index("'awaiting_us'") < body.index("'diplo_answer'")
+    # nothing else may send the answer op around that filter
+    users = []
+    for d in ('mcp_server', 'tools', '.claude/skills/stellaris-minister/scripts'):
+        for p in (ROOT / d).rglob('*.py'):
+            rel = p.relative_to(ROOT).as_posix()
+            if "'diplo_answer'" in p.read_text(encoding='utf-8') or '"diplo_answer"' in p.read_text(encoding='utf-8'):
+                users.append(rel)
+    assert sorted(users) == ['mcp_server/stellaris_mcp/actions_diplomacy.py', 'tools/health_check.py'], users

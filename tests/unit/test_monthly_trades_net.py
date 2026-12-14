@@ -53,7 +53,7 @@ def test_skipped_order_is_listed_with_the_numbers(monkeypatch):
     r = rows[0]
     assert r['ids'] == [6] and r['orders_standing'] == 6 and r['executed_buys_cost_trade'] == 100
     assert abs(r['trade_at_tick_start_est'] - 104.9) < 0.05  # 104.07 stock - 27.17 income + 28 trades' net
-    assert 'unproven' in r['text']
+    assert 'does not cover every buy' in r['text']
 
 
 def test_new_order_is_not_called_unfilled(monkeypatch):

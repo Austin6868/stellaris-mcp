@@ -84,14 +84,13 @@ def unfilled_monthly_trades(s) -> list:
     """Standing orders the game skipped on the 1st of this month, each with the numbers that may explain it. Orders younger
     than the grace period are left out (a new order first runs on the next 1st).
 
-    Cause: TODO(RE), two readings fit every case seen. Campaign 9, 2207.01-12: six orders stood and the newest (buy 5
-    consumer goods, ~13 trade) never ran; from 2208.01, with five orders left, it ran every month.
-    (a) The buys are paid from the trade value as it stands BEFORE the month's income and before the sells are credited, and
-        an order that does not fit is skipped: 2207.07 start ~105 against 100 for the other buys + 13; 2207.12 ~84 against
-        76 + 13; 2208.01 ~86 against 65 with the order included. The motes buy that ran every other month in campaign 6
-        fits this reading too (a skipped month refills the trade value).
-    (b) No more than five monthly orders run.
-    The row therefore gives both: the trade value at the start of the tick (estimate: stock now - this month's budget
+    Cause, inferred from saves and not confirmed in the game code (TODO(RE)): the buys are paid from the trade value as it
+    stands BEFORE the month's income and before the sells are credited, and an order that does not fit is skipped.
+    Campaign 9, 2207.01-12: six orders stood and the newest (buy 5 consumer goods, ~13 trade) never ran: 2207.07 start ~105
+    against 100 for the other buys + 13; 2207.12 ~84 against 76 + 13; 2208.01 ~86 against 65 with the order included -> ran.
+    The motes buy that ran every other month in campaign 6 fits too (a skipped month refills the trade value). The other
+    reading, "no more than five orders run", is ruled out: 2208.12 six orders all ran with ~155 trade in stock (minister,
+    live). The row gives the numbers: the trade value at the start of the tick (estimate: stock now - this month's budget
     balance - the trades' net, exact only right after the 1st), the executed buys' cost, and the number of orders."""
     from . import actions_alerts, actions_economy
     try:
@@ -115,8 +114,8 @@ def unfilled_monthly_trades(s) -> list:
                     'text': f"{side} {abs(f['ordered']):.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
                             f"{f['this_month']:+.0f} this month, {f['last_month']:+.0f} last month. Trade value at the start of the "
                             f"tick ~{start:.0f} (before income and sale proceeds), the other buys cost {spent:.0f}; "
-                            f"{len(trades)} orders stand. Cause unproven: an order seems to be skipped when that start value "
-                            'does not cover every buy, or when more than five orders stand - keep more trade value in stock, '
+                            f"{len(trades)} orders stand. An order is skipped when that start value does not cover every buy "
+                            '(inferred from saves, not confirmed in the game code) - keep more trade value in stock, '
                             'shrink / drop another order, or buy the amount one-off (market)'})
     return out
 

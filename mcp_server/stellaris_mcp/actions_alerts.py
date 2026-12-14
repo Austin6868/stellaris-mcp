@@ -510,9 +510,9 @@ def _domestic_alerts(s, add) -> None:
                         title='Monthly trade runs every other month', priority='LOW')
                     continue
                 add('monthly_trade_not_filled', f"{f['resource']}: monthly order {f['ordered']:+.0f} but last month executed {f['last_month']:+.0f} "
-                    f"(this month {f['this_month']:+.0f}); trade value {st['stock'].get('trade', 0.0):.0f}. Cause unproven (TODO(RE)): an order "
-                    'seems to be skipped when the trade value before the monthly income and sale proceeds does not cover every buy, or '
-                    'when more than five orders stand (list_monthly_trades -> unfilled has the numbers) - keep more trade value, '
+                    f"(this month {f['this_month']:+.0f}); trade value {st['stock'].get('trade', 0.0):.0f}. An order is skipped when the trade value "
+                    'before the monthly income and sale proceeds does not cover every buy (inferred from saves, not confirmed in the '
+                    'game code; list_monthly_trades -> unfilled has the numbers) - keep more trade value, '
                     'shrink another order, or buy the rest one-off (market)', {'resource': f['resource']},
                     title='Monthly trade not filled', priority='HIGH')
         # Planetary deficit logistics (minister 2440.10: an unexplained -362 trade/month line)

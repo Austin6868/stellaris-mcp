@@ -1601,3 +1601,8 @@ Verified in the autosaves (`autosave_2207.07.01`, `2208.01.01`, `2208.07.01`):
 - Tooling: `list_monthly_trades.unfilled` (rows with the start-of-tick estimate, executed buy cost, order count; orders
   younger than 45 days left out), printed by econsum as `NOT FILLED:`; alert `monthly_trade_not_filled` text updated.
   The alert only reaches the minister through `game_alerts` / war_loop, which is why the peacetime tick said nothing.
+- 2208.12.02 follow-up (minister, live, verified by stock moves): six orders stood (ids 0, 3, 4, 5, 7, 8), trade stock
+  ~155 before the 1st, and all six ran. Reading (b) is ruled out. Reading (a) is the only one left and fits every case,
+  but it is still inferred from saves, not read from the game code (TODO(RE) stays). Tool texts now state (a) only.
+- 2208.09.02 (minister, live): `queue_cancel` on an unstarted item (Earth, item 134217738) = `confirmed: true`, queue
+  order updated, minerals +400 = 100% refund. `queue_move` has not been used on a real game yet.

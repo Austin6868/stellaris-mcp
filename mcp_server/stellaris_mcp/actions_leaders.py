@@ -182,6 +182,8 @@ def _list_leaders(ctx, max_age_s: float = 60) -> dict:
         v = res.get(lid) or {}
         row['can_recruit_now'] = bool(v.get('ok'))
         row['recruit_cost_unity'] = actions_government._leader_recruit_cost(l.get('level'))
+        if l.get('class') != 'envoy' and not _counts_towards_cap(l, False):
+            row['counts_towards_cap'] = False
         if not v.get('ok'):
             row['why_not'] = v.get('msg')
         pool_rows.append(row)
@@ -225,6 +227,9 @@ def _recruit_leader(ctx, leader_id, dry_run: bool = False) -> dict:
             out['over_cap_warning'] = (f'{cls}: {after} / {cap["max"]} after this hire, {after - cap["max"]} over the cap. '
                                        f'Every {cls} then gains XP x {0.85 ** (after - cap["max"]):.2f} and costs more '
                                        'upkeep. The game allows it; raise the cap or dismiss someone to avoid it.')
+    elif cls != 'envoy':
+        out['leader_capacity'] = {'class': cls, 'counts_towards_cap': False,
+                                  'why': 'exempt by the game rule should_count_towards_leader_cap (e.g. eager below skill 4)'}
     return out
 
 

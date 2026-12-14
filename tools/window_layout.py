@@ -79,6 +79,19 @@ def set_pdx_settings(text: str, width: int, height: int, windowed: bool) -> str:
     return out
 
 
+def dock_mode(chat_visible: bool, chat_minimised: bool) -> str:
+    """What the docked game window does for a chat-window state: 'docked' (glued beside it, no taskbar button of
+    its own), 'hidden' (the chat app is minimised) or 'free' (no chat window: an ordinary window again)."""
+    if chat_minimised:
+        return 'hidden'
+    return 'docked' if chat_visible else 'free'
+
+
+def glued_origin(chat_visible: Rect, game_size: tuple[int, int]) -> tuple[int, int]:
+    """Top-left of the game window when its right edge touches the chat window's visible left edge."""
+    return chat_visible[0] - game_size[0], chat_visible[1]
+
+
 # ---------------------------------------------------------------- settings files
 
 def _rewrite(path: Path, fn) -> bool:
@@ -122,13 +135,24 @@ if sys.platform == 'win32':
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    for _name in ('IsWindow', 'IsWindowVisible', 'IsIconic', 'IsZoomed'):
+        getattr(user32, _name).argtypes = [wintypes.HWND]
+    user32.GetForegroundWindow.restype = wintypes.HWND
     dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 
+SW_HIDE = 0
+SW_SHOWNA = 8
 SW_RESTORE = 9
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+SWP_NOSENDCHANGING = 0x0400                 # skip WM_WINDOWPOSCHANGING: SDL uses it to force its own size back
 GWL_STYLE = -16
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
 WS_CAPTION = 0x00C00000
 WS_THICKFRAME = 0x00040000
 WS_SYSMENU = 0x00080000
@@ -180,11 +204,42 @@ def strip_caption(hwnd: int) -> bool:
 
 
 def place_game(hwnd: int, origin: tuple[int, int], size: tuple[int, int]) -> Rect:
-    """Restore the game window, drop its caption and put a client area of `size` at `origin`."""
+    """Restore the game window, drop its caption and put a client area of `size` at `origin`.
+
+    SDL answers WM_WINDOWPOSCHANGING with the size it computed for a captioned window (2016x1431 for a 2000x1392
+    client), so the size only sticks with SWP_NOSENDCHANGING (verified on 4.6.2)."""
     user32.ShowWindow(hwnd, SW_RESTORE)
     strip_caption(hwnd)
-    user32.SetWindowPos(hwnd, None, origin[0], origin[1], size[0], size[1], SWP_NOZORDER | SWP_FRAMECHANGED)
+    user32.SetWindowPos(hwnd, None, origin[0], origin[1], size[0], size[1],
+                        SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOSENDCHANGING)
     return window_rect(hwnd)
+
+
+def move_game(hwnd: int, origin: tuple[int, int]) -> None:
+    """Move the game window without activating or resizing it."""
+    user32.SetWindowPos(hwnd, None, origin[0], origin[1], 0, 0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING)
+
+
+def set_taskbar_button(hwnd: int, shown: bool) -> bool:
+    """Give the window its own taskbar / Alt-Tab entry or take it away (tool-window style). The shell only
+    notices while the window is hidden, so a visible window is hidden and shown again. True when changed."""
+    ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    new = (ex & ~WS_EX_TOOLWINDOW) if shown else ((ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW)
+    if new == ex:
+        return False
+    visible = bool(user32.IsWindowVisible(hwnd))
+    if visible:
+        user32.ShowWindow(hwnd, SW_HIDE)
+    user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new)
+    if visible:
+        user32.ShowWindow(hwnd, SW_SHOWNA)
+    return True
+
+
+def stack_behind(hwnd: int, front: int) -> None:
+    """Put hwnd directly behind `front` in the z-order, without activating it."""
+    user32.SetWindowPos(hwnd, front, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING)
 
 
 def place_tiled(hwnd: int, target: Rect) -> Rect:

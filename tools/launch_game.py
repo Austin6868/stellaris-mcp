@@ -11,6 +11,8 @@ Usage (.venv\\Scripts\\python tools\\launch_game.py ...):
   --layout full        back to borderless full screen
   --place-only         game already running: only place the windows again
   --no-chat            leave the Claude app window alone
+  --no-dock            side layout without the dock (tools/window_dock.py: the game follows the Claude window,
+                       shares its taskbar entry and is hidden / shown with it)
 """
 import argparse
 import subprocess
@@ -20,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mcp_server'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import window_dock  # noqa: E402
 import window_layout as wl  # noqa: E402
 from stellaris_mcp import config, keyboard  # noqa: E402
 
@@ -81,11 +84,27 @@ def place(tile_chat: bool, timeout: float = 120.0) -> bool:
     return True
 
 
+def side_layout() -> bool:
+    """True when the settings hold a game window that leaves room for the chat app beside it."""
+    size = wl.current_game_size(config.USER_DIR) or screen_size()
+    return size[0] < screen_size()[0] and wl.chat_rect_for(wl.work_area(), size) is not None
+
+
+def start_dock() -> None:
+    """Start tools/window_dock.py detached and windowless (it exits by itself if one is already running)."""
+    exe = Path(sys.executable).with_name('pythonw.exe')
+    subprocess.Popen([str(exe if exe.exists() else sys.executable), str(Path(__file__).with_name('window_dock.py'))],
+                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+    print('window dock started (stop: tools/window_dock.py --stop)')
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--layout', help='side | side:<chat width> | full')
     ap.add_argument('--place-only', action='store_true')
     ap.add_argument('--no-chat', action='store_true')
+    ap.add_argument('--no-dock', action='store_true')
     args = ap.parse_args()
 
     running = game_running()
@@ -106,7 +125,11 @@ def main() -> None:
         # the window is re-created once while loading (the handle changes), so place again at the main menu
         place(not args.no_chat)
         time.sleep(20)
-    place(not args.no_chat)
+    placed = place(not args.no_chat)
+    if placed and side_layout() and not (args.no_chat or args.no_dock):
+        start_dock()
+    elif window_dock.stop_running():                      # full screen or opted out: no dock
+        print('window dock stopped')
 
 
 if __name__ == '__main__':

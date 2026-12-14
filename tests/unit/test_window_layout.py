@@ -63,3 +63,19 @@ def test_apply_display_settings_writes_both_files(tmp_path):
     assert WL.current_game_size(tmp_path) == (2000, 1392)
     assert b'\r\n\tborderless=no\r\n' in (tmp_path / 'settings.txt').read_bytes()   # CRLF preserved
     assert WL.apply_display_settings(tmp_path, 2000, 1392, True) is False           # idempotent
+
+
+def test_dock_mode_and_glue():
+    assert WL.dock_mode(chat_visible=True, chat_minimised=False) == 'docked'
+    assert WL.dock_mode(chat_visible=True, chat_minimised=True) == 'hidden'
+    assert WL.dock_mode(chat_visible=False, chat_minimised=False) == 'free'
+    # the game's right edge touches the chat window's left edge, tops aligned
+    assert WL.glued_origin((2000, 0, 3440, 1392), (2000, 1392)) == (0, 0)
+    assert WL.glued_origin((2300, 40, 3440, 1392), (2000, 1392)) == (300, 40)
+
+
+def test_game_resize_skips_sdl_size_veto():
+    """SDL forces a captioned-window size back in WM_WINDOWPOSCHANGING: every game SetWindowPos must skip it."""
+    import inspect
+    for fn in (WL.place_game, WL.move_game):
+        assert 'SWP_NOSENDCHANGING' in inspect.getsource(fn), fn.__name__

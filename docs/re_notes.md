@@ -1535,3 +1535,23 @@ a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_
   `queued_orders_n` and `queued_orders` (first 8, each `{order, class?, planet_id, planet, system}`). The before/after
   facts already counted the queue (`queued=N`, 2026-12-01).
 - Not seen yet in a dump (static-only): queued orders of other kinds than survey / build_orbital_station.
+
+## 2026-12-14 - Queued construction orders are paid at start; unpayable ones vanish (campaign 9, 2205)
+Verified from saves (minister's lost outpost, 2205) and live on 2206.05.09 (a70aa40):
+- A constructor's queued build order in the save has no `resources` block; the order that has started has one.
+  The cost is taken when the order starts. If the stock is short at that moment the game removes the order with
+  no message and no notification (the UI shows nothing either).
+- Outpost influence cost: `common/defines/00_defines.txt` `EXPANSION_COST_BASE = 75`, `EXPANSION_COST_DISTANCE = 75`
+  per jump, `EXPANSION_COST_MAX = 1000`. The tools read the base from the file and use it only as a labelled floor
+  (`outpost_cost_floor`); the real price comes from a started order when one exists (`_price` in
+  `civilian_orders.json`). The distance formula is not re-implemented.
+- Why the gap existed: `queued_build_costs` / `dropped_civilian_orders` were only run by `war_loop.py`
+  (`new_alerts`); the peacetime tick (`idle_report`) and the per-turn hook never called them, a queue with no
+  started outpost was "unpriced", and the dropped report was one-shot to the first caller.
+- Now: `outpost append` returns `payment` + `queue_payment_warning` (stock < floor x (queued + 1));
+  `idle_report` todo `construction_order_dropped` / `queued_builds_exceed_stock`; hook block
+  "[Construction orders]" (`actions_alerts.construction_text`). A drop is kept for `DROP_SHOWN_DAYS = 30` and is
+  idempotent per snapshot date. A drop cannot be told apart from the minister cancelling / replacing the order
+  itself: the text says so.
+- Static-only: the positive path (a real dropped order) is covered by
+  `test_queued_outpost_that_cannot_be_paid_is_reported`, not yet seen live.

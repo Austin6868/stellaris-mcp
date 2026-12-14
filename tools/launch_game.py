@@ -1,66 +1,112 @@
-"""启动 Stellaris 并把窗口摆好（还原 + 放到左上角 (0,0)，大小用游戏设置里的 windowed_resolution）。
+"""Launch Stellaris and put the windows in place.
 
-为什么需要：从后台进程（脚本 / 终端）启动 stellaris.exe 时，Windows 会让它最小化启动，窗口位置也不固定；
-窗口模式和分辨率本身存在 Documents/Paradox Interactive/Stellaris/pdx_settings.txt（display_mode=windowed），不用管。
+Why: started from a background process (script / terminal) stellaris.exe comes up minimised at an arbitrary
+position. The game reads its window mode and resolution at start, so a layout change is written into the
+settings files before launch (tools/window_layout.py) and needs the game closed.
 
-用法：.venv\\Scripts\\python tools\\launch_game.py            # 启动并摆窗口
-      .venv\\Scripts\\python tools\\launch_game.py --place-only  # 游戏已开着，只摆窗口
+Usage (.venv\\Scripts\\python tools\\launch_game.py ...):
+  (no args)            launch with the layout the settings already hold, then place the windows
+  --layout side        game on the left of the work area, the Claude app tiled into the 1440 px on the right
+  --layout side:1200   same with another chat width
+  --layout full        back to borderless full screen
+  --place-only         game already running: only place the windows again
+  --no-chat            leave the Claude app window alone
 """
-import ctypes
+import argparse
 import subprocess
 import sys
 import time
-from ctypes import wintypes
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mcp_server'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import window_layout as wl  # noqa: E402
 from stellaris_mcp import config, keyboard  # noqa: E402
 
-user32 = ctypes.WinDLL('user32', use_last_error=True)
-SW_RESTORE = 9
-SWP_NOZORDER = 0x0004
+CHAT_EXE = 'claude.exe'
 
 
-def windowed_size() -> tuple[int, int]:
-    """从 pdx_settings.txt 读 windowed_resolution（读不到就用主屏大小）。"""
+def screen_size() -> tuple[int, int]:
+    return wl.user32.GetSystemMetrics(0), wl.user32.GetSystemMetrics(1)
+
+
+def game_running() -> bool:
+    cmd = ['tasklist', '/FI', 'IMAGENAME eq stellaris.exe', '/NH']
+    out = subprocess.run(cmd, capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    return 'stellaris.exe' in out.stdout.lower()
+
+
+def wanted_layout(spec: str) -> tuple[int, int, bool]:
+    """(width, height, windowed) for a --layout value."""
+    if spec == 'full':
+        w, h = screen_size()
+        return w, h, False
+    name, _, arg = spec.partition(':')
+    if name != 'side':
+        raise SystemExit(f'unknown layout {spec!r} (side, side:<chat width>, full)')
     try:
-        text = (config.USER_DIR / 'pdx_settings.txt').read_text('utf-8', errors='replace')
-        i = text.index('"windowed_resolution"')
-        v = text[i:].split('value="', 1)[1].split('"', 1)[0]
-        w, h = v.lower().split('x')
-        return int(w), int(h)
-    except Exception:
-        return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        game, _chat = wl.split_work_area(wl.work_area(), int(arg) if arg else wl.DEFAULT_CHAT_WIDTH)
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
+    return game[2] - game[0], game[3] - game[1], True
 
 
-def place(timeout: float = 120.0) -> bool:
+def place(tile_chat: bool, timeout: float = 120.0) -> bool:
     t0 = time.time()
     while time.time() - t0 < timeout:
         hwnd = keyboard.find_game_window()
         if hwnd:
-            w, h = windowed_size()
-            user32.ShowWindow(hwnd, SW_RESTORE)
-            user32.SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOZORDER)
-            user32.SetForegroundWindow(hwnd)
-            r = wintypes.RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(r))
-            print(f'窗口已摆好：({r.left},{r.top})-({r.right},{r.bottom})')
-            return True
+            break
         time.sleep(1)
-    print('超时：没等到游戏窗口')
-    return False
+    else:
+        print('timeout: no game window')
+        return False
+    size = wl.current_game_size(config.USER_DIR) or screen_size()
+    work = wl.work_area()
+    if size[0] >= screen_size()[0]:                       # full-screen layout: as before, no restyling
+        wl.user32.ShowWindow(hwnd, wl.SW_RESTORE)
+        wl.user32.SetWindowPos(hwnd, None, 0, 0, size[0], size[1], wl.SWP_NOZORDER)
+        rect = wl.window_rect(hwnd)
+    else:
+        rect = wl.place_game(hwnd, (work[0], work[1]), size)
+    wl.user32.SetForegroundWindow(hwnd)
+    print(f'game window {rect}, client {wl.client_size(hwnd)}, settings size {size}')
+    chat = wl.chat_rect_for(work, size)
+    if tile_chat and chat:
+        chat_hwnd = keyboard.find_game_window(CHAT_EXE)
+        if chat_hwnd:
+            print(f'chat window {wl.place_tiled(chat_hwnd, chat)}')
+        else:
+            print(f'no {CHAT_EXE} window found - chat app not tiled')
+    return True
 
 
 def main() -> None:
-    if '--place-only' not in sys.argv:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--layout', help='side | side:<chat width> | full')
+    ap.add_argument('--place-only', action='store_true')
+    ap.add_argument('--no-chat', action='store_true')
+    args = ap.parse_args()
+
+    running = game_running()
+    if args.layout:
+        w, h, windowed = wanted_layout(args.layout)
+        if wl.current_game_size(config.USER_DIR) != (w, h):
+            if running or args.place_only:
+                raise SystemExit(f'layout {args.layout} needs a {w}x{h} game window: close the game first '
+                                 '(it reads its resolution at start and rewrites the settings on exit)')
+            wl.apply_display_settings(config.USER_DIR, w, h, windowed)
+            print(f'display settings written: {w}x{h} {"windowed" if windowed else "borderless"}')
+
+    if not args.place_only and not running:
         exe = config.GAME_DIR / 'stellaris.exe'
         subprocess.Popen([str(exe), '-gdpr-compliant'], cwd=str(config.GAME_DIR))
-        print('已启动', exe)
+        print('launched', exe)
         time.sleep(5)
-    # 加载期间窗口会重建一次（实测句柄会变），所以等主菜单出来后再摆一遍
-    place()
-    time.sleep(20)
-    place()
+        # the window is re-created once while loading (the handle changes), so place again at the main menu
+        place(not args.no_chat)
+        time.sleep(20)
+    place(not args.no_chat)
 
 
 if __name__ == '__main__':

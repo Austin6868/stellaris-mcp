@@ -9,9 +9,30 @@ from .actions_core import _as_list_any, _f_or_none, _leader_pool, action
 
 # ---------------- 领袖：查看 / 从领袖池招募（命令层，和"招募领袖"界面一样） ----------------
 
+def _assignment(s, loc) -> dict | None:
+    """A leader's `location` as the minister can use it. For type 'planet' the save stores the COLONY id (Earth:
+    2264924160 = 0x87000000, while get_planet wants 3): translate it to the planet id and keep the raw value."""
+    if not isinstance(loc, dict):
+        return None
+    out = {'type': loc.get('type'), 'id': loc.get('id')}
+    if loc.get('type') != 'planet':
+        return out
+    from .localisation import render
+    pid = s._colony_to_planet().get(str(loc.get('id')))
+    if pid is None:
+        out['id_note'] = 'colony id (no planet found for it): not usable with get_planet'
+        return out
+    out['colony_id'] = loc.get('id')
+    out['id'] = int(pid) if str(pid).isdigit() else pid
+    try:
+        out['name'] = render(((s._section('planets').get('planet') or {}).get(str(pid)) or {}).get('name')) or None
+    except Exception:  # noqa: BLE001
+        out['name'] = None
+    return out
+
+
 def _leader_row(s, lid: str, l: dict) -> dict:
     from .localisation import render
-    loc = l.get('location') if isinstance(l.get('location'), dict) else None
     traits = l.get('traits')
     traits = list(traits) if isinstance(traits, (list, tuple)) else ([traits] if traits else [])
     try:
@@ -21,7 +42,7 @@ def _leader_row(s, lid: str, l: dict) -> dict:
         name = None
     return {'leader_id': int(lid), 'name': name, 'class': l.get('class'), 'level': l.get('level'),
             'traits': [t for t in traits if isinstance(t, str)],
-            'assigned_to': ({'type': loc.get('type'), 'id': loc.get('id')} if loc else None)}
+            'assigned_to': _assignment(s, l.get('location'))}
 
 
 # ---------------- leader capacity (per class; the "3 / 3" on the leaders screen) ----------------

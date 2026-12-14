@@ -1516,3 +1516,10 @@ a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_
 - Still open: the same `set_edict map_the_stars` showed unity -5.1 against a script cost of 10 (`@Edict1Cost`).
   `list_edicts` shows the script base value; which modifier halves it here is not known. TODO(RE).
 
+## 2026-12-14 Leader `location.id` for a governor is the colony id
+- Verified on campaign 9 (2202.12): official 126 governs Earth (planet 3) and the save has
+  `location = { type = planet id = 2264924160 }` = Earth's colony id (same colony-vs-planet trap as `country.capital`).
+  Ship assignments carry real ship ids.
+- `list_leaders` now translates through `Snapshot._colony_to_planet()`: `assigned_to = {type, id = planet id, name,
+  colony_id}` (`actions_leaders._assignment`).
+

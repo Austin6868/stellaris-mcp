@@ -451,3 +451,22 @@ def test_research_buffer_is_not_compared_as_stockpile():
     src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'actions_core.py').read_text(encoding='utf-8')
     assert "if not _is_research_buffer(k)}" in src
 
+
+def test_governor_assignment_is_a_planet_id_not_a_colony_id():
+    """list_leaders showed assigned_to {planet, 2264924160} for Earth's governor (campaign 9, 2202.12): a leader's
+    location.id is the colony id for type 'planet'. The row must carry the planet id get_planet accepts."""
+    from stellaris_mcp import actions_leaders
+
+    class Snap:
+        def _colony_to_planet(self):
+            return {'2264924160': '3'}
+
+        def _section(self, name):
+            return {'planet': {'3': {'name': 'Earth'}}} if name == 'planets' else {}
+
+    a = actions_leaders._assignment(Snap(), {'type': 'planet', 'id': 2264924160})
+    assert a['id'] == 3 and a['colony_id'] == 2264924160 and a['type'] == 'planet'
+    assert actions_leaders._assignment(Snap(), {'type': 'ship', 'id': 1611}) == {'type': 'ship', 'id': 1611}
+    assert actions_leaders._assignment(Snap(), None) is None
+    assert 'id_note' in actions_leaders._assignment(Snap(), {'type': 'planet', 'id': 99})
+

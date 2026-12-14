@@ -2,7 +2,10 @@
 
 While this runs (started by `launch_game.py` in the side layout, windowless via pythonw):
 - the game has no taskbar / Alt-Tab entry of its own;
-- it stays glued to the left edge of the Claude window when that window is moved;
+- it stays glued to the left edge of the Claude window and takes its top and height: moving the Claude window
+  moves the game, dragging the Claude window's left edge is the splitter between the two;
+- Alt-drag inside the game moves the pair, Alt-drag near a game edge resizes the game (bridge core,
+  native/src/mainthread.cpp) and the Claude window follows;
 - minimising the Claude window hides the game, restoring it brings the game back;
 - activating either window raises the other one with it.
 If the Claude window goes away the game becomes an ordinary window again; the dock ends when the game exits.
@@ -74,7 +77,7 @@ class Dock:
         self.game: int | None = None
         self.chat: int | None = None
         self.mode = 'free'
-        self.last_origin: tuple[int, int] | None = None
+        self.settled: tuple[wl.Rect, wl.Rect] | None = None     # (game, chat) rects after the last glue step
         self.last_fg: int | None = None
         self.game_lost_at: float | None = None
 
@@ -85,7 +88,7 @@ class Dock:
         """Refresh both handles. False once the game has been gone for longer than the grace period."""
         if not self.alive(self.game):
             self.game = keyboard.find_game_window() or find_game_any()
-            self.mode, self.last_origin = 'free', None          # a new window starts undocked
+            self.mode, self.settled = 'free', None              # a new window starts undocked
             if not self.game:
                 self.game_lost_at = self.game_lost_at or time.time()
                 return time.time() - self.game_lost_at < GAME_GONE_GRACE_S
@@ -104,7 +107,9 @@ class Dock:
             wl.set_taskbar_button(self.game, shown=(mode == 'free'))
             if not u.IsWindowVisible(self.game):
                 u.ShowWindow(self.game, wl.SW_SHOWNA)
-        self.mode, self.last_origin, self.last_fg = mode, None, None
+            if mode == 'docked':
+                wl.enable_grips(self.game)
+        self.mode, self.settled, self.last_fg = mode, None, None
 
     def step(self) -> bool:
         if not self.find_windows():
@@ -117,13 +122,10 @@ class Dock:
         self.apply(wl.dock_mode(chat_ok and bool(u.IsWindowVisible(self.chat)), minimised))
         if self.mode != 'docked':
             return True
-        if not u.IsZoomed(self.chat):                           # a maximised chat window covers the game's place
-            size = wl.window_rect(self.game)
-            origin = wl.glued_origin(wl.visible_rect(self.chat), (size[2] - size[0], size[3] - size[1]))
-            if origin != self.last_origin:
-                if origin != size[:2]:
-                    wl.move_game(self.game, origin)
-                self.last_origin = origin
+        if u.IsZoomed(self.chat):                               # a maximised chat window covers the game's place
+            self.settled = None
+        else:
+            self.glue()
         fg = u.GetForegroundWindow()
         if fg != self.last_fg:                                  # raise the partner together with the active one
             if fg == self.chat:
@@ -132,6 +134,18 @@ class Dock:
                 wl.stack_behind(self.chat, self.game)
             self.last_fg = fg
         return True
+
+    def glue(self) -> None:
+        game, chat = wl.window_rect(self.game), wl.visible_rect(self.chat)
+        who, target = wl.dock_plan(self.settled, game, chat, wl.left_button_down())
+        if who == 'wait':
+            return
+        if who == 'game':
+            wl.set_game_rect(self.game, target)
+        elif who == 'chat':
+            wl.set_visible_rect(self.chat, target)
+        # what the windows really took (either may refuse a size): the next step starts from the facts
+        self.settled = (wl.window_rect(self.game), wl.visible_rect(self.chat))
 
     def release(self) -> None:
         if self.alive(self.game):

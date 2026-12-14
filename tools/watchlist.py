@@ -92,11 +92,20 @@ def _norm_cwd(payload: dict) -> str:
     return str(payload.get('cwd') or '').replace(chr(92), '/').lower()
 
 
-def is_worktree_session(payload: dict, env=None) -> bool:
-    """True for tool-maker sessions (cwd inside .claude/worktrees); STELLARIS_WATCHLIST_HOOK=always disables the gate."""
+def is_worktree_session(payload: dict, env=None, roles=None) -> bool:
+    """True for tool-maker sessions (cwd inside .claude/worktrees); STELLARIS_WATCHLIST_HOOK=always disables the gate.
+    A session registered with `compact_hooks.py setrole` counts by its registered role instead of its cwd."""
     env = os.environ if env is None else env
     if env.get('STELLARIS_WATCHLIST_HOOK', '').lower() == 'always':
         return False
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import compact_hooks
+        registered = compact_hooks.role_override(payload, roles).get('role')
+    except Exception:  # noqa: BLE001 - hooks must never fail the session
+        registered = None
+    if registered:
+        return registered == 'toolmaker'
     return '/.claude/worktrees/' in _norm_cwd(payload) + '/'
 
 

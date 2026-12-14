@@ -4,26 +4,78 @@
   python tools/compact_hooks.py sessionstart   # after a compaction: pointer to (and content of) the role's handoff file
 
 Both read the hook JSON payload from stdin and never raise (exit code 0, empty output on error).
+
+The role comes from the session's cwd (inside .claude/worktrees = tool maker, else minister). A session that was
+started in the wrong checkout can be registered by its Claude Code session id instead:
+
+  python tools/compact_hooks.py setrole minister --session <id> [--home <checkout that holds .claude/handoff>]
+  python tools/compact_hooks.py setrole clear --session <id>
+  python tools/compact_hooks.py roles
+
+The registry is %LOCALAPPDATA%\\stellaris_mcp\\roles.json (STELLARIS_MCP_STATE overrides the directory).
 """
+import json
 import os
 import sys
 import tempfile
 from pathlib import Path
 
 MAX_HANDOFF_CHARS = 6000
+ROLES = ('toolmaker', 'minister')
 
 
 def _norm_cwd(payload: dict) -> str:
     return str(payload.get('cwd') or '').replace(chr(92), '/').lower()
 
 
-def role_of(payload: dict) -> str:
+def roles_file(env=None) -> Path:
+    env = os.environ if env is None else env
+    base = env.get('STELLARIS_MCP_STATE') or os.path.join(env.get('LOCALAPPDATA') or tempfile.gettempdir(), 'stellaris_mcp')
+    return Path(base) / 'roles.json'
+
+
+def load_roles(roles=None) -> dict:
+    try:
+        data = json.loads(Path(roles_file() if roles is None else roles).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def role_override(payload: dict, roles=None) -> dict:
+    """The registry entry for this session id ({'role': ..., 'home': ...}), or {} when it has none."""
+    sid = str(payload.get('session_id') or '')
+    entry = load_roles(roles).get(sid) if sid else None
+    return entry if isinstance(entry, dict) and entry.get('role') in ROLES else {}
+
+
+def set_role(session_id: str, role: str, home=None, roles=None) -> dict:
+    """Register (or, with role 'clear', remove) a session; returns the registry as written."""
+    f = Path(roles_file() if roles is None else roles)
+    data = load_roles(f)
+    if role == 'clear':
+        data.pop(session_id, None)
+    elif role in ROLES:
+        data[session_id] = {'role': role, **({'home': str(home)} if home else {})}
+    else:
+        raise ValueError(f'role must be one of {ROLES} or clear')
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data, indent=1), encoding='utf-8')
+    return data
+
+
+def role_of(payload: dict, roles=None) -> str:
+    registered = role_override(payload, roles).get('role')
+    if registered:
+        return registered
     return 'toolmaker' if '/.claude/worktrees/' in _norm_cwd(payload) + '/' else 'minister'
 
 
-def handoff_dir_of(payload: dict) -> Path:
-    """Each session keeps its handoff file in its own checkout: <payload cwd>/.claude/handoff (cwd fallback)."""
-    return Path(str(payload.get('cwd') or os.getcwd())) / '.claude' / 'handoff'
+def handoff_dir_of(payload: dict, roles=None) -> Path:
+    """Each session keeps its handoff file in its own checkout: <payload cwd>/.claude/handoff (cwd fallback).
+    A registered session with a home uses <home>/.claude/handoff."""
+    home = role_override(payload, roles).get('home')
+    return Path(str(home or payload.get('cwd') or os.getcwd())) / '.claude' / 'handoff'
 
 
 def handoff_path(role: str, handoff_dir: Path) -> Path:
@@ -65,14 +117,34 @@ def sessionstart_text(payload: dict, handoff_dir=None, tmpdir=None) -> str:
     return head + '\n' + body
 
 
+def _cli(argv) -> bool:
+    """setrole / roles (no hook payload on stdin); False when argv is a hook command."""
+    cmd = argv[1] if len(argv) > 1 else ''
+    if cmd == 'roles':
+        print(json.dumps(load_roles(), indent=1))
+        return True
+    if cmd != 'setrole':
+        return False
+    import argparse
+    ap = argparse.ArgumentParser(prog='compact_hooks.py setrole')
+    ap.add_argument('role', choices=[*ROLES, 'clear'])
+    ap.add_argument('--session', required=True, help='Claude Code session id (the session_id the hooks receive)')
+    ap.add_argument('--home', help='checkout whose .claude/handoff this session uses')
+    a = ap.parse_args(argv[2:])
+    print(json.dumps(set_role(a.session, a.role, a.home), indent=1))
+    return True
+
+
 def main(argv) -> None:
+    if len(argv) > 1 and argv[1] in ('setrole', 'roles'):
+        _cli(argv)
+        return
     try:
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
         try:
             raw = sys.stdin.read() if not sys.stdin.isatty() else ''
         except (OSError, ValueError):
             raw = ''
-        import json
         try:
             payload = json.loads(raw or '{}')
             if not isinstance(payload, dict):

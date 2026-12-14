@@ -1388,13 +1388,13 @@ at the main menu 15 pass / 0 fail / 23 skip; in-game checks NOT yet run on 4.6.2
 
 ## Window layout: game on the left, Claude app on the right (2026-12-14, `tools/window_layout.py`, `launch_game.py --layout`)
 `--layout side[:<chat width>]` writes a windowed size into `settings.txt` / `pdx_settings.txt` (read at game start, rewritten
-on exit, so the game must be closed), strips the caption from the `SDL_app` window and tiles `claude.exe` into the rest of the
+on exit, so a first switch from full screen needs the game closed), strips the caption from the `SDL_app` window and tiles `claude.exe` into the rest of the
 work area; `--layout full` restores borderless full screen; `--place-only` re-tiles without touching settings.
 Verified on 4.6.2 (2026-12-14, 3440x1440 screen, work area 3440x1392):
 - The game honours `display_mode=windowed` + `windowed_resolution` from the settings files.
 - Stripping the caption from another process works (style 0x16000000), but SDL answers `WM_WINDOWPOSCHANGING` with the size
   it computed for a captioned window: a plain `SetWindowPos` leaves 2016x1431. `SWP_NOSENDCHANGING` makes 2000x1392 stick
-  (`place_game`, `move_game`; unit test `test_game_resize_skips_sdl_size_veto`).
+  (`place_game`, `set_game_rect`; unit test `test_game_resize_skips_sdl_size_veto`).
 - Find the game window with `keyboard.find_game_window()`, never `FindWindowW('SDL_app')`: another process on this machine
   owns an `SDL_app` window too (a WM_CLOSE went to the wrong window once).
 - `tools/window_dock.py` (started by `--layout side`, `--no-dock` opts out, `window_dock.py --stop` ends it): an outside
@@ -1405,3 +1405,24 @@ Verified on 4.6.2 (2026-12-14, 3440x1440 screen, work area 3440x1392):
 - Not done on purpose: `SetParent` (true embedding) or an owner link (`GWLP_HWNDPARENT`). Both attach the input queues of the
   two processes, so a stalled game main thread (save load, autosave) would freeze typing in the chat; Chromium also would
   not reserve space for a foreign child window. Static reasoning, not tried.
+
+### Drag and resize of the docked game (2026-12-14, verified live on 4.6.2 at the main menu)
+Corrects the first version of this section: the windowed game CAN be resized while it runs.
+- An outside `SetWindowPos` with a new size makes the game re-lay out its UI, and mouse hit-testing stays right (hover
+  highlight checked at 2166x1372). `launch_game.py --layout side[:w]` on a running windowed game now just resizes it.
+- The core's subclass proc (`mainthread.cpp`) acts only on windows that carry the window property `stellaris_mcp_grips`
+  (set by `window_layout.enable_grips`): it answers `WM_GETMINMAXINFO` / `WM_WINDOWPOSCHANGING` with `DefWindowProc`
+  instead of SDL (min track size 1280x720), so even a plain `SetWindowPos` sticks, and `WM_NCHITTEST` returns
+  `HTCAPTION` / `HTLEFT`... while Alt is held (16 px edge band). Edge hit codes size the window without `WS_THICKFRAME`.
+  Hit test read back: 2 / 10 / 11 / 12 / 17 with Alt, 1 without.
+- `window_dock.py` keeps the pair glued in both directions (`window_layout.dock_plan`): Alt-drag in the game moves both,
+  an Alt-edge resize of the game moves the chat's left edge, moving the chat moves the game, and dragging the chat's
+  left edge (the splitter) resizes the game once the mouse button is released. The game refuses widths under 1280:
+  the dock then pushes it left instead. A window that refused its target is not re-glued in a loop (`settled` pair).
+- Not verified: resize in the middle of a campaign (many open windows), whether the game writes the new size to its
+  settings on exit, simulation speed while hidden.
+
+### Hook roles for a session in the wrong checkout (2026-12-14)
+`start_session` from a worktree session lands in the worktree even with `use_worktree: false`, and the hooks took the role
+from the cwd. `tools/compact_hooks.py setrole minister --session <Claude Code session id> --home <main checkout>` registers
+a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_of` and the watchlist gate honour it.

@@ -71,3 +71,23 @@ def test_handoff_dir_from_payload_cwd(tmp_path):
     (tmp_path / '.claude' / 'handoff' / 'minister.md').write_text('hello', encoding='utf-8')
     out = CH.sessionstart_text({'source': 'compact', 'cwd': str(tmp_path)}, tmpdir=tmp_path)
     assert 'hello' in out and str(tmp_path) in out
+
+
+def test_registered_role_beats_the_cwd(tmp_path):
+    roles = tmp_path / 'state' / 'roles.json'
+    home = tmp_path / 'main'
+    pm = {**WT, 'session_id': 'pm-1'}
+    assert CH.role_of(pm, roles) == 'toolmaker' and W.is_worktree_session(pm, env={}, roles=roles)
+    CH.set_role('pm-1', 'minister', home, roles)
+    assert CH.role_of(pm, roles) == 'minister'
+    assert not W.is_worktree_session(pm, env={}, roles=roles)
+    assert CH.handoff_dir_of(pm, roles) == home / '.claude' / 'handoff'
+    # other sessions in the same worktree keep the cwd rule, and so does a broken registry entry
+    assert CH.role_of({**WT, 'session_id': 'tm-1'}, roles) == 'toolmaker'
+    roles.write_text('{"pm-1": {"role": "emperor"}}', encoding='utf-8')
+    assert CH.role_of(pm, roles) == 'toolmaker'
+    CH.set_role('pm-1', 'toolmaker', None, roles)
+    assert W.is_worktree_session({'cwd': 'C:/a/stellaris-mcp', 'session_id': 'pm-1'}, env={}, roles=roles)
+    assert CH.set_role('pm-1', 'clear', None, roles) == {}
+    roles.write_text('not json', encoding='utf-8')
+    assert CH.load_roles(roles) == {} and CH.role_of(pm, roles) == 'toolmaker'

@@ -65,17 +65,61 @@ def test_apply_display_settings_writes_both_files(tmp_path):
     assert WL.apply_display_settings(tmp_path, 2000, 1392, True) is False           # idempotent
 
 
-def test_dock_mode_and_glue():
+def test_dock_mode():
     assert WL.dock_mode(chat_visible=True, chat_minimised=False) == 'docked'
     assert WL.dock_mode(chat_visible=True, chat_minimised=True) == 'hidden'
     assert WL.dock_mode(chat_visible=False, chat_minimised=False) == 'free'
-    # the game's right edge touches the chat window's left edge, tops aligned
-    assert WL.glued_origin((2000, 0, 3440, 1392), (2000, 1392)) == (0, 0)
-    assert WL.glued_origin((2300, 40, 3440, 1392), (2000, 1392)) == (300, 40)
+
+
+GAME, CHAT = (0, 0, 2000, 1392), (2000, 0, 3440, 1392)
+
+
+def test_game_follows_the_chat_window():
+    f = lambda old, new, g=GAME: WL.follow_left(old, new, g, WL.MIN_GAME_WIDTH, WL.MIN_GAME_HEIGHT)  # noqa: E731
+    assert f(CHAT, CHAT) == GAME
+    # chat moved: the game keeps its size and stays glued to the chat's left edge, tops aligned
+    assert f(CHAT, (2300, 40, 3740, 1432)) == (300, 40, 2300, 1432)
+    # the chat's left edge alone = the splitter: the game keeps its left edge and changes width
+    assert f(CHAT, (1700, 0, 3440, 1392)) == (0, 0, 1700, 1392)
+    assert f(CHAT, (2400, 0, 3440, 1392)) == (0, 0, 2400, 1392)
+    # ... never below the minimum width: then the game is pushed left instead
+    assert f(CHAT, (1000, 0, 3440, 1392)) == (-280, 0, 1000, 1392)
+    # the chat's right edge / height changed: the game keeps its width and takes the new height (minimum 720)
+    assert f(CHAT, (2000, 0, 3000, 1000)) == (0, 0, 2000, 1000)
+    assert f(CHAT, (2000, 100, 3440, 500)) == (0, 100, 2000, 820)
+
+
+def test_chat_follows_the_game_window():
+    f = lambda old, new, c=CHAT: WL.follow_right(old, new, c, WL.MIN_CHAT_WIDTH)  # noqa: E731
+    # game moved (Alt-drag): the chat keeps its size and comes along
+    assert f(GAME, (100, 50, 2100, 1442)) == (2100, 50, 3540, 1442)
+    # the game's right edge alone = the splitter: the chat keeps its right edge
+    assert f(GAME, (0, 0, 1700, 1392)) == (1700, 0, 3440, 1392)
+    assert f(GAME, (0, 0, 3300, 1392)) == (3300, 0, 3700, 1392)          # minimum chat width: pushed right
+    # the game's left / top / bottom edge: the chat stays where it is and takes the game's top and height
+    assert f(GAME, (300, 100, 2000, 1200)) == (2000, 100, 3440, 1200)
+
+
+def test_dock_plan():
+    assert WL.dock_plan((GAME, CHAT), GAME, CHAT, False) == ('none', None)
+    # just docked, game somewhere else with another height: it is glued to the chat window
+    assert WL.dock_plan(None, (466, 0, 2166, 1200), CHAT, False) == ('game', (300, 0, 2000, 1392))
+    # chat dragged: the game moves along at once, even while the button is down
+    moved = (2100, 10, 3540, 1402)
+    assert WL.dock_plan((GAME, CHAT), GAME, moved, True) == ('game', (100, 10, 2100, 1402))
+    # splitter dragged: one game resize, when the button is released
+    split = (1800, 0, 3440, 1392)
+    assert WL.dock_plan((GAME, CHAT), GAME, split, True) == ('wait', None)
+    assert WL.dock_plan((GAME, CHAT), GAME, split, False) == ('game', (0, 0, 1800, 1392))
+    # the user dragged the game: the chat follows, live
+    assert WL.dock_plan((GAME, CHAT), (0, 0, 1800, 1392), CHAT, True) == ('chat', (1800, 0, 3440, 1392))
+    # a window that refused its target (settled = the facts) is not pushed again and again
+    stuck = ((0, 0, 1800, 1392), (1900, 0, 3440, 1392))
+    assert WL.dock_plan(stuck, stuck[0], stuck[1], False) == ('none', None)
 
 
 def test_game_resize_skips_sdl_size_veto():
     """SDL forces a captioned-window size back in WM_WINDOWPOSCHANGING: every game SetWindowPos must skip it."""
     import inspect
-    for fn in (WL.place_game, WL.move_game):
+    for fn in (WL.place_game, WL.set_game_rect):
         assert 'SWP_NOSENDCHANGING' in inspect.getsource(fn), fn.__name__

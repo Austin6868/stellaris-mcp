@@ -2,7 +2,8 @@
 
 Why: started from a background process (script / terminal) stellaris.exe comes up minimised at an arbitrary
 position. The game reads its window mode and resolution at start, so a layout change is written into the
-settings files before launch (tools/window_layout.py) and needs the game closed.
+settings files before launch (tools/window_layout.py). While the game runs a side layout is applied to the live
+window instead (the game re-lays out its UI); going back to full screen needs the game closed.
 
 Usage (.venv\\Scripts\\python tools\\launch_game.py ...):
   (no args)            launch with the layout the settings already hold, then place the windows
@@ -54,7 +55,7 @@ def wanted_layout(spec: str) -> tuple[int, int, bool]:
     return game[2] - game[0], game[3] - game[1], True
 
 
-def place(tile_chat: bool, timeout: float = 120.0) -> bool:
+def place(tile_chat: bool, timeout: float = 120.0, size: tuple[int, int] | None = None) -> bool:
     t0 = time.time()
     while time.time() - t0 < timeout:
         hwnd = keyboard.find_game_window()
@@ -64,7 +65,7 @@ def place(tile_chat: bool, timeout: float = 120.0) -> bool:
     else:
         print('timeout: no game window')
         return False
-    size = wl.current_game_size(config.USER_DIR) or screen_size()
+    size = size or wl.current_game_size(config.USER_DIR) or screen_size()
     work = wl.work_area()
     if size[0] >= screen_size()[0]:                       # full-screen layout: as before, no restyling
         wl.user32.ShowWindow(hwnd, wl.SW_RESTORE)
@@ -84,9 +85,9 @@ def place(tile_chat: bool, timeout: float = 120.0) -> bool:
     return True
 
 
-def side_layout() -> bool:
-    """True when the settings hold a game window that leaves room for the chat app beside it."""
-    size = wl.current_game_size(config.USER_DIR) or screen_size()
+def side_layout(size: tuple[int, int] | None = None) -> bool:
+    """True when the game window (`size`, default: what the settings hold) leaves room for the chat app."""
+    size = size or wl.current_game_size(config.USER_DIR) or screen_size()
     return size[0] < screen_size()[0] and wl.chat_rect_for(wl.work_area(), size) is not None
 
 
@@ -108,12 +109,16 @@ def main() -> None:
     args = ap.parse_args()
 
     running = game_running()
+    live_size = None                                      # side layout asked for while the game runs
     if args.layout:
         w, h, windowed = wanted_layout(args.layout)
-        if wl.current_game_size(config.USER_DIR) != (w, h):
-            if running or args.place_only:
-                raise SystemExit(f'layout {args.layout} needs a {w}x{h} game window: close the game first '
-                                 '(it reads its resolution at start and rewrites the settings on exit)')
+        if running or args.place_only:
+            if not windowed or not side_layout():
+                raise SystemExit(f'layout {args.layout}: close the game first (switching between full screen and '
+                                 'a window is read at start; the game rewrites the settings on exit)')
+            live_size = (w, h)
+            print(f'game is running: its window is resized live to {w}x{h} (settings files left alone)')
+        elif wl.current_game_size(config.USER_DIR) != (w, h):
             wl.apply_display_settings(config.USER_DIR, w, h, windowed)
             print(f'display settings written: {w}x{h} {"windowed" if windowed else "borderless"}')
 
@@ -125,8 +130,8 @@ def main() -> None:
         # the window is re-created once while loading (the handle changes), so place again at the main menu
         place(not args.no_chat)
         time.sleep(20)
-    placed = place(not args.no_chat)
-    if placed and side_layout() and not (args.no_chat or args.no_dock):
+    placed = place(not args.no_chat, size=live_size)
+    if placed and side_layout(live_size) and not (args.no_chat or args.no_dock):
         start_dock()
     elif window_dock.stop_running():                      # full screen or opted out: no dock
         print('window dock stopped')

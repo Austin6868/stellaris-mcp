@@ -41,7 +41,39 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
     if fe_text:
         out['warning'] = fe_text
+    if append and out['ok']:
+        out.update(_queued_outpost_payment(s))
     return out
+
+
+def _queued_outpost_payment(s) -> dict:
+    """What an appended outpost order will have to pay, from the snapshot taken before the order (campaign 9, 2205: a queued
+    outpost was dropped without a message, influence 74 against 75 when its turn came). The game computes the real cost
+    (distance, modifiers); the floor is the defines' EXPANSION_COST_BASE, nothing is derived beyond that."""
+    try:
+        from . import actions_alerts, actions_economy
+        st = actions_economy.economy_state(s)
+        have = st['stock'].get('influence', 0.0)
+        net = st['net'].get('influence', 0.0) + st['monthly_trades_effect'].get('influence', 0.0)
+        base = actions_alerts.expansion_cost_base()
+        before = actions_alerts.queued_build_costs(s)['by_class'].get('shipclass_starbase', 0)
+        pay = {'influence_now': round(have, 1), 'influence_net_per_month': round(net, 2), 'outpost_cost_floor': base,
+               'outposts_already_queued': before, 'as_of': s.date,
+               'note': 'a queued outpost is paid when the constructor starts that order, not now; if influence is short at '
+                       'that moment the game drops the order without a message (idle_report / the turn reminder report it)'}
+        out = {'payment': pay}
+        need = base * (before + 1) if base else None
+        if need is not None and have < need:
+            months = (need - have) / net if net > 0 else None
+            out['queue_payment_warning'] = (
+                f'{before + 1} queued outpost(s) need influence {need:.0f} or more (floor {base:.0f} each, more with distance), '
+                f'stock {have:.0f}, net {net:+.1f}/month'
+                + (f' = about {months:.0f} month(s) of income away' if months is not None else ' and it is not growing')
+                + '. The order is dropped silently if influence is short when the constructor starts it: make sure the '
+                'influence is there by then, or cancel it')
+        return out
+    except Exception as e:  # noqa: BLE001 - the order is already issued; never fail the action on the note
+        return {'payment': {'error': f'{type(e).__name__}: {e}'}}
 
 
 # ---------------- 殖民（扩张规划界面同款命令；游戏校验 + 界面把关的三项检查） ----------------

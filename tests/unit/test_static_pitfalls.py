@@ -503,3 +503,57 @@ def test_fleet_listing_shows_the_queued_orders_in_order():
     assert Snap()._order_row('orbit_planet_order', nested) == {'order': 'orbit_planet_order', 'system': 'Ysum'}
     src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'actions_fleets.py').read_text(encoding='utf-8')
     assert "'queued_orders'" in src
+
+
+def test_queued_outpost_that_cannot_be_paid_is_reported(tmp_path, monkeypatch):
+    """Campaign 9, 2205: an appended outpost order vanished when its turn came with influence 74 against 75. The checks
+    for it existed but 1) a queued outpost with no started outpost to price it from counted as unpriced = no warning,
+    2) the dropped-order report went once to whoever asked first and only the war loop asked. Now: a queued outpost is
+    priced at least at the defines' base cost, the dropped report is the same for every caller on a snapshot, and the
+    peacetime tick (idle_report), the per-turn hook and the outpost action all carry it."""
+    from stellaris_mcp import actions_alerts as A
+
+    class Snap:
+        def __init__(self, date, order, owned=()):
+            self.date, self._order, self._owned = date, order, list(owned)
+
+        def player_country_id(self):
+            return 0
+
+        def country(self, _cid):
+            return '0', {'fleets_manager': {'owned_fleets': [{'fleet': '409'}]}}
+
+        def _section(self, name):
+            if name == 'fleet':
+                return {'409': {'ship_class': 'shipclass_constructor', 'name': {'key': 'Amazon'}, 'order': self._order}}
+            return {'planet': {'316': {'coordinate': {'origin': '7'}}}} if name == 'planets' else {}
+
+        def owned_system_ids(self):
+            return self._owned
+
+        def _system_name(self, sid):
+            return {'7': 'Sirius'}.get(str(sid))
+
+    monkeypatch.setattr(A, 'CIV_ORDERS', tmp_path / 'civilian_orders.json')
+    monkeypatch.setattr(A, '_EXPANSION_BASE', [75.0])
+    monkeypatch.setattr(A.actions_economy, 'economy_state',
+                        lambda s: {'stock': {'influence': 74.0}, 'net': {'influence': 3.0}, 'monthly_trades_effect': {}})
+    queued = {'build_orbital_station_order': {'deposit_holder': {'type': '0', 'id': '316'}, 'order_id': '7',
+                                              'class': 'shipclass_starbase'}}
+    s1 = Snap('2205.07.01', queued)
+    qb = A.queued_build_costs(s1)
+    assert qb['cost'] == {'influence': 75.0} and qb['unpriced'] == 0 and 'shipclass_starbase' in qb['estimated']
+    short = A.queued_build_shortfalls(s1)
+    assert [w['resource'] for w in short] == ['influence'] and 'at least 75' in short[0]['text']
+    assert A.dropped_civilian_orders(s1) == []
+    s2 = Snap('2205.10.01', None)  # the order is gone and Sirius is not ours
+    d = A.dropped_civilian_orders(s2)
+    assert [(x['fleet_id'], x['planet_id'], x['kind']) for x in d] == [('409', '316', 'outpost')]
+    assert A.dropped_civilian_orders(s2) == d, 'a second caller on the same snapshot must see the same drops'
+    assert 'influence was 74' in A.dropped_order_text(d[0]) and 'Sirius' in A.construction_text(s2)
+    assert A.dropped_civilian_orders(Snap('2205.10.11', None)) == d, 'still shown a few days later'
+    assert A.dropped_civilian_orders(Snap('2205.10.21', None, owned=['7'])) == [], 'built = no longer reported'
+    for rel, needle in (('tools/watchlist.py', 'construction_text('),
+                        ('mcp_server/stellaris_mcp/actions_reports.py', 'queued_build_shortfalls('),
+                        ('mcp_server/stellaris_mcp/actions_expansion.py', 'queue_payment_warning')):
+        assert needle in (ROOT / rel).read_text(encoding='utf-8'), rel

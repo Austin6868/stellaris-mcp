@@ -470,6 +470,19 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
                          'hint': 'pick_ascension_perk'})
     except Exception as e:  # noqa: BLE001
         errors.append(f'perks: {e}')
+    # 5b) construction orders: dropped without being built, or queued with a cost the stock cannot pay (campaign 9, 2205:
+    # a queued outpost vanished with influence 74 against 75 and the peacetime tick had no line for it)
+    try:
+        from . import actions_alerts
+        for d in actions_alerts.dropped_civilian_orders(s):
+            todo.append({'what': 'construction_order_dropped', 'fleet_id': d['fleet_id'], 'name': d['fleet'], 'kind': d['kind'],
+                         'system': d['system'], 'planet_id': d['planet_id'], 'noticed': d.get('noticed'),
+                         'hint': actions_alerts.dropped_order_text(d)})
+        for w in actions_alerts.queued_build_shortfalls(s):
+            todo.append({'what': 'queued_builds_exceed_stock', 'resource': w['resource'], 'cost': w['cost'], 'stock': w['stock'],
+                         'net_per_month': w['net'], 'cost_is_estimate': w['estimated'], 'hint': w['text']})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'construction orders: {e}')
     # 6) 弹窗
     try:
         pops = ctx.pipe().request('list_popups')

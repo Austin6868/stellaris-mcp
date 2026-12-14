@@ -995,9 +995,7 @@ def _collect(ctx, s) -> list:
     # 3) ruler / councillors near the age where death chances start
     try:
         for d in dropped_civilian_orders(s):
-            add('civilian_order_dropped', f"{d['fleet']} lost its {d['kind']} order at {d['system']} (planet {d['planet_id']}) without "
-                'building it - the game cancels a build order it cannot carry out (hostile fleet there, no route) and every order '
-                'queued behind it. Re-check with check_outpost / build_station {dry_run: true} (game_check gives the reason) and re-issue',
+            add('civilian_order_dropped', dropped_order_text(d),
                 {'fleet_id': d['fleet_id'], 'planet_id': d['planet_id']}, title='Construction order dropped', priority='HIGH')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'civilian order check failed: {type(e).__name__}: {e}', priority='LOW')
@@ -1031,15 +1029,9 @@ def _collect(ctx, s) -> list:
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'trade price check failed: {type(e).__name__}: {e}', priority='LOW')
     try:
-        qb = queued_build_costs(s)
-        st_q = actions_economy.economy_state(s)
-        for r, v in qb['cost'].items():
-            have = st_q['stock'].get(r, 0.0)
-            if v > have:
-                add('queued_builds_exceed_stock', f"{qb['orders']} queued construction orders will cost {r} {v:.0f}, stock {have:.0f} "
-                    f"(net {st_q['net'].get(r, 0.0) + st_q['monthly_trades_effect'].get(r, 0.0):+.0f}/month; each order is charged when "
-                    'it starts) - buy ahead (market / set_monthly_trade) or trim the queues', {'resource': r},
-                    title='Queued builds exceed stock', priority='HIGH')
+        for w in queued_build_shortfalls(s):
+            add('queued_builds_exceed_stock', w['text'], {'resource': w['resource']},
+                title='Queued builds exceed stock', priority='HIGH')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'queued build cost check failed: {type(e).__name__}: {e}', priority='LOW')
     try:
@@ -1242,83 +1234,210 @@ def _build_targets(f: dict) -> list:
     return out
 
 
-def queued_build_costs(s) -> dict:
-    """{'cost': {resource: total}, 'orders': n, 'unpriced': n} for our constructors' build orders (current + queued).
-    A queued order carries no cost in the save; the game charges it when the order starts (the current order then shows
-    `resources`). Queued ones are priced from a current order of the same station class seen in the same snapshot.
-    2491.02: dozens of 100-mineral stations took minerals from ~3400 to 404 while the monthly net looked fine."""
+_EXPANSION_BASE: list = []
+
+
+def expansion_cost_base() -> float | None:
+    """EXPANSION_COST_BASE of the game's defines: the influence an outpost costs next to our border, before the per-jump
+    surcharge (EXPANSION_COST_DISTANCE) and before cost modifiers. Read from the file, never assumed; None when not found."""
+    if not _EXPANSION_BASE:
+        val = None
+        try:
+            from . import config
+            txt = (config.GAME_DIR / 'common' / 'defines' / '00_defines.txt').read_text(encoding='utf-8-sig', errors='replace')
+            m = re.search(r'^\s*EXPANSION_COST_BASE\s*=\s*([0-9.]+)', txt, re.M)
+            val = float(m.group(1)) if m else None
+        except (OSError, ValueError):
+            val = None
+        _EXPANSION_BASE.append(val)
+    return _EXPANSION_BASE[0]
+
+
+def _civ_state(s) -> dict:
+    """civilian_orders.json, or {} when it is missing or from a later date than the snapshot (another campaign / a reload)."""
+    try:
+        old = json.loads(CIV_ORDERS.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(old, dict) or _days(s.date) < _days(old.get('_date')):
+        return {}
+    return old
+
+
+def _constructor_orders(s):
+    """Yield (fleet_id, fleet, 'current_order' | 'order', build_orbital_station_order dict) for our constructors."""
     me = str(s.player_country_id())
     _, mc = s.country(me)
     F = s._section('fleet') or {}
-    price, pending = {}, []
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
-        f = F.get(str(x.get('fleet')) if isinstance(x, dict) else None) or {}
-        if f.get('ship_class') != 'shipclass_constructor':
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        f = F.get(fid) or {}
+        if not fid or f.get('ship_class') != 'shipclass_constructor':
             continue
         for key in ('current_order', 'order'):
             stack = [f.get(key)]
-            while stack:
+            while stack:  # a dict, or a list of dicts when several are queued (explicit stack, no recursion)
                 o = stack.pop()
                 if isinstance(o, list):
                     stack.extend(o)
                 elif isinstance(o, dict):
                     for b in _as_list_any(o.get('build_orbital_station_order')):
-                        if not isinstance(b, dict):
-                            continue
-                        if isinstance(b.get('resources'), dict) and b.get('in_progress') != 'yes':
-                            price.setdefault(b.get('class'), {r: _f_float(v) for r, v in b['resources'].items()})
-                        if key == 'order':
-                            pending.append(b.get('class'))
-    cost, unpriced = {}, 0
+                        if isinstance(b, dict):
+                            yield fid, f, key, b
+
+
+def queued_build_costs(s) -> dict:
+    """{'cost': {resource: total}, 'orders': n, 'unpriced': n, 'estimated': {class: source}, 'by_class': {class: n}} for
+    our constructors' queued build orders. A queued order carries no cost in the save; the game charges it when the order
+    starts (the current order then shows `resources`) and drops it without a message when the stock is short at that
+    moment (campaign 9, 2205: a queued outpost vanished with influence 74 against 75). Queued ones are priced from
+    1) a started order of the same class in this snapshot, 2) the last started order seen (civilian_orders.json `_price`),
+    3) outposts only: EXPANSION_COST_BASE of the defines, a floor (distance adds to it). 2) and 3) are marked estimated.
+    2491.02: dozens of 100-mineral stations took minerals from ~3400 to 404 while the monthly net looked fine."""
+    price, pending = {}, []
+    for _fid, _f, key, b in _constructor_orders(s):
+        if isinstance(b.get('resources'), dict) and b.get('in_progress') != 'yes':
+            price.setdefault(b.get('class'), {r: _f_float(v) for r, v in b['resources'].items()})
+        if key == 'order':
+            pending.append(b.get('class'))
+    estimated = {}
+    seen = _civ_state(s).get('_price') or {}
+    for cls in set(pending) - set(price):
+        if isinstance(seen.get(cls), dict) and seen[cls]:
+            price[cls] = {r: _f_float(v) for r, v in seen[cls].items()}
+            estimated[cls] = 'last started order of this kind'
+        elif cls == 'shipclass_starbase' and expansion_cost_base():
+            price[cls] = {'influence': expansion_cost_base()}
+            estimated[cls] = 'defines EXPANSION_COST_BASE (a floor: next to our border, before distance and modifiers)'
+    cost, unpriced, by_class = {}, 0, {}
     for cls in pending:
+        by_class[cls] = by_class.get(cls, 0) + 1
         if cls not in price:
             unpriced += 1
             continue
         for r, v in price[cls].items():
             cost[r] = cost.get(r, 0.0) + v
-    return {'cost': cost, 'orders': len(pending), 'unpriced': unpriced}
+    return {'cost': cost, 'orders': len(pending), 'unpriced': unpriced, 'estimated': estimated, 'by_class': by_class}
+
+
+def queued_build_shortfalls(s) -> list:
+    """[{resource, cost, stock, net, orders, outposts, estimated, text}] - resources the queued construction orders need
+    more of than the stock holds. Shared by game_alerts, idle_report, the per-turn hook and the outpost action."""
+    qb = queued_build_costs(s)
+    if not qb['cost']:
+        return []
+    st = actions_economy.economy_state(s)
+    out = []
+    for r, v in qb['cost'].items():
+        have = st['stock'].get(r, 0.0)
+        if v <= have:
+            continue
+        net = st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0)
+        outposts = qb['by_class'].get('shipclass_starbase', 0)
+        if r == 'influence':
+            est = qb['estimated'].get('shipclass_starbase')
+            text = (f"{outposts} queued outpost(s) need influence {'at least ' if est else ''}{v:.0f}, stock {have:.0f} "
+                    f"(net {net:+.1f}/month). An outpost is paid when its order starts, not when it is queued; if influence is "
+                    'short at that moment the game drops the order without a message. Wait for the influence before the '
+                    'constructor gets there, or cancel the order you cannot pay' + (f' [priced from: {est}]' if est else ''))
+        else:
+            text = (f"{qb['orders']} queued construction orders will cost {r} {v:.0f}, stock {have:.0f} (net {net:+.0f}/month; "
+                    'each order is charged when it starts and dropped if it cannot be paid) - buy ahead (market / '
+                    'set_monthly_trade) or trim the queues')
+        out.append({'resource': r, 'cost': round(v, 1), 'stock': round(have, 1), 'net': round(net, 2), 'orders': qb['orders'],
+                    'outposts': outposts, 'estimated': bool(qb['estimated']), 'text': text})
+    return out
+
+
+DROP_SHOWN_DAYS = 30  # a dropped order stays in the report this long (or until it is built / queued again)
 
 
 def dropped_civilian_orders(s) -> list:
-    """Build orders (outposts / stations) that vanished from a ship's queue without being built since the last snapshot.
+    """Build orders (outposts / stations) that vanished from a ship's queue without being built.
     Minister 2482.01: Ganges / Indus sat idle at Wenkwort - Fenni had a hostile fleet, the game cancelled that order and the
-    queued Tiyun Ort one with it, and nothing reported it. Built = outpost: the star's system is ours now; station: the planet
-    has a shipclass_orbital_station. Pending targets are kept in civilian_orders.json (a reload restarts them)."""
+    queued Tiyun Ort one with it, and nothing reported it. Campaign 9, 2205: a queued outpost was dropped because influence
+    was 74 against 75 when its turn came. Built = outpost: the star's system is ours now; station: the planet has a
+    shipclass_orbital_station. State in civilian_orders.json (a reload restarts it): pending targets per constructor,
+    the last price of a started order per class, and the drops still being reported. Idempotent per snapshot date, so the
+    hook, idle_report and game_alerts all see the same list (it used to report once to whoever asked first)."""
     from .localisation import render
-    try:
-        old = json.loads(CIV_ORDERS.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        old = {}
-    if _days(s.date) < _days(old.get('_date')):
-        old = {}
-    me = str(s.player_country_id())
-    _, mc = s.country(me)
+    old = _civ_state(s)
+    if old.get('_date') == s.date and isinstance(old.get('_dropped'), list):
+        return old['_dropped']
     F = s._section('fleet') or {}
     P = (s._section('planets') or {}).get('planet') or {}
     owned = set(s.owned_system_ids())
-    now = {'_date': s.date}
+    now, price = {}, dict(old.get('_price') or {})
+    for fid, _f, _key, b in _constructor_orders(s):
+        now.setdefault(fid, [])
+        if isinstance(b.get('resources'), dict) and b.get('in_progress') != 'yes':
+            price[str(b.get('class'))] = {r: _f_float(v) for r, v in b['resources'].items()}
+    me = str(s.player_country_id())
+    _, mc = s.country(me)
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
         f = F.get(fid) or {}
         if fid and f.get('ship_class') == 'shipclass_constructor':
             now[fid] = [list(t) for t in _build_targets(f)]
-    out = []
+    queued_anywhere = {tuple(t) for ts in now.values() for t in ts}
+
+    def built(pid, cls) -> bool:
+        p = P.get(pid) or {}
+        system = str((p.get('coordinate') or {}).get('origin'))
+        return system in owned if cls == 'shipclass_starbase' else p.get('shipclass_orbital_station') is not None
+
+    try:
+        influence = actions_economy.economy_state(s)['stock'].get('influence')
+    except Exception:  # noqa: BLE001 - the report must not fail on the economy read
+        influence = None
+    dropped = [d for d in old.get('_dropped') or []
+               if isinstance(d, dict) and not built(d.get('planet_id'), d.get('class'))
+               and (d.get('planet_id'), d.get('class')) not in queued_anywhere
+               and _days(s.date) - _days(d.get('noticed')) <= DROP_SHOWN_DAYS]
     for fid, targets in old.items():
-        if fid == '_date':
+        if fid.startswith('_') or fid not in now:  # a ship that no longer exists is reported elsewhere (lost ships)
             continue
-        still = {tuple(t) for t in now.get(fid, [])}
         for pid, cls in targets:
-            if (pid, cls) in still:
+            if (pid, cls) in queued_anywhere or built(pid, cls):
                 continue
-            p = P.get(pid) or {}
-            system = str((p.get('coordinate') or {}).get('origin'))
-            built = system in owned if cls == 'shipclass_starbase' else p.get('shipclass_orbital_station') is not None
-            if not built and fid in now:  # a ship that no longer exists is reported elsewhere (lost ships)
-                out.append({'fleet_id': fid, 'fleet': render((F.get(fid) or {}).get('name')) or fid, 'planet_id': pid,
-                            'system': s._system_name(system), 'kind': 'outpost' if cls == 'shipclass_starbase' else cls})
-    CIV_ORDERS.parent.mkdir(parents=True, exist_ok=True)
-    CIV_ORDERS.write_text(json.dumps(now), encoding='utf-8')
-    return out
+            system = str(((P.get(pid) or {}).get('coordinate') or {}).get('origin'))
+            dropped.append({'fleet_id': fid, 'fleet': render((F.get(fid) or {}).get('name')) or fid, 'planet_id': pid,
+                            'system': s._system_name(system), 'class': cls,
+                            'kind': 'outpost' if cls == 'shipclass_starbase' else cls,
+                            'last_queued': old.get('_date'), 'noticed': s.date,
+                            'influence_when_noticed': round(influence, 1) if influence is not None else None})
+    state = {'_date': s.date, '_price': price, '_dropped': dropped}
+    state.update(now)
+    try:
+        CIV_ORDERS.parent.mkdir(parents=True, exist_ok=True)
+        CIV_ORDERS.write_text(json.dumps(state), encoding='utf-8')
+    except OSError:
+        pass
+    return dropped
+
+
+def dropped_order_text(d: dict) -> str:
+    """One line for a dropped construction order (shared by game_alerts, idle_report and the per-turn hook)."""
+    why = 'the game cancels a build order it cannot carry out (hostile fleet there, no route) and every order queued behind it'
+    if d.get('kind') == 'outpost':
+        base = expansion_cost_base()
+        inf = d.get('influence_when_noticed')
+        why = ('an outpost is paid when its order starts' + (f' (influence {base:.0f} or more)' if base else '')
+               + (f'; influence was {inf:.0f} when this was noticed' if inf is not None else '')
+               + ' - short of influence at that moment, a hostile fleet there or no route all drop it without a message, '
+               'with every order queued behind it')
+    return (f"{d['fleet']} lost its {d['kind']} order at {d['system']} (planet {d['planet_id']}) without building it, between "
+            f"{d.get('last_queued')} and {d.get('noticed')}: {why}. Ignore this if you replaced or cancelled the order yourself; "
+            'otherwise re-check with outpost / build_station {dry_run: true} and re-issue')
+
+
+def construction_text(s) -> str:
+    """Per-turn hook block: construction orders that were dropped, and queued ones the stock cannot pay."""
+    lines = ['  ! ' + dropped_order_text(d) for d in dropped_civilian_orders(s)]
+    lines += ['  ! ' + w['text'] for w in queued_build_shortfalls(s)]
+    if not lines:
+        return ''
+    return '\n'.join([f'[Construction orders] snapshot {s.date}'] + lines)
 
 
 def stalled_fleets(s) -> list:

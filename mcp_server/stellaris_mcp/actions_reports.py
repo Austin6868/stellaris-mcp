@@ -370,6 +370,7 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     me = str(s.player_country_id())
     todo, errors = [], []
+    build_queues = []  # colonies with a queue: length and time to finish (a 3-year serial queue went unnoticed, 2207)
     # 1) 民用船
     try:
         fo = actions_fleets._fleet_orders(ctx)
@@ -450,6 +451,12 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
                 if str(p.get('build_queue')) not in busy:
                     todo.append({'what': 'colony_build_queue_empty', 'planet_id': int(pid), 'name': render(p.get('name')),
                                  'hint': 'list_build_options / growth_report 看空位'})
+                else:
+                    rows = s.build_queue_rows(p, pid)
+                    if rows:
+                        build_queues.append({'planet_id': int(pid), 'name': render(p.get('name')), 'items': len(rows),
+                                             'done_in_days_est': max(r['done_in_days_est'] for r in rows),
+                                             'next': [f"{r['name'] or r['key']} {r['done_in_days_est']}d" for r in rows[:3]]})
     except Exception as e:  # noqa: BLE001
         errors.append(f'build queues: {e}')
     # 5) 传统 / 天赋
@@ -491,7 +498,7 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
             todo.append({'what': 'popups_pending', 'count': n, 'hint': 'list_popups → answer_event'})
     except Exception as e:  # noqa: BLE001
         errors.append(f'popups: {e}')
-    return {'snapshot_date': s.date, 'count': len(todo), 'todo': todo, 'errors': errors,
+    return {'snapshot_date': s.date, 'count': len(todo), 'todo': todo, 'errors': errors, 'build_queues': build_queues,
             'note': '只读汇总；军舰闲着不算（防守待命正常）。建筑空位 / 囤积看 growth_report'}
 
 

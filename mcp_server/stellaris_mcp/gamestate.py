@@ -299,20 +299,7 @@ class Snapshot:
                            'size_internal': _f(g.get('size')), 'happiness': _f(g.get('happiness')),
                            'growth_last_month': _f(g.get('last_month_growth'))})
 
-        queue_id = str(p.get('build_queue')) if p.get('build_queue') else None
-        q_list = []
-        if queue_id:
-            items = (self._section('construction').get('item_mgr') or {}).get('items') or {}
-            for it in items.values():
-                if isinstance(it, dict) and str(it.get('queue')) == queue_id:
-                    what = {k: v for k, v in it.items() if k.startswith('buildable_')}
-                    # 存档里可建造项的 "planet" 字段其实是殖民地 ID（如 Concord：星球 216 / 殖民地 60），换成星球 ID 免得误会
-                    for v in what.values():
-                        if isinstance(v, dict) and str(v.get('planet')) == str(p.get('colony')):
-                            v['planet'] = str(planet_id)
-                    q_list.append({'what': json.dumps(what, ensure_ascii=False)[:200],
-                                   'progress': f"{it.get('progress')}/{it.get('progress_needed')}",
-                                   'cost': _resources(it.get('resources'))})
+        q_list = self.build_queue_rows(p, planet_id)
         return {
             'planet_id': str(planet_id), 'name': render(p.get('name')),
             'class': _loc(p.get('planet_class')), 'size': p.get('planet_size'),
@@ -327,6 +314,51 @@ class Snapshot:
             'build_queue': q_list,
             '_notes': '*_internal 为游戏内部数值（4.x 人口组制），与界面显示的换算未核实',
         }
+
+    def build_queue_rows(self, p: dict, planet_id) -> list[dict]:
+        """A planet's build queue in build order (campaign 9, 2207: the minister read the old list, which came out in
+        item-id order, as the build order and planned around a factory that was in fact second in line).
+        The order is `construction.queue_mgr.queues[<build_queue>].items`; an item's own entry does not carry it.
+        Timing assumes one progress point per day and `simultaneous` items at a time (not verified against
+        build-speed modifiers), so the fields are named *_days_est."""
+        queue_id = str(p.get('build_queue')) if p.get('build_queue') else None
+        if not queue_id:
+            return []
+        con = self._section('construction') or {}
+        items = (con.get('item_mgr') or {}).get('items') or {}
+        queue = ((con.get('queue_mgr') or {}).get('queues') or {}).get(queue_id)
+        order = [str(i) for i in _as_list((queue or {}).get('items'))] if isinstance(queue, dict) else []
+        # an item the queue entry does not list (should not happen) still shows, after the ordered ones
+        order += [str(i) for i, it in items.items() if isinstance(it, dict) and str(it.get('queue')) == queue_id and str(i) not in order]
+        try:
+            parallel = max(1, int(float((queue or {}).get('simultaneous') or 1)))
+        except (TypeError, ValueError):
+            parallel = 1
+        rows, lanes = [], [0.0] * parallel
+        for iid in order:
+            it = items.get(iid)
+            if not isinstance(it, dict):
+                continue
+            what = {k[len('buildable_'):]: (dict(v) if isinstance(v, dict) else v) for k, v in it.items() if k.startswith('buildable_')}
+            key = zone = None
+            for v in what.values():
+                if isinstance(v, dict):
+                    # the save's "planet" in a buildable is the colony id (Concord: planet 216 / colony 60): show the planet id
+                    if str(v.get('planet')) == str(p.get('colony')):
+                        v['planet'] = str(planet_id)
+                    key = key or next((str(v[k]) for k in ('building', 'district', 'zone_type', 'type', 'army') if isinstance(v.get(k), str)), None)
+                    zone = zone or v.get('zone')
+            done, need = _f(it.get('progress')) or 0.0, _f(it.get('progress_needed')) or 0.0
+            left = max(0.0, need - done)
+            lane = min(range(parallel), key=lanes.__getitem__)
+            start = lanes[lane]
+            lanes[lane] = start + left
+            rows.append({'position': len(rows) + 1, 'item_id': iid, 'kind': next(iter(what), None), 'key': key,
+                         'name': _loc(key) if key else None, 'zone': str(zone) if zone is not None else None,
+                         'what': what, 'progress': f"{it.get('progress')}/{it.get('progress_needed')}",
+                         'in_progress': done > 0, 'remaining_days_est': round(left), 'starts_in_days_est': round(start),
+                         'done_in_days_est': round(start + left), 'cost': _resources(it.get('resources'))})
+        return rows
 
     # ---------------- 舰队 ----------------
     _STATION_CLASSES = {'shipclass_starbase', 'shipclass_mining_station', 'shipclass_research_station',

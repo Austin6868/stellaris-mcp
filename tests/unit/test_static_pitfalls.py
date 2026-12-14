@@ -557,3 +557,29 @@ def test_queued_outpost_that_cannot_be_paid_is_reported(tmp_path, monkeypatch):
                         ('mcp_server/stellaris_mcp/actions_reports.py', 'queued_build_shortfalls('),
                         ('mcp_server/stellaris_mcp/actions_expansion.py', 'queue_payment_warning')):
         assert needle in (ROOT / rel).read_text(encoding='utf-8'), rel
+
+
+def test_planet_build_queue_is_listed_in_build_order():
+    """Campaign 9, 2207: get_planet listed a queue's items in item-id order (the dict order of construction.item_mgr),
+    the minister read that as the build order and planned around a factory that was in fact second in line. The order
+    is construction.queue_mgr.queues[<id>].items; rows carry their position, the item id and when they start."""
+    from stellaris_mcp.gamestate import Snapshot
+
+    con = {'queue_mgr': {'queues': {'77': {'items': ['31', '5', '12'], 'simultaneous': '1', 'type': 'planet'}}},
+           'item_mgr': {'items': {
+               '5': {'queue': '77', 'progress': '0', 'progress_needed': '360', 'resources': {'minerals': '400'},
+                     'buildable_planet_building': {'building': 'building_factory_1', 'planet': '60', 'zone': '173'}},
+               '12': {'queue': '77', 'progress': '0', 'progress_needed': '240',
+                      'buildable_district': {'district': 'district_mining', 'planet': '60'}},
+               '31': {'queue': '77', 'progress': '422', 'progress_needed': '480',
+                      'buildable_district': {'district': 'district_city', 'planet': '60'}},
+               '99': {'queue': '78', 'progress': '0', 'progress_needed': '100'}}}}
+    snap = Snapshot.__new__(Snapshot)
+    snap._section = lambda name: con if name == 'construction' else {}
+    rows = snap.build_queue_rows({'build_queue': '77', 'colony': '60'}, 3)
+    assert [r['item_id'] for r in rows] == ['31', '5', '12'], rows
+    assert [r['position'] for r in rows] == [1, 2, 3]
+    assert [(r['starts_in_days_est'], r['done_in_days_est']) for r in rows] == [(0, 58), (58, 418), (418, 658)], rows
+    assert rows[1]['key'] == 'building_factory_1' and rows[1]['zone'] == '173' and rows[1]['cost'] == {'minerals': 400.0}
+    assert rows[1]['what']['planet_building']['planet'] == '3', 'the save stores the colony id there: show the planet id'
+    assert isinstance(rows[0]['what'], dict), 'an object, not a JSON string'

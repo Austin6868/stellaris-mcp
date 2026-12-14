@@ -946,3 +946,19 @@ def _set_building_enabled(ctx, planet_id, building_id, on, dry_run: bool = False
     elif out['ok'] is False:
         out['confirmed'] = False
     return out
+
+
+@action('planet_queue', "A planet's build queue in build order (read only): position, item_id, what it is, progress, and estimated "
+        'days until each item starts and finishes. Position 1 is built first. Default: the capital',
+        params={'planet_id': 'planet id, default the capital', 'max_age_s': 'max snapshot age in seconds, default 60'})
+def _planet_queue(ctx, planet_id=None, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    pid, planet, _colony = _our_planet(s, planet_id)
+    if str(planet.get('owner')) != str(s.player_country_id()):  # another empire's queue is not ours to see
+        raise ValueError(f'planet {pid} is not ours')
+    rows = s.build_queue_rows(planet, pid)
+    from .localisation import render
+    return {'snapshot_date': s.date, 'planet_id': int(pid), 'name': render(planet.get('name')), 'count': len(rows),
+            'queue_done_in_days_est': max((r['done_in_days_est'] for r in rows), default=0), 'queue': rows,
+            'note': 'position 1 is built first; one item at a time. *_days_est assume one progress point per day '
+                    '(not verified against build-speed modifiers). Items are paid when queued (cost shown)'}

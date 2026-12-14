@@ -613,3 +613,24 @@ def test_queue_move_plan_and_its_before_after_check():
     a = {'queue_order': {'77': '31 > 5 > 12'}, 'stockpile': {'minerals': 100.0}}
     b = {'queue_order': {'77': '12 > 31 > 5'}, 'stockpile': {'minerals': 100.0}}
     assert actions_core._diff_facts(a, b) == ['queue_order 77: 31 > 5 > 12 -> 12 > 31 > 5']
+
+
+def test_no_code_swallowed_by_a_trailing_comment():
+    """Minister 2026-12-14: load_game raised AttributeError on every call. A scripted edit had appended a comment to a
+    `subprocess.run(...)` line in front of the `.stdout` that followed the closing parenthesis, so the attribute access
+    became part of the comment (`...)  # no console flash.stdout`) and the caller got the CompletedProcess.
+    No trailing comment after a closing bracket may end in an attribute of a process result."""
+    import io
+    import tokenize
+    bad = []
+    files = [p for d in ('mcp_server', 'tools', '.claude/skills/stellaris-minister/scripts') for p in (ROOT / d).rglob('*.py')]
+    for p in files:
+        src = p.read_text(encoding='utf-8')
+        prev = None
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if (tok.type == tokenize.COMMENT and prev is not None and prev.string in (')', ']') and prev.end[0] == tok.start[0]
+                    and re.search(r'\.(stdout|stderr|returncode|strip\(\)|lower\(\)|decode\([^)]*\)|splitlines\(\))\s*$', tok.string)):
+                bad.append(f'{p.relative_to(ROOT).as_posix()}:{tok.start[0]}: {tok.string.strip()}')
+            if tok.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT):
+                prev = tok
+    assert not bad, 'code hidden behind a comment:\n' + '\n'.join(bad)

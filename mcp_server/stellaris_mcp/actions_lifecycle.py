@@ -230,8 +230,8 @@ def _launch_detached(argv: list, cwd: str) -> str:
 def _game_processes() -> int:
     import subprocess
     out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq stellaris.exe', '/NH'], capture_output=True, text=True,
-                         creationflags=subprocess.CREATE_NO_WINDOW)  # no console flash.stdout
-    return out.lower().count('stellaris.exe')
+                         creationflags=subprocess.CREATE_NO_WINDOW).stdout  # no console flash
+    return (out or '').lower().count('stellaris.exe')
 
 
 def _load_game_locked(ctx, target, meta) -> dict:

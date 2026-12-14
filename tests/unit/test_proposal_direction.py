@@ -15,12 +15,14 @@ def row(lst='b', key=(5 << 32) | 0, state=1, a=1, b=0):
 
 class Pipe:
     def __init__(self, rows):
-        self.rows, self.sent = rows, []
+        self.rows, self.sent, self.stuck = rows, [], False
 
     def request(self, op, **kw):
         self.sent.append((op, kw))
         if op == 'diplo_pending':
             return {'ok': True, 'pending': [dict(r) for r in self.rows]}
+        if op == 'diplo_answer' and not kw.get('dry_run') and not self.stuck:
+            self.rows = [r for r in self.rows if r['key'] != kw['key']]  # an answered proposal leaves the table
         return {'ok': True, 'game_ok': True, 'output': 'posted: accept'}
 
 
@@ -76,4 +78,18 @@ def test_answer_refuses_unknown_and_foreign_keys_before_the_pipe():
         D._answer_proposal(ctx, str((9 << 32) | 1), True)  # e.g. a key in another country's table
     assert [op for op, _ in ctx.p.sent if op == 'diplo_answer'] == []
     out = D._answer_proposal(ctx, str(5 << 32), True)
-    assert out['ok'] and ctx.p.sent[-1] == ('diplo_answer', {'key': str(5 << 32), 'accept': True, 'dry_run': False})
+    assert out['ok'] and ('diplo_answer', {'key': str(5 << 32), 'accept': True, 'dry_run': False}) in ctx.p.sent
+
+
+def test_answer_is_confirmed_by_the_row_leaving_the_table(monkeypatch):
+    # minister 2212.08: a decline came back "confirmed false" + "the game may have refused" although it had worked
+    monkeypatch.setattr('time.sleep', lambda s: None)
+    ctx = Ctx([row()])
+    out = D._answer_proposal(ctx, str(5 << 32), False)
+    assert out['answered'] is True and 'left the pending table' in out['read_back_confirmed']
+    ctx = Ctx([row()])
+    ctx.p.stuck = True  # the game kept the row: no claim of success
+    out = D._answer_proposal(ctx, str(5 << 32), False)
+    assert out['answered'] is False and 'read_back_confirmed' not in out
+    ctx = Ctx([row()])
+    assert 'answered' not in D._answer_proposal(ctx, str(5 << 32), False, dry_run=True)

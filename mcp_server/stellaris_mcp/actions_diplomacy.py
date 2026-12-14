@@ -322,7 +322,23 @@ def _answer_proposal(ctx, key, accept: bool, dry_run: bool = False) -> dict:
         raise ValueError(f"proposal {key} ({row.get('action')}) is not ours to answer: direction {row.get('direction')}, "
                          f"proposer {row.get('proposer')}, answerer {row.get('answerer')}, state {row.get('state')}")
     r = ctx.pipe().request('diplo_answer', key=str(key), accept=bool(accept), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    res = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if dry_run or not res['ok']:
+        return res
+    # A decline changes nothing the save comparison looks at (minister 2212.08: "confirmed false" + the "game may have
+    # refused" warning on a decline that had worked). The answer's own trace is the row leaving the pending table.
+    import time
+    gone = False
+    for i in range(6):  # the command runs on the next frame
+        if i:
+            time.sleep(0.2)
+        if not any(str(x.get('key')) == str(key) for x in _list_diplomatic_proposals(ctx).get('pending') or []):
+            gone = True
+            break
+    res['answered'] = gone
+    if gone:
+        res['read_back_confirmed'] = 'the proposal left the pending table (a decline shows nothing else in the save)'
+    return res
 
 
 # ---------------- 银河议会（Galactic Community） ----------------

@@ -1766,3 +1766,14 @@ Tool change: `list_fleet_upgrades` rows carry `changes` (per current -> upgrade 
 from the snapshot) and the note says to dry-run right before ordering. Design ids = slot + generation in the high
 bits (33556250 = 0x2000000 + 1818, 67110787 = 0x4000000 + 1923): not ordered by time.
 Open: `query_gamestate ships.<id>` is refused by the fog filter for our own ships.
+
+## 2026-12-14: proposal direction rule verified live; a decline is confirmed by the row leaving the table
+Verified live (minister, campaign 9, 2212.08.25): two rows appeared in our list "b" with state 1, party_a 1 (League
+Tendor) / party_b 0 (us), for actions we had never sent (action_form_defensive_pact vtbl_rva 0x25a8010, key
+68719476736; action_form_migration_pact vtbl_rva 0x25a8a00, key 73014444032). So a proposal is filed with the
+recipient and `direction: to_us` / `awaiting_us` is right. Accept (migration pact) -> pacts gained migration_access;
+decline (defensive pact) -> nothing in the save comparison, the row is gone from the next `diplo_pending`.
+Tool change: `answer_proposal` polls `diplo_pending` (up to ~1 s) after posting and returns `answered`; when the row
+left, the write wrapper reports `confirmed: true` with that as the note instead of the "game may have refused" warning
+(`read_back_confirmed` marker in `_with_confirmation`, usable by other actions that read their own effect back).
+Also seen: `wait_month.py` stops with "STALLED: date frozen 15 s" when an event popup auto-pauses the game - as designed.

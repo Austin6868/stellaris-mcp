@@ -376,6 +376,10 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             res = fn(ctx, *args, **kwargs)
             _mark_write()
             if isinstance(res, dict):
+                read_back = res.pop('read_back_confirmed', None)
+                if read_back:
+                    res['confirmed'] = True
+                    res['note'] = str(read_back)
                 res.setdefault('note', 'not verified against the save: the game is running (pause to get a before/after check)')
             return res
         try:
@@ -404,6 +408,12 @@ def _with_confirmation(fn, name, skip_verify_if=None):
                 break
         res['changes'] = changes
         res['confirmed'] = bool(changes)
+        read_back = res.pop('read_back_confirmed', None)
+        if not changes and read_back:
+            # The action read its own effect back from the game (answer_proposal: the row left the pending table)
+            res['confirmed'] = True
+            res['note'] = str(read_back)
+            return res
         already = res.pop('already_in_state', False)
         if not changes and already:
             res['confirmed'] = True

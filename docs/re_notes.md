@@ -1390,3 +1390,18 @@ at the main menu 15 pass / 0 fail / 23 skip; in-game checks NOT yet run on 4.6.2
 `--layout side[:<chat width>]` writes a windowed size into `settings.txt` / `pdx_settings.txt` (read at game start, rewritten
 on exit, so the game must be closed), strips the caption from the `SDL_app` window and tiles `claude.exe` into the rest of the
 work area; `--layout full` restores borderless full screen; `--place-only` re-tiles without touching settings.
+Verified on 4.6.2 (2026-12-14, 3440x1440 screen, work area 3440x1392):
+- The game honours `display_mode=windowed` + `windowed_resolution` from the settings files.
+- Stripping the caption from another process works (style 0x16000000), but SDL answers `WM_WINDOWPOSCHANGING` with the size
+  it computed for a captioned window: a plain `SetWindowPos` leaves 2016x1431. `SWP_NOSENDCHANGING` makes 2000x1392 stick
+  (`place_game`, `move_game`; unit test `test_game_resize_skips_sdl_size_veto`).
+- Find the game window with `keyboard.find_game_window()`, never `FindWindowW('SDL_app')`: another process on this machine
+  owns an `SDL_app` window too (a WM_CLOSE went to the wrong window once).
+- `tools/window_dock.py` (started by `--layout side`, `--no-dock` opts out, `window_dock.py --stop` ends it): an outside
+  watcher (50 ms poll) that makes the game a tool window (no taskbar / Alt-Tab entry), glues it to the Claude window's left
+  edge, hides it while the Claude window is minimised and raises the two together. Verified live: follow on move, hide on
+  minimise, show on restore, bridge health check passes while the game window is hidden (main menu).
+  Not verified: whether the simulation keeps running at speed while the window is hidden.
+- Not done on purpose: `SetParent` (true embedding) or an owner link (`GWLP_HWNDPARENT`). Both attach the input queues of the
+  two processes, so a stalled game main thread (save load, autosave) would freeze typing in the chat; Chromium also would
+  not reserve space for a foreign child window. Static reasoning, not tried.

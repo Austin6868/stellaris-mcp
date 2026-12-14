@@ -1777,3 +1777,15 @@ Tool change: `answer_proposal` polls `diplo_pending` (up to ~1 s) after posting 
 left, the write wrapper reports `confirmed: true` with that as the note instead of the "game may have refused" warning
 (`read_back_confirmed` marker in `_with_confirmation`, usable by other actions that read their own effect back).
 Also seen: `wait_month.py` stops with "STALLED: date frozen 15 s" when an event popup auto-pauses the game - as designed.
+
+## 2026-12-14: starbase slots with a queued construction (list_starbase_options / starbase_build)
+Verified on campaign 9 (2213.01): the minister's second Ysum anchorage (ordered 2212.04) was in the save as
+`construction.item_mgr.items.<id>.buildable_starbase_module = {starbase_module, slot, starbase}` with `progress 90 /
+progress_needed 180`, `resources = {alloys 50}`; buildings use `buildable_starbase_building {starbase_building, slot,
+starbase}`, upgrades `buildable_starbase_upgrade {starbase_upgrade, starbase}`. The starbase entry's `modules` only lists
+finished ones, so the tool showed slot 1 as free, with no options: the game's dry run answers every module with
+"... Slot has already a queued construction." The same refusal text carries the cost shortfall and "Failed potential
+check" / "Failed fit check", so "starts with 'not enough resources'" is not "affordable later": 58 modules were counted
+as unaffordable. Now `under_construction` per starbase (kind, type, slot, progress, days_left), queued slots are not
+free, `*_unaffordable_count` counts resource-only refusals, and `starbase_build` refuses a queued slot in Python with
+the progress. Unit test `tests/unit/test_starbase_queue.py`.

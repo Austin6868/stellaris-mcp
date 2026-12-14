@@ -375,6 +375,35 @@ def _slots(entry: dict, key: str, n: int) -> tuple[dict, list[int]]:
     return used, [i for i in range(n) if i not in used]
 
 
+def starbase_queue(s, mine: dict) -> dict:
+    """Starbase construction in progress, from the save: {starbase_id: [{kind, type, slot?, progress, days_left}]}.
+    construction.item_mgr.items.*.buildable_starbase_module / _building {starbase_<kind>, slot, starbase} and
+    buildable_starbase_upgrade {starbase_upgrade, starbase}. The game refuses another order on a slot that has one
+    ("Slot has already a queued construction"), so such a slot is not free."""
+    out: dict = {}
+    for it in (((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}).values():
+        if not isinstance(it, dict):
+            continue
+        for kind in ('module', 'building', 'upgrade'):
+            b = it.get('buildable_starbase_' + kind)
+            if not isinstance(b, dict) or str(b.get('starbase')) not in mine:
+                continue
+            done, need = _f_float(it.get('progress')), _f_float(it.get('progress_needed'))
+            row = {'kind': kind, 'type': b.get('starbase_' + kind), 'progress': f'{done:g}/{need:g}',
+                   'days_left': max(0, round(need - done))}
+            if kind != 'upgrade':
+                row['slot'] = int(b.get('slot') or 0)
+            out.setdefault(str(b.get('starbase')), []).append(row)
+    return out
+
+
+def _unaffordable_only(msg: str) -> bool:
+    """True when resources are the only thing in the way. The game reports the cost shortfall together with its other
+    refusals ('Failed potential check', 'Failed fit check', 'Slot has already a queued construction'): those are not
+    options to save up for."""
+    return msg.startswith('not enough resources') and 'Failed ' not in msg and 'already a queued' not in msg
+
+
 @action('list_starbase_options', '恒星基地（只读，游戏校验）：我方每个恒星基地的等级、已装模块 / 建筑、空槽，以及现在能装的模块 / 建筑'
         '（在第一个空槽上 dry-run，带花费）和能否升级到下一级',
         params={'starbase_id': '只看这一个（默认全部我方恒星基地）',
@@ -389,6 +418,7 @@ def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = F
             raise ValueError(f'恒星基地 {starbase_id} 不是我方的（我方：{sorted(mine)}）')
         mine = {str(starbase_id): mine[str(starbase_id)]}
     pipe = ctx.pipe()
+    queued = starbase_queue(s, mine)
     out = []
     for sid, info in sorted(mine.items(), key=lambda x: int(x[0])):
         e = info['entry']
@@ -396,9 +426,14 @@ def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = F
         ld = defs['levels'].get(lvl, {})
         mods, free_m = _slots(e, 'modules', ld.get('modules', 0))
         blds, free_b = _slots(e, 'buildings', ld.get('buildings', 0))
+        q = queued.get(sid) or []
+        free_m = [i for i in free_m if not any(x['kind'] == 'module' and x.get('slot') == i for x in q)]
+        free_b = [i for i in free_b if not any(x['kind'] == 'building' and x.get('slot') == i for x in q)]
         row = {'starbase_id': int(sid), 'system_id': info['system_id'], 'system': s._system_name(info['system_id']),
                'level': lvl, 'next_level': ld.get('next'), 'modules': mods, 'free_module_slots': free_m,
                'buildings': blds, 'free_building_slots': free_b}
+        if q:
+            row['under_construction'] = q
 
         def opts(kind, keys, slot, sid=sid):
             res = pipe.request('build_dry_batch', kind=kind, keys=','.join(keys), starbase_id=int(sid), zone_id=slot)
@@ -407,7 +442,7 @@ def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = F
                 msg = v.get('msg', '')
                 if v.get('ok'):
                     got.append({'type': k, 'cost': msg.split('cost: ', 1)[-1]})
-                elif msg.startswith('not enough resources'):
+                elif _unaffordable_only(msg):
                     poor += 1
                     if include_unaffordable:
                         got.append({'type': k, 'ok_now': False, 'msg': msg})
@@ -423,8 +458,10 @@ def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = F
             row['upgrade'] = {'to': ld['next'], 'ok_now': bool(v.get('ok')), 'msg': v.get('msg')}
         out.append(row)
     return {'snapshot_date': s.date, 'starbases': out,
-            'note': '下令：run_action starbase_build {starbase_id, kind: module|building|upgrade, type?, slot?}。'
-                    '槽位编号从 0 起；默认只往空槽装，替换已有模块须 replace=true'}
+            'note': 'Order: run_action starbase_build {starbase_id, kind: module|building|upgrade, type?, slot?}. Slots count '
+                    'from 0; only empty slots by default, replacing needs replace=true. under_construction = already ordered '
+                    '(save snapshot): that slot is not free and the game refuses a second order on it. *_unaffordable_count = '
+                    'options blocked by resources alone'}
 
 
 @action('starbase_build', '【会改动游戏】恒星基地建造——和恒星基地界面点按钮一样（游戏校验、扣资源、进恒星基地建造队列）。'
@@ -453,11 +490,18 @@ def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=N
         if not type:
             raise ValueError('需要 type（模块 / 建筑键）')
         used, free = _slots(e, kind + 's', ld.get(kind + 's', 0))
+        busy = {x['slot']: x for x in starbase_queue(s, mine).get(sid) or [] if x['kind'] == kind}
+        free = [i for i in free if i not in busy]
         if slot is None:
             if not free:
-                raise ValueError(f'没有空的{"模块" if kind == "module" else "建筑"}槽（已装：{used}）；要替换请给 slot 和 replace=true')
+                raise ValueError(f'no free {kind} slot (installed: {used}; under construction: {busy}); to replace give slot '
+                                 'and replace=true')
             slot = free[0]
         slot = int(slot)
+        if slot in busy:
+            b = busy[slot]
+            raise ValueError(f"slot {slot} already has {b['type']} under construction (progress {b['progress']}, "
+                             f"{b['days_left']} days left): the game refuses a second order on it")
         if slot in used and not replace:
             raise ValueError(f'槽 {slot} 已有 {used[slot]}；替换须 replace=true')
     else:

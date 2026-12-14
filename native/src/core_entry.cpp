@@ -5,6 +5,7 @@
 #include <string>
 
 #include "actions.h"
+#include "camera.h"
 #include "commands.h"
 #include "diplo_view.h"
 #include "events.h"
@@ -47,6 +48,8 @@ extern "C" __declspec(dllexport) int bridge_core_init(const bridge::LoaderApi* a
     bool ev_ok = game_ok && bridge::events::init();
     bool dv_ok = game_ok && bridge::diplo_view::init();  // optional: only the incoming diplomacy window ops need it
     (void)dv_ok;
+    bool cam_ok = game_ok && bridge::camera::init();  // optional: view only
+    (void)cam_ok;
     bool pb_ok = act_ok && bridge::planet_build::init(bridge::actions::game_alloc_fn(), bridge::actions::post_command_fn());
     bool mk_ok = act_ok && bridge::market::init(bridge::actions::game_alloc_fn(), bridge::actions::post_command_fn(),
                                                 bridge::actions::resource_db_global());

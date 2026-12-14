@@ -32,3 +32,33 @@ def test_user_at_the_game_always_wins():
     w.tick(0, at_game=False)
     assert not w.tick(100, at_game=True)
     assert not w.tick(120, at_game=False)
+
+
+# campaign 9, 2211: the eight UNE systems (save coordinates) in the 2000x1392 game window
+UNE = [(-89.99, 287.31), (-145.45, 280.87), (-119.55, 277.61), (-107.99, 305.75), (-99.38, 265.29),
+       (-147.54, 256.51), (-119.11, 252.07), (-133.39, 238.67)]
+
+
+def test_territory_frame_is_the_padded_box():
+    cx, cy, w, h = camera_home.territory_frame([(0, 0), (10, 20)], pad=5)
+    assert (cx, cy, w, h) == (5, 10, 20, 30)
+
+
+def test_camera_for_fits_the_border_into_the_free_part_of_the_window():
+    win_w, win_h = 2000, 1392
+    x, y, height = camera_home.camera_for(UNE, win_w, win_h)
+    assert 300 < height < 400                      # 400 was loose and 300 cut the border, both seen live
+    px_x, px_y = camera_home.KX * win_h / height, camera_home.KY * win_h / height
+    left, top, right, bottom = camera_home.FREE
+    pad = camera_home.BORDER_PAD
+    for sx, sy in UNE:
+        for dx, dy in ((-pad, 0), (pad, 0), (0, -pad), (0, pad)):
+            screen_x = win_w / 2 + px_x * (x / 2 - (sx + dx))     # screen x runs against the save's x
+            screen_y = win_h / 2 + px_y * ((sy + dy) - y / 2)
+            assert left * win_w <= screen_x <= right * win_w
+            assert top * win_h <= screen_y <= bottom * win_h
+
+
+def test_camera_for_one_system_still_gives_a_usable_height():
+    _, _, height = camera_home.camera_for([(10.0, 10.0)], 2000, 1392)
+    assert 50 < height < 200

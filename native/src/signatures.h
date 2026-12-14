@@ -1293,4 +1293,32 @@ inline constexpr const char* kQueueMoveClick =
 inline constexpr int kQmcFarVtbl = 0xbb;    // lea r15, move-to-top / move-to-bottom command vtable
 inline constexpr int kQmcStepVtbl = 0x106;  // lea r15, move-up-one / move-down-one command vtable
 
+
+// ---- Galaxy-map camera (2026-12-14, 4.6.2, static + live reads; docs/re_notes.md "Galaxy camera") ----
+// Console "goto x y" handler (sub_fe55a0), whole function. +0x6c = rel32 of "mov rcx,[rip+holder]" (the map view holder;
+// the camera object is holder+0x218). The literals in the tail are the fields the op uses, so a layout change makes the
+// signature miss instead of writing somewhere else: "80 B9 84 04 00 00 00" = busy byte holder+0x484 (must be 0),
+// "F3 0F 11 81 48 04 00 00" / 4C 04 / 50 04 = target x / 0 / y (camera units = 2 x save coordinates).
+inline constexpr const char* kCameraGoto =
+    "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B FA 48 8B D9 33 C0 89 41 08 48 89 41 10 48 89 41 18 48 89 41 28 "
+    "48 C7 41 30 0F 00 00 00 88 41 18 88 01 83 7A 14 02 75 ?? 48 8B 4A 08 48 83 C1 10 48 83 79 18 10 72 ?? 48 8B 09 "
+    "E8 ?? ?? ?? ?? 8B F0 48 8B 4F 08 48 83 C1 40 48 83 79 18 10 72 ?? 48 8B 09 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? "
+    "48 85 C9 74 ?? 66 0F 6E C6 0F 5B C0 66 0F 6E D0 0F 5B D2 0F 57 C9 80 B9 84 04 00 00 00 75 ?? F3 0F 11 81 48 04 00 "
+    "00 F3 0F 11 89 4C 04 00 00 F3 0F 11 91 50 04 00 00 C6 03 01 48 8B C3 48 8B 5C 24 30 48 8B 74 24 38 48 83 C4 20 5F "
+    "C3";
+inline constexpr int kCgHolder = 0x6c;
+// Camera height -> zoom step index (sub_1069ce0), whole function. "83 B9 74 02 00 00 FF" = camera+0x274 current system id
+// (-1 = galaxy map); +0x1c = rel32 of "lea r8,[rip+galaxy steps]" (float* to the step heights), +0x23 = rel32 of
+// "lea rax,[rip+count]" (int). Live on 4.6.2: 7 steps = 100 200 400 600 900 1500 3000.
+inline constexpr const char* kCameraHeightToStep =
+    "83 B9 74 02 00 00 FF 74 ?? 4C 8D 81 D0 02 00 00 48 8D 81 DC 02 00 00 EB ?? 4C 8D 05 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? "
+    "8B 10 33 C9 85 D2 7E ?? 4D 8B 08 48 63 C1 F3 41 0F 10 04 81 0F 2F C1 73 ?? FF C1 3B CA 7C ?? 8D 42 FF C3 8B C1 C3";
+inline constexpr int kChSteps = 0x1c;
+inline constexpr int kChCount = 0x23;
+// Galaxy-step reset (sub_1067fa0), prologue: "48 C7 81 74 02 00 00 FF FF FF FF" clears camera+0x274/+0x278 and
+// "89 81 4C 02 00 00" stores count-1 into camera+0x24c = the zoom step index. Only matched to pin those two offsets.
+inline constexpr const char* kCameraStepReset =
+    "48 89 5C 24 08 57 48 83 EC 20 48 C7 81 74 02 00 00 FF FF FF FF 48 8D B9 18 02 00 00 8B 05 ?? ?? ?? ?? 48 8B D9 FF "
+    "C8 89 81 4C 02 00 00";
+
 }  // namespace bridge::sig

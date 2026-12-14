@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "actions.h"
+#include "camera.h"
 #include "commands.h"
 #include "diplo_view.h"
 #include "events.h"
@@ -119,6 +120,17 @@ std::string handle(const std::string& line) {
         if (tmo > 60000) tmo = 60000;
         return "{\"id\":" + id + ",\"ok\":true," +
                events::wait_json(static_cast<uint64_t>(after < 0 ? 0 : after), static_cast<unsigned>(tmo)).substr(1);
+    }
+    if (op->second.str == "camera_frame") {
+        // View only: {x, y, height} in camera units sets the galaxy-map camera target; without them it only reports.
+        bool hx = false, hy = false, hh = false;
+        float x = static_cast<float>(num(req, "x", 0, &hx));
+        float y = static_cast<float>(num(req, "y", 0, &hy));
+        float h = static_cast<float>(num(req, "height", 0, &hh));
+        if ((hx || hy || hh) && !(hx && hy && hh)) return error_response(id, "camera_frame needs x, y and height together (or none)");
+        bool set = hx;
+        auto r = mainthread::run_task([set, x, y, h](std::string& out) { return camera::frame(set, x, y, h, out); }, 5000);
+        return task_response(id, r);
     }
     if (op->second.str == "market_trade") {
         auto rs = req.find("resource");

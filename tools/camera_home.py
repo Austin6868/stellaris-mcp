@@ -1,26 +1,26 @@
-"""Bring the galaxy map back to the home system while nobody is at the game.
+"""Frame the empire's territory on the galaxy map while nobody is at the game.
 
 Why: the game window sits docked beside the chat and shows whatever the last person to touch it left on screen
-(a system on the far side, a close-up of a planet). The emperor wants to glance over and see the empire.
+(a system on the far side, a close-up of a planet). The emperor wants to glance over and see the whole empire.
 
-How: two posted key messages (keyboard.post_key, the game never becomes the foreground window):
-  BACKSPACE = the bottom bar's home button (interface/main_bottom.gui, GOTO_HOME): system view of the capital;
-  M         = back to the galaxy map, centred on that system.
-The map comes back at the game's own "leave system" zoom (NCamera LEAVE_SYSTEM_ZOOM_STEP = 1, a close view of
-the capital and its neighbours). A wider frame is not reachable without the focus: wheel and held keys do
-nothing while the game is not the foreground window (docs/re_notes.md, "Camera home without the focus").
-
-Keys are only posted when the game is in a game and no popup is open (an event window can bind M or BACKSPACE).
+How: the owned systems come from the newest gamestate dump (the player's own territory, nothing fogged); the box
+around them, plus the reach of the border, is turned into a camera target and height that fit the part of the
+window the HUD leaves free; the core's `camera_frame` op writes them into the galaxy camera's target fields and
+the game's own per-frame smoothing glides there (docs/re_notes.md, "Galaxy camera"). Nothing is posted or
+clicked for that, the game never becomes the foreground window, and the camera is not game state.
+Only when the game is inside a system view, one M key is posted first (keyboard.post_key, no focus) to get back to
+the galaxy map - and only while no popup is open (an event window can bind M).
 
 Usage (.venv\\Scripts\\python tools\\camera_home.py ...):
-  (no args)        recentre once, now
-  --watch          keep running (windowless is fine): recentre once each time the user has left the game for
+  (no args)        frame the territory once, now
+  --watch          keep running (windowless is fine): frame once each time the user has left the game for
                    --idle seconds (default 60). "Left" = the game is not the foreground window and the cursor is
                    not over it, or there has been no keyboard / mouse input at all for that long.
   --stop           end the running watcher
 """
 import argparse
 import ctypes
+import json
 import sys
 import time
 from ctypes import wintypes
@@ -36,10 +36,20 @@ ERROR_ALREADY_EXISTS = 183
 EVENT_MODIFY_STATE = 0x0002
 WAIT_OBJECT_0 = 0
 GA_ROOT = 2
-VK_BACK, VK_M = 0x08, 0x4D
+VK_M = 0x4D
 POLL_S = 5.0
 RETRY_S = 30.0
-SETTLE_S = 0.8            # system view needs a moment before M is read as "leave the system"
+SETTLE_S = 0.8            # the game needs a moment to leave a system view after M
+# Measured on campaign 9 (window 2000x1392, camera height 400 and 328, 2026-12-14); save units unless noted.
+BORDER_PAD = 13.0         # how far the drawn border reaches past the outermost stars (seen: 5 to 15)
+CAMERA_PER_SAVE = 2.0     # camera units per save unit: the galaxy map is drawn at twice the save's coordinates
+KX, KY = 3.28, 2.70       # pixels per save unit = K * window height / camera height (the view is tilted: KY < KX)
+MARGIN = 1.25             # air around the border
+NEAR_BIAS = 0.09          # the near (bottom) half is drawn larger: aim this share of the box height lower
+# The part of the window the HUD leaves free, as fractions (left, top, right, bottom): top bar, outliner, bottom bar.
+FREE = (0.02, 0.045, 0.865, 0.96)
+# ASSUMED, not measured (the running game is never resized): the scale follows the window height (a fixed vertical
+# field of view), and the HUD keeps these proportions at other window sizes.
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -83,6 +93,43 @@ class Watch:
             self.retry_at = now + RETRY_S
 
 
+def territory_frame(points: list[tuple[float, float]], pad: float = BORDER_PAD) -> tuple[float, float, float, float]:
+    """(centre x, centre y, width, height) of the box around the owned systems, in the save's galaxy coordinates.
+    pad = how far a system's border reaches past its star (the map draws territory, not points)."""
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    return ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, max(xs) - min(xs) + 2 * pad, max(ys) - min(ys) + 2 * pad)
+
+
+def camera_for(points: list[tuple[float, float]], win_w: int, win_h: int) -> tuple[float, float, float]:
+    """(target x, target y, height) in camera units that put the territory in the free part of a win_w x win_h
+    window. Screen x runs against the save's x, screen y with the save's y."""
+    cx, cy, bw, bh = territory_frame(points)
+    left, top, right, bottom = FREE
+    height = MARGIN * max(bw * KX * win_h / ((right - left) * win_w), bh * KY / (bottom - top))
+    px_x, px_y = KX * win_h / height, KY * win_h / height            # pixels per save unit at that height
+    off_x = ((left + right) / 2 - 0.5) * win_w                       # centre of the free area, from the window centre
+    off_y = ((top + bottom) / 2 - 0.5) * win_h
+    return ((cx + off_x / px_x) * CAMERA_PER_SAVE, (cy - off_y / px_y + NEAR_BIAS * bh) * CAMERA_PER_SAVE, height)
+
+
+def owned_systems(dump: Path | None = None) -> dict[str, tuple[float, float]]:
+    """{system id: (x, y)} of the player's systems, read from the newest gamestate dump (the player's own territory:
+    nothing fogged). Empty when there is no dump yet or it cannot be read."""
+    from stellaris_mcp import config
+    from stellaris_mcp.gamestate import Snapshot
+    dump = dump or config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt'
+    try:
+        snap = Snapshot(dump)
+        objects = snap._section('galactic_object')
+        out = {}
+        for sid in snap.owned_system_ids():
+            c = (objects.get(sid) or {}).get('coordinate') or {}
+            out[sid] = (float(c['x']), float(c['y']))
+        return out
+    except Exception:  # no dump, a dump being written, a layout this reader does not know
+        return {}
+
+
 def input_idle_s() -> float:
     info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
     if not user32.GetLastInputInfo(ctypes.byref(info)):
@@ -104,26 +151,46 @@ def user_at_game(hwnd: int, idle_s: float) -> bool:
     return bool(under) and user32.GetAncestor(under, GA_ROOT) == hwnd
 
 
+def _frame(p: pipe.PipeClient, x: float, y: float, height: float) -> dict:
+    r = p.camera_frame(x, y, height)
+    try:
+        return json.loads(r.get('output') or '{}')
+    except ValueError:
+        return {'reason': str(r.get('error') or r.get('output') or 'no answer')[:120]}
+
+
 def recentre(hwnd: int | None = None) -> tuple[bool, str]:
-    """Post BACKSPACE then M. Returns (done, reason)."""
+    """Frame the territory. Returns (done, reason)."""
     hwnd = hwnd or keyboard.find_game_window()
     if not hwnd:
         return False, 'no game window'
+    rc = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rc))
+    if rc.right < 200 or rc.bottom < 200:
+        return False, 'the game window is minimised'
+    points = list(owned_systems().values())
+    if not points:
+        return False, 'no gamestate dump with the empire\'s systems yet'
+    x, y, height = camera_for(points, rc.right, rc.bottom)
     try:
         p = pipe.PipeClient()
         state = str(p.game_info().get('output', ''))
         if not state.startswith('in game'):
             return False, f'not in a game ({state or "no answer"})'
-        popups = p.list_popups().get('popups', [])
-        if popups:
-            return False, f'{len(popups)} popup(s) open'
+        view = _frame(p, x, y, height)
+        if not view.get('wrote') and view.get('galaxy_map') is False:
+            popups = p.list_popups().get('popups', [])
+            if popups:
+                return False, f'in a system view, {len(popups)} popup(s) open'
+            keyboard.post_key(hwnd, VK_M, user32.MapVirtualKeyW(VK_M, 0))
+            time.sleep(SETTLE_S)
+            view = _frame(p, x, y, height)
     except Exception as e:  # the bridge is reloading / the game is loading: try again later
         return False, f'bridge: {e}'
-    scan = lambda vk: user32.MapVirtualKeyW(vk, 0)  # noqa: E731
-    keyboard.post_key(hwnd, VK_BACK, scan(VK_BACK))
-    time.sleep(SETTLE_S)
-    keyboard.post_key(hwnd, VK_M, scan(VK_M))
-    return True, 'galaxy map centred on the home system'
+    if not view.get('wrote'):
+        why = view.get('reason') or ('camera busy' if view.get('busy') else 'not on the galaxy map')
+        return False, f'camera not moved: {why}'
+    return True, f'{len(points)} systems framed at ({x:.0f}, {y:.0f}), height {height:.0f}'
 
 
 def stop_running() -> bool:

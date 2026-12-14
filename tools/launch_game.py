@@ -13,7 +13,7 @@ Usage (.venv\\Scripts\\python tools\\launch_game.py ...):
   --layout full        back to borderless full screen
   --place-only         game already running: only place the windows again
   --no-chat            leave the Claude app window alone
-  --no-camera          do not start tools/camera_home.py --watch (galaxy map back on the home system when
+  --no-camera          do not start tools/camera_home.py --watch (galaxy map back on the empire when
                        nobody is at the game)
   --no-dock            side layout without the dock (tools/window_dock.py: the game follows the Claude window,
                        shares its taskbar entry and is hidden / shown with it)

@@ -1682,3 +1682,37 @@ user was back at the game or the game window changed.
 Open, needs a user yes: a wide frame of the whole territory. Either a one-line defines mod
 (`LEAVE_SYSTEM_ZOOM_STEP = 4` or 5; needs a restart, applies to every "leave system") or a native camera
 read / write (TODO(RE): no camera object located yet).
+
+## 2026-12-14: Galaxy camera (pipe op `camera_frame`, native/src/camera.cpp) - supersedes the "open" line above
+User correction: not the home system, the whole territory must fill the screen. Verified live on 4.6.2, campaign 9
+(window 2000x1392), the game never the foreground window:
+- Camera units = 2 x the save's `galactic_object.coordinate` (`move_camera_to` Sol -> camera (-198.74, 530.55), save
+  (-99.38, 265.29)). The console `goto x y` writes the same target fields, in camera units.
+- Layout, all from literals of three signatures (`CameraGoto`, `CameraHeightToStep`, `CameraStepReset`, 1 hit each):
+  a global holder (rel32 in CameraGoto); target x / y at holder + 0x448 / 0x450 (0x44c between them is written 0),
+  busy byte holder + 0x484; the camera object is holder + 0x218: current x / y / height at +0x218 / +0x220 / +0x224,
+  target height +0x23c, zoom step index +0x24c, viewed system id +0x274 (-1 = galaxy map). Step table
+  100 200 400 600 900 1500 3000 (`ZOOM_STEPS_GALAXY`), read through CameraHeightToStep.
+- Writing target x, y, height and the matching step index is enough: the game's per-frame smoothing glides there in
+  about 1.5 s, focus or not. Heights between steps hold (328, 343 stayed). The op refuses outside the galaxy map or
+  while the busy byte is set, and clamps the height to the step range.
+- Do NOT call the game's own zoom routine (it takes the cursor position as the zoom anchor and drags the target)
+  and do not flip the camera's focus byte. Neither was needed.
+- Screen scale, measured at heights 400 and 328: pixels per save unit = 3.28 (x) / 2.70 (y) * window height / camera
+  height; screen x runs against save x, screen y with save y; the target sits at the window centre; the near
+  (bottom) half is drawn larger. Border reach past the outermost stars: 5 to 15 save units.
+  Assumed, not measured: the scale follows the window height at other window sizes.
+- `tools/camera_home.py` now: owned systems from the newest dump -> padded box -> `camera_for` (fits the box into the
+  part of the window the HUD leaves free, FREE = left .02, top .045, right .865, bottom .96) -> `camera_frame`.
+  In a system view it posts one M first (only without popups). BACKSPACE is no longer posted. Tested from a far view
+  (0, 0, 900) and from inside the Sol system view: both ended at (-255, 561) height 343, border inside the free area.
+- Not handled: a dump from another campaign right after `new_game` (stale territory until the first read tool runs);
+  territory wider than the 3000 step (clamped, the edges fall outside).
+
+## 2026-12-14: `list_factions` (actions_factions.py, read-only)
+Save: top-level `pop_factions = { <id> = { country type name support_percent support_power faction_approval members
+last_month_pops pops_change } }`; only the player's rows are returned. Demands are script, not save:
+`common/pop_faction_types/*.txt` (files `99_*` skipped) plus `inline_script = { script = pop_faction_types/demands/.. }`
+with textual `$VAR$` substitution. Not available: whether a demand is met (the game evaluates the trigger: `met` is
+null), faction leader, unity yield, suppressed / promoted flags. Some `title_text` keep raw `$ref$` placeholders.
+Faction commands (suppress / promote / embrace) are not built.

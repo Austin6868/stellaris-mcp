@@ -25,6 +25,7 @@ set_target_properties(version PROPERTIES OUTPUT_NAME "version")
 # M4：核心 bridge_core.dll —— 全部游戏逻辑，可在游戏运行中热更换（native\deploy.ps1 core）
 add_library(bridge_core SHARED
   src/actions.cpp
+  src/camera.cpp
   src/commands.cpp
   src/core_entry.cpp
   src/empire.cpp

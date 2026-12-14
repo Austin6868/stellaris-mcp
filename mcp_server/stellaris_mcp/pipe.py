@@ -129,6 +129,14 @@ class PipeClient:
         return self.request('colonize', planet_id=int(planet_id), species_id=int(species_id), design_id=int(design_id),
                             starbase_id=int(starbase_id), designation=designation, dry_run=bool(dry_run))
 
+    def camera_frame(self, x: float | None = None, y: float | None = None, height: float | None = None) -> dict:
+        """Galaxy-map camera (not game state). No arguments = report only; x, y, height (camera units = 2 x save
+        coordinates) = set the camera's target, the game glides there. output = JSON {galaxy_map, busy, x, y,
+        height, step, wrote, reason, steps}; refuses (wrote false) outside the galaxy map or while the camera is busy."""
+        if x is None or y is None or height is None:
+            return self.request('camera_frame')
+        return self.request('camera_frame', x=float(x), y=float(y), height=float(height))
+
     def list_popups(self) -> dict:
         """当前开着的事件弹窗（读游戏内存，只读）：popups=[{player_event_id, n_options, key, shown_options|null}]。
         shown_options = 游戏界面实际显示的选项序号（本核心钩到过它开窗才有，否则 null）。"""

@@ -1577,3 +1577,27 @@ Verified from saves (minister's lost outpost, 2205) and live on 2206.05.09 (a70a
   `actions_planets.py` (planet must be ours, item must be in that planet's queue), fact group `queue_order` (the
   `queue` counter cannot see a reorder). The refund of a cancel = the stockpile lines of `changes` (paused game).
 - Planet queues only; a shipyard queue uses the same commands (same row widget) but has no Python action yet.
+
+## 2026-12-14: monthly market orders - not in budget.balance; an order the game skips (campaign 9, 2207-2208)
+
+Verified in the autosaves (`autosave_2207.07.01`, `2208.01.01`, `2208.07.01`):
+- `country.budget.current_month.balance` (what `get_empire_summary.monthly_balance` printed) leaves the monthly market
+  orders out. They are in `budget.<month>.trade_balance.monthly_trades = {resource: signed amount, trade: net}` (also
+  `trade_income` / `trade_expenses`), executed on the 1st. The minister's stock deltas match balance + that row exactly.
+  `empire_summary` now returns `monthly_trades` and `monthly_net`; econsum / tick and the watchlist `runway` check use the net.
+- A skipped order: 2207.01-12 six orders stood (energy sell 64, minerals buy 30, food sell 50, alloys buy 5 + 5, consumer
+  goods buy 5 = id 6, the newest) and the CG buy never ran; every other order ran. From 2208.01 (minerals order removed,
+  five left) it ran every month. All orders had `price=0`.
+- Cause NOT established (static-only reasoning, TODO(RE)). Two readings fit all three months:
+  (a) buys are paid from the trade value as it stands before the month's income and before the sells are credited; an
+      order that does not fit is skipped. Start-of-tick trade value (stock after - budget trade balance - trades' net):
+      2207.07 ~104.9 vs 100 (other buys) + ~13 (CG); 2207.12 ~84 vs 76 + 13; 2208.01 ~86 vs 65 including CG -> ran.
+      The stock AFTER the tick (132 in 2207.07) would have covered it, which is why "trade value covers it" looked true.
+      Campaign 6's motes buy that ran every other month fits (a skipped month refills the trade value).
+  (b) at most five monthly orders run.
+  A month with six orders and a large trade stock would tell them apart; not provoked on the minister's game.
+- The game's `alert_cannot_afford_monthly_trade` is about the price limit ("Monthly Trade Price too high/low"), not about
+  trade value; our derived alert of that name compares cost with trade value (kept, different meaning).
+- Tooling: `list_monthly_trades.unfilled` (rows with the start-of-tick estimate, executed buy cost, order count; orders
+  younger than 45 days left out), printed by econsum as `NOT FILLED:`; alert `monthly_trade_not_filled` text updated.
+  The alert only reaches the minister through `game_alerts` / war_loop, which is why the peacetime tick said nothing.

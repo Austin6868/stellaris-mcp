@@ -91,7 +91,8 @@ def evaluate(s, item: dict) -> dict:
             e = s.empire_summary(me)
             res = c.get('resource')
             stock = _num((e.get('stockpile') or {}).get(res), 0.0)
-            monthly = _num((e.get('monthly_balance') or {}).get(res), 0.0)
+            # monthly_net = budget balance + monthly market orders (the balance alone hid a 64/month energy sell)
+            monthly = _num((e.get('monthly_net') or e.get('monthly_balance') or {}).get(res), 0.0)
             if k == 'runway':
                 need = _num(c.get('min_months'), 12)
                 if monthly < 0:

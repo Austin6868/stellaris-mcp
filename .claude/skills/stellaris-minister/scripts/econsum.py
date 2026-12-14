@@ -24,9 +24,13 @@ async def main():
             await s.initialize()
             e = await call(s, 'get_empire_summary', {'max_age_s': 0})
             print('DATE', e.get('date'), 'rank', e.get('victory_rank'), 'mil', round(e.get('military_power', 0)), 'tech', e.get('tech_power'), 'pops', e.get('pops_internal'), 'planets', e.get('num_planets'))
-            st, mb = e.get('stockpile', {}), e.get('monthly_balance', {})
+            # Printed and used for the runway: monthly_net = the budget's balance + the monthly market orders (the
+            # balance alone leaves the orders out: 2207.08 energy printed +47.9 while the stock fell 16 a month).
+            st, own, mt = e.get('stockpile', {}), e.get('monthly_balance', {}), e.get('monthly_trades', {})
+            mb = e.get('monthly_net') or own
             for k in ['energy', 'minerals', 'food', 'consumer_goods', 'alloys', 'unity', 'influence', 'trade']:
-                print(f'  {k}: {round(st.get(k, 0))} ({mb.get(k, 0):+})')
+                split = f' = own {own.get(k, 0):+} and monthly trades {mt[k]:+}' if mt.get(k) else ''
+                print(f'  {k}: {round(st.get(k, 0))} ({mb.get(k, 0):+}/mo{split})')
             print('  research/mo', mb.get('physics_research'), mb.get('society_research'), mb.get('engineering_research'))
             # Runway warning for every stockpiled resource with a negative monthly balance (strategic ones included).
             low = []
@@ -36,7 +40,11 @@ async def main():
                     months = (st.get(k, 0) or 0) / -bal
                     if months < 24:
                         low.append(f'{k} {round(st.get(k, 0))} ({bal:+}) ~{months:.0f} mo')
-            print('LOW RUNWAY (<24 mo):', low or 'none')
+            print('LOW RUNWAY (<24 mo, monthly trades included):', low or 'none')
+            lt = await call(s, 'run_action', {'name': 'list_monthly_trades', 'params': {'max_age_s': 60}})
+            print('MONTHLY ORDERS:', [(t['id'], t['side'], t['resource'], t['amount']) for t in lt.get('trades', [])])
+            for u in lt.get('unfilled', []):
+                print('  NOT FILLED:', u.get('text'))
             rs = await call(s, 'get_research', {'max_age_s': 60})
             idle = [k for k, v in (rs.get('current') or {}).items() if not v]
             print('RESEARCH idle:', idle)

@@ -80,12 +80,53 @@ def monthly_trade_fills(s) -> list:
     return out
 
 
+def unfilled_monthly_trades(s) -> list:
+    """Standing orders the game skipped on the 1st of this month, each with the numbers that may explain it. Orders younger
+    than the grace period are left out (a new order first runs on the next 1st).
+
+    Cause: TODO(RE), two readings fit every case seen. Campaign 9, 2207.01-12: six orders stood and the newest (buy 5
+    consumer goods, ~13 trade) never ran; from 2208.01, with five orders left, it ran every month.
+    (a) The buys are paid from the trade value as it stands BEFORE the month's income and before the sells are credited, and
+        an order that does not fit is skipped: 2207.07 start ~105 against 100 for the other buys + 13; 2207.12 ~84 against
+        76 + 13; 2208.01 ~86 against 65 with the order included. The motes buy that ran every other month in campaign 6
+        fits this reading too (a skipped month refills the trade value).
+    (b) No more than five monthly orders run.
+    The row therefore gives both: the trade value at the start of the tick (estimate: stock now - this month's budget
+    balance - the trades' net, exact only right after the 1st), the executed buys' cost, and the number of orders."""
+    from . import actions_alerts, actions_economy
+    try:
+        fresh = actions_alerts.new_trade_order_ids(s)
+    except Exception:  # noqa: BLE001
+        fresh = set()
+    trades, _ = _monthly_trades(s)
+    st = actions_economy.economy_state(s)
+    b = st['budget']
+    eff = st['monthly_trades_effect'].get('trade', 0.0)
+    spent = float(((b.get('trade_expenses') or {}).get('monthly_trades') or {}).get('trade', 0) or 0)
+    start = st['stock'].get('trade', 0.0) - st['net'].get('trade', 0.0) - eff
+    out = []
+    for f in monthly_trade_fills(s):
+        if not f['ordered'] or abs(f['this_month']) >= 0.95 * abs(f['ordered']) or fresh & {str(i) for i in f['ids']}:
+            continue
+        side = 'buy' if f['ordered'] > 0 else 'sell'
+        out.append({'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'this_month': f['this_month'],
+                    'last_month': f['last_month'], 'orders_standing': len(trades), 'trade_at_tick_start_est': round(start, 1),
+                    'executed_buys_cost_trade': round(spent, 1),
+                    'text': f"{side} {abs(f['ordered']):.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
+                            f"{f['this_month']:+.0f} this month, {f['last_month']:+.0f} last month. Trade value at the start of the "
+                            f"tick ~{start:.0f} (before income and sale proceeds), the other buys cost {spent:.0f}; "
+                            f"{len(trades)} orders stand. Cause unproven: an order seems to be skipped when that start value "
+                            'does not cover every buy, or when more than five orders stand - keep more trade value in stock, '
+                            'shrink / drop another order, or buy the amount one-off (market)'})
+    return out
+
+
 @action('list_monthly_trades', '每月自动市场交易（只读）：现有的每月交易（存档原样）和下一个编号',
         params={'max_age_s': '快照最大陈旧秒数，默认 30'})
 def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
     s = ctx.snapshot(max_age_s)
     trades, nxt = _monthly_trades(s)
-    return {'trades': trades, 'next_item_id': nxt, 'executed': monthly_trade_fills(s),
+    return {'trades': trades, 'next_item_id': nxt, 'executed': monthly_trade_fills(s), 'unfilled': unfilled_monthly_trades(s),
             'note': '加 / 改 / 删：run_action set_monthly_trade {action: add|update|remove, resource, side: buy|sell, amount, item_id?}。'
                     '编号从 0 开始按新建顺序递增（删掉不回收）；改 / 删要给现有交易的编号'}
 

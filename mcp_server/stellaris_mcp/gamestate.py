@@ -190,9 +190,16 @@ class Snapshot:
         econ = ((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources')
         fleets = self.fleets_of(cid, include_stations=True, _skip_fog=True)
         policies = {p.get('policy'): p.get('selected') for p in _as_list(c.get('active_policies')) if isinstance(p, dict)}
+        balance = {k: v for k, v in _resources(_flatten_budget(budget.get('balance'))).items() if v}
+        trades = monthly_trade_effect(budget, self._section('market').get('monthly_trades'), cid)
         base.update({
             'stockpile': _resources(econ),
-            'monthly_balance': {k: v for k, v in _resources(_flatten_budget(budget.get('balance'))).items() if v},
+            # monthly_balance = the budget's own balance: jobs, upkeep, stations. The monthly market orders are NOT in it
+            # (minister, campaign 9 2207: energy printed +47.9 while the stock fell 16 a month) - monthly_net has both.
+            'monthly_balance': balance,
+            'monthly_trades': trades,
+            'monthly_net': {k: round(balance.get(k, 0.0) + trades.get(k, 0.0), 2)
+                            for k in list(balance) + [t for t in trades if t not in balance]},
             'military_power': _f(c.get('military_power')),
             'tech_power': _f(c.get('tech_power')),
             'victory_rank': c.get('victory_rank'),
@@ -870,6 +877,17 @@ def _mentions_country(node, cid: str) -> bool:
         elif isinstance(cur, list):
             stack.extend((x, depth + 1) for x in cur)
     return False
+
+
+def monthly_trade_effect(budget, market_orders, cid) -> dict:
+    """What a country's monthly market orders did on the 1st of this month: budget.current_month.trade_balance.monthly_trades
+    = {resource: signed amount, 'trade': net trade value}. An order removed since the 1st still shows in the budget, so
+    only resources with a standing order count; the trade value row stays as executed while any order stands (its split
+    per order is not in the save)."""
+    done = _resources(((budget or {}).get('trade_balance') or {}).get('monthly_trades'))
+    standing = {(t.get('trade_data') or {}).get('resource') for t in _as_list(market_orders)
+                if isinstance(t, dict) and str((t.get('trade_data') or {}).get('country')) == str(cid)}
+    return {k: v for k, v in done.items() if v and standing and (k == 'trade' or k in standing)}
 
 
 def _flatten_budget(balance) -> dict:

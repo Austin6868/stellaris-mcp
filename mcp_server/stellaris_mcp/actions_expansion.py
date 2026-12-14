@@ -611,7 +611,8 @@ def _deposit_defs() -> dict:
 
 def _system_intel(s, sid: str, species: dict | None = None, game_surveyed: bool | None = None) -> dict:
     """单个星系的勘测情报（只含我方已勘测的星球）。species = 用来估宜居度的物种（默认建国物种）。
-    game_surveyed = _game_survey_status for this system: True -> every planet counts as surveyed (the game says so)."""
+    game_surveyed = _game_survey_status for this system: True -> every planet counts as surveyed (the game says so);
+    False / None -> per planet from the save (planet_surveyed_hint)."""
     from .localisation import render, table
     me = str(s.player_country_id())
     G = s._section('galactic_object')
@@ -627,7 +628,8 @@ def _system_intel(s, sid: str, species: dict | None = None, game_surveyed: bool 
     planets, yields, score = [], {}, 0.0
     for pid in [str(x) for x in _as_list_any(g.get('planet'))]:
         p = pl.get(pid) or {}
-        surveyed = game_surveyed if game_surveyed is not None else s.planet_surveyed_hint(p)
+        # game_surveyed is per SYSTEM: False only means "some body is still unsurveyed", never "this planet is"
+        surveyed = game_surveyed is True or s.planet_surveyed_hint(p)
         if not surveyed:
             planets.append({'planet_id': int(pid), 'name': render(p.get('name')), 'surveyed': False})
             continue

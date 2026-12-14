@@ -357,6 +357,17 @@ def test_surveyed_by_read_only_in_hint():
     assert not bad, f'read surveyed_by via Snapshot.planet_surveyed_hint: {bad}'
 
 
+def test_system_not_fully_surveyed_does_not_blank_its_planets():
+    """2201.09 (minister, campaign 9): system_survey listed every body of a half-surveyed system as surveyed=false for
+    eight months. _game_survey_status answers per SYSTEM: False = "the game would still accept a survey order here", which
+    says nothing about a single planet. Only True may override the per-planet save hint."""
+    src = (PKG / 'actions_expansion.py').read_text(encoding='utf-8')
+    lines = [ln.strip() for ln in src.splitlines() if re.match(r'\s*surveyed = ', ln) and 'game_surveyed' in ln]
+    assert lines, 'the per-planet surveyed line of _system_intel was not found'
+    for ln in lines:
+        assert 'game_surveyed is True or s.planet_surveyed_hint(p)' in ln, ln
+
+
 def test_no_hardcoded_rva_tables_in_python():
     """2451 (minister): the diplomatic action table keyed by v4.6.0 vtable RVAs went stale after the 4.6.1 update and every
     proposal showed as unknown. Addresses in Python must come from the installed exe (actions_diplomacy.action_vtbl_names) or

@@ -1475,3 +1475,10 @@ a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_
 - `system_survey` / `rank_outpost_targets` now return `survey_in_progress` (ship, planet, progress,
   `queued_survey_orders`, automated). `econsum.py` flags a science ship as stuck only when it is automated with no
   sub-order; a manual survey order is work in progress.
+
+## 2026-12-14: half-surveyed systems showed every body as unsurveyed (fixed)
+- `_game_survey_status` is per SYSTEM: True = "Already surveyed!", False = the game would accept a survey order (at
+  least one body left). `_system_intel` used False as the per-planet answer, so a system stayed 0/N surveyed until the
+  last body was done (campaign 9: Barnard's Star 7/7 unsurveyed with planets 169 and 166 finished, `surveyed_by=0`).
+- Now only True overrides; otherwise per planet from the save (`planet_surveyed_hint`). Static check
+  `test_system_not_fully_surveyed_does_not_blank_its_planets`. Outpost readiness / `game_check` were never affected.

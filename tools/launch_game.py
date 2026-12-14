@@ -13,6 +13,8 @@ Usage (.venv\\Scripts\\python tools\\launch_game.py ...):
   --layout full        back to borderless full screen
   --place-only         game already running: only place the windows again
   --no-chat            leave the Claude app window alone
+  --no-camera          do not start tools/camera_home.py --watch (galaxy map back on the home system when
+                       nobody is at the game)
   --no-dock            side layout without the dock (tools/window_dock.py: the game follows the Claude window,
                        shares its taskbar entry and is hidden / shown with it)
 """
@@ -102,12 +104,22 @@ def start_dock() -> None:
     print('window dock started (stop: tools/window_dock.py --stop)')
 
 
+def start_camera_home() -> None:
+    """Start tools/camera_home.py --watch detached and windowless (it exits by itself if one is already running)."""
+    exe = Path(sys.executable).with_name('pythonw.exe')
+    subprocess.Popen([str(exe if exe.exists() else sys.executable), str(Path(__file__).with_name('camera_home.py')), '--watch'],
+                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print('camera home watcher started (stop: tools/camera_home.py --stop)')
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--layout', help='side | side:<chat width> | full')
     ap.add_argument('--place-only', action='store_true')
     ap.add_argument('--no-chat', action='store_true')
     ap.add_argument('--no-dock', action='store_true')
+    ap.add_argument('--no-camera', action='store_true')
     args = ap.parse_args()
 
     running = game_running()
@@ -137,6 +149,8 @@ def main() -> None:
     placed = place(not args.no_chat, size=live_size)
     if placed and side_layout(live_size) and not (args.no_chat or args.no_dock):
         start_dock()
+    if placed and not args.no_camera:
+        start_camera_home()
     elif window_dock.stop_running():                      # full screen or opted out: no dock
         print('window dock stopped')
 

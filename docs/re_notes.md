@@ -1662,3 +1662,23 @@ the distance to the target (`nap`); leader capacity re-checks the values read la
 triggers in 15 minutes of play before). Unit tests: `tests/unit/test_console_cost.py`.
 Not done: a native date read (would remove the remaining effect per probe and per batch); needs the date's location
 in the game state, TODO(RE).
+
+## 2026-12-14: Camera home without the focus (tools/camera_home.py)
+User wish: show the empire's territory in the docked game window when nobody is at the game.
+Verified live (4.6.2, campaign 9, posted messages only, the game never became the foreground window):
+- BACKSPACE (VK 0x08) = `home_button` in `interface/main_bottom.gui` (shortcuts HOME and BACKSPACE, tooltip GOTO_HOME):
+  system view of the capital. HOME needs the extended bit (lParam bit 24); without it scan 0x47 is numpad 7 = nothing.
+- M toggles galaxy map <-> system view. Leaving a system centres the galaxy map on it at `NCamera
+  LEAVE_SYSTEM_ZOOM_STEP = 1` (`ZOOM_STEPS_GALAXY = { 100 200 400 600 900 1500 3000 }` -> 200, the capital and
+  its neighbours). The zoom the map had before is not restored.
+- No focus-free zoom or pan found: posted WM_MOUSEWHEEL (cursor parked on the map or not), a real SendInput wheel
+  with the cursor parked, held Page Down (extended), numpad minus, OEM minus, held D: no change. Tap keys arrive,
+  camera motion does not, so the camera update probably checks the focus (not proven).
+- `crisis_conversation_event_window.gui` binds "m": keys are only posted when `list_popups` is empty and
+  `game_info` says "in game".
+`camera_home.py` = BACKSPACE, 0.8 s, M. `--watch` (started by launch_game, `--no-camera` to skip) fires once per
+absence: game not foreground and cursor not over it, or no input at all, for `--idle` 60 s; again only after the
+user was back at the game or the game window changed.
+Open, needs a user yes: a wide frame of the whole territory. Either a one-line defines mod
+(`LEAVE_SYSTEM_ZOOM_STEP = 4` or 5; needs a restart, applies to every "leave system") or a native camera
+read / write (TODO(RE): no camera object located yet).

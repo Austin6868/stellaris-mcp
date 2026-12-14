@@ -368,6 +368,65 @@ def _game_survey_status(ctx, s, sids) -> dict:
     return out
 
 
+def _survey_order(node):
+    """(planet id, progress) of a survey_planet_order node, or None. Save layout (4.6.2, verified on a manual and an
+    automated ship): survey_planet_order = { deposit_holder = { type=0 id=<planet> } progress=<float> ... }."""
+    if not isinstance(node, dict) or not isinstance(node.get('survey_planet_order'), dict):
+        return None
+    o = node['survey_planet_order']
+    dh = o.get('deposit_holder')
+    pid = dh.get('id') if isinstance(dh, dict) else None
+    try:
+        prog = round(float(o.get('progress') or 0), 2)
+    except (TypeError, ValueError):
+        prog = None
+    return (str(pid) if pid is not None else None, prog)
+
+
+def _survey_activity(s) -> dict:
+    """{system_id: [row]} for our science ships that hold a survey order: which body, the save's progress number, how many
+    more survey orders are queued, whether the ship is already in that system. Our own fleets only (no fog issue)."""
+    from .localisation import render
+    G = s._section('galactic_object') or {}
+    planet_system = {}
+    for sid, g in G.items():
+        if isinstance(g, dict):
+            for pid in _as_list_any(g.get('planet')):
+                planet_system[str(pid)] = str(sid)
+    PL = (s._section('planets') or {}).get('planet') or {}
+    fleets = s._section('fleet') or {}
+    out = {}
+    for fid in _science_fleet_ids(s):
+        f = fleets.get(str(fid))
+        if not isinstance(f, dict):
+            continue
+        cur = f.get('current_order')
+        automated = isinstance(cur, dict) and 'automate_fleet_order' in cur
+        node = (cur.get('automate_fleet_order') or {}).get('sub_order') if automated else cur
+        so = _survey_order(node)
+        if not so or so[0] is None:
+            continue
+        pid, prog = so
+        # queue: order = { survey_planet_order = {..} survey_planet_order = {..} } (repeated key -> list)
+        queue = f.get('order')
+        queued = len(_as_list_any(queue.get('survey_planet_order'))) if isinstance(queue, dict) else 0
+        here = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+        sid = planet_system.get(pid)
+        if sid is None:
+            continue
+        out.setdefault(sid, []).append({
+            'fleet_id': int(fid), 'ship': render(f.get('name')), 'automated': automated,
+            'planet_id': int(pid), 'planet': render((PL.get(pid) or {}).get('name')),
+            'progress': prog, 'queued_survey_orders': queued,
+            'ship_location': 'in this system' if here == sid else f'en route (now in {s._system_name(here)})'})
+    return out
+
+
+_SURVEY_NOTE = ('survey_in_progress: our science ships with a survey order on a body of this system. progress is the '
+                "save's raw number for the current body (it grows while the ship works and restarts at 0 on the next "
+                'body; compare two snapshots to see the pace). Growing progress or "en route" = working, not stalled')
+
+
 def _lanes(G, sid) -> list:
     return [h for h in _as_list_any((G.get(str(sid)) or {}).get('hyperlane')) if isinstance(h, dict) and h.get('to') is not None]
 
@@ -624,6 +683,8 @@ def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     sid = str(int(system_id))
     out = _system_intel(s, sid, _founder_species_obj(s), _game_survey_status(ctx, s, [sid])[sid])
+    out['survey_in_progress'] = _survey_activity(s).get(sid) or []
+    out['survey_note'] = _SURVEY_NOTE
     out['note'] = ('value_score = 站点每月产出加权（能量 / 矿物 / 食物 1、科研 2、合金 3、稀有资源 4）+ 可殖民理想星球 5 / 同气候 2；'
                    '宜居度是按物种偏好的粗估，产出不含科技 / 修正')
     return out
@@ -639,6 +700,7 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
     rows = []
     targets = s.outpost_targets(max(1, min(int(max_jumps), 5)))
     gs = _game_survey_status(ctx, s, [str(t['system_id']) for t in targets])
+    activity = _survey_activity(s)
     for t in targets:
         sv = _system_intel(s, str(t['system_id']), sp, gs.get(str(t['system_id'])))
         if not sv.get('discovered'):
@@ -648,6 +710,7 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
         rows.append({'system_id': sv['system_id'], 'system': sv['system'], 'jumps': t['jumps'], 'value_score': sv['value_score'],
                      'station_yield_per_month': sv['station_yield_per_month'], 'colonizable_guess': colonizable,
                      'unsurveyed_planets': unsurveyed, 'hyperlanes': sv['hyperlanes'],
+                     'survey_in_progress': activity.get(str(sv['system_id'])) or [],
                      'bordering': sorted({n['owner'] for n in sv['neighbours'] if n['owner'] not in ('us', 'unclaimed', 'unknown (unexplored)')})})
     rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
     rows = rows[:max(1, int(top))]
@@ -663,7 +726,7 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
             r['constructor_jumps'] = jumps
         r['game_check'] = g.get('output')
         r['reachable'] = 'no route' not in str(g.get('output', '')).lower()
-    return {'snapshot_date': s.date, 'targets': rows,
+    return {'snapshot_date': s.date, 'targets': rows, 'survey_note': _SURVEY_NOTE,
             'note': '价值分见 system_survey 说明；unsurveyed_planets > 0 的分数偏低（没勘测的不计）。'
                     'game_check = 用 checked_with_fleet（默认离该星系最近的建造船，constructor_jumps 跳）让游戏 dry-run 的结果'
                     '（"This Ship is already performing this order" = 这艘船正在修）'}

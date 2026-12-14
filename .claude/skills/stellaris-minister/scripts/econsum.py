@@ -48,10 +48,11 @@ async def main():
             idle_f = [(f['fleet_id'], f['class'][10:], f.get('warning', '')[:20]) for f in fo.get('fleets', []) if not f['order'] and f['class'] in ('shipclass_constructor', 'shipclass_science_ship')]
             print('IDLE civil ships:', idle_f)
             # Automated science ships that lost their target (automate_fleet_order with no sub-order) are
-            # stalled: re-post automate_science_ship or give survey_system orders.
+            # stalled: re-post automate_science_ship or give survey_system orders. A MANUAL survey_planet_order
+            # has no sub-order while the ship works on the body (campaign 9, fleet 372): never flag it.
             stuck = [f['fleet_id'] for f in fo.get('fleets', []) if f['class'] == 'shipclass_science_ship'
-                     and f['order'] in ('automate_fleet_order', 'survey_planet_order') and not f.get('sub_order')]
-            print('SCIENCE stuck (no sub-order, re-automate):', stuck)
+                     and f['order'] == 'automate_fleet_order' and not f.get('sub_order')]
+            print('SCIENCE stuck (automated, no sub-order: re-automate):', stuck)
             # Automated constructors also stall silently (campaign 6: Ganges idle 2215-2218 with 25 unbuilt
             # station sites, likely because minerals were never in surplus). Give them manual orders.
             cstuck = [f['fleet_id'] for f in fo.get('fleets', []) if f['class'] == 'shipclass_constructor'

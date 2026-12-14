@@ -1464,3 +1464,14 @@ restored the window with `ShowWindow(SW_RESTORE)` (activates), `launch_game.py` 
 `start_session` from a worktree session lands in the worktree even with `use_worktree: false`, and the hooks took the role
 from the cwd. `tools/compact_hooks.py setrole minister --session <Claude Code session id> --home <main checkout>` registers
 a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_of` and the watchlist gate honour it.
+
+## 2026-12-14: survey orders in the save (4.6.2, verified against a live dump)
+- Manual survey: `fleet.N.current_order = { survey_planet_order = { deposit_holder = { type=0 id=<planet> }
+  progress=<float> ... } }`. Automated: the same node under `current_order.automate_fleet_order.sub_order`.
+- Queue: `fleet.N.order = { survey_planet_order = {..} survey_planet_order = {..} }`; the parser folds the repeated
+  key into ONE dict whose value is a list (a single entry stays a dict). Iterating `order` as a list counts 0.
+- `progress` runs toward `BASE_SURVEY_TIME = 30` (defines), `SCIENCE_SHIP_SURVEY_SPEED_MULT = 0.5`; the scale
+  beyond "bigger is further along" was not derived.
+- `system_survey` / `rank_outpost_targets` now return `survey_in_progress` (ship, planet, progress,
+  `queued_survey_orders`, automated). `econsum.py` flags a science ship as stuck only when it is automated with no
+  sub-order; a manual survey order is work in progress.

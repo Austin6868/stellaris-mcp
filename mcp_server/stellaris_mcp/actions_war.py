@@ -319,6 +319,31 @@ def _default_shipyard(s) -> int:
     return 0 if 0 in free else free[0]
 
 
+def upgrade_changes(s, fleet_id) -> list:
+    """What an upgrade would change, from the snapshot: one row per (current design -> upgrade design) of the fleet's
+    ships, with the parts that leave and arrive. The save's ship `ship_design_implementation.upgrade` is the design the
+    game would refit to (4294967295 = none). Minister 2212: the auto-generated corvette design flipped PD -> third laser
+    and back within months; the list said "can upgrade" and the minister could not see it was a sidegrade."""
+    from collections import Counter
+    from . import actions_combat
+    fleet = (s._section('fleet') or {}).get(str(fleet_id)) or {}
+    ships = s._section('ships') or {}
+    pairs = Counter()
+    for sid in _as_list_any(fleet.get('ships')):
+        impl = (ships.get(str(sid)) or {}).get('ship_design_implementation') or {}
+        up = str(impl.get('upgrade'))
+        if up not in ('4294967295', 'None'):
+            pairs[(str(impl.get('design')), up)] += 1
+    rows = []
+    for (cur, up), n in pairs.items():
+        a, size = actions_combat._design_components(actions_combat._design(s, cur))
+        b, _ = actions_combat._design_components(actions_combat._design(s, up))
+        ca, cb = Counter(a), Counter(b)
+        rows.append({'ships': n, 'ship_size': size, 'from_design': int(cur), 'to_design': int(up),
+                     'removed': sorted((ca - cb).elements()), 'added': sorted((cb - ca).elements())})
+    return rows
+
+
 @action('list_fleet_upgrades', '哪些军事舰队现在能在某个恒星基地升级到最新设计（只读，游戏逐个校验：有没有可升级的、能不能到、是否已在升级）',
         params={'starbase_id': '有船坞的我方恒星基地 ID，默认 = 首都的；首都星系被占时取第一个没被占的'})
 def _list_fleet_upgrades(ctx, starbase_id=None) -> dict:
@@ -332,11 +357,18 @@ def _list_fleet_upgrades(ctx, starbase_id=None) -> dict:
         if f.get('class') != 'shipclass_military':
             continue
         r = pipe.request('fleet_upgrade', fleet_id=int(f['fleet_id']), starbase_id=q, dry_run=True)
-        out.append({'fleet_id': int(f['fleet_id']), 'name': f.get('name'), 'can_upgrade': bool(r.get('game_ok')),
-                    'detail': (r.get('output') or '').replace(f'starbase {q}', f'starbase {starbase_id}')})
-    return {'starbase_id': int(starbase_id), 'fleets': out,
-            'note': '下令：run_action upgrade_fleet {fleet_id, starbase_id}。舰队会开去该恒星基地换装（花合金，游戏照界面算）。'
-                    'can_upgrade=false 且无原因 = 没有更新的设计 / 舰队正忙'}
+        row = {'fleet_id': int(f['fleet_id']), 'name': f.get('name'), 'can_upgrade': bool(r.get('game_ok')),
+               'detail': (r.get('output') or '').replace(f'starbase {q}', f'starbase {starbase_id}')}
+        ch = upgrade_changes(s, f['fleet_id'])
+        if ch:
+            row['changes'] = ch
+        out.append(row)
+    return {'starbase_id': int(starbase_id), 'fleets': out, 'snapshot_date': s.date,
+            'note': 'Order: run_action upgrade_fleet {fleet_id, starbase_id}; the fleet flies there and refits (alloys, charged as '
+                    'in the UI). can_upgrade is the game\'s own check at this instant: the auto-generated designs are re-issued '
+                    'when tech changes, so dry-run again right before ordering instead of trusting an older list. changes '
+                    '(from the snapshot of snapshot_date) = parts that leave / arrive per ship; read it before paying - an '
+                    'auto-design sidegrade (e.g. point defence swapped for a laser) is not worth the alloys.'}
 
 
 @action('upgrade_fleet', '【会改动游戏】让舰队去某个恒星基地升级到最新设计——和舰队界面点"升级"一样（游戏校验，花合金）',

@@ -1747,3 +1747,22 @@ only sees the window when it opens). Not verified: an incoming offer seen in the
 Tool: `_proposal_direction` adds proposer / answerer / direction (to_us, from_us, unknown) / awaiting_us to every row;
 `answer_proposal` re-reads the table and refuses, dry run included, any key that is missing or not awaiting_us (static check
 `test_answer_proposal_only_answers_what_is_addressed_to_us`). econsum / warsum / war_loop print only the rows to answer.
+
+## 2026-12-14: "list_fleet_upgrades reports upgrades the game then refuses" - the auto-generated design flipped
+Minister report (campaign 9): 2212.01.01 list + dry run accepted fleets 3 and 727, fleet 727 ordered (alloys -25.6);
+2212.04.01 the real order for fleet 3 was refused with "No upgrades available.".
+Verified from the autosaves (own ships, `ships.<id>.ship_design_implementation = {design, upgrade}` + ship sections):
+- 2211.07.01: all 12 corvettes on design 33556250 (CORVETTE_MID_S2PD1: PD + 2 red lasers), upgrade = none.
+- 2212.01.01: same design, upgrade = 67110540 = CORVETTE_MID_S3 (three red lasers, no PD). A sidegrade proposed by the
+  game's auto-designer (`auto_gen_design=yes`), not new tech.
+- 2212.05.23 dump / 2212.07.01: all 12 on design 67110787, which has exactly the parts of 33556250; the ships' own
+  sections and weapons never changed. Fleet 3 got no order in between (order counter unchanged, no bridge op).
+  2212.07.01: upgrade = 67110626 (blue lasers, afterburner): a real upgrade.
+- So the list was right when it was taken (list and order call the same game validator); the game re-issued the
+  auto-generated design under a new id with the old parts and re-pointed the ships to it, which removed the upgrade.
+Not explained: what the game did with fleet 727's accepted upgrade order (25.6 alloys paid, ships still S2PD1 in July;
+refund not checked). Static-only guess: the refit applies the `upgrade` design current at refit time.
+Tool change: `list_fleet_upgrades` rows carry `changes` (per current -> upgrade design: ships, parts removed / added,
+from the snapshot) and the note says to dry-run right before ordering. Design ids = slot + generation in the high
+bits (33556250 = 0x2000000 + 1818, 67110787 = 0x4000000 + 1923): not ordered by time.
+Open: `query_gamestate ships.<id>` is refused by the fog filter for our own ships.

@@ -470,3 +470,36 @@ def test_governor_assignment_is_a_planet_id_not_a_colony_id():
     assert actions_leaders._assignment(Snap(), None) is None
     assert 'id_note' in actions_leaders._assignment(Snap(), {'type': 'planet', 'id': 99})
 
+
+
+def test_fleet_listing_shows_the_queued_orders_in_order():
+    """Campaign 9, 2205.04: the minister could not tell whether an appended outpost order was still queued, because
+    the fleet listings showed the current order only. Queued orders sit in the fleet's `order` block (one key per
+    kind, repeats as a list): they must be listed, in order_id sequence, with the target planet and system."""
+    from stellaris_mcp.gamestate import Snapshot
+
+    class Snap:
+        _order_row = Snapshot._order_row
+        _queued_orders = Snapshot._queued_orders
+
+        def _section(self, name):
+            return {'planet': {'316': {'name': 'Sirius A', 'coordinate': {'origin': '7'}},
+                               '9': {'name': 'Rock', 'coordinate': {'origin': '8'}}}} if name == 'planets' else {}
+
+        def _system_name(self, sid):
+            return {'7': 'Sirius', '8': 'Ysum'}.get(str(sid))
+
+    fleet = {'order': {'survey_planet_order': [{'deposit_holder': {'type': '0', 'id': '9'}, 'order_id': '8'},
+                                               {'deposit_holder': {'type': '0', 'id': '9'}, 'order_id': '6'}],
+                       'build_orbital_station_order': {'deposit_holder': {'type': '0', 'id': '316'}, 'order_id': '7',
+                                                       'class': 'shipclass_starbase'}}}
+    q = Snap()._queued_orders(fleet)
+    assert [r['order'] for r in q] == ['survey_planet_order', 'build_orbital_station_order', 'survey_planet_order']
+    assert q[1] == {'order': 'build_orbital_station_order', 'class': 'shipclass_starbase', 'planet_id': 316,
+                    'planet': 'Sirius A', 'system': 'Sirius'}
+    assert Snap()._queued_orders({}) == []
+    # the target of a current order can sit on a nested sub_order
+    nested = {'sub_order': {'move_to_system_point_order': {'coordinate': {'origin': '8'}}}}
+    assert Snap()._order_row('orbit_planet_order', nested) == {'order': 'orbit_planet_order', 'system': 'Ysum'}
+    src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'actions_fleets.py').read_text(encoding='utf-8')
+    assert "'queued_orders'" in src

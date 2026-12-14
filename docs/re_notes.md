@@ -1523,3 +1523,15 @@ a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_
 - `list_leaders` now translates through `Snapshot._colony_to_planet()`: `assigned_to = {type, id = planet id, name,
   colony_id}` (`actions_leaders._assignment`).
 
+
+## 2026-12-14 Queued fleet orders in the save (verified on a campaign 9 dump, 2205.07.01)
+- A fleet's `current_order` is the order being executed; orders appended behind it (Shift-click) are in the fleet's
+  `order` block: one key per order kind, repeats of a kind as a list. The interleaving of kinds is not kept by the
+  key order, so the sequence is rebuilt from each order's `order_id` (the fleet-level `order_id` is the next id).
+- Target of an order: `deposit_holder {type=0 id=<planet id>}` (survey, build_orbital_station: the star's planet id
+  for a starbase, e.g. 403 = Procyon A), `orbitable.planet`, `planet` (colonize, research_anomaly), or
+  `coordinate.origin` = system id (move_to_system_point). A current order may carry it only on a nested `sub_order`.
+- `Snapshot.fleets_of` rows (server `list_fleets` and the `list_fleets` action row) now carry `order_target`,
+  `queued_orders_n` and `queued_orders` (first 8, each `{order, class?, planet_id, planet, system}`). The before/after
+  facts already counted the queue (`queued=N`, 2026-12-01).
+- Not seen yet in a dump (static-only): queued orders of other kinds than survey / build_orbital_station.

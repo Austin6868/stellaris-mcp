@@ -332,6 +332,56 @@ class Snapshot:
     _STATION_CLASSES = {'shipclass_starbase', 'shipclass_mining_station', 'shipclass_research_station',
                         'shipclass_observation_station'}
 
+    _QUEUE_SHOWN = 8
+
+    def _order_row(self, name: str, node) -> dict:
+        """One order as the fleet view's order list shows it: what, and on which planet / in which system.
+        The target sits on the order itself or on one of its nested sub_orders (walked with a loop, never recursion)."""
+        row = {'order': name}
+        if isinstance(node, dict) and node.get('class'):
+            row['class'] = node['class']  # build_orbital_station_order: shipclass_starbase / _mining_station / ...
+        planet_id = system_id = None
+        for _ in range(6):
+            if not isinstance(node, dict):
+                break
+            dh = node.get('deposit_holder')
+            if isinstance(dh, dict) and str(dh.get('type')) == '0' and dh.get('id') is not None:
+                planet_id = dh['id']  # verified 2205.07: type 0 = planet id (Procyon A for a starbase order)
+            elif isinstance(node.get('orbitable'), dict) and node['orbitable'].get('planet') is not None:
+                planet_id = node['orbitable']['planet']
+            elif node.get('planet') is not None and not isinstance(node.get('planet'), (dict, list)):
+                planet_id = node['planet']
+            elif isinstance(node.get('coordinate'), dict) and node['coordinate'].get('origin') is not None:
+                system_id = node['coordinate']['origin']
+            if planet_id is not None or system_id is not None:
+                break
+            so = node.get('sub_order')
+            node = next(iter(so.values()), None) if isinstance(so, dict) and so else None
+        if planet_id is not None:
+            pl = (self._section('planets').get('planet') or {}).get(str(planet_id))
+            row['planet_id'] = int(planet_id) if str(planet_id).isdigit() else planet_id
+            if isinstance(pl, dict):
+                row['planet'] = render(pl.get('name'))
+                system_id = (pl.get('coordinate') or {}).get('origin')
+        if system_id not in (None, '4294967295'):
+            row['system'] = self._system_name(system_id)
+        return row
+
+    def _queued_orders(self, f: dict) -> list[dict]:
+        """Orders appended behind the current one (Shift-click in the UI). The save keeps them in the fleet's
+        `order` block, one key per order kind with repeats as a list, so the sequence is rebuilt from order_id."""
+        q = f.get('order')
+        if not isinstance(q, dict):
+            return []
+        rows = []
+        for name, nodes in q.items():
+            for n in _as_list(nodes):
+                if isinstance(n, dict):
+                    oid = str(n.get('order_id'))
+                    rows.append((int(oid) if oid.isdigit() else 1 << 30, len(rows), name, n))
+        rows.sort(key=lambda r: r[:2])
+        return [self._order_row(name, n) for _, _, name, n in rows]
+
     def fleets_of(self, cid: str, include_stations: bool = False, _skip_fog: bool = False) -> list[dict]:
         if not _skip_fog:
             self._require_own(cid, '舰队')
@@ -364,6 +414,16 @@ class Snapshot:
                         # 【已验证】自动化 = automate_fleet_order，修前哨 = build_orbital_station_order；None = 无指令
                         'order': order_name, 'sub_order': sub,
                         'heading_to': self._system_name(dest) if dest not in (None, '4294967295') else None})
+            if order_name:
+                tgt = self._order_row(order_name, order[order_name])
+                tgt.pop('order', None)
+                if tgt:
+                    out[-1]['order_target'] = tgt
+            queued = self._queued_orders(f)
+            if queued:
+                # the whole queue can be 20 survey orders: the count is exact, the list is the next few
+                out[-1]['queued_orders_n'] = len(queued)
+                out[-1]['queued_orders'] = queued[:self._QUEUE_SHOWN]
         return out
 
     # ---------------- 领土 / 前哨目标 ----------------

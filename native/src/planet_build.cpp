@@ -62,6 +62,7 @@ struct {
     // 校验函数 sub_bd48f0 内部：sub_bd4d20(&cmd, &资源包, 0) 做真正的检查，并把这一单的花费写进资源包
     CostCheckFn cost_check = nullptr;
     CanBuildFn can_build = nullptr;
+    int building_category_off = -1;  // building type -> category, read from the kBuildingBuild / kBuildingAvailable matches
     void** resource_db = nullptr;
     const void* bundle_vtbl = nullptr;
     // 造船
@@ -322,7 +323,7 @@ int building_raw(uint32_t planet_id, uint32_t zone_id, const char* key, size_t k
         if (!G.building_db) { snprintf(msg, cap, "building database not loaded yet"); return 0; }
         uint8_t* btype = db_find(G.building_db, key, klen);
         if (!btype) { snprintf(msg, cap, "unknown building type"); return 0; }
-        int category = *reinterpret_cast<int*>(btype + 0x1990);
+        int category = *reinterpret_cast<int*>(btype + G.building_category_off);
         // 界面 sub_16a36a0：existing = sub_ef3990(殖民地, 区域, 槽位, 类别, 国家)，替换标志 = 槽位 != -1（点已有建筑 → 替换）
         void* existing = G.existing(colony, zone, slot, category, pi.owner);
         // 界面建造列表的过滤（sub_169f320）：不在列表里的不让建
@@ -970,12 +971,23 @@ bool init(void* alloc, void* post) {
         }
         bridge::log::write("build cost check: %s", G.cost_check ? "resolved" : "NOT resolved (bytes differ)");
     }
-    if (uint8_t* ba = find_one("BuildingAvailable", kBuildingAvailable, &hits); ba && hits == 1)
+    int ba_category_off = -1;
+    if (uint8_t* ba = find_one("BuildingAvailable", kBuildingAvailable, &hits); ba && hits == 1) {
         G.can_build = reinterpret_cast<CanBuildFn>(scan::rel32(ba + kBaCanBuild));
+        ba_category_off = scan::disp32(ba + kBaCategoryOff);
+    }
     if (uint8_t* b = find_one("BuildingBuild", kBuildingBuild, &hits); b && hits == 1) {
-        G.zone_tbl = reinterpret_cast<void**>(scan::rel32(b + kBbZoneTbl));
-        G.existing = reinterpret_cast<ExistingFn>(scan::rel32(b + kBbExisting));
-        G.make_building_cmd = reinterpret_cast<MakeCmdFn>(scan::rel32(b + kBbMakeCmd));
+        // The building type's category offset moves with game patches (0x1990 -> 0x1a68 on 4.6.2): take it from the UI code,
+        // and only when both call sites agree.
+        int off = scan::disp32(b + kBbCategoryOff);
+        if (off > 0 && off < 0x10000 && off == ba_category_off) {
+            G.building_category_off = off;
+            G.zone_tbl = reinterpret_cast<void**>(scan::rel32(b + kBbZoneTbl));
+            G.existing = reinterpret_cast<ExistingFn>(scan::rel32(b + kBbExisting));
+            G.make_building_cmd = reinterpret_cast<MakeCmdFn>(scan::rel32(b + kBbMakeCmd));
+        }
+        bridge::log::write("building category offset: build +0x%x available +0x%x %s", off, ba_category_off,
+                           G.building_category_off > 0 ? "ok" : "REJECTED (sites disagree)");
     }
     if (uint8_t* s1 = find_one("ShipBuild", kShipBuild, &hits); s1 && hits == 1)
         G.make_ship_buildable = reinterpret_cast<MakeShipBuildableFn>(scan::rel32(s1 + kSbMakeBuildable));

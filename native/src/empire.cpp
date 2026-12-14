@@ -73,6 +73,7 @@ struct {
     void (__fastcall* rights_ctor)(void* settings) = nullptr;
     void (__fastcall* rights_copy)(void* dst, const void* src, uint8_t a, uint8_t b) = nullptr;
     void** species_tbl = nullptr;
+    int rights_module_off = -1;  // country -> species rights module, read from the kSpeciesTbl match (0x2f30 -> 0x2f70 on 4.6.2)
     void** citizenship_db = nullptr;
     const void* espop_vtbl = nullptr;
     const void* espop_vec_vtbl = nullptr;
@@ -736,7 +737,7 @@ int rights_raw(uint32_t species_id, const char* key, size_t klen, uint32_t playe
         if (!sp) { snprintf(msg, cap, "no such species %u", species_id); return 0; }
         uint8_t* country = table_lookup(G.country_tbl, player, 0x20);
         if (!country) { snprintf(msg, cap, "player country not found"); return 0; }
-        void* module = *reinterpret_cast<void**>(country + 0x2f30);
+        void* module = *reinterpret_cast<void**>(country + G.rights_module_off);
         if (!(module && reinterpret_cast<uint8_t(__fastcall*)(void*)>(vt(module)[0x88 / 8])(module))) module = *G.rights_default_module;
         void* cur = G.rights_get(module, sp);
         if (!cur) { snprintf(msg, cap, "no current rights settings for species %u", species_id); return 0; }
@@ -889,7 +890,8 @@ int asc_row_raw(uint32_t colony_id, uint32_t player, AscRow* row) {
             *reinterpret_cast<int*>(b + 0x30) = n;
             row->next = G.asc_cost(col, b, nullptr);
             uint8_t* country = table_lookup(G.asc_country_tbl, player, 0x20);
-            auto* holder = country ? *reinterpret_cast<uint8_t**>(country + 0x2f00) : nullptr;
+            int holder_off = actions::stock_holder_offset();  // moves with game patches: read from the game's code
+            auto* holder = country && holder_off > 0 ? *reinterpret_cast<uint8_t**>(country + holder_off) : nullptr;
             auto* stk = holder ? *reinterpret_cast<int64_t**>(holder + 0x30) : nullptr;
             for (int i = 0; i < n && row->n < 8; ++i) {
                 if (!buf[i]) continue;
@@ -1521,8 +1523,15 @@ bool init(void* alloc, void* post) {
         G.rights_ctor = reinterpret_cast<void(__fastcall*)(void*)>(scan::rel32(p + kSrCtor));
         G.rights_copy = reinterpret_cast<void(__fastcall*)(void*, const void*, uint8_t, uint8_t)>(scan::rel32(p + kSrCopy));
     }
-    if (uint8_t* p = find_first("SpeciesTbl", kSpeciesTbl, &hits); p && hits == 1)
-        G.species_tbl = reinterpret_cast<void**>(scan::rel32(p + kStTbl));
+    if (uint8_t* p = find_first("SpeciesTbl", kSpeciesTbl, &hits); p && hits == 1) {
+        // the game reads the module pointer twice (test, then use): both displacements must agree
+        int off = scan::disp32(p + kStRightsModuleOff), off2 = scan::disp32(p + kStRightsModuleOff2);
+        if (off > 0 && off < 0x10000 && off == off2) {
+            G.rights_module_off = off;
+            G.species_tbl = reinterpret_cast<void**>(scan::rel32(p + kStTbl));
+        }
+        bridge::log::write("species rights module offset: +0x%x / +0x%x %s", off, off2, G.species_tbl ? "ok" : "REJECTED (sites disagree)");
+    }
     if (uint8_t* p = find_first("CitizenshipDb", kCitizenshipDb, &hits); p && hits == 1)
         G.citizenship_db = reinterpret_cast<void**>(scan::rel32(p + kCdGlobal));
     if (uint8_t* p = find_first("EspOpCtor", kEspOpCtor, &hits); p && hits == 1) {

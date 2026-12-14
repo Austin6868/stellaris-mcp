@@ -1363,3 +1363,30 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   the live flag. Pipe ops `building_toggle` / `building_state`; MCP `set_building_enabled {planet_id, building_id, on}` reads the
   state first and only toggles when it differs. [verified after core reload 2283.01, paused] state of Earth's foundry_2 (389) = 0,
   dry-run accepted, bogus building -> "Invalid Building", on=true -> "already enabled, nothing sent". Real toggle: minister.
+
+## Game patch 4.6.1 -> 4.6.2 (2026-12-14, Steam build 27144646)
+Nine signatures stopped matching; all were caused by three objects growing and by save-token IDs shifting, not by code
+changes. The fix wildcards the moved constants and reads struct displacements from the game's own code at start-up
+(`scan::disp32`), so the next patch of this kind needs no relocation. [each sig: 1 hit after hot reload 02:48; health check
+at the main menu 15 pass / 0 fail / 23 skip; in-game checks NOT yet run on 4.6.2]
+- **Country object grew by 0x40 above ~+0x2f00** (below that unchanged: tech state +0x1aa0 still valid).
+  War ID array +0x3030 -> +0x3070, count +0x303c -> +0x307c (`kWarTable`, `kWtListOff` / `kWtCountOff`; sanity: count = list + 0xc).
+  Species rights module +0x2f30 -> +0x2f70 (`kSpeciesTbl`, read at two sites that must agree).
+  Resource (stockpile) holder +0x2f00 -> +0x2f40: NOT a lost signature, three readers were silently wrong (tradition_cost,
+  player_stockpile, ascension cost). `kTraditionExecute` was extended to the two holder reads; `actions::stock_holder_offset()`.
+- **Building type grew by 0xd8**: "category" +0x1990 -> +0x1a68 (`kBuildingBuild` / `kBuildingAvailable`, both sites must agree).
+- **In-game idler grew by 8**: save manager +0x1078 -> +0x1080 (`kSaveGameCall`, `kInGameIdler`).
+- **Save-token IDs +1** (a token was inserted before them): `kColonyTypeDb` (0x2af4 / 0x2cb0 / 0x396d), `kMegaEntityCtor` type
+  token 0x37e5 -> 0x37e6, `kMegaDb` 0x3cf7 -> 0x3cf8. All wildcarded; the trailing `75 ??` in kMegaDb keeps the sibling parser out.
+- When paired sites disagree the feature disables itself and logs `REJECTED` in mcp_bridge.log: grep for it after every patch,
+  together with `sig <Name>: 0 hit(s)`.
+- Not audited: other hardcoded offsets inside the three grown objects beyond the ones above. The first in-game health check on
+  4.6.2 is the test (buildings, colony designation, save_game, species rights, wars, megastructures, stockpile / tradition cost).
+- Console: `help run` answers "Unknown command" on 4.6.2; the health probe uses `help effect`.
+- Six signatures have always had 2 hits and take the first (TraditionDb, DistrictDb, FleetTbl, FleetMergeCmd, GameFreeCall,
+  DiploAnswer): unchanged by this patch.
+
+## Window layout: game on the left, Claude app on the right (2026-12-14, `tools/window_layout.py`, `launch_game.py --layout`)
+`--layout side[:<chat width>]` writes a windowed size into `settings.txt` / `pdx_settings.txt` (read at game start, rewritten
+on exit, so the game must be closed), strips the caption from the `SDL_app` window and tiles `claude.exe` into the rest of the
+work area; `--layout full` restores borderless full screen; `--place-only` re-tiles without touching settings.

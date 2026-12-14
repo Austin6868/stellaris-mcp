@@ -23,4 +23,12 @@ inline uint8_t* rel32(uint8_t* field) {
     return field + 4 + disp;
 }
 
+// A struct displacement (disp32) inside a matched instruction: field points at the 4 bytes in the stellaris.exe image.
+// Used for object offsets that move between game patches, so they are read from the game's own code, never hardcoded.
+inline int32_t disp32(const uint8_t* field) {
+    int32_t disp;
+    memcpy(&disp, field, 4);
+    return disp;
+}
+
 }  // namespace bridge::scan

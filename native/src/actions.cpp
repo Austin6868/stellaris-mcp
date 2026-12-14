@@ -57,6 +57,7 @@ struct {
     TraditionCostFn tradition_cost = nullptr;
     void** resource_db = nullptr;
     const void* bundle_vtbl = nullptr;
+    int stock_holder_off = -1;  // country -> resource holder, read from the kTraditionExecute match (0x2f00 -> 0x2f40 on 4.6.2)
 } G;
 
 bool g_ready_research = false, g_ready_outpost = false, g_ready_automation = false, g_ready_tradition = false;
@@ -149,17 +150,20 @@ int research_queues_raw(int counts[3], char keys[3][96]) {
 }
 
 void** g_war_tbl = nullptr;
+// country -> war ID array / war count; both read from the kWarTable match (moved by +0x40 on 4.6.2)
+int g_war_list_off = -1;
+int g_war_count_off = -1;
 
 // 只读：我方参与的战争的厌战度 / 战斗数（布局见 signatures.h kWarTable）
 int wars_live_raw(std::string* out) {
     __try {
         void* p = G.get_player(*G.player_mgr);
-        if (!p || !g_war_tbl || !*g_war_tbl) return 0;
+        if (!p || !g_war_tbl || !*g_war_tbl || g_war_list_off <= 0 || g_war_count_off <= 0) return 0;
         uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
         auto* country = static_cast<uint8_t*>(lookup_country(cid));
         if (!country || country == *G.default_country) return 0;
-        int n = *reinterpret_cast<int32_t*>(country + 0x303c);
-        auto* ids = *reinterpret_cast<uint32_t**>(country + 0x3030);
+        int n = *reinterpret_cast<int32_t*>(country + g_war_count_off);
+        auto* ids = *reinterpret_cast<uint32_t**>(country + g_war_list_off);
         auto* tbl = static_cast<uint8_t*>(*g_war_tbl);
         uint32_t cnt = *reinterpret_cast<uint32_t*>(tbl + 0x20);
         auto* base = *reinterpret_cast<uint8_t**>(tbl + 0x18);
@@ -428,7 +432,7 @@ int tradition_cost_raw(uint64_t* vals, int64_t* stock, char (*names)[32], int ca
         *reinterpret_cast<void**>(b + 0x28) = buf;
         *reinterpret_cast<int*>(b + 0x30) = n;
         G.tradition_cost(b, country, 0);
-        auto* holder = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(country) + 0x2f00);
+        auto* holder = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(country) + G.stock_holder_off);
         auto* stk = holder ? *reinterpret_cast<int64_t**>(holder + 0x30) : nullptr;
         for (int i = 0; i < n; ++i) {
             vals[i] = buf[i];
@@ -471,7 +475,16 @@ bool init() {
     }
     if (uint8_t* t = find_one("TechDb", kTechDb)) G.tech_db = reinterpret_cast<void**>(scan::rel32(t + kTdGlobal));
     if (uint8_t* t = find_one("CancelResearch", kCancelResearch)) G.cancel_research_vtbl = scan::rel32(t + kCrVtbl);
-    if (uint8_t* t = find_one("WarTable", kWarTable)) g_war_tbl = reinterpret_cast<void**>(scan::rel32(t + kWtGlobal));
+    if (uint8_t* t = find_one("WarTable", kWarTable)) {
+        int list_off = scan::disp32(t + kWtListOff), count_off = scan::disp32(t + kWtCountOff);
+        // sanity: the count is the +0xc field of the same array header (as in empire.cpp peace_raw)
+        if (list_off > 0 && list_off < 0x10000 && count_off == list_off + 0xc) {
+            g_war_tbl = reinterpret_cast<void**>(scan::rel32(t + kWtGlobal));
+            g_war_list_off = list_off;
+            g_war_count_off = count_off;
+        }
+        bridge::log::write("war table: list +0x%x count +0x%x %s", list_off, count_off, g_war_tbl ? "ok" : "REJECTED (unexpected layout)");
+    }
     g_ready_research = G.get_player && G.tech_db && G.alloc && G.post;
 
     if (uint8_t* o = find_one("OutpostBuilder", kOutpostBuilder)) {
@@ -502,9 +515,16 @@ bool init() {
         if (d) G.tradition_db = reinterpret_cast<void**>(scan::rel32(d + kTdbGlobal));
     }
     if (uint8_t* te = find_one("TraditionExecute", kTraditionExecute)) {
-        G.resource_db = reinterpret_cast<void**>(scan::rel32(te + kTeResourceDb));
-        G.bundle_vtbl = scan::rel32(te + kTeBundleVtbl);
-        G.tradition_cost = reinterpret_cast<TraditionCostFn>(scan::rel32(te + kTeCost));
+        // the game reads the resource holder twice (test, then use): both displacements must agree, otherwise nothing that
+        // needs the stockpile is enabled (resource_db stays null -> tradition_cost / player_stockpile report "not ready")
+        int off = scan::disp32(te + kTeStockHolderOff), off2 = scan::disp32(te + kTeStockHolderOff2);
+        if (off > 0 && off < 0x10000 && off == off2) {
+            G.stock_holder_off = off;
+            G.resource_db = reinterpret_cast<void**>(scan::rel32(te + kTeResourceDb));
+            G.bundle_vtbl = scan::rel32(te + kTeBundleVtbl);
+            G.tradition_cost = reinterpret_cast<TraditionCostFn>(scan::rel32(te + kTeCost));
+        }
+        bridge::log::write("stockpile holder offset: +0x%x / +0x%x %s", off, off2, G.stock_holder_off > 0 ? "ok" : "REJECTED (sites disagree)");
     }
     if (uint8_t* cp = find_one("TraditionCategoryPotential", kTraditionCategoryPotential))
         G.category_potential = reinterpret_cast<CategoryPotentialFn>(cp);
@@ -541,6 +561,7 @@ static void* player_object_raw() {
 void* player_object() { return player_object_raw(); }
 void* player_manager() { return G.player_mgr ? *G.player_mgr : nullptr; }
 void** resource_db_global() { return G.resource_db; }
+int stock_holder_offset() { return G.stock_holder_off; }
 
 static int player_stockpile_raw(int64_t* stock, char (*names)[32], int cap) {
     __try {
@@ -551,7 +572,7 @@ static int player_stockpile_raw(int64_t* stock, char (*names)[32], int cap) {
         int n = *reinterpret_cast<int*>(db + 0x64);
         auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
         if (!arr || n <= 0 || n > cap) return 0;
-        auto* holder = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(country) + 0x2f00);
+        auto* holder = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(country) + G.stock_holder_off);
         auto* stk = holder ? *reinterpret_cast<int64_t**>(holder + 0x30) : nullptr;
         for (int i = 0; i < n; ++i) {
             stock[i] = stk ? stk[i] : 0;

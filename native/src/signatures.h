@@ -192,16 +192,22 @@ inline constexpr int kTdbGlobal = 0x11;  // mov rax,[rip+]  全局：传统类�
 // "下一项传统"的花费（不带传统参数：同一时刻所有传统花费相同），再 sub_8dc7f0 扣掉。资源包布局（照这段代码）：
 //   +0x00 → +0x08；+0x08 数值数组指针；+0x10 / +0x14 条数；+0x18 → +0x20；+0x20 虚表 0x25212c0；+0x28 数值数组指针；+0x30 条数。
 //   数组每格 8 字节，按资源数据库顺序（全局 0x333e858：+0x58 指针数组、+0x64 条数）。
+// 4.6.2: pattern extended past the cost call (last line) to the two reads of the country's resource holder: mov rcx,[rbx+disp32],
+// vtable slot 0x88 test, then the same read again. The holder moved from country+0x2f00 to country+0x2f40 with the 0x40
+// growth of the country object, so the displacement is wildcarded and read at run time (kTeStockHolderOff / ...Off2).
 inline constexpr const char* kTraditionExecute =
     "40 55 48 83 EC 60 48 8D 6C 24 20 48 89 5D 50 48 89 7D 58 48 8B F9 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 41 20 41 "
     "8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 48 8B 5C C8 08 48 85 DB 74 ?? 44 39 43 20 74 ?? 48 8B "
     "1D ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 4C 63 40 64 49 8B C0 48 C1 E0 03 48 8D 48 0F 48 3B C8 77 ?? 48 B9 F0 FF FF FF FF "
     "FF FF 0F 48 83 E1 F0 48 8B C1 E8 ?? ?? ?? ?? 48 2B E1 48 8D 54 24 20 45 85 C0 7E ?? 45 33 C9 41 8B C1 66 0F 1F 84 00 "
     "00 00 00 00 4C 89 0C C2 48 FF C0 49 3B C0 7C ?? 48 8D 45 08 48 89 45 00 48 8D 45 20 48 89 45 18 48 8D 05 ?? ?? ?? ?? "
-    "48 89 45 20 48 89 55 28 44 89 45 30 48 89 55 08 44 89 45 10 44 89 45 14 45 33 C0 48 8B D3 48 8D 4D 00 E8 ?? ?? ?? ??";
+    "48 89 45 20 48 89 55 28 44 89 45 30 48 89 55 08 44 89 45 10 44 89 45 14 45 33 C0 48 8B D3 48 8D 4D 00 E8 ?? ?? ?? ?? "
+    "48 8B 8B ?? ?? 00 00 48 8B 01 FF 90 88 00 00 00 84 C0 48 8B 0D ?? ?? ?? ?? 74 07 48 8B 8B ?? ?? 00 00";
 inline constexpr int kTeResourceDb = 0x56;  // mov rax,[rip+]  全局：资源数据库（0x333e858）
 inline constexpr int kTeBundleVtbl = 0xbf;  // lea rax, 资源包虚表（0x25212c0）
 inline constexpr int kTeCost = 0xe6;        // call sub_515330(&包, 国家, 0) 算花费
+inline constexpr int kTeStockHolderOff = 0xed;    // mov rcx,[rbx+disp32]  country -> resource holder (0x2f00 -> 0x2f40 on 4.6.2)
+inline constexpr int kTeStockHolderOff2 = 0x108;  // the second read of the same field: must agree with the first
 
 // ---------------------------------------------------------------------------------------------
 // 星球建造（2026-11-29，命令录制 + 静态分析）。4.x 建造系统统一：建筑 / 区划 / 舰船都是 CAddBuildableToQueueCommand
@@ -230,18 +236,21 @@ inline constexpr int kDbCopy = 0x108;          // call sub_bd4760(dst, src)
 // 建建筑：界面处理函数 sub_16a36a0（区域里的建筑槽）。sub_bd5b60(&cmd, 国家, 殖民地, 区域, 建筑类型, 现有建筑, 替换?)
 // 直接造出整条命令；现有建筑 = sub_ef3990(殖民地, 区域, 槽位, 建筑类型+0x1990, 国家)，槽位 < 0 时返回"无建筑"默认对象。
 // 区域表 0x33410c0（项 +8 = ID）。
+// 4.6.2: the building type grew by 0xd8, so "category" moved from type+0x1990 to type+0x1a68 (the only byte change in this
+// pattern and in kBuildingAvailable). The displacement is wildcarded now and read from the match (kBbCategoryOff).
 inline constexpr const char* kBuildingBuild =
     "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 70 48 8B D9 48 8B 89 90 00 00 00 48 8B 89 A0 "
     "00 00 00 E8 ?? ?? ?? ?? 8B 80 C0 00 00 00 4C 8B 05 ?? ?? ?? ?? 4D 85 C0 74 ?? 8B C8 81 E1 FF FF FF 00 41 3B 48 20 "
     "73 ?? 8B D1 48 03 D2 49 8B 48 18 48 8B 74 D1 08 48 85 F6 74 ?? 39 46 10 74 ?? 48 8B 35 ?? ?? ?? ?? 48 8B 15 ?? ?? "
     "?? ?? 48 85 D2 74 ?? 44 8B 83 D4 00 00 00 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 48 8B "
-    "7C C8 08 48 85 FF 74 ?? 44 39 47 08 74 ?? 48 8B 3D ?? ?? ?? ?? 8B 83 D0 00 00 00 48 8B 8B C8 00 00 00 44 8B 89 90 "
-    "19 00 00 44 8B 83 D8 00 00 00 41 83 F8 FF 75 ?? 48 8B 8B 90 00 00 00 44 8B 81 A8 03 00 00 89 44 24 20 48 8B D7 48 "
+    "7C C8 08 48 85 FF 74 ?? 44 39 47 08 74 ?? 48 8B 3D ?? ?? ?? ?? 8B 83 D0 00 00 00 48 8B 8B C8 00 00 00 44 8B 89 ?? "
+    "?? 00 00 44 8B 83 D8 00 00 00 41 83 F8 FF 75 ?? 48 8B 8B 90 00 00 00 44 8B 81 A8 03 00 00 89 44 24 20 48 8B D7 48 "
     "8B CE E8 ?? ?? ?? ?? 83 BB D8 00 00 00 FF 0F 95 C1 88 4C 24 30 48 89 44 24 28 48 8B 83 C8 00 00 00 48 89 44 24 20 "
     "4C 8B CF 4C 8B C6 8B 93 D0 00 00 00 48 8D 4C 24 40 E8 ?? ?? ?? ?? 90 33 D2 48 8D 4C 24 40 E8 ?? ?? ?? ?? 84 C0 75 "
     "?? 32 DB E9 ?? ?? ?? ?? B9 30 00 00 00 E8 ?? ?? ?? ?? 48 89 84 24 90 00 00 00 48 8D 54 24 40 48 8B C8 E8 ?? ?? ?? "
     "?? 90 33 D2 48 8B C8 E8 ?? ?? ?? ??";
 inline constexpr int kBbZoneTbl = 0x70;       // mov rdx,[rip+]  全局：区域表（0x33410c0）
+inline constexpr int kBbCategoryOff = 0xbd;   // mov r9d,[rcx+disp32]  building type "category" offset (0x1990 -> 0x1a68 on 4.6.2)
 inline constexpr int kBbExisting = 0xe7;      // call sub_ef3990
 inline constexpr int kBbMakeCmd = 0x11c;      // call sub_bd5b60
 
@@ -250,9 +259,11 @@ inline constexpr int kBbMakeCmd = 0x11c;      // call sub_bd5b60
 // 【坑】校验 sub_bd48f0 先查花费，付不起直接拒，不再告诉你"本来就不能建"；而且未确认它是否检查 potential / allow，
 // 所以下建筑单前先调这个过滤。
 inline constexpr const char* kBuildingAvailable =
-    "48 8B 4B 08 4E 8B 34 E1 41 8B 87 A0 03 00 00 41 39 86 90 19 00 00 0F 85 ?? ?? ?? ?? 48 C7 44 24 38 00 00 00 00 C6 44 "
+    "48 8B 4B 08 4E 8B 34 E1 41 8B 87 A0 03 00 00 41 39 86 ?? ?? 00 00 0F 85 ?? ?? ?? ?? 48 C7 44 24 38 00 00 00 00 C6 44 "
     "24 30 00 C6 44 24 28 01 48 89 54 24 20 4D 8B CD 4C 8B C6 48 8B 95 88 01 00 00 49 8B CE E8 ?? ?? ?? ??";
 inline constexpr int kBaCanBuild = 0x45;
+inline constexpr int kBaCategoryOff = 0x12;   // cmp [r14+disp32],eax  building type "category" offset (must equal kBbCategoryOff's)
+// 4.6.2: cmp [r14+0x1990] became cmp [r14+0x1a68] (building type "category"); displacement wildcarded, call offset unchanged.
 
 // 句柄解析 sub_de29c0：句柄第 4 字节 = 类型（0 → 表 0x33410d0 的项 +0x20，即星球子对象；【已验证】地球 = 3 号）。
 inline constexpr const char* kHandleResolve =
@@ -360,8 +371,10 @@ inline constexpr const char* kColonizeSpecCtor =
     "48 C7 83 D8 00 00 00 FF FF FF FF 48 89 BB E0 00 00 00 89 BB E8 00 00 00 48 C7 83 EC 00 00 00 FF FF FF FF 48 C7 83 F4 "
     "00 00 00 FF FF FF FF 48 8D 8B 00 01 00 00 E8 ?? ?? ?? ??";
 inline constexpr int kCsCtor = 0x36;      // call sub_1c9dd0(spec)
+// 4.6.2: the three save-token IDs (0x2af4 / 0x2cb0 / 0x396d) each went up by one (new token inserted before them); they are
+// wildcarded now. Code shape and kCtdGlobal unchanged.
 inline constexpr const char* kColonyTypeDb =
-    "40 53 48 83 EC 20 48 8B C2 48 8B D9 41 81 F8 F4 2A 00 00 74 ?? 41 81 F8 B0 2C 00 00 74 ?? 41 81 F8 6D 39 00 00 74 ?? "
+    "40 53 48 83 EC 20 48 8B C2 48 8B D9 41 81 F8 ?? ?? 00 00 74 ?? 41 81 F8 ?? ?? 00 00 74 ?? 41 81 F8 ?? ?? 00 00 74 ?? "
     "48 8B CA 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8D 51 20 48 8B C8 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8D 51 24 48 8B C8 48 83 "
     "C4 20 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ??";
 inline constexpr int kCtdGlobal = 0x59;   // mov rdx,[rip+]  全局：殖民地类型库（0x333e790）
@@ -500,12 +513,14 @@ inline constexpr int kDisbandShipVtbl = 3;
 //   存档函数 sub_b7e410(存档任务管理器, PdxString* 文件名, bool 云存档, bool 允许覆盖) → int。界面存档按钮 sub_1303b80 和自动存档 sub_a3d990
 //   都调它；管理器 = 游戏内 idler（全局 0x3341140，debug_dumpgamestate 也这么取）+0x1078。不允许覆盖时游戏自己查同名文件 / 存档数上限。
 //   路径 = 存档目录 / 帝国文件夹 / 文件名 + .sav（游戏拼）。下面这个特征码是自动存档调用处：+3 设置全局、+0x19 管理器偏移、+0x1e call。
+// 4.6.2: the in-game idler grew by 8, save manager moved from idler+0x1078 to idler+0x1080 (both patterns below). The
+// displacement is wildcarded in kSaveGameCall (it is read from the match at kSaveMgrOff anyway) and in kInGameIdler.
 inline constexpr const char* kSaveGameCall =
-    "48 8B 05 ?? ?? ?? ?? 41 B1 01 44 0F B6 80 58 0A 00 00 48 8D 55 F7 48 8B 8F 78 10 00 00 E8 ?? ?? ?? ??";
+    "48 8B 05 ?? ?? ?? ?? 41 B1 01 44 0F B6 80 58 0A 00 00 48 8D 55 F7 48 8B 8F ?? ?? 00 00 E8 ?? ?? ?? ??";
 inline constexpr int kSaveMgrOff = 25;
 inline constexpr int kSaveFn = 30;
 //   游戏内 idler 全局（debug_dumpgamestate sub_fe4900 开头）：mov rax,[rip+全局]; mov rcx,[rax+0x1078]
-inline constexpr const char* kInGameIdler = "48 8B 05 ?? ?? ?? ?? 48 8B 88 78 10 00 00 48 85 C9 0F 84 ?? ?? ?? ??";
+inline constexpr const char* kInGameIdler = "48 8B 05 ?? ?? ?? ?? 48 8B 88 ?? 10 00 00 48 85 C9 0F 84 ?? ?? ?? ??";
 inline constexpr int kInGameIdlerGlobal = 3;
 //   回主菜单：退出确认框（standard_dialog_quit_to_menu，sub_14ca730 建）的确认槽 sub_14ca950：mov rcx,[rcx+0xa8]; jmp sub_a3dd80(idler)。
 //   sub_a3dd80 = 界面 Resign -> Exit to Menu 真正做的事（含铁人存档 sub_a3dc00、拆掉游戏内状态）。
@@ -673,11 +688,15 @@ inline constexpr int kSrVtbl = 0xb0;
 inline constexpr int kSrCtor = 0xd9;
 inline constexpr int kSrCopy = 0xf3;
 // 物种表（ID 在 +0x10）：命令校验 sub_792d30 里
+// 4.6.2: the country object grew by 0x40 above ~+0x2f00: the species-rights module pointer moved from country+0x2f30 to
+// country+0x2f70. Both displacements are wildcarded; kStRightsModuleOff reads the offset from the match.
 inline constexpr const char* kSpeciesTbl =
-    "48 8B 8B 30 2F 00 00 48 8B 01 FF 90 88 00 00 00 84 C0 74 ?? 48 8B 8B 30 2F 00 00 EB ?? 48 8B 0D ?? ?? ?? ?? 48 8B 01 FF 90 88 00 "
+    "48 8B 8B ?? ?? 00 00 48 8B 01 FF 90 88 00 00 00 84 C0 74 ?? 48 8B 8B ?? ?? 00 00 EB ?? 48 8B 0D ?? ?? ?? ?? 48 8B 01 FF 90 88 00 "
     "00 00 84 C0 74 ?? 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 44 8B 47 24 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 8B 42 18 48 03 "
     "C9 48 8B 4C C8 08 48 85 C9 74 ?? 44 39 41 10 74 ??";
 inline constexpr int kStTbl = 0x34;
+inline constexpr int kStRightsModuleOff = 0x03;  // mov rcx,[rbx+disp32]  country -> species rights module (0x2f30 -> 0x2f70 on 4.6.2)
+inline constexpr int kStRightsModuleOff2 = 0x17; // second read of the same field (must match)
 // 公民身份类型数据库（标准布局，15 条）：sub_431980 开头
 inline constexpr const char* kCitizenshipDb =
     "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 4C 8B 0D ?? ?? ?? ?? 48 8B D9 49 83 C1 50 E8 ?? ?? ?? ?? 48 8B 73 10 48 8B C8 48 8B "
@@ -707,9 +726,10 @@ inline constexpr int kEodGlobal = 0x22;
 //   +0x48 巨构实体（0x5d8）。实体由 sub_e117f0(实体, 巨构类型, 星球对象, 0) 构造：+0x30 类型、+0x40/+0x48 星球坐标 ×100000（int64）、
 //   +0x58 星系、+0x60 星球 ID（录到 −4427865 / −19020105 / 34 / 408）。命令复制（sub_b59010）用实体虚表 +0x100 深拷贝实体，
 //   析构顺带删实体。巨构类型数据库全局 0x333e2d0（173 条）。
+// 4.6.2: the entity's type token written to +0x18 went from 0x37e5 to 0x37e6 (token IDs shifted by one); wildcarded.
 inline constexpr const char* kMegaEntityCtor =
     "48 89 5C 24 10 48 89 74 24 18 48 89 4C 24 08 57 48 83 EC 20 41 8B F9 49 8B D8 48 8B F1 48 8B 05 ?? ?? ?? ?? 48 89 41 08 66 C7 41 "
-    "10 00 01 C7 41 12 FF FF FF FF C7 41 18 E5 37 00 00 C7 41 1C FF FF FF FF C6 41 20 00 48 8D 05 ?? ?? ?? ?? 48 89 01 B8 FF FF 00 00 "
+    "10 00 01 C7 41 12 FF FF FF FF C7 41 18 ?? ?? 00 00 C7 41 1C FF FF FF FF C6 41 20 00 48 8D 05 ?? ?? ?? ?? 48 89 01 B8 FF FF 00 00 "
     "66 89 41 28 48 89 51 30 49 8D 48 20 48 8B 01 FF 50 08";
 // 命令复制构造的尾部 + 析构开头（含命令虚表 lea）
 inline constexpr const char* kMegaCmdVtbl =
@@ -717,8 +737,10 @@ inline constexpr const char* kMegaCmdVtbl =
     "C4 20 5F C3 CC CC CC CC CC CC CC CC CC CC CC 40 53 48 83 EC 20 48 8B D9 48 8D 05 ?? ?? ?? ?? 48 89 01 48 8B 49 48 48 8B 01";
 inline constexpr int kMcVtbl = 0x46;
 // 巨构类型数据库：sub_792170（存档读巨构类型）里
+// 4.6.2: the third save-token ID went from 0x3cf7 to 0x3cf8; wildcarded. The "75 ??" (jne) after it keeps the sibling
+// parser (same shape with "74 ??") out. kMdGlobal unchanged.
 inline constexpr const char* kMegaDb =
-    "48 8B C2 48 8B D9 41 83 F8 41 74 ?? 41 81 F8 E1 00 00 00 74 ?? 41 81 F8 F7 3C 00 00 75 ?? 48 8D 51 20 48 8B C8 48 83 C4 20 5B E9 "
+    "48 8B C2 48 8B D9 41 83 F8 41 74 ?? 41 81 F8 E1 00 00 00 74 ?? 41 81 F8 ?? ?? 00 00 75 ?? 48 8D 51 20 48 8B C8 48 83 C4 20 5B E9 "
     "?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 89 43 28 48 83 C4 20 5B";
 inline constexpr int kMdGlobal = 0x32;
 
@@ -1204,10 +1226,14 @@ inline constexpr int kTfVtbl = 0x2e;
 // sub_7d1ce6 一带：遍历国家 +0x3030（战争 ID 数组）/ +0x303c（条数），按全局战争表查（+0x18 数据、+0x20 条数、每格 16 字节 +8 指针，战争 +0x20 = ID）。
 // 战争对象（存档写出 sub_9e1430）：+0x118 攻方厌战度、+0x120 守方厌战度（int64 ×100000）；+0xb8 战斗数组、+0xc4 战斗数。
 // 【已验证，读内存 2412.02】战争 83886081：7386 / 10232 = 存档 0.07386 / 0.10232，战斗 5 = 存档 5 条；存档 war 段键 = 完整 ID。
+// 4.6.2: the country object grew by 0x40 here: war ID array +0x3030 -> +0x3070, count +0x303c -> +0x307c. Both displacements
+// are wildcarded and read from the match (kWtListOff / kWtCountOff); kWtGlobal unchanged.
 inline constexpr const char* kWarTable =
-    "4C 8B 99 30 30 00 00 48 8B F1 48 63 81 3C 30 00 00 49 8D 2C 83 4C 3B DD 0F 84 ?? ?? ?? ?? 48 8B 3D ?? ?? ?? ?? 41 BE F8 00 00 00 "
+    "4C 8B 99 ?? ?? 00 00 48 8B F1 48 63 81 ?? ?? 00 00 49 8D 2C 83 4C 3B DD 0F 84 ?? ?? ?? ?? 48 8B 3D ?? ?? ?? ?? 41 BE F8 00 00 00 "
     "48 8B 1D ?? ?? ?? ?? 48 85 FF 74 ?? 41 8B 13 8B C2 25 FF FF FF 00 3B 47 20 73 ?? 8B C8 48 8B 47 18 48 03 C9 4C 8B 4C C8 08 4D 85 C9 74 ?? 41 39 51 20";
 inline constexpr int kWtGlobal = 0x21;
+inline constexpr int kWtListOff = 0x03;   // mov r11,[rcx+disp32]     country -> war ID array
+inline constexpr int kWtCountOff = 0x0d;  // movsxd rax,[rcx+disp32]  country -> war count
 
 // ---------------- Election: support a candidate (2026-12-02, static) ----------------
 // UI handler sub_13cfe60 posts command 0x2572528 (0x28 bytes): +0x20 country (player), +0x24 leader id (leader table 0x33410c8, id at +0x20).

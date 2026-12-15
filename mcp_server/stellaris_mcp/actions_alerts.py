@@ -1361,6 +1361,25 @@ def _constructor_orders(s):
                             yield fid, f, key, b
 
 
+def station_orders_by_planet(s) -> dict:
+    """{planet_id: {fleet_id, fleet, state: 'building' | 'queued', order_id}} for the mining / research stations our
+    constructors are building or have queued. The game's build dry run accepts a planet that is already in a queue, so
+    target lists must mark these themselves (minister 2215.06: planet 4856 was offered as unbuilt while queued)."""
+    from .localisation import render
+    out = {}
+    for fid, f, key, b in _constructor_orders(s):
+        if b.get('class') not in _STATION_CLASSES:
+            continue
+        pid = (b.get('deposit_holder') or {}).get('id')
+        if pid is None:
+            continue
+        row = {'fleet_id': fid, 'fleet': render(f.get('name')) or fid, 'state': 'building' if key == 'current_order' else 'queued',
+               'order_id': b.get('order_id')}
+        if key == 'current_order' or str(pid) not in out:
+            out[str(pid)] = row
+    return out
+
+
 def queued_build_costs(s) -> dict:
     """{'cost': {resource: total}, 'orders': n, 'unpriced': n, 'estimated': {class: source}, 'by_class': {class: n},
     'stale': [...]} for our constructors' queued build orders. A queued order carries no cost in the save; the game charges it when the order

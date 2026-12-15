@@ -341,6 +341,7 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
     go = s._section('galactic_object')
     pipe = ctx.pipe()
     out = []
+    ordered = _station_orders(s)
     for sid in sorted(s.owned_system_ids(), key=int):
         for pid in go.get(sid, {}).get('planet') or []:
             p = pl.get(str(pid)) or {}
@@ -353,10 +354,25 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
             r = pipe.request('fleet_target_order', order='build', fleet_id=fid, target_type=0, target_id=int(pid), system_id=-1,
                              kind=kind, dry_run=True)
             if r.get('game_ok'):
-                out.append({'planet_id': int(pid), 'name': _planet_label(p), 'system_id': sid, 'system': s._system_name(sid),
-                            'deposits': types, 'station': 'research' if kind == 6 else 'mining'})
+                row = {'planet_id': int(pid), 'name': _planet_label(p), 'system_id': sid, 'system': s._system_name(sid),
+                       'deposits': types, 'station': 'research' if kind == 6 else 'mining'}
+                if str(pid) in ordered:
+                    row['ordered'] = ordered[str(pid)]
+                out.append(row)
+    n_ord = sum(1 for t in out if t.get('ordered'))
     return {'snapshot_date': s.date, 'checked_with_fleet': fid, 'constructors': [c['fleet_id'] for c in cons], 'targets': out,
-            'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选）。被拒的（已有站、缺科技如 Zro）不列'}
+            'free_targets': len(out) - n_ord, 'already_ordered': n_ord,
+            'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选）。被拒的（已有站、缺科技如 Zro）不列。'
+                    'ordered = a constructor is already building it or has it queued (the game would still accept a second '
+                    'order for the same planet): do not order those again'}
+
+
+def _station_orders(s) -> dict:
+    from . import actions_alerts  # lazy: actions_alerts sits above this module
+    try:
+        return actions_alerts.station_orders_by_planet(s)
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 @action('build_station', '【会改动游戏】派建造船在星球上修采矿站 / 研究站——和地图右键"建空间站"一样（游戏校验、扣资源）',
@@ -371,8 +387,14 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
     kind = {'mining': 5, 'research': 6}.get(station) or _station_kind(_planet_deposits(s, p))
     r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0, target_id=int(planet_id),
                            system_id=-1, kind=kind, append=bool(append), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'station': 'research' if kind == 6 else 'mining',
-            'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'station': 'research' if kind == 6 else 'mining',
+           'dry_run': bool(dry_run)}
+    o = _station_orders(s).get(str(planet_id))
+    if o and (append or str(o['fleet_id']) != str(fleet_id)):  # without append the same ship's old queue is replaced
+        out['duplicate_warning'] = (f'{o["fleet"]} (fleet {o["fleet_id"]}) is already {"building" if o["state"] == "building" else "queued to build"} '
+                                    f'a station on planet {planet_id} (snapshot {s.date}); a planet holds one station, a second '
+                                    'order cannot be built')
+    return out
 
 
 @action('survey_system', '【会改动游戏】派科学船勘测某个星系——和地图右键"勘测"一样（游戏校验）。会替换这艘船的当前指令（含自动化）',

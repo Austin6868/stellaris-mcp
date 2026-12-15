@@ -1844,3 +1844,14 @@ read they already do. launch = pipe op `agenda_state` polled up to 1.5 s, claime
 carries `before` / `after`); set = the fresh dump's `government.council_agenda` equals the requested key (text says so when
 the dump taken before the order already showed it). No claim when the read does not show it.
 Unit-tested only (`tests/unit/test_agenda_confirm.py`); the next live launch / set is the first real check.
+
+## 2026-12-14: station targets already in a constructor queue were offered as unbuilt
+Minister, 2215.06.03: tick.py's STATIONS line listed planet 4856 although fleet 409 had it queued. The game's build dry
+run (`fleet_target_order` build) accepts a planet that is already in a queue, so `list_station_targets` kept it.
+Fix: `actions_alerts.station_orders_by_planet(s)` (save: constructor `current_order` = building, `order` = queued,
+classes mining / research station); `list_station_targets` rows carry `ordered` {fleet_id, fleet, state, order_id} plus
+`free_targets` / `already_ordered`; `build_station` returns `duplicate_warning` (a warning, not a refusal: what the game
+does with a duplicate is still unknown); tick.py leaves ordered targets out of the unbuilt line and counts them.
+Same report, verified by the minister live: outpost `payment` + `queue_payment_warning` matched its own count (7 queued
+stations x 100 minerals = 700; orders in progress not counted). Influence showed 75 where the game had asked 76 on
+2215.03.03: one point of difference, unexplained.

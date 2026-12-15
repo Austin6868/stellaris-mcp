@@ -257,10 +257,10 @@ def refresh_state() -> dict:
 
 @mcp.tool()
 @_guard
-def get_empire_summary(country_id: str | None = None, max_age_s: float | None = None) -> dict:
+def get_empire_summary(country_id: str | int | None = None, max_age_s: float | None = None) -> dict:
     """帝国概况：政体、思潮、资源库存、月收支、实力、政策等。country_id 省略 = 玩家。"""
     s = _snapshot(_default_age(max_age_s))
-    return {**_meta(s), **s.empire_summary(country_id)}
+    return {**_meta(s), **s.empire_summary(_sid(country_id))}
 
 
 @mcp.tool()
@@ -273,19 +273,19 @@ def list_countries(include_non_default: bool = False, max_age_s: float | None = 
 
 @mcp.tool()
 @_guard
-def list_planets(country_id: str | None = None, max_age_s: float | None = None) -> dict:
+def list_planets(country_id: str | int | None = None, max_age_s: float | None = None) -> dict:
     """某国拥有的星球。country_id 省略 = 玩家。"""
     s = _snapshot(_default_age(max_age_s))
-    cid, _ = s.country(country_id)
+    cid, _ = s.country(_sid(country_id))
     return {**_meta(s), 'country_id': cid, 'planets': s.planets_of(cid)}
 
 
 @mcp.tool()
 @_guard
-def list_fleets(country_id: str | None = None, include_stations: bool = False, max_age_s: float | None = None) -> dict:
+def list_fleets(country_id: str | int | None = None, include_stations: bool = False, max_age_s: float | None = None) -> dict:
     """某国的舰队（默认不含恒星基地、采矿站、研究站）。country_id 省略 = 玩家。"""
     s = _snapshot(_default_age(max_age_s))
-    cid, _ = s.country(country_id)
+    cid, _ = s.country(_sid(country_id))
     return {**_meta(s), 'country_id': cid, 'fleets': s.fleets_of(cid, include_stations)}
 
 
@@ -299,11 +299,11 @@ def query_gamestate(path: str = '', max_chars: int = 4000, max_age_s: float | No
 
 @mcp.tool()
 @_guard
-def get_planet(planet_id: str, max_age_s: float | None = None) -> dict:
+def get_planet(planet_id: str | int, max_age_s: float | None = None) -> dict:
     """我方一颗星球的内部情况：规划、总督、稳定度、犯罪、住房、区划、建筑、岗位、人口组、建造队列。
     planet_id 来自 list_planets。"""
     s = _snapshot(_default_age(max_age_s))
-    return {**_meta(s), **s.planet_detail(planet_id)}
+    return {**_meta(s), **s.planet_detail(_sid(planet_id))}
 
 
 @mcp.tool()
@@ -351,6 +351,11 @@ def get_script_doc(name: str, kind: str = 'all') -> dict:
 
 # ---------------- 玩家指令（命令层回放，需要管道模式 + M3.2 版 DLL） ----------------
 
+def _sid(v: str | int | None) -> str | None:
+    """Ids are strings in the snapshot; a caller may send a JSON number."""
+    return None if v is None else str(v).strip()
+
+
 def _player_cmd(op: str, **fields) -> dict:
     if config.TRIGGER != 'pipe':
         raise ToolError('玩家指令只在管道模式（STELLARIS_TRIGGER=pipe）下可用')
@@ -379,7 +384,7 @@ def list_outpost_targets(max_jumps: int = 2, max_age_s: float | None = None) -> 
 
 @mcp.tool()
 @_guard
-def build_outpost(fleet_id: str, system_id: str, dry_run: bool = False) -> dict:
+def build_outpost(fleet_id: str | int, system_id: str | int, dry_run: bool = False) -> dict:
     """命令建造船去目标星系修前哨（和在界面上点"建恒星基地"再选星系完全一样，正常扣合金和影响力）。
     fleet_id 是建造船所在舰队（list_fleets 里 class=shipclass_constructor），system_id 来自 list_outpost_targets。
     dry_run=true 只让游戏校验（含能否到达），不下令。挨着会要求清边境的堕落帝国的星系一律拒绝（要修请用 run_action outpost 并带
@@ -402,7 +407,7 @@ _SCIENCE_OPTIONS = {
 
 @mcp.tool()
 @_guard
-def automate_science_ship(fleet_id: str, options: list[str] | None = None) -> dict:
+def automate_science_ship(fleet_id: str | int, options: list[str] | None = None) -> dict:
     """让科学船自动探索（和面板上点 Automate 完全一样）。fleet_id 来自 list_fleets（class=shipclass_science_ship）。
     options 可选：explore（勘探）、survey（勘测星系）、anomalies（调查异常）、special_projects（完成特殊项目）、
     digsites（考古发掘）；默认 explore + survey（与游戏面板默认一致）。开启后 list_fleets 里 order=automate_fleet_order。"""

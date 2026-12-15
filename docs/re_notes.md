@@ -1929,3 +1929,24 @@ Verified read-only against the live dump (campaign 9, UNE) and by unit tests; no
   `has_origin` 95. Ethics / civics / origin are in the save and could be added the same way.
 - `tools/watch_events.py` uses the same picker with facts from the dump on disk (0.25 s); it falls back to the
   joined variants when the dump cannot be read.
+
+## 2026-12-15: popup text - bracket commands, description variants by civic / ship controller, capital, speed
+Verified on the 2223.09.01 dump (read-only) and by unit tests (`tests/unit/test_popup_text.py`, 21). No popup was
+open afterwards, so nothing here has been seen on a live popup yet.
+- Bracket commands in event text (`[This.Capital.GetName]`, `[This.GetRulerName]`, `[Root.GetResearchers]`, ...) are
+  resolved in Python from the snapshot and the game's `scripted_loc` files (`events_db.TextScope`, `scripted_text`).
+  A command we cannot decide stays in the text as written; nothing is guessed. Still unresolved: `GetHomeWorldName`,
+  `GetAllianceName`, `GetSirMadam` (not investigated).
+- `country.capital` in the save is the capital's **colony id**, not a planet id: go through `_colony_to_planet()`.
+  Only our own country's capital is named.
+- Description picker (`pick_desc` / `trigger_holds`): `has_civic` reads `government.civics`; `has_valid_civic` can only
+  be decided when the civic is absent (False) - "valid" needs the civic's own potential, so present = unknown.
+  At a `ship_event` / `fleet_event` root, `controller = { }` is our country (the popup is ours, so the ship is ours);
+  at any other non-country root it stays undecided. Now decided on real data: `country.1150`, `first_contact.1`
+  (variant 1 of 8), `apoc.1`, `situation.15`.
+- `scripted_loc` lookup: an index name -> comment-stripped `defined_text` bytes, one block parsed on demand
+  (1400 names, 7 defined twice = left undecided). Building the index takes 0.04 s; parsing every file took 2.4 s,
+  which the event watcher paid on each run.
+- Fixed tools (`server.py`): every `*_id` parameter is `str | int`. A JSON number for `fleet_id` was refused by the MCP
+  layer itself ("Input should be a valid string") before our code ran. `server.py` is not hot-reloaded: live after the
+  next MCP server restart. Static check `test_fixed_tools_accept_an_id_as_a_number`.

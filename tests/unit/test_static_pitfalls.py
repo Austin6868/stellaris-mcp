@@ -790,3 +790,20 @@ def test_game_script_files_are_parsed_without_their_comments():
     d = parse_script(b'a = { name = x #investigate it\n # b = { c = d }\n t = "q # r" }\n')
     assert d == {'a': {'name': 'x', 't': 'q # r'}}
 
+
+
+def test_fixed_tools_accept_an_id_as_a_number():
+    """Ids come back from the read tools as strings but a caller often sends them as JSON numbers; a parameter
+    annotated `str` makes the MCP layer refuse the call ("Input should be a valid string") before our code runs
+    (minister, automate_science_ship, 2223)."""
+    tree = ast.parse((ROOT / 'mcp_server' / 'stellaris_mcp' / 'server.py').read_text(encoding='utf-8'))
+    bad = []
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        if not any('tool' in ast.unparse(d) for d in fn.decorator_list):
+            continue
+        for a in fn.args.args + fn.args.kwonlyargs:
+            if a.arg.endswith('_id') and a.annotation is not None and 'int' not in ast.unparse(a.annotation):
+                bad.append(f'{fn.name}({a.arg}: {ast.unparse(a.annotation)})')
+    assert not bad, f'id parameters that refuse a number: {bad}'

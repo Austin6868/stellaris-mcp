@@ -37,17 +37,22 @@ from stellaris_mcp.pipe import BridgeError, PipeClient  # noqa: E402
 DESC_MAX = 700
 
 
-def our_facts() -> dict | None:
-    """What a description trigger may ask about our country (events_db.country_facts), from the newest state dump on
-    disk; nothing is exported for this. None when there is no dump or it cannot be read - the variants are then all
-    printed, as before."""
+def our_snapshot():
+    """The newest state dump on disk as a Snapshot; nothing is exported for this. None when there is no dump or it cannot
+    be read."""
     try:
         from stellaris_mcp import config
         from stellaris_mcp.gamestate import Snapshot
-        s = Snapshot(config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt')
-        return events_db.country_facts(s.country(None)[1], s._section('species_db'))
+        return Snapshot(config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt')
     except Exception:  # noqa: BLE001
         return None
+
+
+def our_facts() -> dict | None:
+    """What a description trigger may ask about our country (events_db.country_facts), from the newest state dump on
+    disk. None when it cannot be read - the variants are then all printed, as before."""
+    s = our_snapshot()
+    return events_db.our_facts(s) if s is not None else None
 
 
 def describe(ev: dict) -> dict:
@@ -66,10 +71,22 @@ def describe(ev: dict) -> dict:
             # several variants: the one whose trigger holds for our country (minister 2219.10: the first one printed was
             # the text for non-human empires); all of them when that cannot be decided
             desc = events_db.pick_desc(d, our_facts()) or ' / '.join(v['text'] for v in d['desc_variants'] if v.get('text'))
-        if desc:  # the push line stays short; list_popups has the whole text and every variant
-            out['desc'] = desc if len(desc) <= DESC_MAX else desc[:DESC_MAX] + ' ... (run_action list_popups has the rest)'
         opts = [{'index': i, 'text': o.get('text') or o.get('key'), **events_db.option_extras(o)}
                 for i, o in enumerate(d.get('options', []))]
+        # [Scope.GetName]-style commands: resolved when the dump on disk already holds this popup (a popup that has just
+        # opened usually is not in it yet: the text then stays as written, list_popups exports and resolves)
+        ts = None
+        if ev.get('key') and events_db.has_commands(ev['key']):
+            s = our_snapshot()
+            ts = events_db.text_scope(s, ev.get('player_event_id'), d, events_db.our_facts(s)) if s is not None else None
+        if ts is not None:
+            out['title'] = ts.text(out['title'])
+            desc = ts.text(desc)
+            opts = [{**o, 'text': ts.text(o.get('text')),
+                     **({'tooltip': [ts.text(t) for t in o['tooltip']]} if isinstance(o.get('tooltip'), list) else {})}
+                    for o in opts]
+        if desc:  # the push line stays short; list_popups has the whole text and every variant
+            out['desc'] = desc if len(desc) <= DESC_MAX else desc[:DESC_MAX] + ' ... (run_action list_popups has the rest)'
         shown = ev.get('shown_options')
         if isinstance(shown, list) and shown:
             # 游戏界面实际显示的选项（DLL 钩建按钮观察到的）；index 直接给 run_action answer_event 用

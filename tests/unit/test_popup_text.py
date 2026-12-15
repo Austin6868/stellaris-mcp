@@ -78,6 +78,40 @@ country_event = {
 		custom_tooltip = "test.20 # in quotes"
 	}
 }
+country_event = {
+	id = test.30
+	title = test.30.name
+	desc = test.30.desc
+	option = { name = test.30.A custom_tooltip = test.30.A.tt }
+}
+situation_event = {
+	id = test.31
+	title = test.31.name
+	desc = test.31.desc
+	option = { name = test.31.A }
+}
+ship_event = {
+	id = test.40
+	title = test.40.name
+	desc = { text = test.40.desc trigger = { controller = { is_industrialist_test = no } } }
+	desc = { text = test.40.desc.ind trigger = { controller = { is_industrialist_test = yes } } }
+	option = { name = test.40.A }
+}
+first_contact_event = {
+	id = test.41
+	title = test.41.name
+	desc = { text = test.41.desc trigger = { owner = { NOR = { is_gestalt = yes has_valid_civic = civic_purifier_test } } } }
+	desc = { text = test.41.desc.pur trigger = { owner = { has_valid_civic = civic_purifier_test } } }
+	desc = { text = test.41.desc.civ trigger = { owner = { has_civic = civic_other_test } } }
+	option = { name = test.41.A }
+}
+planet_event = {
+	id = test.42
+	title = test.42.name
+	desc = { text = test.40.desc trigger = { controller = { is_industrialist_test = no } } }
+	desc = { text = test.40.desc.ind trigger = { controller = { is_industrialist_test = yes } } }
+	option = { name = test.42.A }
+}
 '''
 LOC = '''l_english:
  test.5.name:0 "The Mysterious Labyrinth"
@@ -101,6 +135,28 @@ LOC = '''l_english:
  test.20.name:0 "Comments"
  test.20.desc:0 "Text."
  test.20.A:0 "Fine."
+ test.30.name:0 "Signal from [gateway_system.GetName]"
+ test.30.desc:0 "A gateway woke in [gateway_system.GetName] ([gateway_system.GetStarClass]). [Root.GetName] under [Root.GetRulerName] sent the [From.GetName] of the [From.Fleet.GetName]; the [Root.GetAdj] [Root.GetResearchers] and [FromFrom.GetName] wait near [event_target:Old_Target.GetName]. [Nobody.GetName] [Root.GetMood] [Root.GetCoin] [Root.GetFallback]"
+ test.30.A:0 "Tell [Root.GetRulerName]."
+ test.30.A.tt:0 "[From.Solar_System.GetName] is marked."
+ test.31.name:0 "Study"
+ test.31.desc:0 "Our [Owner.GetResearchers] study it on [This.GetName]."
+ test.31.A:0 "Good."
+ getresearchers_machine:0 "research subroutines"
+ getresearchers_hive:0 "research drones"
+ getresearchers_wilderness:0 "research symbionts"
+ getresearchers_normal:0 "researchers"
+ mood_a:0 "calm"
+ mood_b:0 "eager"
+ coin_a:0 "heads"
+ coin_b:0 "tails"
+ fallback_x:0 "nothing fits"
+ EMPIRE_DESIGN_humans1:0 "United Nations of Earth"
+ test.40.desc:0 "The ship found ruins."
+ test.40.desc.ind:0 "The ship found ore."
+ test.41.desc:0 "Someone is out there."
+ test.41.desc.pur:0 "Vermin are out there."
+ test.41.desc.civ:0 "Customers are out there."
 '''
 SCRIPTED = '''
 is_human_species = {
@@ -112,6 +168,58 @@ is_human_species = {
 is_human_prescripted_empire = { OR = { has_country_flag = human_1 has_country_flag = human_2 } }
 loop_a = { loop_b = yes loop_b = yes }
 loop_b = { loop_a = yes loop_a = yes }
+is_wilderness_empire = { has_origin = origin_wilderness }
+is_industrialist_test = { OR = { has_valid_civic = civic_ind_test has_valid_civic = civic_corp_ind_test } }
+'''
+# GetResearchers has the shape of the game's own (common/scripted_loc/00_scripted_loc.txt, 4.6.2)
+SCRIPTED_LOC = '''
+defined_text = {
+	name = GetResearchers
+	text = {
+		trigger = { OR = {
+			AND = { NOT = { is_scope_type = country } exists = owner owner = { is_machine_empire = yes } }
+			AND = { is_scope_type = country is_machine_empire = yes }
+		} }
+		localization_key = getresearchers_machine
+	}
+	text = {
+		trigger = { OR = {
+			AND = { NOT = { is_scope_type = country } exists = owner owner = { is_hive_empire = yes is_wilderness_empire = no } }
+			AND = { is_scope_type = country is_hive_empire = yes is_wilderness_empire = no }
+		} }
+		localization_key = getresearchers_hive
+	}
+	text = {
+		trigger = { OR = {
+			AND = { NOT = { is_scope_type = country } exists = owner owner = { is_wilderness_empire = yes } }
+			AND = { is_scope_type = country is_wilderness_empire = yes }
+		} }
+		localization_key = getresearchers_wilderness
+	}
+	text = {
+		trigger = { OR = {
+			AND = { NOT = { is_scope_type = country } exists = owner owner = { NOT = { has_ethic = ethic_gestalt_consciousness } } }
+			AND = { is_scope_type = country NOT = { has_ethic = ethic_gestalt_consciousness } } # a comment
+		} }
+		localization_key = getresearchers_normal
+	}
+}
+defined_text = {
+	name = GetMood
+	random = no
+	text = { localization_key = mood_a trigger = { is_regular_empire = yes } }
+	text = { localization_key = mood_b }
+}
+defined_text = {
+	name = GetCoin
+	text = { localization_key = coin_a }
+	text = { localization_key = coin_b }
+}
+defined_text = {
+	name = GetFallback
+	text = { localization_key = mood_a trigger = { is_machine_empire = yes } }
+	default = fallback_x
+}
 '''
 
 
@@ -119,12 +227,15 @@ loop_b = { loop_a = yes loop_a = yes }
 def game(tmp_path, monkeypatch):
     (tmp_path / 'common' / 'scripted_triggers').mkdir(parents=True)
     (tmp_path / 'common' / 'scripted_triggers' / '00_test.txt').write_text(SCRIPTED, encoding='utf-8')
+    (tmp_path / 'common' / 'scripted_loc').mkdir()
+    (tmp_path / 'common' / 'scripted_loc' / '00_test.txt').write_text(SCRIPTED_LOC, encoding='utf-8')
     (tmp_path / 'events').mkdir()
     (tmp_path / 'events' / 'test_events.txt').write_text(EVENTS, encoding='utf-8')
     (tmp_path / 'localisation' / 'english').mkdir(parents=True)
     (tmp_path / 'localisation' / 'english' / f'test_l_{config.LANGUAGE}.yml').write_text(LOC, encoding='utf-8-sig')
     monkeypatch.setattr(config, 'GAME_DIR', tmp_path)
-    caches = (events_db._index, events_db.get, events_db._scripted_triggers, localisation.table)
+    caches = (events_db._index, events_db.get, events_db._scripted_triggers, events_db._scripted_loc,
+              events_db._defined_text, localisation.table)
     for c in caches:
         c.cache_clear()
     yield
@@ -240,6 +351,27 @@ def test_description_variant_is_decided_from_country_flags_and_species(game):
     assert events_db.pick_desc(d, 'regular') is None
 
 
+def _civic_facts(*civics):
+    return events_db.country_facts({'government': {'authority': 'auth_democratic', 'civics': list(civics)}})
+
+
+def test_description_variant_is_decided_from_our_civics(game):
+    """Minister 2223 (country.1150, first_contact.1): `desc: null`. Their triggers ask `has_valid_civic` through
+    `owner = { }` and, in a ship_event, through `controller = { }`. A civic we do not have is not valid: False. One we
+    have may still be invalid (its own conditions are not read here): undecided, except for plain `has_civic`."""
+    assert events_db.country_facts({'government': {'authority': 'auth_democratic'}})['civics'] is None
+    assert _civic_facts('civic_a')['civics'] == frozenset(('civic_a',))
+    ship, fc = events_db.get('test.40'), events_db.get('test.41')
+    assert events_db.pick_desc(ship, _civic_facts('civic_a', 'civic_b')) == 'The ship found ruins.'
+    assert events_db.pick_desc(ship, _civic_facts('civic_ind_test')) is None        # we have it; valid or not is not read
+    assert events_db.pick_desc(fc, _civic_facts('civic_a')) == 'Someone is out there.'
+    assert events_db.pick_desc(fc, _civic_facts('civic_a', 'civic_other_test')) is None      # two variants hold
+    assert events_db.pick_desc(fc, _civic_facts('civic_purifier_test')) is None
+    assert events_db.pick_desc(fc, events_db.country_facts({'government': {'authority': 'auth_democratic'}})) is None
+    # the controller of a planet can be an occupier: only a ship's / fleet's controller is taken for our country
+    assert events_db.pick_desc(events_db.get('test.42'), _civic_facts('civic_a')) is None
+
+
 def test_description_variant_stays_undecided_on_other_triggers(game):
     """A trigger about something else (a planet flag), a scripted trigger that calls itself, and a country fact asked
     outside `owner = { }` in an event whose root is not a country: no pick, and no hang."""
@@ -261,3 +393,179 @@ def test_popup_and_watcher_show_the_variant_of_our_country(game, monkeypatch):
     assert watch_events.describe(p)['desc'] == 'Old Earth radio.'
     monkeypatch.setattr(watch_events, 'our_facts', lambda: None)
     assert watch_events.describe(p)['desc'].startswith('A broadcast from the stars. / Signal logged.')
+
+
+# ---- [Scope.Function] commands in the window text (minister 2221: "[Owner.GetResearchers]", "[gateway_system.GetName]") ----
+class FakeSnap:
+    """The few things events_db.TextScope reads from a state snapshot. Popup 91 has the shape seen in the save of
+    2221 (apoc.1): scope = { type id root from saved_event_target (repeated, also inside the nested from) }."""
+    COUNTRY = {'0': {'name': {'key': 'EMPIRE_DESIGN_humans1'}, 'adjective': {'key': 'Human'}, 'ruler': 5, 'capital': 500,
+                     'government': {'authority': 'auth_democratic', 'origin': 'origin_default'},
+                     'ethos': {'ethics': ['ethic_fanatic_egalitarian', 'ethic_xenophile']},
+                     'fleets_manager': {'owned_fleets': [{'fleet': 40}]}},
+               '3': {'name': {'key': 'Blorg Commonality'}, 'adjective': {'key': 'Blorg'}, 'capital': 501},
+               '9': {'name': {'key': 'Hidden Empire'}}}
+    DATA = {
+        'player_event': [
+            {'id': 91, 'event': 'test.30', 'country': 0, 'scope': {
+                'type': 'country', 'id': 0, 'opener_id': 4294967295, 'random': [0, 1],
+                'from': {'type': 'ship', 'id': 700, 'from': {'type': 'country', 'id': 9},
+                         'saved_event_target': {'type': 'galactic_object', 'id': 78, 'name': 'old_target'}},
+                'saved_event_target': [{'type': 'galactic_object', 'id': 77, 'name': 'gateway_system'}]}},
+            {'id': 92, 'event': 'test.31', 'country': 0, 'scope': {'type': 'no_such_scope_type', 'id': 12}},
+            {'id': 93, 'event': 'test.30', 'country': 0},
+            {'id': 94, 'event': 'test.30', 'country': 3, 'scope': {'type': 'country', 'id': 3}},
+        ],
+        'galactic_object': {'77': {'name': {'key': 'Iswyria'}}, '78': {'name': {'key': 'Sol'}}},
+        'ships': {'700': {'name': {'key': 'UNS Tereshkova'}, 'fleet': 40}},
+        'fleet': {'40': {'name': {'key': '1st Fleet'}, 'movement_manager': {'coordinate': {'origin': 78}}}},
+        'leaders': {'5': {'name': {'full_names': {'key': 'Anna Ruiz'}}, 'country': 0}},
+        # country.capital is a colony id, not a planet id (docs/re_notes.md 2026-12-14): planet 500 is another world
+        'planets': {'planet': {'12': {'name': {'key': 'Earth'}, 'colony': 500}, '500': {'name': {'key': 'Wrong World'}},
+                               '13': {'name': {'key': 'Blorg Prime'}, 'colony': 501}}},
+    }
+
+    def _colony_to_planet(self):
+        return {str(p['colony']): pid for pid, p in self.DATA['planets']['planet'].items() if p.get('colony')}
+
+    def player_country_id(self):
+        return '0'
+
+    def countries(self):
+        return self.COUNTRY
+
+    def known_country_ids(self):
+        return {'0', '3'}
+
+    def _section(self, key):
+        v = self.DATA.get(key)
+        return v if isinstance(v, dict) else {}
+
+    def _section_any(self, key):
+        return self.DATA.get(key)
+
+    def _system_name(self, sid):
+        s = self._section('galactic_object').get(str(sid))
+        return localisation.render(s.get('name')) if isinstance(s, dict) else None
+
+    def _leader_name(self, lid):
+        ld = self._section('leaders').get(str(lid))
+        return localisation.render(ld['name']['full_names']) if isinstance(ld, dict) else None
+
+
+def _snap_facts():
+    return events_db.country_facts(FakeSnap.COUNTRY['0'], None)
+
+
+P30 = {'player_event_id': 91, 'key': 'test.30', 'n_options': 1, 'option_keys': ['test.30.option.0'], 'shown_options': [0]}
+P31 = {'player_event_id': 92, 'key': 'test.31', 'n_options': 1, 'option_keys': ['test.31.option.0'], 'shown_options': [0]}
+
+
+def test_country_facts_carry_ethics_and_origin():
+    f = _snap_facts()
+    assert f['ethics'] == frozenset(('ethic_fanatic_egalitarian', 'ethic_xenophile')) and f['origin'] == 'origin_default'
+    assert events_db.country_facts({'government': {'authority': 'auth_hive_mind'}})['ethics'] is None
+
+
+def test_text_commands_are_resolved_in_the_popups_scope(game):
+    """Minister 2221.12: list_popups printed "[gateway_system.GetName]" (apoc.1) and "[Owner.GetResearchers]"
+    (situation.30) as they stand in the localisation file. The popup's scope is in the save (player_event.scope): saved
+    event targets, root, from; names come from there, scripted loc from the game's common/scripted_loc."""
+    v = actions_events._popup_view(P30, _snap_facts(), FakeSnap())
+    assert v['title'] == 'Signal from Iswyria'
+    d = v['desc']
+    assert d.startswith('A gateway woke in Iswyria ([gateway_system.GetStarClass]). United Nations of Earth under Anna Ruiz '
+                        'sent the UNS Tereshkova of the 1st Fleet; the Human researchers and [FromFrom.GetName] wait near Sol.')
+    # a country we have not met is not named; a head that is no target and no link stays; random scripted loc stays;
+    # `random = no` takes the first entry that holds; `default` when none holds
+    assert d.endswith('[Nobody.GetName] calm [Root.GetCoin] nothing fits')
+    assert v['options'][0]['text'] == 'Tell Anna Ruiz.'
+    assert v['options'][0]['tooltip'] == ['Sol is marked.']
+    # what could not be put into the text is still named: the scope the command talks about
+    assert v['scopes'] == {'gateway_system': 'system Iswyria'}
+    assert events_db.get('test.30')['options'][0]['tooltip'] == ['[From.Solar_System.GetName] is marked.']   # cache untouched
+
+
+def test_capital_of_our_country_is_named_through_its_colony(game):
+    """Minister 2223 (country.1150, Root = a ship): "[Root.Owner.Capital.GetName]" stayed as written. The capital of our
+    own country is named; another country's is not (not something the popup tells us)."""
+    ts = events_db.text_scope(FakeSnap(), 91, events_db.get('test.30'), _snap_facts())
+    assert ts.text('[From.Owner.Capital.GetName] / [Root.Capital.GetName]') == 'Earth / Earth'
+    assert ts.text('[FromFrom.Capital.GetName]') == '[FromFrom.Capital.GetName]'
+    ts3 = events_db.TextScope(FakeSnap(), {'type': 'country', 'id': 3}, _snap_facts(), 'country_event')
+    assert ts3.text('[This.GetName]: [This.Capital.GetName]') == 'Blorg Commonality: [This.Capital.GetName]'
+
+
+def test_owner_of_a_situation_popup_is_our_country(game):
+    v = actions_events._popup_view(P31, _snap_facts(), FakeSnap())
+    assert v['desc'] == 'Our researchers study it on [This.GetName].' and 'scopes' not in v
+    hive = events_db.country_facts({'government': {'authority': 'auth_hive_mind', 'origin': 'origin_default'},
+                                    'ethos': {'ethics': ['ethic_gestalt_consciousness']}})
+    assert actions_events._popup_view(P31, hive, FakeSnap())['desc'].startswith('Our research drones study')
+    wild = events_db.country_facts({'government': {'authority': 'auth_hive_mind', 'origin': 'origin_wilderness'},
+                                    'ethos': {'ethics': ['ethic_gestalt_consciousness']}})
+    assert actions_events._popup_view(P31, wild, FakeSnap())['desc'].startswith('Our research symbionts study')
+    # a fact that was not read leaves the command as it is: no guess
+    assert '[Owner.GetResearchers]' in actions_events._popup_view(P31, _facts(), FakeSnap())['desc']
+    assert '[Owner.GetResearchers]' in actions_events._popup_view(P31, None, FakeSnap())['desc']
+
+
+def test_text_commands_stay_raw_without_the_popups_scope(game):
+    raw = events_db.get('test.30')['desc']
+    assert actions_events._popup_view(P30, _snap_facts())['desc'] == raw                       # no snapshot
+    for pid in (93, 94, 999):   # a popup without a scope block, another country's popup, one the snapshot predates
+        assert actions_events._popup_view({**P30, 'player_event_id': pid}, _snap_facts(), FakeSnap())['desc'] == raw
+    assert events_db.popup_scope(FakeSnap(), 91)['saved_event_target'][0]['name'] == 'gateway_system'
+    assert events_db.popup_scope(FakeSnap(), 93) == {} and events_db.popup_scope(FakeSnap(), 999) is None
+    assert events_db.has_commands('test.30') and events_db.has_commands('test.5') and not events_db.has_commands('test.10')
+
+
+class _Ctx:
+    """A context like the server's: a pinned pass returns its first snapshot until it is dropped."""
+    def __init__(self, old, new):
+        self.old, self.new, self._pin, self.exports = old, new, None, 0
+
+    def snapshot(self, max_age_s=None):
+        if self._pin and self._pin.get('snap') is not None:
+            return self._pin['snap']
+        if max_age_s == 0:
+            self.exports += 1
+        s = self.new if self.exports else self.old
+        if self._pin is not None:
+            self._pin['snap'] = s
+        return s
+
+    def pipe(self):
+        return self
+
+    def list_popups(self):
+        return {'ok': True, 'popups': self.pops}
+
+
+class _OldSnap(FakeSnap):
+    DATA = {**FakeSnap.DATA, 'player_event': None}
+
+
+def test_list_popups_exports_once_when_the_snapshot_predates_the_popup(game):
+    from stellaris_mcp import actions_core
+    ctx = _Ctx(_OldSnap(), FakeSnap())
+    ctx.pops = [P30]
+    r = actions_core.REGISTRY['list_popups'].fn(ctx)
+    assert r['popups'][0]['title'] == 'Signal from Iswyria' and ctx.exports == 1
+    ctx = _Ctx(FakeSnap(), FakeSnap())      # the snapshot on hand has the popup: nothing is exported
+    ctx.pops = [P30]
+    assert actions_core.REGISTRY['list_popups'].fn(ctx)['popups'][0]['title'] == 'Signal from Iswyria' and ctx.exports == 0
+    ctx = _Ctx(_OldSnap(), FakeSnap())      # no command in the text: nothing is exported
+    ctx.pops = [{'player_event_id': 1, 'key': 'test.10', 'n_options': 1, 'option_keys': ['test.10.option.0'], 'shown_options': [0]}]
+    actions_core.REGISTRY['list_popups'].fn(ctx)
+    assert ctx.exports == 0
+
+
+def test_watcher_resolves_text_commands_from_the_dump_on_disk(game, monkeypatch):
+    import watch_events
+    monkeypatch.setattr(watch_events, 'our_snapshot', lambda: FakeSnap())
+    e = watch_events.describe(P30)
+    assert e['title'] == 'Signal from Iswyria' and e['desc'].startswith('A gateway woke in Iswyria')
+    assert e['options'][0]['text'] == 'Tell Anna Ruiz.' and e['options'][0]['tooltip'] == ['Sol is marked.']
+    monkeypatch.setattr(watch_events, 'our_snapshot', lambda: None)
+    assert watch_events.describe(P30)['title'] == 'Signal from [gateway_system.GetName]'

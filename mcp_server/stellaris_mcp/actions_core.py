@@ -59,6 +59,15 @@ class pinned_snapshot:  # noqa: N801 - used as a context manager like a function
         return False
 
 
+def repin_fresh(ctx):
+    """Inside a pinned read pass: drop the pinned snapshot, export a new one and pin that instead. For the rare read that
+    finds the snapshot at hand older than what it is asked about (list_popups: a popup that opened after it)."""
+    pin = getattr(ctx, '_pin', None)
+    if isinstance(pin, dict):
+        pin['snap'] = None
+    return ctx.snapshot(0)
+
+
 def _with_pin(fn):
     import functools
 

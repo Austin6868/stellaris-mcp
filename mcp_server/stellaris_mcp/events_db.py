@@ -12,8 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import config
-from .clausewitz import Repeated, parse_script
-from .localisation import table
+from .clausewitz import Repeated, parse_script, strip_comments
+from .localisation import render, table
 
 _ID_LINE = re.compile(rb'^\s*id\s*=\s*"?([A-Za-z0-9_.\-]+)"?', re.M)
 _EVENT_HEAD = re.compile(rb'([a-z_]+_event|event)\s*=\s*\{', re.M)
@@ -164,6 +164,9 @@ _KIND_TRIGGERS = {'is_regular_empire': {'regular'}, 'is_hive_empire': {'hive'}, 
                   'is_gestalt': {'hive', 'machine'}}
 _LOGIC = frozenset(('AND', 'OR', 'NOR', 'NOT', 'NAND'))
 _TO_OUR_COUNTRY = frozenset(('owner',))   # the popup is ours: the owner of its situation / planet / fleet / pop is us
+# `controller = { }` is our country only where the root is a ship or a fleet of ours (country.1150 is a ship_event);
+# the controller of a planet or a starbase can be an occupier.
+_CONTROLLER_ROOTS = frozenset(('ship_event', 'fleet_event'))
 _EVAL_DEPTH = 24      # nested blocks + scripted-trigger expansions; a scripted trigger that calls itself ends here
 _EVAL_STEPS = 4000
 
@@ -177,16 +180,31 @@ def empire_kind(authority: str | None) -> str | None:
 
 def country_facts(country: dict | None, species_db: dict | None = None) -> dict:
     """What a description trigger may ask about our own country, from its save block (+ the species table for the
-    founder's portrait): {'kind', 'authority', 'flags', 'portrait'}; a value that could not be read is None, and a trigger
-    asking for it stays undecided (a country block without a `flags` block counts as not read, not as "no flags")."""
+    founder's portrait): {'kind', 'authority', 'flags', 'portrait', 'ethics', 'origin', 'civics'}; a value that could not be
+    read is None, and a trigger asking for it stays undecided (a country block without a `flags` block counts as not read,
+    not as "no flags"; the same for `civics`). Save shapes (campaign 9, 2221-2223): `ethos = { ethics = { "ethic_..." ... }
+    }`, `government.origin`, `government = { civics = { "civic_..." ... } }`."""
     c = country if isinstance(country, dict) else {}
-    authority = (c.get('government') or {}).get('authority') if isinstance(c.get('government'), dict) else None
+    gov = c.get('government') if isinstance(c.get('government'), dict) else {}
+    authority = gov.get('authority')
+    eth = c['ethos'].get('ethics') if isinstance(c.get('ethos'), dict) else None
+    if isinstance(eth, dict):
+        eth = eth.get('_values')
+    eth = [eth] if isinstance(eth, str) else eth
+    origin = gov.get('origin')
+    civ = gov.get('civics')
+    if isinstance(civ, dict):
+        civ = civ.get('_values')
+    civ = [civ] if isinstance(civ, str) else civ
     flags = c.get('flags')
     sp = (species_db or {}).get(str(c.get('founder_species_ref'))) if isinstance(species_db, dict) else None
     portrait = sp.get('portrait') if isinstance(sp, dict) else None
     return {'kind': empire_kind(authority), 'authority': authority if isinstance(authority, str) else None,
             'flags': frozenset(flags) if isinstance(flags, dict) else None,
-            'portrait': portrait if isinstance(portrait, str) and portrait else None}
+            'portrait': portrait if isinstance(portrait, str) and portrait else None,
+            'ethics': frozenset(e for e in eth if isinstance(e, str)) if isinstance(eth, list) and eth else None,
+            'origin': origin if isinstance(origin, str) and origin else None,
+            'civics': frozenset(x for x in civ if isinstance(x, str)) if isinstance(civ, list) else None}
 
 
 @lru_cache(maxsize=1)
@@ -239,12 +257,23 @@ def _leaf(k: str, v, facts: dict) -> bool | None:
         return None if not facts.get('portrait') else v == facts['portrait']
     if k == 'has_authority':
         return None if not facts.get('authority') else v == facts['authority']
+    if k == 'is_scope_type':      # _leaf is only asked where the scope is our country
+        return v == 'country'
+    if k == 'has_ethic':
+        return None if facts.get('ethics') is None else v in facts['ethics']
+    if k == 'has_origin':
+        return None if not facts.get('origin') else v == facts['origin']
+    if k == 'has_civic':
+        return None if facts.get('civics') is None else v in facts['civics']
+    if k == 'has_valid_civic':    # a civic we do not have is not valid; one we have can still be invalid (its own
+        return None if facts.get('civics') is None or v in facts['civics'] else False   # conditions are not read here)
     return None
 
 
-def trigger_holds(trig, facts: dict, root_is_country: bool) -> bool | None:
+def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | None = None) -> bool | None:
     """Does this trigger block hold for our country? None = undecided. A country fact counts only where the scope is
-    known to be our country: at the root of a country_event, or inside `owner = { }`. Explicit stack, no recursion."""
+    known to be our country: at the root of a country_event, inside `owner = { }`, or inside `controller = { }` when
+    `root_type` (the event's type) is a ship or fleet event. Explicit stack, no recursion."""
     top = _pairs(trig)
     if top is None:
         return None
@@ -270,7 +299,7 @@ def trigger_holds(trig, facts: dict, root_is_country: bool) -> bool | None:
         f[3] += 1
         if k in _LOGIC:
             sub = [k, False, _pairs(v), 0, [], f[5]]
-        elif k in _TO_OUR_COUNTRY:
+        elif k in _TO_OUR_COUNTRY or (k == 'controller' and not f[5] and root_type in _CONTROLLER_ROOTS):
             sub = ['AND', False, _pairs(v), 0, [], True]
         elif k not in _KIND_TRIGGERS and k in scripted and isinstance(v, str) and v in ('yes', 'no'):
             sub = ['AND', v == 'no', _pairs(scripted[k]), 0, [], f[5]]
@@ -297,12 +326,321 @@ def pick_desc(d: dict | None, facts: dict | str | None) -> str | None:
     root_is_country = d.get('type') == 'country_event'
     held = []
     for v, t in zip(variants, trigs):
-        h = True if not v.get('conditional') else trigger_holds(t, facts, root_is_country)
+        h = True if not v.get('conditional') else trigger_holds(t, facts, root_is_country, d.get('type'))
         if h is None:
             return None
         if h:
             held.append(v)
     return held[0]['text'] if len(held) == 1 else None
+
+
+# ---- [Scope.Function] commands in the window text ----
+# The localisation text of an event carries bracket commands: "[gateway_system.GetName]", "[Owner.GetResearchers]"
+# (minister 2221.12: list_popups printed them as written). The game resolves them in the scope of the open popup, and that
+# scope is in the save: player_event = { id event country scope = { type id root? from? saved_event_target = { type id
+# name } ... } } (from nests; saved_event_target repeats and also sits inside the nested from). Scope type strings seen
+# so far: country, ship, fleet, galactic_object, first_contact, war. Only what the player's own window shows is produced:
+# our own objects, systems the popup itself names, countries we have met. Anything else stays as written.
+_TOKEN = re.compile(r'\[([A-Za-z_][A-Za-z0-9_:]*(?:\.[A-Za-z_][A-Za-z0-9_:]*)+)\]')
+_FROMS = re.compile(r'(?:from)+\Z')
+_LEADER = '#leader'       # our own marker for a leader reached through `ruler`; no save scope type is assumed for leaders
+_PLANET = '#planet'       # the same for a planet reached through `capital` (the save's scope type for planets: not seen yet)
+_KIND_OF = {'country': 'country', 'ship': 'ship', 'fleet': 'fleet', 'galactic_object': 'system', _LEADER: 'leader',
+            _PLANET: 'planet'}
+
+
+def _listed(v) -> list:
+    return v if isinstance(v, list) else [] if v is None else [v]
+
+
+def has_commands(event_id: str) -> bool:
+    """Does the window text of this event (title, description(s), option texts, tooltips) hold a bracket command?"""
+    d = get(event_id) or {}
+    texts = [d.get('title'), d.get('desc')] + [v.get('text') for v in d.get('desc_variants') or []]
+    for o in d.get('options') or []:
+        texts.append(o.get('text'))
+        texts.extend(o.get('tooltip') or [])
+    return any(isinstance(t, str) and _TOKEN.search(t) for t in texts)
+
+
+def popup_scope(snap, player_event_id, event: str | None = None) -> dict | None:
+    """The scope block of one of OUR open popups in this snapshot. None = the snapshot has no such popup of ours (it
+    predates the popup, belongs to another game, or the popup is another country's); {} = it is there without a scope."""
+    try:
+        me = str(snap.player_country_id())
+        rows = _listed(snap._section_any('player_event'))
+    except Exception:  # noqa: BLE001
+        return None
+    for e in rows:
+        if isinstance(e, dict) and str(e.get('id')) == str(player_event_id):
+            if str(e.get('country')) != me or (event and e.get('event') != event):
+                return None
+            return e['scope'] if isinstance(e.get('scope'), dict) else {}
+    return None
+
+
+_DEFINED_TEXT = re.compile(rb'\bdefined_text\s*=\s*\{')
+_BRACE_OR_QUOTE = re.compile(rb'[{}"]')
+_DEFINED_NAME = re.compile(rb'\bname\s*=\s*"?([A-Za-z0-9_]+)"?')
+
+
+@lru_cache(maxsize=1)
+def _scripted_loc() -> dict[str, bytes | None]:
+    """name (lower case) -> the body of its `defined_text` block in the game's common/scripted_loc (comments removed): the
+    custom commands such as GetResearchers, 1393 names in 4.6.2. Nothing is parsed here - parsing all 30 files took 2.4 s,
+    too long for the event watcher, which is a new process each time; _defined_text() parses the one block asked for.
+    A name defined twice maps to None (which one wins: not known)."""
+    out: dict[str, bytes | None] = {}
+    for p in sorted((config.GAME_DIR / 'common' / 'scripted_loc').glob('*.txt')):
+        try:
+            data = strip_comments(p.read_bytes())
+        except OSError:
+            continue
+        pos = 0
+        while True:
+            h = _DEFINED_TEXT.search(data, pos)
+            if h is None:
+                break
+            depth, in_str, end = 1, False, None
+            for m in _BRACE_OR_QUOTE.finditer(data, h.end()):
+                c = m.group()
+                if c == b'"':
+                    in_str = not in_str
+                elif not in_str:
+                    depth += 1 if c == b'{' else -1
+                    if depth == 0:
+                        end = m.start()
+                        break
+            if end is None:          # an unclosed block: the rest of this file is not read
+                break
+            body = data[h.end():end]
+            nm = _DEFINED_NAME.search(body)
+            if nm:
+                n = nm.group(1).decode('ascii', 'replace').lower()
+                out[n] = None if n in out else body
+            pos = end + 1
+    return out
+
+
+@lru_cache(maxsize=256)
+def _defined_text(name: str) -> dict | None:
+    """The parsed `defined_text` block of this name (lower case), or None: unknown, defined twice, does not parse, or the
+    block found is not the one of that name (the index takes the first `name =` in a block)."""
+    body = _scripted_loc().get(name)
+    if body is None:
+        return None
+    try:
+        x = parse_script(body)
+    except Exception:  # noqa: BLE001
+        return None
+    return x if isinstance(x, dict) and isinstance(x.get('name'), str) and x['name'].lower() == name else None
+
+
+def scripted_text(name: str, facts: dict | None) -> str | None:
+    """The text a scripted-loc command gives for OUR country, or None when that is not certain. Rules from the game's own
+    000_example.txt: every `text` whose trigger holds is a candidate; `random` defaults to yes (several candidates = a
+    random pick, not predicted here); `random = no` takes the highest weight, ties the first; `default` when none holds."""
+    x = _defined_text(name.lower())
+    if not isinstance(x, dict) or not isinstance(facts, dict):
+        return None
+    held = []
+    for t in _listed(x.get('text')):
+        if not isinstance(t, dict) or not isinstance(t.get('localization_key'), str):
+            return None
+        h = True if t.get('trigger') is None else trigger_holds(t['trigger'], facts, True)
+        if h is None:
+            return None
+        if h:
+            held.append(t)
+    if not held:
+        key = x.get('default')
+    elif len(held) == 1 or (x.get('random') == 'no' and not any('weight' in t for t in held)):
+        key = held[0]['localization_key']
+    else:
+        return None
+    return _loc(key) if isinstance(key, str) and key in table() else None
+
+
+class TextScope:
+    """Resolves bracket commands of one popup's text. `scope` = popup_scope(); `facts` = country_facts() of our country
+    (None: scripted-loc commands stay as written); `event_type` = 'country_event' / 'situation_event' / ...
+    Scope heads: This, Root, From / FromFrom..., event_target:<name>, a saved target's bare name; anything else is read as
+    a link from This. Links: owner, solar_system, fleet, ruler, capital (our own country only). Commands: GetName, GetAdj, GetRulerName and, for our own
+    country, the game's scripted loc. Names are case-insensitive, as in the game. No recursion.
+    `notes` collects, for a command that stays as written, what its scope is when that can be named."""
+
+    def __init__(self, snap, scope: dict | None, facts: dict | None = None, event_type: str | None = None):
+        self.snap, self.scope = snap, scope if isinstance(scope, dict) else {}
+        self.facts, self.event_type = facts if isinstance(facts, dict) else None, event_type
+        self.me = str(snap.player_country_id())
+        self.this = self._obj(self.scope) or ('', '')     # ('', '') = a scope whose kind we do not know
+        self.notes: dict[str, str] = {}
+        self._fleets: set[str] | None = None
+        self._known: set[str] | None = None
+        self.targets: dict[str, tuple[str, str]] = {}
+        node, depth = self.scope, 0
+        while isinstance(node, dict) and depth < 8:       # the top level first: it is the innermost scope
+            for t in _listed(node.get('saved_event_target')):
+                o = self._obj(t)
+                if o and isinstance(t.get('name'), str):
+                    self.targets.setdefault(t['name'].lower(), o)
+            node, depth = node.get('from'), depth + 1
+
+    @staticmethod
+    def _obj(node) -> tuple[str, str] | None:
+        if isinstance(node, dict) and isinstance(node.get('type'), str) and node.get('id') is not None:
+            return node['type'], str(node['id'])
+        return None
+
+    def _ours(self) -> set[str]:
+        if self._fleets is None:
+            c = self.snap.countries().get(self.me)
+            refs = (c.get('fleets_manager') or {}).get('owned_fleets') if isinstance(c, dict) else None
+            self._fleets = {str(r['fleet']) for r in _listed(refs) if isinstance(r, dict) and r.get('fleet') is not None}
+        return self._fleets
+
+    def _met(self, cid: str) -> bool:
+        if self._known is None:
+            self._known = {str(x) for x in self.snap.known_country_ids()}
+        return cid == self.me or cid in self._known
+
+    def _our_fleet_of_ship(self, ship_id: str) -> str | None:
+        sh = self.snap._section('ships').get(ship_id)
+        fid = str(sh.get('fleet')) if isinstance(sh, dict) and sh.get('fleet') is not None else None
+        return fid if fid in self._ours() else None
+
+    def _link(self, obj: tuple[str, str], link: str) -> tuple[str, str] | None:
+        t, i = obj
+        us = ('country', self.me)
+        if t == 'ship':
+            fid = self._our_fleet_of_ship(i)
+            if fid is None:
+                return None
+            if link == 'fleet':
+                return 'fleet', fid
+            t, i = 'fleet', fid                            # owner / solar_system of a ship = those of its fleet
+        if link == 'owner':
+            if t == 'country':
+                return t, i
+            if t == 'fleet':
+                return us if i in self._ours() else None
+            # the popup is ours, so the situation it is about is ours (the save's type string for it: not relied on)
+            return us if t not in _KIND_OF and (t, i) == self.this and self.event_type == 'situation_event' else None
+        if link == 'solar_system' and t == 'fleet' and i in self._ours():
+            f = self.snap._section('fleet').get(i)
+            origin = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin') if isinstance(f, dict) else None
+            return ('galactic_object', str(origin)) if origin is not None else None
+        if link == 'ruler' and t == 'country' and self._met(i):
+            c = self.snap.countries().get(i)
+            return (_LEADER, str(c['ruler'])) if isinstance(c, dict) and c.get('ruler') is not None else None
+        if link == 'capital' and obj == us:
+            # country.capital is the capital's colony id, not its planet id (docs/re_notes.md 2026-12-14)
+            c = self.snap.countries().get(i)
+            pid = self.snap._colony_to_planet().get(str(c['capital'])) if isinstance(c, dict) and c.get('capital') is not None else None
+            return (_PLANET, str(pid)) if pid is not None else None
+        return None
+
+    def _resolve(self, parts: list[str]) -> tuple[str, str] | None:
+        head, rest = parts[0], parts[1:]
+        if head == 'this':
+            obj = self.this
+        elif head == 'root':
+            obj = self._obj(self.scope.get('root')) or self.this
+        elif _FROMS.match(head):
+            node = self.scope
+            for _ in range(len(head) // 4):
+                node = node.get('from') if isinstance(node, dict) else None
+            obj = self._obj(node)
+        elif head.startswith('event_target:'):
+            obj = self.targets.get(head[len('event_target:'):])
+        elif head in self.targets:
+            obj = self.targets[head]
+        else:
+            obj, rest = self.this, parts
+        for link in rest:
+            if obj is None:
+                return None
+            obj = self._link(obj, link)
+        return obj
+
+    def _name(self, obj: tuple[str, str]) -> str | None:
+        t, i = obj
+        if t == 'country':
+            c = self.snap.countries().get(i) if self._met(i) else None
+            return (render(c.get('name')) or None) if isinstance(c, dict) else None
+        if t == 'ship':
+            sh = self.snap._section('ships').get(i) if self._our_fleet_of_ship(i) else None
+            return (render(sh.get('name')) or None) if isinstance(sh, dict) else None
+        if t == 'fleet':
+            f = self.snap._section('fleet').get(i) if i in self._ours() else None
+            return (render(f.get('name')) or None) if isinstance(f, dict) else None
+        if t == 'galactic_object':
+            return self.snap._system_name(i) or None
+        if t == _LEADER:
+            return self.snap._leader_name(i) or None
+        if t == _PLANET:      # only reached through our own capital
+            pl = (self.snap._section('planets').get('planet') or {}).get(i)
+            return (render(pl.get('name')) or None) if isinstance(pl, dict) else None
+        return None
+
+    def value(self, path: str) -> str | None:
+        """The text of one command ('Root.GetName'), or None = leave it as written."""
+        parts = path.split('.')
+        func, where = parts[-1].lower(), '.'.join(parts[:-1])
+        obj = self._resolve([x.lower() for x in parts[:-1]])
+        if obj is None:
+            return None
+        t, i = obj
+        out = None
+        if func == 'getname':
+            out = self._name(obj)
+        elif t == 'country' and self._met(i):
+            c = self.snap.countries().get(i)
+            if func == 'getadj':
+                out = (render(c.get('adjective')) or None) if isinstance(c, dict) and c.get('adjective') else None
+            elif func == 'getrulername':
+                r = self._link(obj, 'ruler')
+                out = self._name(r) if r else None
+            elif i == self.me:
+                out = scripted_text(func, self.facts)
+        if out is None and obj != ('country', self.me):
+            name = self._name(obj)
+            if name:
+                self.notes[where] = f'{_KIND_OF[t]} {name}'
+        return out
+
+    def text(self, t):
+        """`t` with every command we can resolve replaced; the rest, and anything that fails, stays as written."""
+        if not isinstance(t, str) or '[' not in t:
+            return t
+
+        def sub(m):
+            try:
+                v = self.value(m.group(1))
+            except Exception:  # noqa: BLE001
+                v = None
+            return v if isinstance(v, str) and v else m.group(0)
+        return _TOKEN.sub(sub, t)
+
+
+def our_facts(snap) -> dict | None:
+    """country_facts() of the player's country in this snapshot; None when it cannot be read."""
+    try:
+        return country_facts(snap.countries().get(str(snap.player_country_id())), snap._section('species_db'))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def text_scope(snap, player_event_id, d: dict | None, facts: dict | None) -> TextScope | None:
+    """The resolver for one open popup (`d` = get(event id)), or None: no snapshot, or the snapshot does not hold this
+    popup of ours - the text then stays as written."""
+    if snap is None or not d:
+        return None
+    try:
+        scope = popup_scope(snap, player_event_id, d.get('event'))
+        return None if scope is None else TextScope(snap, scope, facts, d.get('type'))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _option_tooltips(option: dict, name_key: str | None) -> list[str]:
@@ -410,7 +748,8 @@ def get(event_id: str) -> dict | None:
     descs = _descriptions(d.get('desc'))
     out = {'event': event_id, 'type': etype, 'title_key': title_key, 'title': _loc(title_key),
            # one description -> desc; several (each with its own trigger) -> desc None + desc_variants, the window shows
-           # the one whose trigger holds. [Root.GetName]-style commands are left as written (scope unknown here).
+           # the one whose trigger holds. [Root.GetName]-style commands are left as written: they need the scope of
+           # the open popup (TextScope, applied by the popup listing).
            'desc': descs[0]['text'] if len(descs) == 1 else None,
            'kind': kind, 'kind_reason': why, 'options': options, 'file': path.name}
     if len(descs) > 1:

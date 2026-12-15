@@ -41,18 +41,18 @@ def _events_since(ctx, cursor: str | None = None, max_age_s: float = 0) -> dict:
 
 # ---------------- 事件弹窗：列出 / 替皇帝选选项（DLL 读游戏内存 + 调游戏自己的"点选项"函数） ----------------
 
-def _our_facts(ctx) -> dict | None:
-    """What a description trigger may ask about our country (events_db.country_facts: empire kind, country flags, founder
-    species portrait). These hardly change, so a snapshot of any age will do. None when there is none to read."""
-    from . import events_db
+def _snap_at_hand(ctx):
+    """The snapshot we already have, whatever its age (nothing is exported for it); None when there is none."""
     try:
-        s = ctx.snapshot(1e9)
-        return events_db.country_facts(s.country(None)[1], s._section('species_db'))
+        return ctx.snapshot(1e9)
     except Exception:  # noqa: BLE001
         return None
 
 
-def _popup_view(p: dict, facts: dict | str | None = None) -> dict:
+def _popup_view(p: dict, facts: dict | str | None = None, snap=None) -> dict:
+    """One list_popups row. `facts` = events_db.country_facts of our country (picks the description variant, feeds the
+    scripted-loc commands); `snap` = a snapshot that holds this popup: the [Scope.Function] commands of the text are then
+    resolved in the popup's own scope (events_db.TextScope). Without it the text stays as written."""
     from . import events_db
     d = None
     try:
@@ -87,6 +87,20 @@ def _popup_view(p: dict, facts: dict | str | None = None) -> dict:
             out['desc'] = picked
         else:
             out['desc_variants'] = d['desc_variants']
+    ts = events_db.text_scope(snap, p.get('player_event_id'), d, facts if isinstance(facts, dict) else None)
+    if ts is not None:      # new objects throughout: `d` is the cached event
+        out['title'], out['desc'] = ts.text(out['title']), ts.text(out['desc'])
+        if out.get('desc_variants'):
+            out['desc_variants'] = [{**v, 'text': ts.text(v.get('text'))} for v in out['desc_variants']]
+        opts = []
+        for o in out['options']:
+            o = {**o, 'text': ts.text(o.get('text'))}
+            if isinstance(o.get('tooltip'), list):
+                o['tooltip'] = [ts.text(t) for t in o['tooltip']]
+            opts.append(o)
+        out['options'] = opts
+        if ts.notes:        # a command left as written whose scope can still be named
+            out['scopes'] = dict(ts.notes)
     return out
 
 
@@ -155,15 +169,38 @@ def auto_answer_notification(ctx, popup: dict) -> dict:
 @action('list_popups', '当前开着的事件弹窗（直接读游戏内存，不导出存档，只读）。每个选项带 index（answer_event 用）、内部名、文本；'
         'desc = the window text (desc_variants when the event has several, each behind its own trigger); option tooltip = '
         'its tooltip texts, effects_shown = the script of its visible effects (what the window summarises; hidden effects '
-        'left out, [Root.GetName]-style commands not resolved). '
+        'left out). [Scope.GetName]-style commands of the text are resolved in the popup\'s own scope (names of our objects, '
+        'of systems, of countries we have met; scripted loc for our country); one that cannot be resolved stays as '
+        'written, `scopes` then names what it talks about when that is known. Needs a snapshot that holds the popup: one '
+        'export when the snapshot at hand predates a popup whose text has such commands. '
         'shown_known=true 时只列游戏界面实际显示的选项，false 时列全部（含各思潮变体，界面只显示其中一部分）')
 def _list_popups(ctx) -> dict:
     r = ctx.pipe().list_popups()
     if not r.get('ok'):
         raise RuntimeError(r.get('error') or r)
     pops = r.get('popups', [])
-    facts = _our_facts(ctx) if pops else None
-    return {'popups': [_popup_view(p, facts) for p in pops]}
+    if not pops:
+        return {'popups': []}
+    from . import config, events_db
+    from .actions_core import repin_fresh
+    snap = _snap_at_hand(ctx)
+
+    def missing(s) -> bool:   # a popup whose text has commands and that this snapshot does not hold
+        for p in pops:
+            try:
+                if p.get('key') and events_db.has_commands(p['key']) and (
+                        s is None or events_db.popup_scope(s, p.get('player_event_id'), p['key']) is None):
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+    if config.TRIGGER != 'manual' and missing(snap):
+        try:
+            snap = repin_fresh(ctx)
+        except Exception:  # noqa: BLE001 - the export failed: the text stays as written
+            pass
+    facts = events_db.our_facts(snap) if snap is not None else None
+    return {'popups': [_popup_view(p, facts, snap) for p in pops]}
 
 
 @action('answer_event', '【会改动游戏，须皇帝在本会话批准】替皇帝点事件弹窗的选项——调用游戏自己的"点选项"函数，和在界面上点按钮完全一样'
@@ -179,7 +216,9 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept
     pid = int(player_event_id)
     if pid not in pops:
         raise ValueError(f'没有开着的弹窗 player_event_id={pid}（当前：{sorted(pops)}）')
-    view = _popup_view(pops[pid], _our_facts(ctx))
+    from . import events_db
+    snap = _snap_at_hand(ctx)
+    view = _popup_view(pops[pid], events_db.our_facts(snap) if snap is not None else None, snap)
     all_opts = _popup_view({**pops[pid], 'shown_options': None})['options']
     if isinstance(option, int) or (isinstance(option, str) and option.strip().lstrip('-').isdigit()):
         idx = int(option)

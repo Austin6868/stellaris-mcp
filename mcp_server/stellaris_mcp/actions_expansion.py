@@ -362,7 +362,10 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
     # Every station a constructor is building or has queued, from the fleets' own orders: the game's dry run usually
     # refuses a claimed planet, so counting the ordered rows of `targets` said 0 with 8 on order (minister 2215.09.01).
     rows = []
-    for pid, o in sorted(ordered.items(), key=lambda kv: (kv[1].get('state') != 'building', int(kv[0]))):
+    def _queue_pos(kv):  # building first, then each constructor's queue in the order it will be worked
+        oid = str(kv[1].get('order_id') or '')
+        return (kv[1].get('state') != 'building', str(kv[1].get('fleet_id')), int(oid) if oid.isdigit() else 1 << 30, int(kv[0]))
+    for pid, o in sorted(ordered.items(), key=_queue_pos):
         p = pl.get(str(pid)) or {}
         rows.append({'planet_id': int(pid), 'name': _planet_label(p) if p else None, **o})
     n_build = sum(1 for x in rows if x.get('state') == 'building')

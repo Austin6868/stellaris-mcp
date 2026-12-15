@@ -1806,3 +1806,32 @@ Eliathion order vanished: fleet idle on 2214.03.01, influence untouched. Re-orde
   the queued construction orders now cannot pay, the result carries `queued_orders_warning`. It comes after the spend
   (the generic wrapper does not know costs beforehand): the minister can still buy the resource or cancel before unpausing.
 - Built and unit-tested (tests/unit/test_outpost_alloys.py).
+
+## 2026-12-14: load_game "crash" that was not one; queued station prices; stale queued build orders
+Verified (Windows event log, bridge log, process list):
+- load_game #1 at 19:03:51 (pid 34848) ended with "game process exited" and `crash_dump: stellaris_20261203_011636`.
+  That folder was eleven days old: the code took the newest folder under `crashes/` whatever its age. No crash folder
+  was written for this launch, the bridge log has no "detached (process exit)" line, the only record is a Windows
+  `AppHangTransient` at 19:06:25 (window not responding in the loading screen). So the process was closed or killed from
+  outside while loading; who did it is not known. Fix: `_crash_folder_since(t0)` names a folder only when it is newer
+  than this launch, and the error text says which of the two cases it is.
+- A Windows "Application Error" record (stellaris.exe, ntdll.dll, 0xc0000005, offset 0x1a12d) is written a few seconds
+  after launch on most launches, healthy ones included (pid 35020: record 19:07:16, still running long after; pid 34848
+  logged for 26 s after its record). About 20 such records in 12 days. It is not fatal and is not evidence of a crash.
+  Origin unknown (TODO: not investigated; the 14:09 launch that day had none).
+- `load_game` clears `civilian_orders.json`, which held the last paid price per station class (`_price`). After the
+  reload only a mining station had started, so two queued research stations were unpriced and the queued-cost warning
+  went from minerals 800 to 600. Fix: mining / research stations fall back to `@civilian_station_cost`
+  (`common/scripted_variables/03_scripted_variables_ships.txt`, 100; used by ship sizes mining_station and
+  research_station in the branch `country_uses_bio_ships = no`; bio ships pay food x `@mineral_to_food_cost_ratio`),
+  marked estimated; the text now says how many orders have no price. Checked on the 2215.03.03 dump: 5 orders,
+  minerals 500, 0 unpriced, research priced from the file.
+Unit-tested only (no stale order was in the queue any more when I looked):
+- `queued_build_costs` leaves out and lists (`stale`) queued orders the game cannot build: target planet already has
+  `shipclass_orbital_station` (planet 4349 Kehines IIa = station 867 while fleet 409 still had it queued, minister
+  report), or the same planet is being built / queued earlier by any constructor. Surfaced by `stale_build_orders` in
+  game_alerts (`queued_build_cannot_be_built`), idle_report and the per-turn construction block. Whether the game
+  charges or silently drops such an order when its turn comes was not observed.
+Not built: cancelling one queued fleet order (the UI has no such command either: the queue is replaced by a new
+non-append order), and the refusal "This Ship is already performing this order" for an identical re-post is the game's
+own validator text.

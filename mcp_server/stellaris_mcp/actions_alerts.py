@@ -1033,6 +1033,9 @@ def _collect(ctx, s) -> list:
         for w in queued_build_shortfalls(s):
             add('queued_builds_exceed_stock', w['text'], {'resource': w['resource']},
                 title='Queued builds exceed stock', priority='HIGH')
+        for d in stale_build_orders(s):
+            add('queued_build_cannot_be_built', d['text'], {'fleet_id': d['fleet_id'], 'planet_id': d['planet_id']},
+                title='Queued build order cannot be built', priority='MEDIUM')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'queued build cost check failed: {type(e).__name__}: {e}', priority='LOW')
     try:
@@ -1275,6 +1278,33 @@ def outpost_alloy_base() -> float | None:
     return _OUTPOST_ALLOYS[0]
 
 
+_CIV_STATION: list = []
+
+
+def civilian_station_cost() -> float | None:
+    """@civilian_station_cost of the game's scripted variables: the minerals of ship sizes mining_station and
+    research_station (common/ship_sizes/00_ship_sizes.txt, the branch for an empire without bio ships; with bio ships the
+    game charges food instead) before cost modifiers. Read from the files, never assumed; None when not found."""
+    if not _CIV_STATION:
+        val = None
+        try:
+            from . import config
+            for f in sorted((config.GAME_DIR / 'common' / 'scripted_variables').glob('*.txt')):
+                m = re.search(r'^\s*@civilian_station_cost\s*=\s*([0-9.]+)', f.read_text(encoding='utf-8-sig', errors='replace'), re.M)
+                if m:
+                    val = float(m.group(1))
+                    break
+        except (OSError, ValueError):
+            val = None
+        _CIV_STATION.append(val)
+    return _CIV_STATION[0]
+
+
+_STATION_CLASSES = ('shipclass_mining_station', 'shipclass_research_station')
+_STATION_PRICE_SOURCE = ('game files @civilian_station_cost (minerals, base value for an empire without bio ships; cost '
+                         'modifiers change it)')
+
+
 def _outpost_base_price() -> dict:
     """{'influence': EXPANSION_COST_BASE, 'alloys': @outpost_cost} from the game files; a missing value is left out."""
     return {r: v for r, v in (('influence', expansion_cost_base()), ('alloys', outpost_alloy_base())) if v}
@@ -1332,20 +1362,52 @@ def _constructor_orders(s):
 
 
 def queued_build_costs(s) -> dict:
-    """{'cost': {resource: total}, 'orders': n, 'unpriced': n, 'estimated': {class: source}, 'by_class': {class: n}} for
-    our constructors' queued build orders. A queued order carries no cost in the save; the game charges it when the order
+    """{'cost': {resource: total}, 'orders': n, 'unpriced': n, 'estimated': {class: source}, 'by_class': {class: n},
+    'stale': [...]} for our constructors' queued build orders. A queued order carries no cost in the save; the game charges it when the order
     starts (the current order then shows `resources`) and drops it without a message when the stock is short at that
     moment (campaign 9, 2205: a queued outpost vanished with influence 74 against 75). Queued ones are priced from
     1) a started order of the same class in this snapshot, 2) the last started order seen (civilian_orders.json `_price`),
-    3) outposts only: EXPANSION_COST_BASE influence + @outpost_cost alloys of the game files, base values (distance adds
-    influence, modifiers change both). 2) and 3) are marked estimated.
+    3) the game files' base values: outposts EXPANSION_COST_BASE influence + @outpost_cost alloys (distance adds
+    influence), mining / research stations @civilian_station_cost minerals; cost modifiers change all of them.
+    2) and 3) are marked estimated. Campaign 9, 2214.12: load_game clears civilian_orders.json, so without 3) the two
+    queued research stations lost their price and the warning went from minerals 800 to 600 across a reload.
+    'stale' = queued orders left out of the sum because the game cannot build them: the planet already has a station
+    (save: planet `shipclass_orbital_station`), or the same target is being built / queued earlier (a planet holds one
+    mining or research station). Each row: fleet_id, fleet, planet_id, planet, class, order_id, reason, other_fleet.
     2491.02: dozens of 100-mineral stations took minerals from ~3400 to 404 while the monthly net looked fine."""
-    price, pending = {}, []
-    for _fid, _f, key, b in _constructor_orders(s):
+    from .localisation import render
+    P = (s._section('planets') or {}).get('planet') or {}
+    rows = list(_constructor_orders(s))
+    price, pending, stale, taken = {}, [], [], {}
+
+    def target(b):
+        pid, cls = str((b.get('deposit_holder') or {}).get('id')), b.get('class')
+        return pid, cls, (pid if cls in _STATION_CLASSES else (pid, cls))
+
+    def fleet_name(fid, f):
+        return render(f.get('name')) or fid
+
+    for fid, f, key, b in rows:
         if isinstance(b.get('resources'), dict) and b.get('in_progress') != 'yes':
             price.setdefault(b.get('class'), {r: _f_float(v) for r, v in b['resources'].items()})
-        if key == 'order':
-            pending.append(b.get('class'))
+        if key == 'current_order':
+            taken.setdefault(target(b)[2], fleet_name(fid, f))
+    for fid, f, key, b in rows:
+        if key != 'order':
+            continue
+        pid, cls, slot = target(b)
+        p = P.get(pid) or {}
+        reason = other = None
+        if cls in _STATION_CLASSES and p.get('shipclass_orbital_station') is not None:
+            reason = 'station_exists'
+        elif slot in taken:
+            reason, other = 'duplicate', taken[slot]
+        if reason:
+            stale.append({'fleet_id': fid, 'fleet': fleet_name(fid, f), 'planet_id': pid, 'planet': render(p.get('name')) or pid,
+                          'class': cls, 'order_id': b.get('order_id'), 'reason': reason, 'other_fleet': other})
+            continue
+        taken[slot] = fleet_name(fid, f)
+        pending.append(cls)
     estimated = {}
     seen = _civ_state(s).get('_price') or {}
     for cls in set(pending) - set(price):
@@ -1355,6 +1417,9 @@ def queued_build_costs(s) -> dict:
         elif cls == 'shipclass_starbase' and _outpost_base_price():
             price[cls] = _outpost_base_price()
             estimated[cls] = _BASE_PRICE_SOURCE
+        elif cls in _STATION_CLASSES and civilian_station_cost():
+            price[cls] = {'minerals': civilian_station_cost()}
+            estimated[cls] = _STATION_PRICE_SOURCE
     cost, unpriced, by_class = {}, 0, {}
     for cls in pending:
         by_class[cls] = by_class.get(cls, 0) + 1
@@ -1363,7 +1428,23 @@ def queued_build_costs(s) -> dict:
             continue
         for r, v in price[cls].items():
             cost[r] = cost.get(r, 0.0) + v
-    return {'cost': cost, 'orders': len(pending), 'unpriced': unpriced, 'estimated': estimated, 'by_class': by_class}
+    return {'cost': cost, 'orders': len(pending), 'unpriced': unpriced, 'estimated': estimated, 'by_class': by_class,
+            'stale': stale}
+
+
+def stale_build_orders(s) -> list:
+    """Queued build orders the game cannot carry out (see queued_build_costs 'stale'), each with a `text` line."""
+    out = []
+    for d in queued_build_costs(s)['stale']:
+        kind = str(d['class']).replace('shipclass_', '').replace('_', ' ')
+        why = ('the planet already has a station' if d['reason'] == 'station_exists'
+               else f"{d['other_fleet']} is building or has queued the same target earlier")
+        out.append(dict(d, text=(
+            f"{d['fleet']} (fleet {d['fleet_id']}) has a queued {kind} order for {d['planet']} (planet {d['planet_id']}) that "
+            f"cannot be built: {why}. It is left out of the queued cost. A build order the game cannot carry out has been "
+            'dropped together with the orders queued behind it before, so re-issue that constructor\'s queue without it '
+            '(a new order without append replaces the queue)')))
+    return out
 
 
 def queued_build_shortfalls(s) -> list:
@@ -1390,7 +1471,9 @@ def queued_build_shortfalls(s) -> list:
             text = (f"{qb['orders']} queued construction orders will cost {r} {v:.0f}, stock {have:.0f} (net {net:+.0f}/month; "
                     'each order is charged when it starts and dropped if it cannot be paid'
                     + (f', {outposts} of them outpost(s): an outpost costs alloys as well as influence' if r == 'alloys' and outposts else '')
-                    + ') - buy ahead (market / set_monthly_trade) or trim the queues')
+                    + ') - buy ahead (market / set_monthly_trade) or trim the queues'
+                    + (f"; {qb['unpriced']} more order(s) have no known price and are not in this sum" if qb['unpriced'] else '')
+                    + (f" [estimated from: {'; '.join(sorted(set(qb['estimated'].values())))}]" if qb['estimated'] else ''))
         out.append({'resource': r, 'cost': round(v, 1), 'stock': round(have, 1), 'net': round(net, 2), 'orders': qb['orders'],
                     'outposts': outposts, 'estimated': bool(qb['estimated']), 'text': text})
     return out
@@ -1486,6 +1569,7 @@ def construction_text(s) -> str:
     """Per-turn hook block: construction orders that were dropped, and queued ones the stock cannot pay."""
     lines = ['  ! ' + dropped_order_text(d) for d in dropped_civilian_orders(s)]
     lines += ['  ! ' + w['text'] for w in queued_build_shortfalls(s)]
+    lines += ['  ! ' + d['text'] for d in stale_build_orders(s)]
     if not lines:
         return ''
     return '\n'.join([f'[Construction orders] snapshot {s.date}'] + lines)

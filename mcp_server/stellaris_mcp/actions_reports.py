@@ -488,6 +488,9 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
         for w in actions_alerts.queued_build_shortfalls(s):
             todo.append({'what': 'queued_builds_exceed_stock', 'resource': w['resource'], 'cost': w['cost'], 'stock': w['stock'],
                          'net_per_month': w['net'], 'cost_is_estimate': w['estimated'], 'hint': w['text']})
+        for d in actions_alerts.stale_build_orders(s):
+            todo.append({'what': 'queued_build_cannot_be_built', 'fleet_id': d['fleet_id'], 'name': d['fleet'],
+                         'planet_id': d['planet_id'], 'planet': d['planet'], 'reason': d['reason'], 'hint': d['text']})
     except Exception as e:  # noqa: BLE001
         errors.append(f'construction orders: {e}')
     # 6) 弹窗

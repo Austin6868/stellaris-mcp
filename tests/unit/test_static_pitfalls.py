@@ -674,3 +674,83 @@ def test_answer_proposal_only_answers_what_is_addressed_to_us():
             if "'diplo_answer'" in p.read_text(encoding='utf-8') or '"diplo_answer"' in p.read_text(encoding='utf-8'):
                 users.append(rel)
     assert sorted(users) == ['mcp_server/stellaris_mcp/actions_diplomacy.py', 'tools/health_check.py'], users
+
+
+def test_load_game_names_only_a_crash_folder_of_this_launch(tmp_path):
+    """Campaign 9, 2214.12: the game was closed from outside during a load and load_game answered 'probably crashed' with
+    `crash_dump: stellaris_20261203_011636`, a folder eleven days old (it took the newest folder whatever its age). The
+    field must name a folder written since this launch or be None."""
+    import os
+
+    from stellaris_mcp import actions_lifecycle as L
+    old, new = tmp_path / 'stellaris_20261203_011636', tmp_path / 'stellaris_20261214_190500'
+    old.mkdir()
+    os.utime(old, (1_000_000.0, 1_000_000.0))
+    assert L._crash_folder_since(2_000_000.0, tmp_path) is None
+    new.mkdir()
+    os.utime(new, (2_000_030.0, 2_000_030.0))
+    assert L._crash_folder_since(2_000_000.0, tmp_path) == new.name
+    assert L._crash_folder_since(2_000_000.0, tmp_path / 'missing') is None
+    src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'actions_lifecycle.py').read_text(encoding='utf-8')
+    assert 'crashes[-1]' not in src, 'the newest crash folder of any age is not the crash of this launch'
+
+
+def test_queued_stations_are_priced_from_the_game_files_and_stale_orders_are_named(tmp_path, monkeypatch):
+    """Campaign 9, 2214.12: the hook said 'queued orders will cost minerals 800' before a load_game and 600 after it:
+    load_game clears civilian_orders.json, the research-station price learned from a started order was gone and two
+    queued research stations silently became unpriced. Also: an order for a planet that already had a station stayed in
+    the sum. Now: mining / research stations fall back to @civilian_station_cost of the game files (marked estimated),
+    the text says how many orders have no price, and stale / duplicate orders are left out of the sum and named."""
+    from stellaris_mcp import actions_alerts as A
+
+    def order(pid, cls, oid, **more):
+        return {'build_orbital_station_order': dict({'deposit_holder': {'type': '0', 'id': pid}, 'order_id': oid, 'class': cls}, **more)}
+
+    fleets = {
+        '409': {'ship_class': 'shipclass_constructor', 'name': {'key': 'Amazon'},
+                'order': [order('10', 'shipclass_mining_station', '1'), order('11', 'shipclass_research_station', '2'),
+                          order('12', 'shipclass_mining_station', '3'),      # 12 already has a station
+                          order('14', 'shipclass_observation_station', '4')]},  # no price anywhere
+        '2': {'ship_class': 'shipclass_constructor', 'name': {'key': 'Nile'},
+              'order': [order('10', 'shipclass_mining_station', '5'), order('13', 'shipclass_research_station', '6')]},
+    }
+
+    class Snap:
+        date = '2214.12.03'
+
+        def player_country_id(self):
+            return 0
+
+        def country(self, _cid):
+            return '0', {'fleets_manager': {'owned_fleets': [{'fleet': '409'}, {'fleet': '2'}]}}
+
+        def _section(self, name):
+            if name == 'fleet':
+                return fleets
+            return {'planet': {'12': {'name': {'key': 'Kehines IIa'}, 'shipclass_orbital_station': '867'}}} if name == 'planets' else {}
+
+        def owned_system_ids(self):
+            return []
+
+        def _system_name(self, sid):
+            return None
+
+    monkeypatch.setattr(A, 'CIV_ORDERS', tmp_path / 'civilian_orders.json')  # empty, as right after load_game
+    monkeypatch.setattr(A, '_CIV_STATION', [100.0])
+    monkeypatch.setattr(A.actions_economy, 'economy_state',
+                        lambda s: {'stock': {'minerals': 250.0}, 'net': {'minerals': 20.0}, 'monthly_trades_effect': {}})
+    qb = A.queued_build_costs(Snap())
+    assert qb['cost'] == {'minerals': 300.0}, qb
+    assert qb['orders'] == 4 and qb['unpriced'] == 1
+    assert set(qb['estimated']) == {'shipclass_mining_station', 'shipclass_research_station'}
+    assert sorted((d['fleet_id'], d['planet_id'], d['reason']) for d in qb['stale']) == [
+        ('2', '10', 'duplicate'), ('409', '12', 'station_exists')], qb['stale']
+    short = A.queued_build_shortfalls(Snap())
+    assert [w['resource'] for w in short] == ['minerals'] and '1 more order' in short[0]['text'], short
+    text = A.construction_text(Snap())
+    assert 'Kehines IIa' in text and 'already has a station' in text and 'Nile' in text, text
+    monkeypatch.setattr(A, '_CIV_STATION', [None])  # file value not found: unpriced, never an assumed number
+    qb = A.queued_build_costs(Snap())
+    assert qb['cost'] == {} and qb['unpriced'] == 4
+    for rel in ('mcp_server/stellaris_mcp/actions_reports.py',):
+        assert 'stale_build_orders(' in (ROOT / rel).read_text(encoding='utf-8'), rel

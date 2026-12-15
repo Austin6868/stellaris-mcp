@@ -262,6 +262,22 @@ def _restore_layout() -> str:
     return 'window layout + dock restored (tools/launch_game.py --place-only, detached)'
 
 
+def _crash_folder_since(t0: float, root=None) -> str | None:
+    """Name of the newest crash folder (`<user dir>/crashes/stellaris_*`) written at or after t0 (epoch seconds), None when
+    there is none. Campaign 9, 2214.12: a failed load answered with the newest folder of any age, eleven days old, and
+    called an outside close a crash."""
+    from . import config
+    best = None
+    try:
+        for d in (root or config.USER_DIR / 'crashes').glob('stellaris_*'):
+            m = d.stat().st_mtime
+            if m >= t0 and (best is None or m > best[0]):
+                best = (m, d.name)
+    except OSError:
+        return None
+    return best[1] if best else None
+
+
 def _game_processes() -> int:
     import subprocess
     out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq stellaris.exe', '/NH'], capture_output=True, text=True,
@@ -349,10 +365,14 @@ def _load_game_locked(ctx, target, meta) -> dict:
         # The game can crash while loading (minister 2417: divide by zero ~45 s after launch). Without this check the call
         # waited the full 4 minutes holding the load lock, and retries were refused meanwhile.
         if _t.time() - t0 > 20 and not _game_processes():
-            from pathlib import Path as _P
-            crashes = sorted((_P.home() / 'Documents' / 'Paradox Interactive' / 'Stellaris' / 'crashes').glob('stellaris_*'))
-            return {'ok': False, 'steps': steps, 'error': '游戏进程在读档过程中退出了（多半崩溃），可以直接重试 load_game',
-                    'crash_dump': crashes[-1].name if crashes else None}
+            crash = _crash_folder_since(t0)
+            return {'ok': False, 'steps': steps, 'crash_dump': crash,
+                    'error': ('the game process exited while loading the save. '
+                              + (f'It wrote crash folder {crash}: a crash. ' if crash else
+                                 'No crash folder was written for this launch, so it is not a crash the game caught: the '
+                                 'process was closed or killed from outside, or died without a report (2026-12-14: closed '
+                                 'from outside while its window was not responding in the loading screen). ')
+                              + 'load_game can be retried as it is')}
         try:
             state = _lifecycle(pipe).get('state')
             if state == 'in_game':

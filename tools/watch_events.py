@@ -37,6 +37,19 @@ from stellaris_mcp.pipe import BridgeError, PipeClient  # noqa: E402
 DESC_MAX = 700
 
 
+def our_facts() -> dict | None:
+    """What a description trigger may ask about our country (events_db.country_facts), from the newest state dump on
+    disk; nothing is exported for this. None when there is no dump or it cannot be read - the variants are then all
+    printed, as before."""
+    try:
+        from stellaris_mcp import config
+        from stellaris_mcp.gamestate import Snapshot
+        s = Snapshot(config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt')
+        return events_db.country_facts(s.country(None)[1], s._section('species_db'))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def describe(ev: dict) -> dict:
     out = {'type': 'event_popup', 'player_event_id': ev.get('player_event_id'), 'event': ev.get('key'),
            'repeat': ev.get('repeat', False)}
@@ -48,7 +61,11 @@ def describe(ev: dict) -> dict:
     if d:
         out['title'] = d.get('title')
         out['kind'] = d.get('kind')
-        desc = d.get('desc') or ' / '.join(v['text'] for v in d.get('desc_variants') or [] if v.get('text'))
+        desc = d.get('desc')
+        if not desc and d.get('desc_variants'):
+            # several variants: the one whose trigger holds for our country (minister 2219.10: the first one printed was
+            # the text for non-human empires); all of them when that cannot be decided
+            desc = events_db.pick_desc(d, our_facts()) or ' / '.join(v['text'] for v in d['desc_variants'] if v.get('text'))
         if desc:  # the push line stays short; list_popups has the whole text and every variant
             out['desc'] = desc if len(desc) <= DESC_MAX else desc[:DESC_MAX] + ' ... (run_action list_popups has the rest)'
         opts = [{'index': i, 'text': o.get('text') or o.get('key'), **events_db.option_extras(o)}

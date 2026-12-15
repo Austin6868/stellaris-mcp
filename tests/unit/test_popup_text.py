@@ -38,6 +38,35 @@ country_event = {
 	desc = { text = test.10.desc.gestalt trigger = { owner = { is_gestalt = yes } } }
 	option = { name = test.10.A }
 }
+situation_event = {
+	id = test.15
+	title = test.15.name
+	desc = {
+		text = test.15.desc.standard
+		trigger = { owner = { is_human_prescripted_empire = no NOR = { has_country_flag = human_plantoid is_human_species = yes } is_gestalt = no } }
+	}
+	desc = { text = test.15.desc.machine trigger = { owner = { is_machine_empire = yes } } }
+	desc = { text = test.15.desc.hive trigger = { owner = { is_hive_empire = yes } } }
+	desc = {
+		text = test.15.desc.human
+		trigger = { owner = { OR = { is_human_prescripted_empire = yes has_country_flag = human_plantoid is_human_species = yes } is_gestalt = no } }
+	}
+	option = { name = test.15.A }
+}
+planet_event = {
+	id = test.16
+	title = test.15.name
+	desc = { text = test.15.desc.standard trigger = { has_planet_flag = odd_planet } }
+	desc = { text = test.15.desc.human trigger = { owner = { is_human_species = yes } } }
+	option = { name = test.15.A }
+}
+planet_event = {
+	id = test.17
+	title = test.15.name
+	desc = { text = test.15.desc.standard trigger = { owner = { loop_a = yes } } }
+	desc = { text = test.15.desc.human trigger = { is_human_species = yes } }
+	option = { name = test.15.A }
+}
 country_event = {
 	id = test.20
 	title = test.20.name # a title = { with braces
@@ -63,20 +92,39 @@ LOC = '''l_english:
  test.10.desc:0 "The labyrinth moved."
  test.10.desc.gestalt:0 "We sense it moved."
  test.10.A:0 "Odd."
+ test.15.name:0 "Attention Seeking"
+ test.15.desc.standard:0 "A broadcast from the stars."
+ test.15.desc.machine:0 "Signal logged."
+ test.15.desc.hive:0 "We hear it."
+ test.15.desc.human:0 "Old Earth radio."
+ test.15.A:0 "Noted."
  test.20.name:0 "Comments"
  test.20.desc:0 "Text."
  test.20.A:0 "Fine."
+'''
+SCRIPTED = '''
+is_human_species = {
+	OR = {
+		species_portrait = human
+		species_portrait = human_legacy # the old portrait
+	}
+}
+is_human_prescripted_empire = { OR = { has_country_flag = human_1 has_country_flag = human_2 } }
+loop_a = { loop_b = yes loop_b = yes }
+loop_b = { loop_a = yes loop_a = yes }
 '''
 
 
 @pytest.fixture
 def game(tmp_path, monkeypatch):
+    (tmp_path / 'common' / 'scripted_triggers').mkdir(parents=True)
+    (tmp_path / 'common' / 'scripted_triggers' / '00_test.txt').write_text(SCRIPTED, encoding='utf-8')
     (tmp_path / 'events').mkdir()
     (tmp_path / 'events' / 'test_events.txt').write_text(EVENTS, encoding='utf-8')
     (tmp_path / 'localisation' / 'english').mkdir(parents=True)
     (tmp_path / 'localisation' / 'english' / f'test_l_{config.LANGUAGE}.yml').write_text(LOC, encoding='utf-8-sig')
     monkeypatch.setattr(config, 'GAME_DIR', tmp_path)
-    caches = (events_db._index, events_db.get, localisation.table)
+    caches = (events_db._index, events_db.get, events_db._scripted_triggers, localisation.table)
     for c in caches:
         c.cache_clear()
     yield
@@ -166,3 +214,50 @@ def test_empire_kind_from_the_authority():
     assert events_db.empire_kind('auth_hive_mind') == 'hive'
     assert events_db.empire_kind('auth_machine_intelligence') == 'machine'
     assert events_db.empire_kind(None) is None
+
+
+def _facts(authority='auth_democratic', flags=('human_1',), portrait='human'):
+    country = {'government': {'authority': authority}, 'founder_species_ref': 7}
+    if flags is not None:
+        country['flags'] = {f: 62808 for f in flags}
+    return events_db.country_facts(country, {'7': {'portrait': portrait}} if portrait else None)
+
+
+def test_description_variant_is_decided_from_country_flags_and_species(game):
+    """Minister 2219.10 (situation.15 "Attention Seeking"): list_popups gave `desc: null` and the watcher printed the first
+    variant, the one for non-human empires, although the human one is ours. The triggers ask for a country flag and the
+    species portrait through scripted triggers (is_human_prescripted_empire, is_human_species), not only the empire kind."""
+    d = events_db.get('test.15')
+    assert events_db.pick_desc(d, _facts()) == 'Old Earth radio.'                                    # the UNE
+    assert events_db.pick_desc(d, _facts(flags=(), portrait='human_legacy')) == 'Old Earth radio.'   # a custom human empire
+    assert events_db.pick_desc(d, _facts(flags=(), portrait='mam1')) == 'A broadcast from the stars.'
+    assert events_db.pick_desc(d, _facts('auth_machine_intelligence', (), 'mam1')) == 'Signal logged.'
+    assert events_db.pick_desc(d, _facts('auth_hive_mind', (), 'human')) == 'We hear it.'
+    # a fact we do not have leaves it undecided: no guess
+    assert events_db.pick_desc(d, _facts(flags=None)) == 'Old Earth radio.'     # the portrait alone settles it
+    assert events_db.pick_desc(d, _facts(flags=None, portrait='mam1')) is None
+    assert events_db.pick_desc(d, _facts(flags=(), portrait=None)) is None
+    assert events_db.pick_desc(d, 'regular') is None
+
+
+def test_description_variant_stays_undecided_on_other_triggers(game):
+    """A trigger about something else (a planet flag), a scripted trigger that calls itself, and a country fact asked
+    outside `owner = { }` in an event whose root is not a country: no pick, and no hang."""
+    assert events_db.pick_desc(events_db.get('test.16'), _facts()) is None
+    assert events_db.pick_desc(events_db.get('test.17'), _facts()) is None
+
+
+def test_popup_and_watcher_show_the_variant_of_our_country(game, monkeypatch):
+    p = {'player_event_id': 89, 'key': 'test.15', 'n_options': 1, 'option_keys': ['test.15.option.0'], 'shown_options': [0]}
+    view = actions_events._popup_view(p, _facts())
+    assert view['desc'] == 'Old Earth radio.' and 'desc_variants' not in view
+    view = actions_events._popup_view(p)
+    assert view['desc'] is None and len(view['desc_variants']) == 4
+    assert all(set(v) <= {'text', 'conditional', 'when'} for v in view['desc_variants'])   # the parsed trigger stays private
+    import json
+    json.dumps(events_db.get('test.15'))
+    import watch_events
+    monkeypatch.setattr(watch_events, 'our_facts', _facts)
+    assert watch_events.describe(p)['desc'] == 'Old Earth radio.'
+    monkeypatch.setattr(watch_events, 'our_facts', lambda: None)
+    assert watch_events.describe(p)['desc'].startswith('A broadcast from the stars. / Signal logged.')

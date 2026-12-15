@@ -1907,3 +1907,25 @@ Verified (unit tests, old-vs-new parse over the 31 game folders the actions read
   ran `close_start_screen`, which posts RETURN to the game window, on the campaign in progress (19:48, no event popup
   and no diplomacy window open then, so most likely nothing happened). The action is now marked as a write; static
   check `test_actions_that_press_keys_or_click_are_marked`. A sweep of live actions must start from an explicit list.
+
+## 2026-12-14: event description variants are picked by evaluating their triggers for our country
+Verified read-only against the live dump (campaign 9, UNE) and by unit tests; not yet seen through the live
+`list_popups` with a popup open.
+- An event's `desc = { trigger = { ... } text = key }` blocks are alternatives; the UI shows the one whose trigger
+  holds. The old kind-only regex could not decide `situation.15` (four variants keyed on country flags and
+  `species_portrait`), so the popup listed every variant.
+- `events_db.trigger_holds(trig, facts, root_is_country)` is a three-valued (True / False / None = unknown),
+  non-recursive evaluator (explicit frame stack, depth 24, 4000 steps). It knows AND / OR / NOT / NOR / NAND,
+  `owner = { }` (switches to country scope), scripted triggers used as `name = yes|no` (expanded from
+  `common/scripted_triggers/*.txt`, 1812 of them, parsed once in 0.05 s) and these leaves: `is_regular_empire`,
+  `is_hive_empire`, `is_machine_empire`, `is_gestalt`, `has_country_flag`, `has_authority`, `species_portrait`.
+  Country facts count only at the root of a `country_event` or inside `owner`; any other scope or leaf is unknown.
+- `events_db.country_facts(country, species_db)` reads kind, authority, the country `flags` block and the founder
+  species portrait from the save. A country without a `flags` block gives flags = unknown, not "no flags".
+- `pick_desc` answers only when every variant is decided and exactly one is True; otherwise the caller keeps the
+  old behaviour (all variants listed). Conservative on purpose: a wrong description is worse than a long one.
+- Coverage for our country: 1041 events have several variants, 273 are decided. Leaves that most often leave a
+  variant undecided: `has_government` 530, `has_ethic` 302, `has_valid_civic` 170, `owner_species` 96,
+  `has_origin` 95. Ethics / civics / origin are in the save and could be added the same way.
+- `tools/watch_events.py` uses the same picker with facts from the dump on disk (0.25 s); it falls back to the
+  joined variants when the dump cannot be read.

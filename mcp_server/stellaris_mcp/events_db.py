@@ -136,7 +136,7 @@ _NOT_EFFECTS = frozenset(('name', 'icon', 'trigger', 'allow', 'exclusive_trigger
 
 def _descriptions(desc) -> list[dict]:
     """`desc = key` or one / several `desc = { text = key trigger = { ... } }`: [{'text', 'conditional', 'when'}] in file
-    order; `when` is the variant's trigger as script (only on a conditional one)."""
+    order; `when` is the variant's trigger as script and `_trigger` the parsed block (only on a conditional one)."""
     out = []
     for v in (desc if isinstance(desc, Repeated) else [desc]):
         key = v if isinstance(v, str) else (v.get('text') if isinstance(v, dict) else None)
@@ -145,16 +145,27 @@ def _descriptions(desc) -> list[dict]:
             out.append({'text': _loc(key), 'conditional': trig is not None})
             if trig is not None:
                 out[-1]['when'] = _script(trig) if isinstance(trig, dict) else str(trig)
+                out[-1]['_trigger'] = trig
     return out
 
 
-# The empire kinds a description trigger may ask for, as the game's scripted triggers define them (common/
-# scripted_triggers, read 2026-12-14): is_hive_empire = has_authority auth_hive_mind, is_machine_empire = has_authority
-# auth_machine_intelligence, is_gestalt = has_ethic ethic_gestalt_consciousness (the two gestalt authorities require it),
-# is_regular_empire = a normal country type without that ethic.
+# ---- which description variant the window shows to us ----
+# Each variant's trigger is evaluated against what we know about our own country: the empire kind (from the authority),
+# its country flags and the portrait of its founder species. Three-valued: True / False / None = it asks for something
+# not read here. The game's scripted triggers (common/scripted_triggers) are expanded, so `is_human_species = yes`
+# becomes its species_portrait list. Minister 2219.10, situation.15: every variant sits behind
+# `owner = { is_human_prescripted_empire ... has_country_flag ... is_human_species ... is_gestalt ... }`.
+#
+# The empire kinds as the game's scripted triggers define them (read 2026-12-14): is_hive_empire = has_authority
+# auth_hive_mind, is_machine_empire = has_authority auth_machine_intelligence, is_gestalt = has_ethic
+# ethic_gestalt_consciousness (the two gestalt authorities require it), is_regular_empire = a normal country type without
+# that ethic. They are answered from the kind and not expanded.
 _KIND_TRIGGERS = {'is_regular_empire': {'regular'}, 'is_hive_empire': {'hive'}, 'is_machine_empire': {'machine'},
                   'is_gestalt': {'hive', 'machine'}}
-_KIND_WHEN = re.compile(r'^(?:owner = \{ )?(\w+) = (yes|no)(?: \})?$')
+_LOGIC = frozenset(('AND', 'OR', 'NOR', 'NOT', 'NAND'))
+_TO_OUR_COUNTRY = frozenset(('owner',))   # the popup is ours: the owner of its situation / planet / fleet / pop is us
+_EVAL_DEPTH = 24      # nested blocks + scripted-trigger expansions; a scripted trigger that calls itself ends here
+_EVAL_STEPS = 4000
 
 
 def empire_kind(authority: str | None) -> str | None:
@@ -164,26 +175,129 @@ def empire_kind(authority: str | None) -> str | None:
     return {'auth_hive_mind': 'hive', 'auth_machine_intelligence': 'machine'}.get(authority, 'regular')
 
 
-def _variant_holds(v: dict, kind: str) -> bool | None:
-    """Does a description variant apply to an empire of this kind? None = its trigger asks for something else."""
-    if not v.get('conditional'):
-        return True
-    m = _KIND_WHEN.match(v.get('when') or '')
-    if not m or m.group(1) not in _KIND_TRIGGERS:
+def country_facts(country: dict | None, species_db: dict | None = None) -> dict:
+    """What a description trigger may ask about our own country, from its save block (+ the species table for the
+    founder's portrait): {'kind', 'authority', 'flags', 'portrait'}; a value that could not be read is None, and a trigger
+    asking for it stays undecided (a country block without a `flags` block counts as not read, not as "no flags")."""
+    c = country if isinstance(country, dict) else {}
+    authority = (c.get('government') or {}).get('authority') if isinstance(c.get('government'), dict) else None
+    flags = c.get('flags')
+    sp = (species_db or {}).get(str(c.get('founder_species_ref'))) if isinstance(species_db, dict) else None
+    portrait = sp.get('portrait') if isinstance(sp, dict) else None
+    return {'kind': empire_kind(authority), 'authority': authority if isinstance(authority, str) else None,
+            'flags': frozenset(flags) if isinstance(flags, dict) else None,
+            'portrait': portrait if isinstance(portrait, str) and portrait else None}
+
+
+@lru_cache(maxsize=1)
+def _scripted_triggers() -> dict[str, dict]:
+    """name -> parsed body of every scripted trigger of the game (1812 in 4.6.2, 0.05 s). A file that does not parse is
+    skipped: its triggers stay unknown, which only leaves a description undecided."""
+    out: dict[str, dict] = {}
+    for p in sorted((config.GAME_DIR / 'common' / 'scripted_triggers').glob('*.txt')):
+        try:
+            d = parse_script(p.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(d, dict):
+            out.update({k: v for k, v in d.items() if k != '_values' and isinstance(v, dict)})
+    return out
+
+
+def _pairs(block) -> list[tuple] | None:
+    """(key, value) pairs of a parsed block, a repeated key once per value; None when it is not a plain block."""
+    if not isinstance(block, dict) or block.get('_values') or '_op' in block or '_tag' in block:
         return None
-    return (kind in _KIND_TRIGGERS[m.group(1)]) == (m.group(2) == 'yes')
+    out: list[tuple] = []
+    for k, v in block.items():
+        if k == '_values':
+            continue
+        if isinstance(v, Repeated):
+            out.extend((k, x) for x in v)
+        else:
+            out.append((k, v))
+    return out
 
 
-def pick_desc(d: dict | None, kind: str | None) -> str | None:
-    """The one description variant the window shows to our empire, when every variant's trigger only asks for the
-    owner's empire kind and exactly one holds. Anything else (another trigger, two that hold, kind unknown) -> None:
-    the caller lists the variants with their conditions instead of guessing."""
+def _combine(op: str, res: list) -> bool | None:
+    if op in ('AND', 'NAND'):
+        v = False if any(r is False for r in res) else None if any(r is None for r in res) else True
+    else:  # OR; NOR and NOT (the game reads NOT with several children as NOR) are its negation
+        v = True if any(r is True for r in res) else None if any(r is None for r in res) else False
+    return v if v is None or op in ('AND', 'OR') else not v
+
+
+def _leaf(k: str, v, facts: dict) -> bool | None:
+    if not isinstance(v, str):
+        return None
+    if k in _KIND_TRIGGERS:
+        kind = facts.get('kind')
+        return None if kind is None or v not in ('yes', 'no') else (kind in _KIND_TRIGGERS[k]) == (v == 'yes')
+    if k == 'has_country_flag':
+        return None if facts.get('flags') is None else v in facts['flags']
+    if k == 'species_portrait':   # country scope: the portrait of the country's own species
+        return None if not facts.get('portrait') else v == facts['portrait']
+    if k == 'has_authority':
+        return None if not facts.get('authority') else v == facts['authority']
+    return None
+
+
+def trigger_holds(trig, facts: dict, root_is_country: bool) -> bool | None:
+    """Does this trigger block hold for our country? None = undecided. A country fact counts only where the scope is
+    known to be our country: at the root of a country_event, or inside `owner = { }`. Explicit stack, no recursion."""
+    top = _pairs(trig)
+    if top is None:
+        return None
+    scripted = _scripted_triggers()
+    # frame: [operator, negate the result, pairs, next index, results, scope is our country]
+    stack: list[list] = [['AND', False, top, 0, [], root_is_country]]
+    steps = 0
+    while True:
+        f = stack[-1]
+        if f[3] >= len(f[2]):
+            v = _combine(f[0], f[4])
+            if f[1] and v is not None:
+                v = not v
+            stack.pop()
+            if not stack:
+                return v
+            stack[-1][4].append(v)
+            continue
+        steps += 1
+        if steps > _EVAL_STEPS:
+            return None
+        k, v = f[2][f[3]]
+        f[3] += 1
+        if k in _LOGIC:
+            sub = [k, False, _pairs(v), 0, [], f[5]]
+        elif k in _TO_OUR_COUNTRY:
+            sub = ['AND', False, _pairs(v), 0, [], True]
+        elif k not in _KIND_TRIGGERS and k in scripted and isinstance(v, str) and v in ('yes', 'no'):
+            sub = ['AND', v == 'no', _pairs(scripted[k]), 0, [], f[5]]
+        else:
+            f[4].append(_leaf(k, v, facts) if f[5] else None)
+            continue
+        if sub[2] is None or len(stack) >= _EVAL_DEPTH:
+            f[4].append(None)
+        else:
+            stack.append(sub)
+
+
+def pick_desc(d: dict | None, facts: dict | str | None) -> str | None:
+    """The one description variant the window shows to our empire: every variant's trigger is decided for our country and
+    exactly one holds. Anything else (a trigger about something not read here, two that hold, no facts) -> None, and the
+    caller lists the variants with their conditions instead of guessing. `facts` = country_facts(); a bare empire kind
+    ('regular' / 'hive' / 'machine') is accepted too."""
     variants = (d or {}).get('desc_variants') or []
-    if not variants or kind is None:
+    trigs = (d or {}).get('_desc_triggers') or []
+    if isinstance(facts, str):
+        facts = {'kind': facts}
+    if not variants or not isinstance(facts, dict) or len(trigs) != len(variants):
         return None
+    root_is_country = d.get('type') == 'country_event'
     held = []
-    for v in variants:
-        h = _variant_holds(v, kind)
+    for v, t in zip(variants, trigs):
+        h = True if not v.get('conditional') else trigger_holds(t, facts, root_is_country)
         if h is None:
             return None
         if h:
@@ -300,5 +414,6 @@ def get(event_id: str) -> dict | None:
            'desc': descs[0]['text'] if len(descs) == 1 else None,
            'kind': kind, 'kind_reason': why, 'options': options, 'file': path.name}
     if len(descs) > 1:
-        out['desc_variants'] = descs
+        out['desc_variants'] = [{k: v for k, v in x.items() if k != '_trigger'} for x in descs]
+        out['_desc_triggers'] = [x.get('_trigger') for x in descs]   # parsed, for pick_desc; never shown
     return out

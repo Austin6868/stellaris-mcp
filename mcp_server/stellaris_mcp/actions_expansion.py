@@ -363,8 +363,8 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
     return {'snapshot_date': s.date, 'checked_with_fleet': fid, 'constructors': [c['fleet_id'] for c in cons], 'targets': out,
             'free_targets': len(out) - n_ord, 'already_ordered': n_ord,
             'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选）。被拒的（已有站、缺科技如 Zro）不列。'
-                    'ordered = a constructor is already building it or has it queued (the game would still accept a second '
-                    'order for the same planet): do not order those again'}
+                    'ordered = a constructor is already building it or has it queued (the game does not always '
+                    'refuse a second order for the same planet): do not order those again'}
 
 
 def _station_orders(s) -> dict:

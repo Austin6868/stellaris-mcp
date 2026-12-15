@@ -1855,3 +1855,9 @@ does with a duplicate is still unknown); tick.py leaves ordered targets out of t
 Same report, verified by the minister live: outpost `payment` + `queue_payment_warning` matched its own count (7 queued
 stations x 100 minerals = 700; orders in progress not counted). Influence showed 75 where the game had asked 76 on
 2215.03.03: one point of difference, unexplained.
+Live check after the merge (2215.07.01, read-only dry runs): `list_station_targets` returned 0 targets, and
+`build_station {fleet 2, planet 4856, append, dry_run}` was refused by the game with "Another Ship is performing or has
+finished performing this order." while the save showed 4856 queued on fleet 409 (`duplicate_warning` named it). So the
+game does refuse a duplicate at least sometimes; why the minister's tick on 2215.06.03 still listed 4856 is not
+explained (TODO(RE): when the game registers a queued order as claimed). The `ordered` mark covers the cases it lets through.
+The `ordered` row itself has not been seen live yet (nothing was listed); the duplicate warning has.

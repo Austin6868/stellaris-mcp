@@ -1363,8 +1363,9 @@ def _constructor_orders(s):
 
 def station_orders_by_planet(s) -> dict:
     """{planet_id: {fleet_id, fleet, state: 'building' | 'queued', order_id}} for the mining / research stations our
-    constructors are building or have queued. The game's build dry run accepts a planet that is already in a queue, so
-    target lists must mark these themselves (minister 2215.06: planet 4856 was offered as unbuilt while queued)."""
+    constructors are building or have queued. The game's build dry run does not always refuse a planet that is already in a queue
+    (minister 2215.06: planet 4856 was offered as unbuilt while queued on fleet 409; on 2215.07.01 the same dry run was
+    refused with "Another Ship is performing or has finished performing this order"), so target lists mark these themselves."""
     from .localisation import render
     out = {}
     for fid, f, key, b in _constructor_orders(s):

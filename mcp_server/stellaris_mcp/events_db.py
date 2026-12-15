@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import config
-from .clausewitz import parse_bytes
+from .clausewitz import Repeated, parse_bytes
 from .localisation import table
 
 _ID_LINE = re.compile(rb'^\s*id\s*=\s*"?([A-Za-z0-9_.\-]+)"?', re.M)
@@ -59,6 +59,29 @@ def _extract_block(data: bytes, id_pos: int) -> tuple[str, bytes] | None:
 
 _FMT = re.compile(r'§.|£[a-z_]+£?')
 _REF = re.compile(r'\$([A-Za-z0-9_.\-]+)\$')
+def _strip_comments(body: bytes) -> bytes:
+    """Script comments ('#' to the end of the line, outside quotes) removed. parse_bytes is the save-dump parser and knows
+    no comments: `name = situation.5.A #investigate it` gave the option the bare values '#investigate', 'it', and a
+    commented-out effect was read as a real one."""
+    out = bytearray()
+    i, n, in_str = 0, len(body), False
+    while i < n:
+        j_q, j_h = body.find(b'"', i), (-1 if in_str else body.find(b'#', i))
+        if j_h >= 0 and (j_q < 0 or j_h < j_q):  # a comment starts before the next quote
+            out += body[i:j_h]
+            k = body.find(b'\n', j_h)
+            i = n if k < 0 else k
+        elif j_q >= 0:
+            out += body[i:j_q + 1]
+            in_str = not in_str
+            i = j_q + 1
+        else:
+            out += body[i:]
+            break
+    return bytes(out)
+
+
+_SPACES = re.compile(r' {2,}')  # an icon code between two spaces leaves a double space
 
 
 def _loc(key: str | None) -> str | None:
@@ -70,7 +93,7 @@ def _loc(key: str | None) -> str | None:
     t = tbl.get(key, key)
     for _ in range(3):
         t = _REF.sub(lambda m: tbl[m.group(1)] if m.group(1) in tbl else m.group(0), t)
-    return _FMT.sub('', t)
+    return _SPACES.sub(' ', _FMT.sub('', t)).replace('\\n', '\n')
 
 
 def _classify(options: list[dict], hide_window: bool) -> tuple[str, str]:
@@ -122,6 +145,92 @@ def _option_dangers(option: dict) -> list[str]:
     return out
 
 
+# What the player reads in an event window besides the title and the option names (minister 2215.08, situation.5):
+# the description, each option's tooltip text and the game's summary of the option's visible effects.
+_NOT_SHOWN = frozenset(('trigger', 'allow', 'exclusive_trigger', 'hidden_effect', 'ai_chance', 'limit', 'icon'))
+_BRANCHES = frozenset(('if', 'else_if', 'else', 'random_list', 'random', 'switch'))
+_NOT_EFFECTS = frozenset(('name', 'icon', 'trigger', 'allow', 'exclusive_trigger', 'ai_chance', 'hidden_effect', 'custom_tooltip',
+                          'default_hide_option', 'is_dialog_only', 'response_text', 'tag', 'custom_gui', 'sound'))
+
+
+def _descriptions(desc) -> list[dict]:
+    """`desc = key` or one / several `desc = { text = key trigger = { ... } }`: [{'text', 'conditional'}] in file order."""
+    out = []
+    for v in (desc if isinstance(desc, Repeated) else [desc]):
+        key = v if isinstance(v, str) else (v.get('text') if isinstance(v, dict) else None)
+        if isinstance(key, str) and key:
+            out.append({'text': _loc(key), 'conditional': isinstance(v, dict) and 'trigger' in v})
+    return out
+
+
+def _option_tooltips(option: dict, name_key: str | None) -> list[str]:
+    """Tooltip texts of an option, in file order: the `<option name>.tooltip` localisation key when the game files have
+    one (no script names that key: situation.5.A.tooltip carries the approach's monthly cost), then every
+    `custom_tooltip` outside hidden_effect and outside the option's own trigger / allow (those hold fail texts).
+    One inside if / else / random_list is prefixed '(conditional)': the window shows it only when the branch applies.
+    Explicit stack, no recursion."""
+    out: list[str] = []
+    if name_key and f'{name_key}.tooltip' in table():
+        out.append(_loc(f'{name_key}.tooltip'))
+    stack = [(None, option, False)]
+    while stack:
+        key, node, cond = stack.pop()
+        if key == 'custom_tooltip':
+            k = node if isinstance(node, str) else (node.get('text') if isinstance(node, dict) else None)
+            if isinstance(k, str) and k:
+                text = ('(conditional) ' if cond else '') + (_loc(k) or k)
+                if text not in out:
+                    out.append(text)
+            continue
+        if isinstance(node, list):
+            stack.extend((key, x, cond) for x in reversed(node))
+        elif isinstance(node, dict):
+            stack.extend((k, v, cond or k in _BRANCHES) for k, v in reversed(list(node.items())) if k not in _NOT_SHOWN)
+    return out
+
+
+def _script(d: dict, drop_top: frozenset = frozenset(), limit: int = 500) -> str:
+    """A parsed block back as one line of script, without hidden_effect and custom_tooltip at any depth (explicit stack)."""
+    out: list[str] = []
+    stack: list = [(k, v) for k, v in reversed(list(d.items())) if k not in drop_top and k != '_values']
+    while stack:
+        it = stack.pop()
+        if isinstance(it, str):
+            out.append(it)
+            continue
+        k, v = it
+        if k in ('hidden_effect', 'custom_tooltip'):
+            continue
+        if isinstance(v, Repeated):
+            stack.extend((k, x) for x in reversed(v))
+            continue
+        op = '='
+        if isinstance(v, dict) and '_op' in v:
+            op, v = v['_op'], v.get('_value')
+        head = f'{k} {op} ' if k is not None else ''
+        if isinstance(v, dict) and '_tag' in v:
+            head, v = f"{head}{v['_tag']} ", v.get('_value')
+        if isinstance(v, dict):
+            out.append(head + '{')
+            stack.append('}')
+            stack.extend((None, x) for x in reversed(v.get('_values') or []))
+            stack.extend((kk, vv) for kk, vv in reversed(list(v.items())) if kk != '_values')
+        elif isinstance(v, list):
+            out.append(head + '{')
+            stack.append('}')
+            stack.extend((None, x) for x in reversed(v))
+        else:
+            out.append(head + (f'"{v}"' if ' ' in str(v) else str(v)))
+    s = ' '.join(out)
+    return s if len(s) <= limit else s[:limit] + ' ...'
+
+
+def option_extras(o: dict) -> dict:
+    """The player-visible extras of a get() option row for a popup listing: {'tooltip': [...], 'effects_shown': '...'}
+    (each only when there is something)."""
+    return {k: o[k] for k in ('tooltip', 'effects_shown') if o.get(k)}
+
+
 @lru_cache(maxsize=512)
 def get(event_id: str) -> dict | None:
     hit = _index().get(event_id)
@@ -133,7 +242,7 @@ def get(event_id: str) -> dict | None:
         return None
     etype, body = blk
     try:
-        d = parse_bytes(body)
+        d = parse_bytes(_strip_comments(body))
     except Exception:
         return None
     if not isinstance(d, dict):
@@ -148,9 +257,20 @@ def get(event_id: str) -> dict | None:
         key = name if isinstance(name, str) else (name.get('text') if isinstance(name, dict) else None)
         options.append({'key': key, 'text': _loc(key),
                         'conditional': any(k in o for k in ('trigger', 'allow', 'exclusive_trigger')),
-                        'danger': _option_dangers(o)})
+                        'danger': _option_dangers(o),
+                        'tooltip': _option_tooltips(o, key),
+                        # what the window's effect summary is generated from: the option's effects outside hidden_effect
+                        # (branches are all listed; the window shows the one that applies)
+                        'effects_shown': _script(o, _NOT_EFFECTS)})
     title = d.get('title')
     title_key = title if isinstance(title, str) else None
     kind, why = _classify(options, d.get('hide_window') == 'yes')
-    return {'event': event_id, 'type': etype, 'title_key': title_key, 'title': _loc(title_key),
-            'kind': kind, 'kind_reason': why, 'options': options, 'file': path.name}
+    descs = _descriptions(d.get('desc'))
+    out = {'event': event_id, 'type': etype, 'title_key': title_key, 'title': _loc(title_key),
+           # one description -> desc; several (each with its own trigger) -> desc None + desc_variants, the window shows
+           # the one whose trigger holds. [Root.GetName]-style commands are left as written (scope unknown here).
+           'desc': descs[0]['text'] if len(descs) == 1 else None,
+           'kind': kind, 'kind_reason': why, 'options': options, 'file': path.name}
+    if len(descs) > 1:
+        out['desc_variants'] = descs
+    return out

@@ -21,8 +21,9 @@ async def extra():
                 return (0 if 'energy' in d else 1, -n)
             # Targets a constructor is already building / has queued are not "unbuilt": the game accepts a duplicate order.
             sts = sorted((x for x in st.get('targets', []) if not x.get('ordered')), key=_dep)
-            n_ord = sum(1 for x in st.get('targets', []) if x.get('ordered'))
-            print(f'STATIONS unbuilt ({len(sts)}, best first; {n_ord} more already building / queued):',
+            # The count comes from the constructors' orders: the game leaves most claimed planets out of `targets`.
+            so = st.get('stations_ordered') or {}
+            print(f"STATIONS unbuilt ({len(sts)}, best first; on order: {so.get('building', 0)} building + {so.get('queued', 0)} queued):",
                   [(x['planet_id'], x['name'], (x.get('deposits') or ['?'])[0]) for x in sts][:10])
             ct = await call(s, 'list_countries', {'max_age_s': 60})
             print('COUNTRIES:', [(c['country_id'], c['name'][:20], c.get('military_power_vs_us')) for c in ct.get('countries', []) if not c.get('is_player')])

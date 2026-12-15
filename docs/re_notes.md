@@ -1861,3 +1861,25 @@ finished performing this order." while the save showed 4856 queued on fleet 409 
 game does refuse a duplicate at least sometimes; why the minister's tick on 2215.06.03 still listed 4856 is not
 explained (TODO(RE): when the game registers a queued order as claimed). The `ordered` mark covers the cases it lets through.
 The `ordered` row itself has not been seen live yet (nothing was listed); the duplicate warning has.
+
+## 2026-12-14: popups carry the description and option tooltips; ordered stations counted from the orders
+Minister gaps, game date 2215.08-09 (situation.5 "The Mysterious Labyrinth", player_event_id 81).
+- `events_db.get()` now returns `desc` (or `desc_variants` = [{text, conditional}] when the event has several `desc = {
+  text = ... trigger = {...} }` blocks; the window shows the one whose trigger holds) and per option `tooltip` (list) and
+  `effects_shown`. `list_popups` rows and the watcher's `event_popup` line pass them on (watcher desc cut at 700 chars).
+- Option tooltip sources, static only (read from the game files, the window itself not compared by me):
+  1. `<option name>.tooltip` localisation key when it exists. `situation.5.A.tooltip` ("This Approach will cost 5 Energy a
+     month.") is named by no script under `events/` or `common/`, so the game must look the key up by convention.
+  2. every `custom_tooltip` of the option outside `hidden_effect` and outside `trigger` / `allow` (those are fail texts);
+     one inside if / else / random_list is prefixed "(conditional)".
+- `effects_shown` = the option's script without hidden_effect / icon / ai_chance / trigger, one line, capped at 500 chars.
+  It is the script the window's effect summary is generated from, not the game's own wording. `[Root.GetName]`-style
+  commands in texts are left unresolved (scope unknown outside the game).
+- Bug found on the way (verified on the live files): `parse_bytes` is the save-dump parser and knows no comments, so
+  `name = situation.5.A #investigate it` gave the option the bare values `#investigate`, `it`, and a commented-out effect
+  counted as a real one (also for the danger check). `events_db._strip_comments` removes them (quote-aware) before the
+  parse. All 10741 indexed ids: same 259 non-event ids unparsed before and after, 0 errors.
+- `list_station_targets`: the game's dry run usually refuses a planet a constructor has claimed, so those never reached
+  `targets` and `already_ordered` said 0 with 8 stations on order (2215.09.01). New `stations_ordered` = {building,
+  queued, total, planets:[{planet_id, name, fleet_id, fleet, state, order_id}]} comes from the fleets' orders;
+  `already_ordered` = its total; `free_targets` = targets without `ordered`. tick.py prints "on order: N building + M queued".

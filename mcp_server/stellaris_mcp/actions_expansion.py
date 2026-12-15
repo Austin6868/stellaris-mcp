@@ -359,12 +359,21 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
                 if str(pid) in ordered:
                     row['ordered'] = ordered[str(pid)]
                 out.append(row)
-    n_ord = sum(1 for t in out if t.get('ordered'))
+    # Every station a constructor is building or has queued, from the fleets' own orders: the game's dry run usually
+    # refuses a claimed planet, so counting the ordered rows of `targets` said 0 with 8 on order (minister 2215.09.01).
+    rows = []
+    for pid, o in sorted(ordered.items(), key=lambda kv: (kv[1].get('state') != 'building', int(kv[0]))):
+        p = pl.get(str(pid)) or {}
+        rows.append({'planet_id': int(pid), 'name': _planet_label(p) if p else None, **o})
+    n_build = sum(1 for x in rows if x.get('state') == 'building')
     return {'snapshot_date': s.date, 'checked_with_fleet': fid, 'constructors': [c['fleet_id'] for c in cons], 'targets': out,
-            'free_targets': len(out) - n_ord, 'already_ordered': n_ord,
+            'free_targets': sum(1 for t in out if not t.get('ordered')), 'already_ordered': len(rows),
+            'stations_ordered': {'building': n_build, 'queued': len(rows) - n_build, 'total': len(rows), 'planets': rows},
             'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选）。被拒的（已有站、缺科技如 Zro）不列。'
                     'ordered = a constructor is already building it or has it queued (the game does not always '
-                    'refuse a second order for the same planet): do not order those again'}
+                    'refuse a second order for the same planet): do not order those again. stations_ordered = every '
+                    'station on order (building / queued, by planet and fleet), also the ones the game leaves out of '
+                    'targets; already_ordered = its total'}
 
 
 def _station_orders(s) -> dict:

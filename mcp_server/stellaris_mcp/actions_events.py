@@ -60,10 +60,16 @@ def _popup_view(p: dict) -> dict:
                      'shown': (i in shown) if isinstance(shown, list) else None})
         if i < len(dangers) and dangers[i]:
             opts[-1]['DANGER'] = dangers[i]
-    return {'player_event_id': p['player_event_id'], 'event': p['key'],
-            'title': d.get('title') if d else None, 'kind': d.get('kind') if d else None,
-            'shown_known': isinstance(shown, list),
-            'options': [o for o in opts if o['shown']] if isinstance(shown, list) else opts}
+        if aligned:
+            opts[-1].update(events_db.option_extras(d['options'][i]))
+    out = {'player_event_id': p['player_event_id'], 'event': p['key'],
+           'title': d.get('title') if d else None, 'desc': d.get('desc') if d else None,
+           'kind': d.get('kind') if d else None,
+           'shown_known': isinstance(shown, list),
+           'options': [o for o in opts if o['shown']] if isinstance(shown, list) else opts}
+    if d and d.get('desc_variants'):
+        out['desc_variants'] = d['desc_variants']
+    return out
 
 
 def _standing_path():
@@ -129,6 +135,9 @@ def auto_answer_notification(ctx, popup: dict) -> dict:
 
 
 @action('list_popups', '当前开着的事件弹窗（直接读游戏内存，不导出存档，只读）。每个选项带 index（answer_event 用）、内部名、文本；'
+        'desc = the window text (desc_variants when the event has several, each behind its own trigger); option tooltip = '
+        'its tooltip texts, effects_shown = the script of its visible effects (what the window summarises; hidden effects '
+        'left out, [Root.GetName]-style commands not resolved). '
         'shown_known=true 时只列游戏界面实际显示的选项，false 时列全部（含各思潮变体，界面只显示其中一部分）')
 def _list_popups(ctx) -> dict:
     r = ctx.pipe().list_popups()

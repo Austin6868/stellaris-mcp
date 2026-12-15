@@ -34,6 +34,9 @@ from stellaris_mcp import events_db  # noqa: E402
 from stellaris_mcp.pipe import BridgeError, PipeClient  # noqa: E402
 
 
+DESC_MAX = 700
+
+
 def describe(ev: dict) -> dict:
     out = {'type': 'event_popup', 'player_event_id': ev.get('player_event_id'), 'event': ev.get('key'),
            'repeat': ev.get('repeat', False)}
@@ -45,7 +48,11 @@ def describe(ev: dict) -> dict:
     if d:
         out['title'] = d.get('title')
         out['kind'] = d.get('kind')
-        opts = [{'index': i, 'text': o.get('text') or o.get('key')} for i, o in enumerate(d.get('options', []))]
+        desc = d.get('desc') or ' / '.join(v['text'] for v in d.get('desc_variants') or [])
+        if desc:  # the push line stays short; list_popups has the whole text and every variant
+            out['desc'] = desc if len(desc) <= DESC_MAX else desc[:DESC_MAX] + ' ... (run_action list_popups has the rest)'
+        opts = [{'index': i, 'text': o.get('text') or o.get('key'), **events_db.option_extras(o)}
+                for i, o in enumerate(d.get('options', []))]
         shown = ev.get('shown_options')
         if isinstance(shown, list) and shown:
             # 游戏界面实际显示的选项（DLL 钩建按钮观察到的）；index 直接给 run_action answer_event 用

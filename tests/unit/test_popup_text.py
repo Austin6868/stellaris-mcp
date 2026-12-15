@@ -1,0 +1,143 @@
+"""A popup carries what the player sees: the description and each option's tooltip (minister 2215.08: list_popups gave
+title + option texts only for situation.5 "The Mysterious Labyrinth"; the monthly energy cost of option A sits in
+`situation.5.A.tooltip`, a localisation key no script names, and had to be read from the game files by hand)."""
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'mcp_server'))
+sys.path.insert(0, str(ROOT / 'tools'))
+
+from stellaris_mcp import actions_events, config, events_db, localisation  # noqa: E402
+
+EVENTS = '''
+situation_event = {
+	id = test.5
+	title = test.5.name
+	desc = test.5.desc
+	option = {
+		name = test.5.A
+		icon = { icon = GFX_x text = icon_text }
+		event_target:new_situation = { set_situation_approach = approach_investigate }
+		hidden_effect = { add_resource = { energy = 9999 } }
+	}
+	option = {
+		name = test.5.B
+		trigger = { custom_tooltip = { fail_text = test.5.fail always = yes } }
+		custom_tooltip = test.5.B.tt
+		if = { limit = { is_gestalt = yes } custom_tooltip = test.5.B.gestalt }
+		ai_chance = { factor = 1 }
+	}
+}
+country_event = {
+	id = test.10
+	title = test.10.name
+	desc = { text = test.10.desc trigger = { owner = { is_gestalt = no } } }
+	desc = { text = test.10.desc.gestalt trigger = { owner = { is_gestalt = yes } } }
+	option = { name = test.10.A }
+}
+country_event = {
+	id = test.20
+	title = test.20.name # a title = { with braces
+	desc = test.20.desc
+	option = {
+		name = test.20.A #investigate it
+		# add_modifier = { modifier = machine_empire_inoculations days = 10 }
+		add_resource = { energy = 5 } # custom_tooltip = test.5.B.tt
+		custom_tooltip = "test.20 # in quotes"
+	}
+}
+'''
+LOC = '''l_english:
+ test.5.name:0 "The Mysterious Labyrinth"
+ test.5.desc:1 "Our colonists on [This.GetName] found a §Ystructure§!."
+ test.5.A:0 "Send a team to investigate."
+ test.5.A.tooltip:0 "This Approach will cost £energy£ §R5§! §YEnergy§! a month."
+ test.5.B:0 "We don't have time for this."
+ test.5.B.tt:0 "Nothing happens."
+ test.5.B.gestalt:0 "The hive forgets."
+ test.5.fail:0 "Never shown as a tooltip of the option's effects."
+ test.10.name:0 "It moves"
+ test.10.desc:0 "The labyrinth moved."
+ test.10.desc.gestalt:0 "We sense it moved."
+ test.10.A:0 "Odd."
+ test.20.name:0 "Comments"
+ test.20.desc:0 "Text."
+ test.20.A:0 "Fine."
+'''
+
+
+@pytest.fixture
+def game(tmp_path, monkeypatch):
+    (tmp_path / 'events').mkdir()
+    (tmp_path / 'events' / 'test_events.txt').write_text(EVENTS, encoding='utf-8')
+    (tmp_path / 'localisation' / 'english').mkdir(parents=True)
+    (tmp_path / 'localisation' / 'english' / f'test_l_{config.LANGUAGE}.yml').write_text(LOC, encoding='utf-8-sig')
+    monkeypatch.setattr(config, 'GAME_DIR', tmp_path)
+    caches = (events_db._index, events_db.get, localisation.table)
+    for c in caches:
+        c.cache_clear()
+    yield
+    for c in caches:
+        c.cache_clear()
+
+
+def test_event_has_its_description(game):
+    assert events_db.get('test.5')['desc'] == 'Our colonists on [This.GetName] found a structure.'
+
+
+def test_option_tooltip_comes_from_the_name_tooltip_key(game):
+    a = events_db.get('test.5')['options'][0]
+    assert a['tooltip'] == ['This Approach will cost 5 Energy a month.']
+
+
+def test_option_tooltip_collects_custom_tooltips_but_not_trigger_fail_texts(game):
+    b = events_db.get('test.5')['options'][1]
+    assert b['tooltip'] == ['Nothing happens.', '(conditional) The hive forgets.']
+
+
+def test_effects_shown_leave_out_hidden_effects(game):
+    a, b = events_db.get('test.5')['options']
+    assert 'set_situation_approach = approach_investigate' in a['effects_shown']
+    assert '9999' not in a['effects_shown'] and 'icon' not in a['effects_shown']
+    assert 'effects_shown' not in b or 'ai_chance' not in b['effects_shown']
+
+
+def test_conditional_descriptions_are_all_listed(game):
+    d = events_db.get('test.10')
+    assert d['desc'] is None
+    assert [v['text'] for v in d['desc_variants']] == ['The labyrinth moved.', 'We sense it moved.']
+    assert all(v['conditional'] for v in d['desc_variants'])
+
+
+POPUP = {'player_event_id': 81, 'key': 'test.5', 'n_options': 2, 'option_keys': ['test.5.option.A', 'test.5.B'],
+         'shown_options': [0, 1]}
+
+
+def test_list_popups_row_has_description_and_option_tooltips(game):
+    v = actions_events._popup_view(POPUP)
+    assert v['desc'].startswith('Our colonists')
+    assert v['options'][0]['tooltip'] == ['This Approach will cost 5 Energy a month.']
+    assert 'approach_investigate' in v['options'][0]['effects_shown']
+    assert 'tooltip' in v['options'][1]
+
+
+def test_watcher_event_has_description_and_option_tooltips(game):
+    import watch_events
+    e = watch_events.describe(POPUP)
+    assert e['desc'].startswith('Our colonists')
+    assert e['options'][0]['tooltip'] == ['This Approach will cost 5 Energy a month.']
+
+
+def test_script_comments_are_not_parsed_as_data(game):
+    """Live game files, situation.5: `name = situation.5.A #investigate it` came back as bare values '#investigate', 'it'
+    in the option; a commented-out add_modifier would have counted as a danger. A '#' inside quotes is not a comment."""
+    d = events_db.get('test.20')
+    assert d['title'] == 'Comments'
+    (o,) = d['options']
+    assert o['key'] == 'test.20.A' and o['text'] == 'Fine.'
+    assert o['effects_shown'] == 'add_resource = { energy = 5 }'
+    assert not o['danger']
+    assert o['tooltip'] == ['test.20 # in quotes']

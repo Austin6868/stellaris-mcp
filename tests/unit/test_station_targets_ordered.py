@@ -80,3 +80,30 @@ def test_build_station_warns_about_a_duplicate_order():
 def test_tick_script_leaves_ordered_targets_out_of_the_unbuilt_line():
     src = (Path(__file__).parents[2] / '.claude/skills/stellaris-minister/scripts/tick.py').read_text(encoding='utf-8')
     assert "x.get('ordered')" in src
+
+
+class RefusingPipe:
+    def request(self, op, **kw):  # the game refuses a planet a constructor has claimed (live 2215.07.01, 2215.09.01)
+        claimed = kw.get('target_id') in (10, 20)
+        return {'game_ok': not claimed, 'output': 'Another Ship is performing or has finished performing this order.' if claimed else 'ok'}
+
+
+class RefusingCtx(Ctx):
+    def pipe(self):
+        return RefusingPipe()
+
+
+def test_ordered_stations_are_counted_when_the_game_refuses_them():
+    """Minister 2215.09.01: fleet 2 was building one station with six queued, fleet 409 had one more; the tick said
+    '0 more already building / queued' because the count only covered targets the game's dry run let through."""
+    r = E._list_station_targets(RefusingCtx())
+    assert [t['planet_id'] for t in r['targets']] == [11]
+    assert r['free_targets'] == 1 and r['already_ordered'] == 2
+    so = r['stations_ordered']
+    assert (so['building'], so['queued'], so['total']) == (1, 1, 2)
+    assert {(x['planet_id'], x['state'], x['fleet_id']) for x in so['planets']} == {(10, 'queued', '409'), (20, 'building', '409')}
+
+
+def test_tick_script_prints_the_ordered_station_count_from_the_orders():
+    src = (Path(__file__).parents[2] / '.claude/skills/stellaris-minister/scripts/tick.py').read_text(encoding='utf-8')
+    assert 'stations_ordered' in src

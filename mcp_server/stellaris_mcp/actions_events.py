@@ -41,7 +41,18 @@ def _events_since(ctx, cursor: str | None = None, max_age_s: float = 0) -> dict:
 
 # ---------------- 事件弹窗：列出 / 替皇帝选选项（DLL 读游戏内存 + 调游戏自己的"点选项"函数） ----------------
 
-def _popup_view(p: dict) -> dict:
+def _our_kind(ctx) -> str | None:
+    """Our empire kind (regular / hive / machine) for picking a description variant; the authority does not change, so
+    a snapshot of any age will do. None when there is none to read."""
+    from . import events_db
+    try:
+        s = ctx.snapshot(1e9)
+        return events_db.empire_kind(((s.country(None)[1].get('government') or {}).get('authority')))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _popup_view(p: dict, kind: str | None = None) -> dict:
     from . import events_db
     d = None
     try:
@@ -68,7 +79,13 @@ def _popup_view(p: dict) -> dict:
            'shown_known': isinstance(shown, list),
            'options': [o for o in opts if o['shown']] if isinstance(shown, list) else opts}
     if d and d.get('desc_variants'):
-        out['desc_variants'] = d['desc_variants']
+        # several descriptions, each with a trigger: the window shows one. Decided here only when the triggers ask for
+        # nothing but our empire kind; otherwise all are listed with their condition (`when`).
+        picked = events_db.pick_desc(d, kind)
+        if picked is not None:
+            out['desc'] = picked
+        else:
+            out['desc_variants'] = d['desc_variants']
     return out
 
 
@@ -143,7 +160,9 @@ def _list_popups(ctx) -> dict:
     r = ctx.pipe().list_popups()
     if not r.get('ok'):
         raise RuntimeError(r.get('error') or r)
-    return {'popups': [_popup_view(p) for p in r.get('popups', [])]}
+    pops = r.get('popups', [])
+    kind = _our_kind(ctx) if pops else None
+    return {'popups': [_popup_view(p, kind) for p in pops]}
 
 
 @action('answer_event', '【会改动游戏，须皇帝在本会话批准】替皇帝点事件弹窗的选项——调用游戏自己的"点选项"函数，和在界面上点按钮完全一样'
@@ -159,7 +178,7 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept
     pid = int(player_event_id)
     if pid not in pops:
         raise ValueError(f'没有开着的弹窗 player_event_id={pid}（当前：{sorted(pops)}）')
-    view = _popup_view(pops[pid])
+    view = _popup_view(pops[pid], _our_kind(ctx))
     all_opts = _popup_view({**pops[pid], 'shown_options': None})['options']
     if isinstance(option, int) or (isinstance(option, str) and option.strip().lstrip('-').isdigit()):
         idx = int(option)

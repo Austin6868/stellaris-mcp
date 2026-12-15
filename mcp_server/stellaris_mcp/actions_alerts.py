@@ -584,11 +584,11 @@ def _hostile_country_types() -> set:
     """Country types whose definition says faction = { hostile = yes } (common/country_types): space amoebas, drones, pirates ...
     Placid Tiyanki say hostile = no and are not reported."""
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     out = set()
     for f in sorted((config.GAME_DIR / 'common' / 'country_types').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else ()):
@@ -1810,11 +1810,11 @@ DEFENDERS = ROSTER.parent / 'defenders.json'
 def bombard_stances() -> dict:
     """Bombardment stances from common/bombardment_stances: {key: {army_damage, planet_damage, default}} (triggers not evaluated)."""
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     out = {}
     for f in sorted((config.GAME_DIR / 'common' / 'bombardment_stances').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else ()):

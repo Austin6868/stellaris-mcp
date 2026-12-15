@@ -11,11 +11,11 @@ from .actions_core import _as_list_any, _dlc_requirements, _f_int, _f_or_none, _
 
 def _tradition_categories(game_dir) -> list[dict]:
     """读游戏定义 common/tradition_categories/*.txt：类别 → 采纳项 / 完成奖励 / 单项列表（按文件顺序）。"""
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     out = []
     for f in sorted((game_dir / 'common' / 'tradition_categories').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         if not isinstance(d, dict):
@@ -116,13 +116,13 @@ def _edict_costs() -> dict:
         return _EDICT_COSTS
     import re
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / 'edicts').glob('*.txt')):
         raw = f.read_bytes()
         txt = raw.decode('utf-8-sig', errors='ignore')
         vars_ = {m.group(1): float(m.group(2)) for m in re.finditer(r'^(@\w+)\s*=\s*(-?[\d.]+)', txt, re.M)}
         try:
-            d = parse_bytes(raw)
+            d = parse_script(raw)
         except Exception:  # noqa: BLE001
             continue
         if not isinstance(d, dict):
@@ -271,15 +271,58 @@ def _set_policy(ctx, policy: str, option: str, dry_run: bool = False) -> dict:
 _SITUATION_DEFS: dict = {}
 
 
+def _tooltip_keys(block) -> list:
+    """Localisation keys of the `custom_tooltip`s directly in a block (not inside hidden_effect or any other child)."""
+    out = []
+    for v in _as_list_any(block.get('custom_tooltip') if isinstance(block, dict) else None):
+        k = v if isinstance(v, str) else ((v.get('text') or v.get('tooltip')) if isinstance(v, dict) else None)
+        if isinstance(k, str) and k:
+            out.append(k)
+    return out
+
+
+def _sit_num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return x
+
+
+_PROGRESS_KEYS = frozenset({'desc', 'add', 'subtract', 'current_situation_approach', 'OR'})
+
+
+def _progress_modifiers(mp) -> list:
+    """`monthly_progress = { modifier = { current_situation_approach = X add = N } ... }` ->
+    [{'approaches': [...], 'value': add - subtract or None, 'plain': the approach is its only condition}]."""
+    out = []
+    for m in _as_list_any(mp.get('modifier') if isinstance(mp, dict) else None):
+        if not isinstance(m, dict):
+            continue
+        names = [x for x in _as_list_any(m.get('current_situation_approach')) if isinstance(x, str)]
+        plain = set(m) <= _PROGRESS_KEYS
+        for o in _as_list_any(m.get('OR')):
+            if isinstance(o, dict) and set(o) == {'current_situation_approach'}:
+                names += [x for x in _as_list_any(o['current_situation_approach']) if isinstance(x, str)]
+            else:
+                plain = False
+        add, sub = _sit_num(m.get('add', 0)), _sit_num(m.get('subtract', 0))
+        value = add - sub if isinstance(add, float) and isinstance(sub, float) else None
+        out.append({'approaches': names, 'value': value, 'plain': plain and value is not None})
+    return out
+
+
 def _situation_defs() -> dict:
-    """common/situations：{局势类型: {'approaches': [{name, modifier, potential?, allow?, default}], 'stages': [...]}}"""
+    """common/situations: {type: {'approaches': [...], 'stages': [...], 'progress': [...], 'on_fail': [tooltip keys],
+    'on_complete': [tooltip keys]}}. Only what the situation window shows is kept: names, modifiers, resource blocks,
+    `custom_tooltip` keys and the monthly-progress table. Effects (on_select, on_first_enter, hidden_effect, the
+    outcome events) are not read."""
     if _SITUATION_DEFS:
         return _SITUATION_DEFS
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / 'situations').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else []):
@@ -287,22 +330,115 @@ def _situation_defs() -> dict:
                 continue
             aps = [a for a in _as_list_any(v.get('approach')) if isinstance(a, dict) and a.get('name')]
             st = v.get('stages') if isinstance(v.get('stages'), dict) else {}
+            approaches = []
+            for a in aps:
+                res = a.get('resources') if isinstance(a.get('resources'), dict) else {}
+                blocks = [{'kind': kind, 'trigger': b.get('trigger'),
+                           'amounts': {rk: _sit_num(rv) for rk, rv in b.items() if rk not in ('trigger', '_values', 'multiplier')},
+                           'scaled': 'multiplier' in b}
+                          for kind in ('cost', 'upkeep', 'produces') for b in _as_list_any(res.get(kind)) if isinstance(b, dict)]
+                approaches.append({'name': a.get('name'), 'modifier': a.get('modifier'), 'has_potential': a.get('potential') is not None,
+                                   'has_allow': a.get('allow') is not None, 'default': a.get('default') == 'yes',
+                                   'potential': a.get('potential'), 'resources': blocks,
+                                   'tooltips': _tooltip_keys(a.get('on_select'))})
             _SITUATION_DEFS[k] = {
-                'approaches': [{'name': a.get('name'), 'modifier': a.get('modifier'), 'has_potential': a.get('potential') is not None,
-                                'has_allow': a.get('allow') is not None, 'default': a.get('default') == 'yes'} for a in aps],
-                'stages': [{'stage': sk, 'end': sv.get('end'), 'modifier': sv.get('modifier')} for sk, sv in st.items() if isinstance(sv, dict)]}
+                'approaches': approaches,
+                'stages': [{'stage': sk, 'end': sv.get('end'), 'modifier': sv.get('modifier'), 'tooltips': _tooltip_keys(sv)}
+                           for sk, sv in st.items() if isinstance(sv, dict)],
+                'progress': _progress_modifiers(v.get('monthly_progress')),
+                'on_fail': _tooltip_keys(v.get('on_fail')), 'on_complete': _tooltip_keys(v.get('on_progress_complete'))}
     return _SITUATION_DEFS
 
 
-@action('list_situations', '我方的局势（只读，等同局势日志）：类型、进度、上月变化、阶段（及阶段惩罚）、当前做法；每个做法的效果修正，'
-        '并让游戏逐个 dry-run（available = 界面能选）。资源亏空类：进度每月 −5 需要该资源月收入 >= 0，只是有库存但收入为负时每月只 −1',
-        params={'max_age_s': '快照最大陈旧秒数，默认 30'})
+_LOGIC = ('AND', 'OR', 'NOT', 'NOR', 'NAND')
+
+
+def _flag_trigger(trig, flags) -> bool | None:
+    """A trigger made only of `has_situation_flag` and AND / OR / NOT / NOR / NAND, decided from the situation's flags in
+    the save. None = it asks something else (not decided here). Explicit node list, no recursion."""
+    if not isinstance(trig, dict):
+        return None
+    nodes = [['AND', trig, None, []]]  # op, block, parent index, results of its parts
+    i = 0
+    while i < len(nodes):
+        blk, res = nodes[i][1], nodes[i][3]
+        for k, v in blk.items():
+            for one in _as_list_any(v):
+                if k == 'has_situation_flag' and isinstance(one, str):
+                    res.append(one in flags)
+                elif k in _LOGIC and isinstance(one, dict):
+                    nodes.append([k, one, i, []])
+                else:
+                    res.append(None)
+        i += 1
+    for i in range(len(nodes) - 1, -1, -1):  # a child always sits after its parent
+        op, _, parent, res = nodes[i]
+        if op in ('AND', 'NAND'):
+            val = False if False in res else (None if None in res else True)
+        else:
+            val = True if True in res else (None if None in res else False)
+        if op in ('NOT', 'NOR', 'NAND') and val is not None:
+            val = not val
+        if parent is None:
+            return val
+        nodes[parent][3].append(val)
+    return None
+
+
+def _situation_flags(v: dict) -> set:
+    return set(v.get('flags')) if isinstance(v.get('flags'), dict) else set()
+
+
+def _approach_offered(a: dict, flags: set) -> bool | None:
+    """Does the situation window list this approach: its `potential`. True without one; None when it asks more than flags."""
+    return True if a.get('potential') is None else _flag_trigger(a['potential'], flags)
+
+
+def _situation_target(s, v: dict, me: str) -> dict | None:
+    """What the situation is about, as its window's header names it: {'type': 'planet', planet_id, name, system...}."""
+    t = v.get('target')
+    if not isinstance(t, dict) or t.get('id') is None:
+        return None
+    tid = _f_int(t.get('id'))
+    if t.get('type') != 'planet':
+        out = {'type': t.get('type'), 'id': tid}
+        if t.get('type') == 'country':
+            out['ours'] = str(t.get('id')) == me
+        return out
+    from .localisation import render
+    p = ((s._section('planets') or {}).get('planet') or {}).get(str(t.get('id')))
+    out = {'type': 'planet', 'planet_id': tid, 'name': None, 'system_id': None, 'system': None, 'owner': None}
+    if not isinstance(p, dict):
+        return out
+    try:
+        out['name'] = render(p.get('name')) or None
+    except Exception:  # noqa: BLE001
+        pass
+    sysid = (p.get('coordinate') or {}).get('origin') if isinstance(p.get('coordinate'), dict) else None
+    out['system_id'] = _f_int(sysid)
+    out['system'] = s._system_name(sysid) if sysid is not None else None
+    owner = p.get('owner')
+    out['owner'] = 'none' if owner is None else ('ours' if str(owner) == me else 'other')
+    return out
+
+
+@action('list_situations', 'Our situations (read-only, same as the situation log): type, target (planet id / name / system, ours or '
+        'not), progress, last month\'s change, stage (penalty, tooltip, where it ends), current approach. Per approach: offered '
+        '(the window lists it), available (the game accepts it), tooltip, upkeep that applies now (monthly), monthly_progress '
+        'it adds, modifier. Outcomes the window does not show are not shown here either. Deficit situations: progress falls 5 a '
+        'month only with a monthly income >= 0 of that resource; a stock with a negative income gives -1',
+        params={'max_age_s': 'max snapshot age in seconds, default 30'})
 def _list_situations(ctx, max_age_s: float = 30) -> dict:
+    from .events_db import _script
     from .gamestate import _f
     from .localisation import table
     s = ctx.snapshot(max_age_s)
     me = str(s.player_country_id())
     loc = table()
+
+    def texts(keys):
+        return [_strip_fmt_any(loc.get(k)) or k for k in keys]
+
     defs = _situation_defs()
     pipe = ctx.pipe()
     out = []
@@ -311,35 +447,83 @@ def _list_situations(ctx, max_age_s: float = 30) -> dict:
             continue
         t = v.get('type')
         d = defs.get(t, {})
+        flags = _situation_flags(v)
         stage = _f_int(v.get('stage'))
         stages = d.get('stages') or []
+        cur = stages[stage] if stage is not None and 0 <= stage < len(stages) else None
+        prog = d.get('progress') or []
         aps = []
         for a in d.get('approaches') or []:
-            r = pipe.request('set_situation_approach', situation_id=int(sid), approach=a['name'], dry_run=True)
-            aps.append({'approach': a['name'], 'name': _strip_fmt_any(loc.get(a['name'])), 'modifier': a['modifier'],
-                        'current': a['name'] == v.get('approach'), 'available': bool(r.get('game_ok')),
-                        'detail': None if r.get('game_ok') else r.get('output')})
-        out.append({'situation_id': int(sid), 'type': t, 'name': _strip_fmt_any(loc.get(t)), 'progress': _f(v.get('progress')),
-                    'last_month_change': _f(v.get('last_month_progress')), 'stage': stage,
-                    'stage_penalty': stages[stage]['modifier'] if stage is not None and 0 <= stage < len(stages) else None,
-                    'approach': v.get('approach'), 'approaches': aps})
+            name = a['name']
+            offered = _approach_offered(a, flags)
+            row = {'approach': name, 'name': _strip_fmt_any(loc.get(name)), 'current': name == v.get('approach'), 'offered': offered}
+            if offered is False:
+                row.update(available=False, detail='not offered: the situation window does not list this approach now')
+            else:
+                r = pipe.request('set_situation_approach', situation_id=int(sid), approach=name, dry_run=True)
+                row.update(available=bool(r.get('game_ok')), detail=None if r.get('game_ok') else r.get('output'))
+                if offered is None:
+                    row['offered_note'] = 'its condition asks more than the situation\'s flags: not decided here'
+            row['tooltip'] = texts(a.get('tooltips') or [])
+            for kind in ('cost', 'upkeep', 'produces'):
+                blocks = [b for b in a.get('resources') or [] if b['kind'] == kind]
+                if not blocks and kind != 'upkeep':
+                    continue
+                total, unknown = {}, []
+                for b in blocks:
+                    ok = True if b['trigger'] is None else _flag_trigger(b['trigger'], flags)
+                    if ok is None or b['scaled']:  # condition not decided here, or an amount scaled by a script value
+                        unknown.append({'amounts': b['amounts'],
+                                        'when': _script(b['trigger']) if isinstance(b['trigger'], dict) else None,
+                                        **({'scaled': True} if b['scaled'] else {})})
+                    elif ok:
+                        for rk, rv in b['amounts'].items():
+                            total[rk] = total.get(rk, 0) + rv if isinstance(rv, float) and isinstance(total.get(rk, 0), (int, float)) else rv
+                row[kind] = total
+                if unknown:
+                    row[f'{kind}_unknown'] = unknown
+            mine = [m for m in prog if name in m['approaches']]
+            plain = [m['value'] for m in mine if m['plain']]
+            row['monthly_progress'] = sum(plain) if plain else None
+            if len(mine) > len(plain):
+                row['monthly_progress_other'] = len(mine) - len(plain)
+            row['modifier'] = a['modifier']
+            aps.append(row)
+        one = {'situation_id': int(sid), 'type': t, 'name': _strip_fmt_any(loc.get(t)), 'target': _situation_target(s, v, me),
+               'progress': _f(v.get('progress')), 'last_month_change': _f(v.get('last_month_progress')), 'stage': stage,
+               'stage_key': cur['stage'] if cur else None, 'stage_ends_at': _f(cur['end']) if cur else None,
+               'stage_penalty': cur['modifier'] if cur else None,
+               'stage_tooltip': ' '.join(texts(cur['tooltips'])) or None if cur else None,
+               'approach': v.get('approach'), 'approaches': aps}
+        for key, name in (('on_fail', 'on_fail_tooltip'), ('on_complete', 'on_complete_tooltip')):
+            if d.get(key):
+                one[name] = texts(d[key])
+        out.append(one)
     return {'snapshot_date': s.date, 'situations': out,
-            'note': '换做法：run_action set_situation_approach {situation_id, approach, dry_run}'}
+            'note': 'Change approach: run_action set_situation_approach {situation_id, approach, dry_run}. upkeep = per month, '
+                    'only the blocks that apply now (blocks behind a situation flag we do not have are left out, like in the '
+                    'window); *_unknown = blocks whose condition is not decided here. monthly_progress = what the approach '
+                    'itself adds per month (None = the definition names none); monthly_progress_other = further entries for '
+                    'that approach behind other conditions; last_month_change is what the game actually applied.'}
 
 
-@action('set_situation_approach', '【dry_run=false 时会改动游戏】给我方局势换做法（同局势日志里点做法，游戏校验）。'
-        '只允许我方局势（游戏校验不查归属，对别国局势也说接受）',
-        params={'situation_id': '局势 ID（list_situations 里的）', 'approach': '做法键', 'dry_run': '只校验，默认 false'})
+@action('set_situation_approach', '【dry_run=false 时会改动游戏】Change the approach of one of our situations (the situation log\'s '
+        'approach buttons, validated by the game). Own situations only, and only approaches the window offers now (the game\'s '
+        'validator checks neither)',
+        params={'situation_id': 'situation id (from list_situations)', 'approach': 'approach key', 'dry_run': 'validate only, default false'})
 def _set_situation_approach(ctx, situation_id, approach: str, dry_run: bool = False) -> dict:
     s = ctx.snapshot(60)
     v = ((s._section('situations') or {}).get('situations') or {}).get(str(int(situation_id)))
     if not isinstance(v, dict):
-        raise ValueError(f'没有局势 {situation_id}')
+        raise ValueError(f'no situation {situation_id}')
     if str(v.get('country')) != str(s.player_country_id()):
-        raise ValueError(f'局势 {situation_id} 不是我方的')
-    names = [a['name'] for a in (_situation_defs().get(v.get('type'), {}).get('approaches') or [])]
-    if str(approach) not in names:
-        raise ValueError(f'{v.get("type")} 没有做法 {approach}；可选：{names}')
+        raise ValueError(f'situation {situation_id} is not ours')
+    aps = {a['name']: a for a in (_situation_defs().get(v.get('type'), {}).get('approaches') or [])}
+    if str(approach) not in aps:
+        raise ValueError(f'{v.get("type")} has no approach {approach}; choose from {list(aps)}')
+    if _approach_offered(aps[str(approach)], _situation_flags(v)) is False:
+        offered = [n for n, a in aps.items() if _approach_offered(a, _situation_flags(v)) is not False]
+        raise ValueError(f'{approach} is not offered by the situation window now (its `potential` does not hold); offered: {offered}')
     r = ctx.pipe().request('set_situation_approach', situation_id=int(situation_id), approach=str(approach), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'previous': v.get('approach'), 'dry_run': bool(dry_run)}
 
@@ -353,10 +537,10 @@ def _agenda_defs() -> dict:
     if _AGENDA_DEFS:
         return _AGENDA_DEFS
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / 'council_agendas').glob('*.txt')):
         try:
-            data = parse_bytes(f.read_bytes())
+            data = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for k, v in (data.items() if isinstance(data, dict) else []):
@@ -617,12 +801,12 @@ def _civic_defs() -> dict:
     if _CIVIC_DEFS:
         return _CIVIC_DEFS
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / 'governments' / 'civics').glob('*.txt')):
         if 'origin' in f.name or 'README' in f.name:
             continue
         try:
-            data = parse_bytes(f.read_bytes())
+            data = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for k, v in (data.items() if isinstance(data, dict) else []):

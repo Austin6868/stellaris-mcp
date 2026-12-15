@@ -155,6 +155,35 @@ def parse_bytes(data: bytes):
 def parse_text(text: str):
     return parse_bytes(text.encode('utf-8'))
 
+def strip_comments(body: bytes) -> bytes:
+    """Script comments ('#' to the end of the line, outside quotes) removed. parse_bytes is the save-dump parser and
+    knows no comments: `name = situation.5.A #investigate it` gave the option the bare values '#investigate', 'it', and a
+    commented-out effect was read as a real one."""
+    out = bytearray()
+    i, n, in_str = 0, len(body), False
+    while i < n:
+        j_q, j_h = body.find(b'"', i), (-1 if in_str else body.find(b'#', i))
+        if j_h >= 0 and (j_q < 0 or j_h < j_q):  # a comment starts before the next quote
+            out += body[i:j_h]
+            k = body.find(b'\n', j_h)
+            i = n if k < 0 else k
+        elif j_q >= 0:
+            out += body[i:j_q + 1]
+            in_str = not in_str
+            i = j_q + 1
+        else:
+            out += body[i:]
+            break
+    return bytes(out)
+
+
+def parse_script(data):
+    """A game script file (common/**, events/**): comments stripped, then parsed. Every reader of game files uses this;
+    parse_bytes stays for the save dump, which has no comments and may hold a '#' in an unquoted value."""
+    if isinstance(data, str):
+        data = data.encode('utf-8')
+    return parse_bytes(strip_comments(data))
+
 
 class LazyMap(dict):
     """An id-keyed block ({ 0={...} 1={...} }) whose entries are parsed on first access.

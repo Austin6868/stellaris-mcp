@@ -48,7 +48,7 @@ def describe(ev: dict) -> dict:
     if d:
         out['title'] = d.get('title')
         out['kind'] = d.get('kind')
-        desc = d.get('desc') or ' / '.join(v['text'] for v in d.get('desc_variants') or [])
+        desc = d.get('desc') or ' / '.join(v['text'] for v in d.get('desc_variants') or [] if v.get('text'))
         if desc:  # the push line stays short; list_popups has the whole text and every variant
             out['desc'] = desc if len(desc) <= DESC_MAX else desc[:DESC_MAX] + ' ... (run_action list_popups has the rest)'
         opts = [{'index': i, 'text': o.get('text') or o.get('key'), **events_db.option_extras(o)}

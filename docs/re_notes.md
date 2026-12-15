@@ -1883,3 +1883,27 @@ Minister gaps, game date 2215.08-09 (situation.5 "The Mysterious Labyrinth", pla
   `targets` and `already_ordered` said 0 with 8 stations on order (2215.09.01). New `stations_ordered` = {building,
   queued, total, planets:[{planet_id, name, fleet_id, fleet, state, order_id}]} comes from the fleets' orders;
   `already_ordered` = its total; `free_targets` = targets without `ordered`. tick.py prints "on order: N building + M queued".
+
+## 2026-12-14: script comments were parsed as data; list_situations shows the planet and what each approach costs
+Verified (unit tests, old-vs-new parse over the 31 game folders the actions read, live read of situation 16777217 at
+2217.08.13, 81 read-only actions run on the live game):
+- `clausewitz.parse_bytes` does not know `#` comments. Every reader of game script files now goes through
+  `clausewitz.parse_script` (= `strip_comments` + `parse_bytes`; a `#` inside quotes is kept). Before: `name = x #note`
+  gave bare values `#note`, a commented-out entry (`# holding_toxic_bath = { ... }`) was listed as real, and a comment
+  ahead of an entry could swallow it (`building_lifecrypt_hive_mind_1`, `holding_knight_commandery`, ... were missing).
+  Static check `test_game_script_files_are_parsed_without_their_comments`. Save files and dumps have no comments and
+  keep `parse_bytes`.
+- `list_situations`: `target` (planet id / name / system / ours or not, from the save's situation target), stage key and
+  the progress it ends at, per approach `offered` (its `potential`, decided from the situation flags in the save),
+  `tooltip`, `upkeep` per month (resource blocks whose trigger holds; undecided ones in `upkeep_unknown` with their
+  condition), `monthly_progress`, `modifier`. `set_situation_approach` refuses an approach the window does not list.
+  Fair play: only texts and numbers the situation window shows; `on_fail` / `on_complete` give the tooltip keys the
+  window shows, never the hidden effects.
+- `list_popups`: several `desc = { text trigger }` variants. Each now carries `when` (its trigger as script). When
+  every trigger only asks for the owner's empire kind (`is_regular_empire` / `is_hive_empire` / `is_machine_empire` /
+  `is_gestalt`, read from common/scripted_triggers) and exactly one holds for our authority, `desc` is that text and
+  the variants are dropped; anything else stays listed, undecided.
+- Tool-maker mistake, same day: a sweep "every action without the 会改动游戏 marker and without required arguments"
+  ran `close_start_screen`, which posts RETURN to the game window, on the campaign in progress (19:48, no event popup
+  and no diplomacy window open then, so most likely nothing happened). The action is now marked as a write; static
+  check `test_actions_that_press_keys_or_click_are_marked`. A sweep of live actions must start from an explicit list.

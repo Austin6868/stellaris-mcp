@@ -332,13 +332,13 @@ def _starbase_defs() -> dict:
     if _SB_DEFS:
         return _SB_DEFS
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
 
     def load(folder):
         out = {}
         for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
             try:
-                d = parse_bytes(f.read_bytes())
+                d = parse_script(f.read_bytes())
             except Exception:  # noqa: BLE001
                 continue
             if isinstance(d, dict):

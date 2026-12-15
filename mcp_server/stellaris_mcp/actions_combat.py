@@ -35,10 +35,10 @@ DAMAGE_TYPES = ('energy', 'kinetic', 'explosive', 'strike_craft', 'point_defense
 def _game_file_blocks(folder: str):
     """(key, block) for every top-level block of common/<folder>/*.txt, repeated keys expanded (iterative)."""
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else ()):
@@ -54,10 +54,10 @@ def _variables() -> dict:
     out = {}
     for folder in ('scripted_variables', 'ship_sizes', 'component_templates'):
         from . import config
-        from .clausewitz import parse_bytes
+        from .clausewitz import parse_script
         for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
             try:
-                d = parse_bytes(f.read_bytes())
+                d = parse_script(f.read_bytes())
             except Exception:  # noqa: BLE001
                 continue
             for k, v in (d.items() if isinstance(d, dict) else ()):

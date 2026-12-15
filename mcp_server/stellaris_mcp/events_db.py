@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import config
-from .clausewitz import Repeated, parse_bytes
+from .clausewitz import Repeated, parse_script
 from .localisation import table
 
 _ID_LINE = re.compile(rb'^\s*id\s*=\s*"?([A-Za-z0-9_.\-]+)"?', re.M)
@@ -59,26 +59,7 @@ def _extract_block(data: bytes, id_pos: int) -> tuple[str, bytes] | None:
 
 _FMT = re.compile(r'§.|£[a-z_]+£?')
 _REF = re.compile(r'\$([A-Za-z0-9_.\-]+)\$')
-def _strip_comments(body: bytes) -> bytes:
-    """Script comments ('#' to the end of the line, outside quotes) removed. parse_bytes is the save-dump parser and knows
-    no comments: `name = situation.5.A #investigate it` gave the option the bare values '#investigate', 'it', and a
-    commented-out effect was read as a real one."""
-    out = bytearray()
-    i, n, in_str = 0, len(body), False
-    while i < n:
-        j_q, j_h = body.find(b'"', i), (-1 if in_str else body.find(b'#', i))
-        if j_h >= 0 and (j_q < 0 or j_h < j_q):  # a comment starts before the next quote
-            out += body[i:j_h]
-            k = body.find(b'\n', j_h)
-            i = n if k < 0 else k
-        elif j_q >= 0:
-            out += body[i:j_q + 1]
-            in_str = not in_str
-            i = j_q + 1
-        else:
-            out += body[i:]
-            break
-    return bytes(out)
+
 
 
 _SPACES = re.compile(r' {2,}')  # an icon code between two spaces leaves a double space
@@ -154,13 +135,60 @@ _NOT_EFFECTS = frozenset(('name', 'icon', 'trigger', 'allow', 'exclusive_trigger
 
 
 def _descriptions(desc) -> list[dict]:
-    """`desc = key` or one / several `desc = { text = key trigger = { ... } }`: [{'text', 'conditional'}] in file order."""
+    """`desc = key` or one / several `desc = { text = key trigger = { ... } }`: [{'text', 'conditional', 'when'}] in file
+    order; `when` is the variant's trigger as script (only on a conditional one)."""
     out = []
     for v in (desc if isinstance(desc, Repeated) else [desc]):
         key = v if isinstance(v, str) else (v.get('text') if isinstance(v, dict) else None)
         if isinstance(key, str) and key:
-            out.append({'text': _loc(key), 'conditional': isinstance(v, dict) and 'trigger' in v})
+            trig = v.get('trigger') if isinstance(v, dict) else None
+            out.append({'text': _loc(key), 'conditional': trig is not None})
+            if trig is not None:
+                out[-1]['when'] = _script(trig) if isinstance(trig, dict) else str(trig)
     return out
+
+
+# The empire kinds a description trigger may ask for, as the game's scripted triggers define them (common/
+# scripted_triggers, read 2026-12-14): is_hive_empire = has_authority auth_hive_mind, is_machine_empire = has_authority
+# auth_machine_intelligence, is_gestalt = has_ethic ethic_gestalt_consciousness (the two gestalt authorities require it),
+# is_regular_empire = a normal country type without that ethic.
+_KIND_TRIGGERS = {'is_regular_empire': {'regular'}, 'is_hive_empire': {'hive'}, 'is_machine_empire': {'machine'},
+                  'is_gestalt': {'hive', 'machine'}}
+_KIND_WHEN = re.compile(r'^(?:owner = \{ )?(\w+) = (yes|no)(?: \})?$')
+
+
+def empire_kind(authority: str | None) -> str | None:
+    """'hive' / 'machine' / 'regular' from a country's authority; None when it is not known."""
+    if not isinstance(authority, str) or not authority:
+        return None
+    return {'auth_hive_mind': 'hive', 'auth_machine_intelligence': 'machine'}.get(authority, 'regular')
+
+
+def _variant_holds(v: dict, kind: str) -> bool | None:
+    """Does a description variant apply to an empire of this kind? None = its trigger asks for something else."""
+    if not v.get('conditional'):
+        return True
+    m = _KIND_WHEN.match(v.get('when') or '')
+    if not m or m.group(1) not in _KIND_TRIGGERS:
+        return None
+    return (kind in _KIND_TRIGGERS[m.group(1)]) == (m.group(2) == 'yes')
+
+
+def pick_desc(d: dict | None, kind: str | None) -> str | None:
+    """The one description variant the window shows to our empire, when every variant's trigger only asks for the
+    owner's empire kind and exactly one holds. Anything else (another trigger, two that hold, kind unknown) -> None:
+    the caller lists the variants with their conditions instead of guessing."""
+    variants = (d or {}).get('desc_variants') or []
+    if not variants or kind is None:
+        return None
+    held = []
+    for v in variants:
+        h = _variant_holds(v, kind)
+        if h is None:
+            return None
+        if h:
+            held.append(v)
+    return held[0]['text'] if len(held) == 1 else None
 
 
 def _option_tooltips(option: dict, name_key: str | None) -> list[str]:
@@ -242,7 +270,7 @@ def get(event_id: str) -> dict | None:
         return None
     etype, body = blk
     try:
-        d = parse_bytes(_strip_comments(body))
+        d = parse_script(body)
     except Exception:
         return None
     if not isinstance(d, dict):

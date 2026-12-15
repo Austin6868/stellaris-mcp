@@ -55,11 +55,11 @@ _cap_cache: dict = {}
 def _class_base_caps() -> dict:
     """{class: leader_capacity} for the classes that have one (envoys have none)."""
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     out: dict = {}
     for f in sorted((config.GAME_DIR / 'common' / 'leader_classes').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         if not isinstance(d, dict):

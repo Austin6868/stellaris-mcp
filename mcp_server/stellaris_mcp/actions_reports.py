@@ -169,7 +169,7 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
 
 
 
-@action('close_start_screen', '关掉开局介绍窗口（"<Origin> … BEGIN!"）：往游戏窗口投递一次 RETURN（BEGIN 按钮的快捷键），不抢焦点。'
+@action('close_start_screen', '【会改动游戏】关掉开局介绍窗口（"<Origin> … BEGIN!"）：往游戏窗口投递一次 RETURN（BEGIN 按钮的快捷键），不抢焦点。'
         '只在确知最上层是这个窗口时用（刚开局）——很多窗口的 RETURN 是"接受"。new_game 已自动做',
         params={})
 def _close_start_screen(ctx) -> dict:
@@ -626,13 +626,13 @@ def _tech_defs() -> dict:
         return _TECH_DEFS
     import re
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
     for f in sorted((config.GAME_DIR / 'common' / 'technology').glob('*.txt')):
         raw = f.read_bytes()
         local = dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))
         try:
-            d = parse_bytes(raw)
+            d = parse_script(raw)
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else []):

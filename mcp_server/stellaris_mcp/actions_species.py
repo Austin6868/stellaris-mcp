@@ -144,13 +144,13 @@ def _right_defs() -> dict:
     if _RIGHT_DEFS:
         return _RIGHT_DEFS
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     base = config.GAME_DIR / 'common' / 'species_rights'
     for cat, folder in _RIGHT_CATS.items():
         out = {}
         for f in sorted((base / folder).glob('*.txt')):
             try:
-                d = parse_bytes(f.read_bytes())
+                d = parse_script(f.read_bytes())
             except Exception:  # noqa: BLE001
                 continue
             for k, v in (d.items() if isinstance(d, dict) else []):

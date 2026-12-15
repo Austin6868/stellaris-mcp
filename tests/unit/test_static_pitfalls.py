@@ -196,6 +196,22 @@ def test_write_actions_are_marked():
     assert not problems, '\n'.join(problems)
 
 
+def test_actions_that_press_keys_or_click_are_marked():
+    """2026-12-14: close_start_screen posts RETURN to the game window ("accept" in many windows) but carried no
+    会改动游戏 marker, so a sweep over the read-only actions ran it on a campaign in progress. Anything that posts a key
+    or clicks in the game window is a write."""
+    problems = []
+    for name, desc, _params, fn in _actions():
+        if WRITE_MARK in desc:
+            continue
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Attribute) and (n.attr in ('post_key', 'click')
+                                                 or isinstance(n.value, ast.Name) and n.value.id == 'game_ui'):
+                problems.append(f'{name}: sends input to the game window ({n.attr}) without the {WRITE_MARK} marker')
+                break
+    assert not problems, '\n'.join(problems)
+
+
 # ---- 8. anti-patterns: recursion, wild pointers (user, 2026-12-02: "把野指针 递归这种 anti pattern 全禁掉") ----
 import sys as _sys  # noqa: E402
 
@@ -754,3 +770,23 @@ def test_queued_stations_are_priced_from_the_game_files_and_stale_orders_are_nam
     assert qb['cost'] == {} and qb['unpriced'] == 4
     for rel in ('mcp_server/stellaris_mcp/actions_reports.py',):
         assert 'stale_build_orders(' in (ROOT / rel).read_text(encoding='utf-8'), rel
+
+
+def test_game_script_files_are_parsed_without_their_comments():
+    """2026-12-14: `parse_bytes` is the save-dump parser and knows no comments. On a game script file it read
+    `name = situation.5.A #investigate it` as the bare values '#investigate', 'it', took commented-out blocks for real
+    ones (common/situations: junk top-level keys 'Owner', 'Scope', 'target' out of comment text) and was used that way by
+    every definition reader. Game files go through `clausewitz.parse_script` (comments stripped first); `parse_bytes`
+    stays inside clausewitz.py / gamestate.py for the dump."""
+    bad = []
+    for p in (ROOT / 'mcp_server' / 'stellaris_mcp').glob('*.py'):
+        if p.name in ('clausewitz.py', 'gamestate.py'):
+            continue
+        for i, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+            if re.search(r'\bparse_bytes\b|\bparse_text\(', line):
+                bad.append(f'{p.name}:{i}: {line.strip()[:90]}')
+    assert not bad, 'game script parsed with the dump parser (use clausewitz.parse_script):\n' + '\n'.join(bad)
+    from stellaris_mcp.clausewitz import parse_script
+    d = parse_script(b'a = { name = x #investigate it\n # b = { c = d }\n t = "q # r" }\n')
+    assert d == {'a': {'name': 'x', 't': 'q # r'}}
+

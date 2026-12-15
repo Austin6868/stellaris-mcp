@@ -1090,10 +1090,10 @@ def _war_goal_defs() -> dict:
     if _WAR_GOAL_DEFS:
         return _WAR_GOAL_DEFS
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / 'war_goals').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else []):

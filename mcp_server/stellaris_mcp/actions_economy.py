@@ -187,11 +187,11 @@ def _job_categories() -> dict:
     """job type -> budget category (planet_artisans ...): the job's own resources = { category = ... } block.
     (A job file has other nested category keys, e.g. artisan's requisitioned variant; only the direct one counts.)"""
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     out = {}
     for f in sorted((config.GAME_DIR / 'common' / 'pop_jobs').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for job, body in (d.items() if isinstance(d, dict) else ()):

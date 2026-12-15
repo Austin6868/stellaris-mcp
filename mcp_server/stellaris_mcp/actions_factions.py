@@ -22,7 +22,7 @@ def _expand_demands(block) -> list:
     """All `demand = {...}` blocks of a script block, following `inline_script = {script=<demands/..> VAR=value}`
     (iteratively, bounded). $VAR$ placeholders are substituted textually before parsing, like the game's inline scripts."""
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     out: list = []
     todo = [(block, 0)]
     while todo:
@@ -40,7 +40,7 @@ def _expand_demands(block) -> list:
                 for k, v in inl.items():
                     if k != 'script':
                         raw = raw.replace(f'${k}$', str(v))
-                todo.append((parse_bytes(raw.encode('utf-8')), depth + 1))
+                todo.append((parse_script(raw), depth + 1))
             except Exception:  # noqa: BLE001
                 continue
     return out
@@ -50,14 +50,14 @@ def _expand_demands(block) -> list:
 def _type_demands(ftype: str) -> tuple:
     """Demands of a faction type as plain dicts (cached; the script files only change with a game patch)."""
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     from .localisation import render
     root = config.GAME_DIR / 'common' / 'pop_faction_types'
     for f in sorted(root.glob('*.txt')):
         if f.name.startswith('99_'):
             continue
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         block = d.get(ftype) if isinstance(d, dict) else None

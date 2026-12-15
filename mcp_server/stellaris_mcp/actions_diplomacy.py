@@ -378,7 +378,7 @@ def _resolution_defs() -> dict:
         return _RESOLUTION_DEFS
     import re
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     gd = config.GAME_DIR / 'common'
     num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
     vars_ = {}
@@ -392,7 +392,7 @@ def _resolution_defs() -> dict:
             local = dict(vars_)
             local.update(dict(num.findall(raw.decode('utf-8-sig', errors='ignore'))))
             try:
-                d = parse_bytes(raw)
+                d = parse_script(raw)
             except Exception:  # noqa: BLE001
                 continue
             if isinstance(d, dict):
@@ -570,9 +570,9 @@ def _intel_levels() -> list:
     if _INTEL_LEVELS:
         return _INTEL_LEVELS
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / 'intel_levels').glob('*.txt')):
-        d = parse_bytes(f.read_bytes())
+        d = parse_script(f.read_bytes())
         for k, v in (d.items() if isinstance(d, dict) else []):
             if isinstance(v, dict) and isinstance(v.get('intel'), list):
                 lo, hi = (int(x) for x in v['intel'][:2])
@@ -680,10 +680,10 @@ def _espop_defs() -> dict:
     if _ESPOP_DEFS:
         return _ESPOP_DEFS
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / 'espionage_operation_types').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else []):

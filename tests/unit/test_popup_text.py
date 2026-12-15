@@ -141,3 +141,28 @@ def test_script_comments_are_not_parsed_as_data(game):
     assert o['effects_shown'] == 'add_resource = { energy = 5 }'
     assert not o['danger']
     assert o['tooltip'] == ['test.20 # in quotes']
+
+
+def test_description_variant_of_our_empire_kind_is_picked(game):
+    """Minister 2216.09 (situation.45): `desc` was null next to three variants all marked conditional - it could not tell
+    which one the window shows. A variant whose trigger only asks for the owner's empire kind is decided from our
+    authority; any other trigger stays undecided and the variants are listed with their condition."""
+    d = events_db.get('test.10')
+    assert [v['when'] for v in d['desc_variants']] == ['owner = { is_gestalt = no }', 'owner = { is_gestalt = yes }']
+    assert events_db.pick_desc(d, 'regular') == 'The labyrinth moved.'
+    assert events_db.pick_desc(d, 'hive') == 'We sense it moved.'
+    assert events_db.pick_desc(d, None) is None
+    view = actions_events._popup_view({'player_event_id': 1, 'key': 'test.10', 'n_options': 1,
+                                       'option_keys': ['test.10.option.0'], 'shown_options': [0]}, 'regular')
+    assert view['desc'] == 'The labyrinth moved.' and 'desc_variants' not in view
+    view = actions_events._popup_view({'player_event_id': 1, 'key': 'test.10', 'n_options': 1,
+                                       'option_keys': ['test.10.option.0'], 'shown_options': [0]})
+    assert view['desc'] is None and len(view['desc_variants']) == 2
+
+
+def test_empire_kind_from_the_authority():
+    assert events_db.empire_kind('auth_democratic') == 'regular'
+    assert events_db.empire_kind('auth_corporate') == 'regular'
+    assert events_db.empire_kind('auth_hive_mind') == 'hive'
+    assert events_db.empire_kind('auth_machine_intelligence') == 'machine'
+    assert events_db.empire_kind(None) is None

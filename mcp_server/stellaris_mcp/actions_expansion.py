@@ -115,10 +115,10 @@ def _planet_climates() -> dict:
     if _CLIMATE_CACHE:
         return _CLIMATE_CACHE
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     for f in sorted((config.GAME_DIR / 'common' / 'planet_classes').glob('*.txt')):
         try:
-            d = parse_bytes(f.read_bytes())
+            d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
         if isinstance(d, dict):
@@ -661,13 +661,13 @@ def _deposit_defs() -> dict:
         return _DEPOSIT_DEFS
     import re
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
     for f in sorted((config.GAME_DIR / 'common' / 'deposits').glob('*.txt')):
         raw = f.read_bytes()
         local = dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))
         try:
-            d = parse_bytes(raw)
+            d = parse_script(raw)
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else []):
@@ -881,7 +881,7 @@ def _mega_defs() -> dict:
         return _MEGA_DEFS
     import re
     from . import config
-    from .clausewitz import parse_bytes
+    from .clausewitz import parse_script
     gd = config.GAME_DIR / 'common'
     num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
     gvars = {}
@@ -891,7 +891,7 @@ def _mega_defs() -> dict:
         raw = f.read_bytes()
         local = {**gvars, **dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))}
         try:
-            d = parse_bytes(raw)
+            d = parse_script(raw)
         except Exception:  # noqa: BLE001
             continue
         for k, v in (d.items() if isinstance(d, dict) else []):

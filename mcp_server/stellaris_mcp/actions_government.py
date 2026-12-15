@@ -557,6 +557,19 @@ def _launch_agenda(ctx, dry_run: bool = False) -> dict:
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'before': before}
     if out['ok'] and not dry_run:
         out['next_step'] = 'pick a new agenda: list_agendas -> set_agenda {agenda}'
+        # The agenda is not among the compared save facts: confirm from the live read (minister 2215.03: a launch that
+        # worked came back confirmed=false). Claimed only when the game's own "ready" flag really dropped.
+        import time
+        after = None
+        for _ in range(6):
+            time.sleep(0.25)
+            after = agenda_live(ctx)
+            if after and after.get('ready') == 0:
+                break
+        out['after'] = after
+        if before and before.get('ready') == 1 and after and after.get('ready') == 0:
+            out['read_back_confirmed'] = (f'launched: the live agenda is no longer ready (progress {before.get("progress")} / cost '
+                                          f'{before.get("cost")} -> progress {after.get("progress")}); no agenda runs until set_agenda')
     return out
 
 
@@ -568,7 +581,8 @@ def _set_agenda(ctx, agenda, dry_run: bool = False) -> dict:
         raise ValueError(f'没有议程 {agenda}（list_agendas）')
     if not d['dlc_ok']:
         raise ValueError(f'议程 {agenda} 需要未安装的 DLC：{d["requires_dlc"]}')
-    tr = _CountryTriggers(ctx.snapshot(300))
+    s0 = ctx.snapshot(300)
+    tr = _CountryTriggers(s0)
     pot, allow = tr.block(d['potential']), tr.block(d['allow'])
     if pot is False or allow is False:
         # 游戏校验不查 potential / allow——不拦就等于选了界面不给选的议程
@@ -583,6 +597,14 @@ def _set_agenda(ctx, agenda, dry_run: bool = False) -> dict:
             out['council_agenda_now'] = (c.get('government') or {}).get('council_agenda')
         except Exception:  # noqa: BLE001
             pass
+        # Confirmed from the fresh dump, since the agenda is not among the compared save facts (minister 2215.03)
+        if out.get('council_agenda_now') == str(agenda):
+            try:
+                was = (s0.country(None)[1].get('government') or {}).get('council_agenda')
+            except Exception:  # noqa: BLE001
+                was = None
+            out['read_back_confirmed'] = (f'the save already showed council agenda = {agenda} before the order (nothing to change)'
+                                          if was == str(agenda) else f'a fresh save shows council agenda = {agenda}')
     return out
 
 

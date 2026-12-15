@@ -1835,3 +1835,12 @@ Unit-tested only (no stale order was in the queue any more when I looked):
 Not built: cancelling one queued fleet order (the UI has no such command either: the queue is replaced by a new
 non-append order), and the refusal "This Ship is already performing this order" for an identical re-post is the game's
 own validator text.
+
+## 2026-12-14: launch_agenda / set_agenda came back confirmed=false although they worked
+Minister, 2215.03.03: both orders took effect (live agenda went progress 7381 / cost 7343 / ready 1 -> 0 / 0 / 0 after the
+launch; `council_agenda_now` showed the chosen key after the set) but the before/after save comparison reported no
+change, because the council agenda is not among the compared facts. Fix: both actions set `read_back_confirmed` from the
+read they already do. launch = pipe op `agenda_state` polled up to 1.5 s, claimed only when `ready` went 1 -> 0 (result
+carries `before` / `after`); set = the fresh dump's `government.council_agenda` equals the requested key (text says so when
+the dump taken before the order already showed it). No claim when the read does not show it.
+Unit-tested only (`tests/unit/test_agenda_confirm.py`); the next live launch / set is the first real check.

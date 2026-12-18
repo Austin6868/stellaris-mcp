@@ -23,9 +23,9 @@ bool wars_live(std::string& out);
 bool research_switch(const std::string& cancel_key, const std::string& tech_key, bool dry_run, std::string& out);
 
 // 开启舰队自动化（和面板上点 Automate 一样）。options 为勾选项内部名，如 AUTOMATION_EXPLORE / AUTOMATION_SURVEY /
-// AUTOMATION_ANOMALIES / AUTOMATION_COMPLETE_SPECIAL_PROJECTS / AUTOMATION_DIGSITES。mode 录制为 2，flags 录制为 3。
-bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, int32_t mode, uint16_t flags,
-                    std::string& out, bool dry_run = false);
+// AUTOMATION_ANOMALIES / ...（全表见 actions.cpp kAutomationBits；未知名字拒绝）。mode 录制为 2；勾选位由 options 推出，不由调用方传。
+bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, int32_t mode, std::string& out,
+                    bool dry_run = false);
 
 // 采纳传统（和传统界面点"采纳"一样：游戏检查 + 扣凝聚力）。key 如 tr_discovery_adopt（= 采纳整棵树）或树里单项
 // tr_discovery_to_boldly_go。dry_run = 只问游戏能不能采纳，不投递。

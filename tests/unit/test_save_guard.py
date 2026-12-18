@@ -117,3 +117,19 @@ def test_every_dump_request_checks_for_a_save_in_flight(monkeypatch):
     except Stop:
         pass
     assert len(waits) == 2  # no dump in the batch: no wait
+
+
+def test_save_game_does_not_say_save_requested_when_the_name_is_taken(tmp_path, monkeypatch):
+    """Minister, 2254.10: ok false + "already exists" next to the output "save requested: ... (game returned 1)"."""
+    folder = _setup(tmp_path, monkeypatch)
+    old = folder / 'minister_c9.sav'
+    old.write_bytes(b'old')
+
+    class Taken:
+        def request(self, op, **kw):
+            return {'game_ok': True, 'output': 'save requested: minister_c9 (game returned 1)'}
+
+    r = actions_lifecycle._save_game(Ctx(Taken()), 'minister_c9')
+    assert r['ok'] is False and r['file_written'] is False
+    assert 'save requested' not in r.get('output', '') and 'overwrite=true' in r['error']
+    assert old.read_bytes() == b'old'

@@ -363,3 +363,8 @@ Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
 - 2026-12-18, anomalies (merged, core reloaded, health 45/0/0): `list_anomalies`, `research_anomaly`, `idle_report` item
   `anomalies_waiting`, native op `fleet_research_anomaly`; `build_station replace_current` no longer claims lost progress. Owed by
   observation: the first real `research_anomaly` (replace, then append), whether all 8 `queue_stations` orders get built.
+
+- 2026-12-18, fleet automation (merged, core reloaded, health 45/0/0): the settings bits come from the chosen options (always were
+  explore + survey before), `automate_fleet` reads them back (`settings_confirmed`). Dry runs verified live only. Owed by observation: the
+  first real `automate_fleet` with other options, and whether an automated constructor now builds. Also: `save_game` on a taken name no
+  longer says "save requested". docs/re_notes.md, "fleet automation ran explore + survey".

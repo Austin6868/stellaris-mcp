@@ -101,7 +101,11 @@ def _save_game(ctx, name: str, overwrite: bool = False) -> dict:
             if not r.get('game_ok'):
                 return {'ok': False, 'output': out}
             if out.endswith('returned 1)') and attempt == 1:
-                return {'ok': False, 'output': out, 'error': f'存档 {name}.sav 已存在；要覆盖请加 overwrite=true'}
+                # 1 = the name is taken and the game started no save; its "save requested" text would contradict that
+                now = {r['save']: r['mtime'] for r in _all_saves()}
+                written = any(k.endswith('/' + str(name) + '.sav') and v != before.get(k) for k, v in now.items())
+                return {'ok': False, 'file_written': written,
+                        'error': f'{name}.sav already exists, the game did not save; pass overwrite=true to replace it'}
             t0 = _t.time()
             while _t.time() - t0 < _SAVE_RETRY_S:  # the game's background task writes the file
                 _t.sleep(0.1)

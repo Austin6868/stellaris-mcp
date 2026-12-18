@@ -3,6 +3,8 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
+import time
+
 from . import actions_diplomacy
 from .actions_core import _as_list_any, action
 
@@ -127,14 +129,61 @@ _FLEET_AUTOMATION = {
         'special_projects': ('AUTOMATION_COMPLETE_SPECIAL_PROJECTS', None, '完成特殊项目'),
         'digsites': ('AUTOMATION_DIGSITES', None, '考古发掘'),
         'astral_rifts': ('AUTOMATION_ASTRAL_RIFTS', 'has_astral_planes_dlc', '星界裂隙'),
+        'gravity_snares': ('AUTOMATION_SEND_GRAVITY_SNARES', 'has_grand_archive_dlc', '部署引力陷阱捕捉太空生物'),
     },
     'shipclass_constructor': {
         'mining_stations': ('AUTOMATION_MINING_STATIONS', None, '在境内资源点自动建采矿站'),
         'research_stations': ('AUTOMATION_RESEARCH_STATIONS', None, '在境内研究资源点自动建研究站'),
         'observation_posts': ('AUTOMATION_OBSERVATION_POSTS', None, '在境内前超光速文明上空自动建观察站'),
-        'gravity_snares': ('AUTOMATION_SEND_GRAVITY_SNARES', 'has_grand_archive_dlc', '部署引力陷阱捕捉太空生物'),
     },
 }
+
+
+# Tick box -> the yes / no setting the game writes into current_order.automate_fleet_order (all ten are always written)
+_AUTOMATION_SAVE_KEYS = {
+    'AUTOMATION_EXPLORE': 'settings_explore',
+    'AUTOMATION_SURVEY': 'settings_survey',
+    'AUTOMATION_ANOMALIES': 'settings_anomalies',
+    'AUTOMATION_ASTRAL_RIFTS': 'settings_astral_rifts',
+    'AUTOMATION_DIGSITES': 'settings_digsites',
+    'AUTOMATION_SEND_GRAVITY_SNARES': 'settings_gravity_snares',
+    'AUTOMATION_COMPLETE_SPECIAL_PROJECTS': 'do_special_projects',
+    'AUTOMATION_MINING_STATIONS': 'construct_mining_stations',
+    'AUTOMATION_RESEARCH_STATIONS': 'construct_research_stations',
+    'AUTOMATION_OBSERVATION_POSTS': 'construct_observation_posts',
+}
+
+
+def _automation_settings(s, fleet_id) -> list[str] | None:
+    """The options a fleet's automation order runs with now (internal names); None = no automation order."""
+    raw = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    cur = raw.get('current_order')
+    auto = cur.get('automate_fleet_order') if isinstance(cur, dict) else None
+    if not isinstance(auto, dict):
+        return None
+    return [name for name, key in _AUTOMATION_SAVE_KEYS.items() if auto.get(key) == 'yes']
+
+
+def _read_back_automation(ctx, fleet_id, wanted: list[str], table: dict) -> dict:
+    """Compare the settings in a fresh save with the choice. 2254.04: the game took the order and ran other options."""
+    short = {v[0]: k for k, v in table.items()}
+    now = None
+    for i in range(2):              # the command runs in the next frame, paused or not
+        if i:
+            time.sleep(0.5)
+        now = _automation_settings(ctx.snapshot(0), fleet_id)
+        if now is not None and set(now) == set(wanted):
+            break
+    names = None if now is None else [short.get(n, n) for n in now]
+    out = {'settings_now': names, 'settings_confirmed': now is not None and set(now) == set(wanted)}
+    if out['settings_confirmed']:
+        out['read_back_confirmed'] = f'the automation order in the save runs with exactly: {", ".join(names)}'
+    elif now is None:
+        out['settings_warning'] = 'the save shows no automation order on this fleet after the command: check list_fleets'
+    else:
+        out['settings_warning'] = (f'the automation runs with {", ".join(names) or "nothing"}, not with the chosen '
+                                   f'{", ".join(short.get(n, n) for n in wanted)}: report this to the tool maker')
+    return out
 
 
 @action('list_fleet_automation_options', '舰队自动化可选项（只读）：按船种列出勾选项（科学船 / 建造船）、说明、本机是否可用（DLC）',
@@ -149,7 +198,7 @@ def _list_fleet_automation_options(ctx) -> dict:
 
 
 @action('automate_fleet', '【会改动游戏】舰队自动化——和舰队面板"自动化"一样（科学船：探索 / 勘测 / 异常…；建造船：自动建采矿站 / 研究站 / 观察站）。'
-        '游戏校验不按船种限制勾选项，这里只放行该船种的项',
+        '游戏校验不按船种限制勾选项，这里只放行该船种的项。下令后从存档读回实际生效的勾选项（settings_now / settings_confirmed）',
         params={'fleet_id': '我方科学船 / 建造船舰队 ID', 'options': '勾选项列表（list_fleet_automation_options 的 option 名），'
                 'options 省略时：科学船 = 探索 + 勘测 + 异常，建造船 = 采矿站 + 研究站', 'dry_run': '只校验，默认 false',
                 'force': '舰队还有手动指令 / 排队指令时也照样开（会把它们清掉），默认 false'})
@@ -185,8 +234,11 @@ def _automate_fleet(ctx, fleet_id, options=None, dry_run: bool = False, force: b
         raise ValueError(f'fleet {fleet_id} still has orders (current: {cur or "none"}, queued: {queued}); turning on automation '
                          'clears them and the automation may not redo them. Let them finish first, or pass force=true')
     r = ctx.pipe().request('automate_fleet', fleet_id=int(fleet_id), options=','.join(internal), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'options': internal,
-            'fleet_class': f.get('class'), 'previous_order': f.get('order')}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'options': internal,
+           'fleet_class': f.get('class'), 'previous_order': f.get('order')}
+    if out['ok'] and not dry_run:
+        out.update(_read_back_automation(ctx, fleet_id, internal, table))
+    return out
 
 
 _PA_SETTING_NAMES = {

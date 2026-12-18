@@ -2589,3 +2589,25 @@ Rule: a new peacetime reminder belongs in `idle_report` (tick shows unknown kind
 - `build_station replace_current=true` on a station under construction (minister, 2254.04, paused): the game kept the running build,
   refused the second order ("already performing this order") and dropped the orders behind it. The old text claimed lost progress.
 - First real `queue_stations`: 8 of 8 orders accepted, ship at 9 orders. Whether all eight get built is still to be observed.
+
+## 2026-12-18: fleet automation ran explore + survey whatever was chosen (4.6.2)
+- Minister, 2254.04: `automate_science_ship` with anomalies + digsites was accepted; the order kept explore + survey. Cause: the
+  tick boxes travel twice, as the name list and as the u16 at model+0x30, and the order's ten yes / no settings come from the u16.
+  The bridge sent the recorded constant 3 (= explore + survey) every time, for constructors too.
+- Bits (static; same order as the keys in `current_order.automate_fleet_order`): 0x001 `settings_explore`, 0x002 `settings_survey`,
+  0x004 `settings_anomalies`, 0x008 `settings_astral_rifts`, 0x010 `settings_digsites`, 0x020 `settings_gravity_snares`,
+  0x040 `do_special_projects`, 0x080 `construct_mining_stations`, 0x100 `construct_research_stations`,
+  0x200 `construct_observation_posts`. Table: `kAutomationBits` in `actions.cpp`; the caller can no longer pass flags.
+- This supersedes "flags 3" in the older automation notes, and is the likely cause of the constructors that sat automated for years
+  without building (fleet 1574 above, Ganges 2215): not proven, watch the next automated constructor.
+- The science ship's panel (builder 0x13a4760) offers gravity snares; the constructor's offers only mining, research and
+  observation stations. The option moved accordingly.
+- `automate_fleet` reads the settings back (`settings_now`, `settings_confirmed`, `settings_warning`). `automate_science_ship`
+  uses the same native path but does not read back.
+- TODO(RE): `AUTOMATION_OPTION_REQUIRES_PARENT` ("Enable $NAME$ Automation to toggle this option", used by 0x139d150): which option
+  needs which parent is not established.
+- Live on 2254.10.01 (core reloaded, health 45/0/0): dry runs accepted for science ships (anomalies + digsites, explore + survey,
+  special projects) and constructors (mining + research, observation posts); an unknown name is refused by the core and by Python;
+  orders and settings of all eight ships unchanged. A dry run does not show which settings the order ends up with: that is still to be
+  seen in the first real `automate_fleet` (`settings_confirmed`).
+- `save_game` on a taken name (game returns 1) said "save requested" next to the error; it now gives only the error and `file_written`.

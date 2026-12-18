@@ -1351,11 +1351,10 @@ std::string handle(const std::string& line) {
         }
         auto fid = static_cast<uint32_t>(fleet);
         auto mode = static_cast<int32_t>(num(req, "mode", 2));
-        auto flags = static_cast<uint16_t>(num(req, "flags", 3));
         auto dr = req.find("dry_run");
         bool dry = dr != req.end() && dr->second.kind == json::Value::Bool && dr->second.b;
         auto r = mainthread::run_task(
-            [=](std::string& out) { return actions::automate_fleet(fid, opts, mode, flags, out, dry); }, 15000);
+            [=](std::string& out) { return actions::automate_fleet(fid, opts, mode, out, dry); }, 15000);
         return task_response(id, r);
     }
     if (op->second.str == "build_outpost") {

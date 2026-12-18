@@ -7,7 +7,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'mcp_server'))
 
-from stellaris_mcp import actions_leaders  # noqa: E402
+from stellaris_mcp import actions_leaders, config, localisation  # noqa: E402
 
 
 def _snap(species_db=None):
@@ -15,7 +15,13 @@ def _snap(species_db=None):
     return SimpleNamespace(_section=lambda k: sections.get(k, {}))
 
 
-def test_leader_row_has_species_name_and_class():
+def test_the_installed_game_is_hidden_from_the_unit_tests():
+    """CI has no game: a test that read the installed localisation passed here and failed there for seven pushes."""
+    assert not config.GAME_DIR.exists()
+
+
+def test_leader_row_has_species_name_and_class(monkeypatch):
+    monkeypatch.setattr(localisation, 'table', lambda *a: {'PRESCRIPTED_species_name_humans1': 'Human'})
     s = _snap({'77': {'name': {'key': 'PRESCRIPTED_species_name_humans1'}, 'class': 'HUM'}})
     row = actions_leaders._leader_row(s, '5', {'class': 'scientist', 'level': '3', 'species': '77'})
     assert row['species_id'] == 77 and row['species'] == 'Human' and row['species_class'] == 'HUM'

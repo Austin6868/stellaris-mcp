@@ -1,0 +1,26 @@
+"""The unit tests run as on CI, where no game is installed: the game folder is hidden from every test, so one that leans
+on the installed game's files fails here too, not only after the push. A test that is about the real files says so with
+`@pytest.mark.game_files`; it is skipped where the game is not installed."""
+import pytest
+
+from stellaris_mcp import config, localisation
+
+_REAL_GAME_DIR = config.GAME_DIR
+_table = localisation.table      # the cached function itself: tests put their own table in its place
+
+
+def pytest_collection_modifyitems(items):
+    # last, so that nothing they leave in the modules' caches reaches a test that must not see the game
+    items.sort(key=lambda i: i.get_closest_marker('game_files') is not None)
+
+
+@pytest.fixture(autouse=True)
+def _game_folder(request, monkeypatch, tmp_path_factory):
+    if request.node.get_closest_marker('game_files') is None:
+        hidden = tmp_path_factory.getbasetemp() / 'no-game-installed'
+        monkeypatch.setattr(config, 'GAME_DIR', hidden)
+        monkeypatch.setenv('STELLARIS_GAME_DIR', str(hidden))      # programs a test starts
+        return
+    if not (_REAL_GAME_DIR / 'common').is_dir():
+        pytest.skip('game files not installed')
+    _table.cache_clear()

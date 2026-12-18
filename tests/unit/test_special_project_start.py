@@ -3,6 +3,7 @@ Research button does. The game's validator for that command does not check the s
 whose definition has a non-empty `requirements` block (or a debris project) goes through research_project with a ship.
 Save facts (2242.05 dump): country events.special_project records {id, special_project="KEY", coordinate, status=completed
 once done}; finished projects stay in the list."""
+import pytest
 from stellaris_mcp import actions_expansion as ax
 
 DEFS = {
@@ -119,11 +120,8 @@ def test_a_refusal_without_text_gets_a_hint(monkeypatch):
     assert 'hint' not in ax._start_special_project(ctx, project_id=6)
 
 
+@pytest.mark.game_files
 def test_definitions_are_read_from_the_game_files():
-    from stellaris_mcp import config
-    if not (config.GAME_DIR / 'common' / 'special_projects').is_dir():
-        import pytest
-        pytest.skip('game files not installed')
     ax._PROJECT_DEFS.clear()
     d = ax._project_defs()
     a = d['AMOEBAS_PACIFICATION_PROJECT']
@@ -237,11 +235,8 @@ def test_rows_carry_the_situation_logs_text_and_the_alternative(monkeypatch):
     assert 'alternative_to' not in rows[16]                  # the same choice on another planet is another choice
 
 
+@pytest.mark.game_files
 def test_option_groups_are_read_from_the_game_files():
-    from stellaris_mcp import config
-    if not (config.GAME_DIR / 'common' / 'special_projects').is_dir():
-        import pytest
-        pytest.skip('game files not installed')
     ax._PROJECT_DEFS.clear()
     d = ax._project_defs()
     assert d['ABANDONED_TERRAFORMING_2_PROJECT']['same_option_group_as'] == ['ABANDONED_TERRAFORMING_1_PROJECT']

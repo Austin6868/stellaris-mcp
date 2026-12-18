@@ -49,6 +49,9 @@ The minister session must run with cwd = the main checkout (its skill state live
 - Before every commit: `.venv\Scripts\ruff check mcp_server tools tests .claude/skills/stellaris-minister/scripts`
   and `.venv\Scripts\python -m pytest -q tests/unit`. Every new bug class becomes a check in
   `tests/unit/test_static_pitfalls.py` first, then gets fixed.
+- After every push, watch that commit's CI run to the end (`gh run watch <id> --exit-status`, in the background) and fix
+  a red one before anything else. CI has no game: `tests/unit/conftest.py` hides the game folder from the unit tests
+  too; a test about the real files is marked `@pytest.mark.game_files`.
 - The repository is public. Tracked files and commit messages carry no account paths (`%USERPROFILE%`), session
   ids, mail addresses or secrets: `tools/check_private.py` runs in the git hooks (`.githooks`), the unit suite and CI.
 - `tests/e2e_stdio.py` and `tests/m3_pipe_test.py` change the game: they need `STELLARIS_TEST_GAME=1` and must

@@ -117,7 +117,7 @@ def test_unit_note_exists():
     assert building_defs.JOBS_UNIT_NOTE
 
 
-@pytest.mark.skipif(not (config.GAME_DIR / 'common' / 'buildings').is_dir(), reason='game dir not present')
+@pytest.mark.game_files
 def test_real_game_files():
     gd = config.GAME_DIR
     res = building_defs.describe(['building_research_lab_1', 'building_hydroponics_farm', 'building_food_processing_facility'], gd)
@@ -234,7 +234,7 @@ def test_empire_label():
     assert 'not evaluated' in building_defs.empire_label(None)
 
 
-@pytest.mark.skipif(not (config.GAME_DIR / 'common' / 'buildings').is_dir(), reason='game dir not present')
+@pytest.mark.game_files
 def test_real_files_regular_empire_one_answer():
     r = building_defs.describe(['building_research_lab_1', 'building_hydroponics_farm'], config.GAME_DIR, REG)
     assert r['building_research_lab_1']['jobs_added'] == {'job_physicist': 60, 'job_biologist': 60, 'job_engineer': 60}

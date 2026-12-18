@@ -32,3 +32,4 @@ ignore = [
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
 pythonpath = ["mcp_server"]
+markers = ["game_files: reads the installed game's files (skipped where there is none, see tests/unit/conftest.py)"]

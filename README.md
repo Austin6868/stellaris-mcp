@@ -3,8 +3,8 @@
 Play a single-player game of Stellaris by talking to Claude. Claude gets the same controls a player has (research,
 build, move fleets, diplomacy, answer events) as MCP tools, and plays by the game's own rules.
 
-This is a personal project. It injects a DLL into the game, so it is for **single-player custom games only**: no
-Ironman, no multiplayer. The built binaries are not part of this repository and must not be distributed.
+This is an unofficial, personal fan project. It injects a DLL into the game, so it is for **single-player custom
+games only**: no Ironman, no multiplayer. Read the [disclaimer](#disclaimer) before you build or run it.
 
 ## How it works
 
@@ -68,3 +68,23 @@ Ask Claude to use the `stellaris-minister` skill, or call the tools yourself. A 
 - [CLAUDE.md](CLAUDE.md): working rules and architecture in brief
 - [docs/re_notes.md](docs/re_notes.md): every reverse-engineering finding, layout and pitfall (long; search it)
 - [docs/command_catalog.md](docs/command_catalog.md): the game's player commands
+
+## Disclaimer
+
+- **Not affiliated.** This project is not made, endorsed or supported by Paradox Interactive or by Anthropic.
+  Stellaris and Paradox are trademarks of Paradox Interactive AB. Do not send them bug reports about a game that
+  has this bridge loaded.
+- **No game content, no binaries.** The repository holds source code and notes only. It contains no game files and
+  no built DLLs: you need your own copy of the game, and you build the bridge yourself. Please do not publish
+  builds of it.
+- **It modifies a running game.** The bridge loads into the game process and calls the game's internal functions,
+  which were located by reverse engineering for the sole purpose of driving a single-player game on your own
+  machine. That may not be allowed by the game's terms of use. Check them; using this is your decision and your
+  responsibility.
+- **Single-player only.** Never use it in multiplayer or Ironman, or anywhere it would give an advantage over
+  other people or count towards achievements.
+- **At your own risk.** It can crash the game or damage a save, and every game patch can break it. There is no
+  warranty and no support. Back up saves you care about.
+- **Mostly written by AI.** Nearly all of the code and notes were written by Claude under the author's direction.
+  The reverse-engineering notes record what was observed on specific game versions and can be wrong or out of
+  date; some notes and tool descriptions are in Chinese.

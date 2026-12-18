@@ -2297,3 +2297,20 @@ at 2234.11.03. The tick header's paused / running text was not looked at while r
   `new_options_n` and, for a zone that takes no new building, `replaceable_building_ids` + a hint. `build` and the
   listing share `_replace_target` (capital / `can_demolish = no`, building not on the planet, wrong zone refused).
 - Not verified: an actual replacement order through the new listing (the campaign is the minister's; dry run only).
+
+## 2026-12-18: resettle_pops dry run returns a cost preview when the policy forbids resettlement
+- Report (minister, campaign 9): under `resettlement_not_allowed` the dry run answered only "Has Policy Resettlement
+  Allowed", so the price of a move was unknown until after a policy change that locks for 10 years.
+- Game files: cost = sum of the `resettlement_cost` blocks of the pop category whose trigger holds
+  (`common/pop_categories/*.txt`, the blocks come through `inline_script = pop_categories/resettlement_costs...`),
+  times min(group size, 100) / 100. `@resettlement_energy = 100`, `@resettlement_unity = 10`; the unity block is off
+  for the civics corvee_system / machine_ota_updates / hive_subsumed_will. Moving the last pops of a colony adds
+  50 influence. Multipliers pop_resettlement_cost_mult / pop_organic_resettlement_cost_mult are NOT applied by the
+  tool (not read from the game; the preview says so).
+- Fix (Python only): `resettle_pops {dry_run: true}` always carries `preview` (moves, base_cost, target free housing,
+  `housing_short_by`, last-pop influence); when the policy forbids it also `blocked_by: policy` and `policy`
+  (current option, the `set_policy` arguments, whether the game accepts the change now, consequences). The real
+  call under the forbidding policy is still refused before the game is asked.
+- Verified live 2239.03.04, read only: Earth worker group 2500 -> 100 moves, 100 energy + 10 unity; civilian group
+  9 -> 9 energy + 0.9 unity; `game_accepts_change_now: true`. Not verified: the previewed cost against a real move
+  (the campaign is the minister's), and the size of `planet_resettlement_unemployed_mult +1`.

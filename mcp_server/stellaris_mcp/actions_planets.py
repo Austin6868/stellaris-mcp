@@ -598,22 +598,142 @@ def _list_resettle_options(ctx, max_age_s: float = 60) -> dict:
                                      '平民（civilian）= 没岗位的人口；目标星球要有空住房和岗位'}
 
 
-@action('resettle_pops', '【会改动游戏】人口迁移——和星球人口页"迁移"一样，把某人口组迁一份到我方另一颗星球（游戏校验、扣花费）',
+# Preview for a resettle dry run (2026-12-18). The game's validator answers only "policy" while resettlement is not
+# allowed, so the cost comes from the definition files: common/pop_categories (README "Resettlement cost"):
+#   Σ resettlement_cost blocks with a true trigger × min(group size, POP_BULK_UNIT_SIZE) ÷ POP_BULK_UNIT_SIZE
+#   × (1 + pop_resettlement_cost_mult + pop_organic_resettlement_cost_mult)   <- modifiers are NOT applied here
+_RESETTLE_BLOCKS: dict = {}
+_RESETTLE_UNIT = 100                 # NPop.POP_BULK_UNIT_SIZE
+_RESETTLE_LAST_POP_INFLUENCE = 50    # NPop.RESETTLE_DESTROY_COLONY_COST
+_RESETTLE_INLINE = 'pop_categories/resettlement_costs'
+
+
+def _resettle_exempt_civics(trigger):
+    """Civics that switch a cost block off when its trigger is exactly owner = { NOR = { has_valid_civic = ... } }
+    (the only shape the base game uses); None for any other trigger."""
+    if not isinstance(trigger, dict) or set(trigger) != {'owner'}:
+        return None
+    o = trigger['owner']
+    if not isinstance(o, dict) or set(o) != {'NOR'} or not isinstance(o['NOR'], dict) or set(o['NOR']) != {'has_valid_civic'}:
+        return None
+    civics = _as_list_any(o['NOR']['has_valid_civic'])
+    return list(civics) if civics and all(isinstance(c, str) for c in civics) else None
+
+
+def _resettle_cost_blocks(category) -> list | None:
+    """The resettlement_cost blocks of a pop category (amounts per 100 pops), its resettlement_costs inline scripts
+    included: [{'amounts', 'unless_civics', 'conditional'}]. None when the category is not defined."""
+    if not _RESETTLE_BLOCKS:
+        from . import config
+        from .clausewitz import parse_script
+        root = config.GAME_DIR / 'common'
+        for f in sorted((root / 'pop_categories').glob('*.txt')):
+            try:
+                d = parse_script(f.read_bytes())
+            except Exception:  # noqa: BLE001 - a file we cannot parse leaves its categories unknown
+                continue
+            for cat, blk in (d.items() if isinstance(d, dict) else ()):
+                if not isinstance(blk, dict):
+                    continue
+                raw = [b for b in _as_list_any(blk.get('resettlement_cost')) if isinstance(b, dict)]
+                for inl in _as_list_any(blk.get('inline_script')):
+                    if isinstance(inl, str) and inl.startswith(_RESETTLE_INLINE):
+                        try:
+                            sub = parse_script((root / 'inline_scripts' / f'{inl}.txt').read_bytes())
+                        except Exception:  # noqa: BLE001
+                            continue
+                        raw += [b for b in _as_list_any(sub.get('resettlement_cost')) if isinstance(b, dict)]
+                rows = []
+                for b in raw:
+                    amounts = {k: actions_fleets._svar_num(v) for k, v in b.items() if k != 'trigger'}
+                    exempt = _resettle_exempt_civics(b.get('trigger')) if 'trigger' in b else None
+                    rows.append({'amounts': amounts, 'unless_civics': exempt,
+                                 'conditional': 'trigger' in b and exempt is None})
+                _RESETTLE_BLOCKS[str(cat)] = rows
+    return _RESETTLE_BLOCKS.get(str(category))
+
+
+def _resettle_preview(size, blocks, civics, source_pops, target_free_housing) -> dict:
+    """What one resettle order would do: how many pops move, the unmodified cost, whether the source colony empties and
+    whether the target has the housing. `civics` None = unknown (civic-dependent blocks are then reported as conditional)."""
+    moves = min(float(size), _RESETTLE_UNIT)
+    share = moves / _RESETTLE_UNIT
+    out = {'moves': int(moves) if moves == int(moves) else round(moves, 2), 'group_size': size}
+    empties = source_pops is not None and float(source_pops) - moves <= 0
+    if blocks is None:
+        out['base_cost'] = None
+        out['cost_note'] = 'pop category not found in common/pop_categories: cost unknown'
+    else:
+        cost: dict = {}
+        cond = []
+        for b in blocks:
+            amt = {k: round(v * share, 2) for k, v in b['amounts'].items() if isinstance(v, (int, float))}
+            if b['conditional'] or (b['unless_civics'] is not None and civics is None):
+                cond.append(amt)
+            elif b['unless_civics'] is not None and set(b['unless_civics']) & set(civics):
+                continue
+            else:
+                for k, v in amt.items():
+                    cost[k] = round(cost.get(k, 0) + v, 2)
+        if empties:
+            cost['influence'] = _RESETTLE_LAST_POP_INFLUENCE
+        out['base_cost'] = cost
+        if cond:
+            out['conditional_cost'] = cond
+        out['cost_note'] = ('from the definition files, before pop_resettlement_cost_mult / pop_organic_resettlement_cost_mult '
+                            '(not applied here); one order moves at most 100 pops of the group')
+    if empties:
+        out['empties_source_colony'] = True
+    if target_free_housing is not None:
+        out['target_free_housing'] = target_free_housing
+        if float(target_free_housing) < moves:
+            out['housing_short_by'] = round(moves - float(target_free_housing), 2)
+    return out
+
+
+@action('resettle_pops', '【会改动游戏】人口迁移——和星球人口页"迁移"一样，把某人口组迁一份到我方另一颗星球（游戏校验、扣花费）。'
+        'dry_run 带 preview（迁多少、基础花费、目标空住房）；政策不允许时 dry_run 仍给 preview 和改政策的后果，真迁则拒绝',
         params={'pop_group_id': '人口组 ID（list_resettle_options）', 'target_planet_id': '目标星球 ID（我方殖民地）', 'dry_run': '只校验，默认 false'})
 def _resettle_pops(ctx, pop_group_id, target_planet_id, dry_run: bool = False) -> dict:
+    from .gamestate import _f
     s = ctx.snapshot(60)
     cols = {pid: cid for pid, _, cid in actions_automation._our_colonies(s)}
     if int(target_planet_id) not in cols:
         raise ValueError(f'星球 {target_planet_id} 不是我方殖民地')
-    g = (s._section('pop_groups') or {}).get(str(int(pop_group_id)))
+    G = s._section('pop_groups') or {}
+    g = G.get(str(int(pop_group_id)))
     if not isinstance(g, dict) or str(g.get('planet')) not in set(cols.values()):
         raise ValueError(f'人口组 {pop_group_id} 不在我方星球上')
     if str(g.get('planet')) == cols[int(target_planet_id)]:
         raise ValueError('人口组已经在目标星球上')
-    if 'resettlement_allowed' not in set(_as_list_any((s.country(None)[1]).get('policy_flags'))):
-        raise ValueError('现行政策不允许迁移（policy_flags 里没有 resettlement_allowed）')
-    r = ctx.pipe().request('resettle', pop_group_id=int(pop_group_id), colony_id=int(cols[int(target_planet_id)]), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    allowed = 'resettlement_allowed' in set(_as_list_any((s.country(None)[1]).get('policy_flags')))
+    if not allowed and not dry_run:
+        raise ValueError('现行政策不允许迁移（policy_flags 里没有 resettlement_allowed）。先用 dry_run=true 看花费预览和改政策的后果；'
+                         '改政策：set_policy {policy: resettlement, option: resettlement_allowed}（10 年内不能再改）')
+    tcid = str(cols[int(target_planet_id)])
+    r = ctx.pipe().request('resettle', pop_group_id=int(pop_group_id), colony_id=int(tcid), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if not dry_run:
+        return out
+    C = s._section('colony') or {}
+    src = C.get(str(g.get('planet'))) or {}
+    source_pops = sum(_f((G.get(str(i)) or {}).get('size'), 0) for i in _as_list_any(src.get('pop_groups'))) or None
+    empire = _empire_for_jobs(s) or {}
+    out['preview'] = _resettle_preview(_f(g.get('size'), 0), _resettle_cost_blocks((g.get('key') or {}).get('category')),
+                                       empire.get('civics'), source_pops, _f((C.get(tcid) or {}).get('free_housing')))
+    out['snapshot_date'] = s.date
+    if not allowed:
+        p = ctx.pipe().request('set_policy', policy='resettlement', option='resettlement_allowed', dry_run=True)
+        out['blocked_by'] = 'policy'
+        out['policy'] = {'current': 'resettlement_not_allowed',
+                         'set_policy': {'policy': 'resettlement', 'option': 'resettlement_allowed'},
+                         'game_accepts_change_now': bool(p.get('game_ok')), 'game_says': p.get('output'),
+                         'consequences': ['a changed policy cannot be changed again for 10 years (POLICY_YEARS)',
+                                          'the current option carries the modifier planet_resettlement_unemployed_mult +1 (automatic '
+                                          'resettlement of unemployed pops; size of the effect not measured); allowing gives it up',
+                                          'the progressive faction demand PROGRESSIVE_FREE_MOVEMENT (+10 fulfilled / -10 unfulfilled) '
+                                          'fails while resettlement is allowed: see list_factions']}
+    return out
 
 
 # ---------------- 岗位上限（2026-12-02，大臣：暂时少开铸造厂岗位） ----------------
@@ -850,7 +970,7 @@ def _growth_levers(ctx, planet_id=None, max_age_s: float = 120) -> dict:
             'resettle_100_best': moves[:8], 'growth_modifier_sources': src[:60],
             'note': ('公式是存档拟合（r=0.0025、K=住房），不是逆向出来的；修正（logistic_growth_mult / bonus_pop_growth）的精确叠加方式没核实。'
                      '要点：增长 ∝ 人口 × (1 − 人口/住房)——人口少的新殖民地每月零点几；地球超过住房一半以后，迁走人口地球自己也长得更快。'
-                     'resettle_pops 一次迁 100 人（约 65 能量 + 6.5 凝聚力），对小殖民地相当于几十个月的自然增长；目标星球要有空岗位，否则迁过去是平民。'
+                     'resettle_pops 一次迁 100 人（基础花费 100 能量 + 10 凝聚力，修正另算；dry_run 给预览），对小殖民地相当于几十个月的自然增长；目标星球要有空岗位，否则迁过去是平民。'
                      '殖民中的星球每月固定 +3（COLONY_MONTHLY_GROWTH），比殖民完成后的小殖民地（~0.3）快 10 倍——多开殖民地本身就是最大的人口来源（还 +50 分）。'
                      'growth_modifier_sources 只列定义位置，条件（potential / DLC）另查')}
 

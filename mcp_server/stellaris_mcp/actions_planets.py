@@ -3,7 +3,7 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
-from . import actions_automation, actions_expansion, actions_fleets, actions_government, actions_reports
+from . import actions_automation, actions_expansion, actions_fleets, actions_government, actions_reports, building_defs
 from .actions_core import _as_list_any, _designs_of, _f_float, _f_int, _game_keys, _planet_label, action
 
 
@@ -115,7 +115,25 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
                 if st in keep:
                     buildings.append({'zone_id': int(zid), 'zone_type': sl['zone_type'], 'district_id': d['district_id'],
                                       'district_type': d['district_type'], 'building': k, 'status': st, 'detail': v['msg']})
+    # jobs / upkeep of each building from the game's own definition files (never raises: a row then carries job_info_unresolved)
+    # the empire-type triggers are decided against our own country (government authority, civics, origin + ethos ethics;
+    # not fog-filtered)
+    empire = None
+    try:
+        gov = s.country(None)[1].get('government') or {}
+        ethos = s.country(None)[1].get('ethos') or {}
+        empire = {'authority': gov.get('authority') if isinstance(gov, dict) else None,
+                  'ethics': [e for e in _as_list_any(ethos.get('ethics') if isinstance(ethos, dict) else None) if isinstance(e, str)],
+                  'origin': gov.get('origin') if isinstance(gov, dict) else None}
+        if isinstance(gov, dict) and 'civics' in gov:  # absent key = unknown, civic triggers then stay conditional
+            empire['civics'] = [c for c in _as_list_any(gov.get('civics')) if isinstance(c, str)]
+    except Exception:  # noqa: BLE001 - leave the triggers undecided rather than fail the listing
+        empire = None
+    info = building_defs.describe({b['building'] for b in buildings}, ctx.config.GAME_DIR, empire)
+    for b in buildings:
+        b.update(info.get(b['building']) or {})
     return {'planet_id': pid, 'planet': planet.get('name'), 'districts': districts, 'buildings': buildings,
+            'jobs_for_empire': building_defs.empire_label(empire), 'jobs_note': building_defs.JOBS_UNIT_NOTE,
             'note': '下单：run_action build {kind:"district", planet_id, type} 或 {kind:"building", planet_id, zone_id, type}（zone_id 用这里列出的）。'
                     '没有区域的区划放不了建筑：先 build_zone。status=district_cap：殖民地区划总数到顶，付得起也建不了'}
 

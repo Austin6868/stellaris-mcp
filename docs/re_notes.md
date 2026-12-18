@@ -2219,3 +2219,27 @@ specs, diffs reviewed and run read-only on campaign 9 (2234.08.04).
 - Verified live (read only): `--brief`, `--domain constructors`, `--since last` (showed `outpost built at Zoldiore`),
   `wait_month.py --help` and a refused bad argument. Unit tests only: the queued-outpost cost text, the unaffordable
   alert, leader and commander change lines.
+
+## 2026-12-18: list_build_options carries each building's jobs and upkeep (definition files, not memory)
+
+Minister gap: it could not tell which buildable building adds jobs. `building_defs.py` reads `common/buildings/*.txt`
+(+ `inline_scripts`, `scripted_variables`) and adds to every building row of `list_build_options`: `jobs_added`,
+`jobs_conditional`, `upkeep`, `upkeep_conditional`, `adds_jobs` (true / false / "conditional"), `job_info_unresolved`.
+
+- Unit (verified against the UI numbers on planet 239): the `job_*_add` amounts are workforce, **100 = one job slot**
+  (`jobs_note` says so in the output). 200 enforcer = 2 jobs.
+- Triggers are evaluated three-valued (True / False / unknown) against the player's own country, read from the save:
+  `has_authority`, `is_gestalt`, `is_regular_empire`, `is_hive_empire`, `is_machine_empire`, `is_wilderness_empire`
+  (origin), `is_fallen_empire*` and `fallen_empire_*` country flags (never true for a player), `has_civic` (in the
+  government civics list or not), `has_valid_civic` **negative only**: the game doc says "has a certain civic and its
+  validated", so lacking the civic is False, having it stays unknown (validity is not in the save). Every other trigger
+  is unknown and the block is reported under `*_conditional` with the trigger text. Nothing is guessed.
+- Verified live (read-only, campaign 9, planet 239, 2234): 17 buildings, 15 true / 1 conditional / 1 false, 0 unresolved.
+  The one conditional is the soldier building (`has_knights_zone`, `has_modifier = slave_colony`: planet state).
+- Known gap (static count): 9 of 515 building definitions put a multiplier on upkeep through a modifier block; those
+  rows report the base upkeep only.
+- Static check: `_py_recursion` in `test_static_pitfalls.py` used to match bare function names only, so two recursive
+  methods of the new module passed. It now follows `self.m()` / `cls.m()` inside one class
+  (`test_recursion_scan_sees_methods`). That found 5 older recursive methods (trigger evaluators over script
+  definitions in `actions_government.py` and `actions_species.py`, depth = nesting of a definition file): frozen in
+  `_KNOWN_RECURSIVE_METHODS`, not converted. New code gets no exemption.

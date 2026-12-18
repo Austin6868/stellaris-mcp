@@ -295,6 +295,8 @@ def test_cpp_no_delete_or_free_of_game_objects():
 
 
 def _py_recursion(path):
+    """Cycles in one file's call graph: plain-name calls between functions, and self.m(...) between the methods of a class
+    (2026-12-18: two recursive walker methods in building_defs.py passed the name-only scan)."""
     tree = ast.parse(path.read_text(encoding='utf-8'))
     graph = {}
     for node in ast.walk(tree):
@@ -303,7 +305,26 @@ def _py_recursion(path):
             graph.setdefault(node.name, set()).update(calls)
     names = set(graph)
     graph = {k: {c for c in v if c in names} for k, v in graph.items()}
+    for cls in ast.walk(tree):
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        methods = {m.name: m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        for name, m in methods.items():
+            calls = {c.func.attr for c in ast.walk(m)
+                     if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                     and isinstance(c.func.value, ast.Name) and c.func.value.id in ('self', 'cls') and c.func.attr in methods}
+            graph[f'{cls.name}.{name}'] = {f'{cls.name}.{c}' for c in calls}
     return cpp_scan.cycles(graph)
+
+
+def test_recursion_scan_sees_methods(tmp_path):
+    """The scan must catch self.m() -> self.m() (directly and through another method), not only plain functions."""
+    f = tmp_path / 'm.py'
+    f.write_text('class W:\n    def a(self, n):\n        return self.b(n)\n    def b(self, n):\n        return self.a(n - 1)\n'
+                 '    def c(self):\n        return self.d()\n    def d(self):\n        return 1\n', encoding='utf-8')
+    cyc = _py_recursion(f)
+    assert cyc and any('W.a' in str(c) for c in cyc), cyc
+    assert not any('W.c' in str(c) or 'W.d' in str(c) for c in cyc), cyc
 
 
 def _actions_recursion():
@@ -324,12 +345,25 @@ def _actions_recursion():
     return cpp_scan.cycles({k: {c for c in v if c in names} for k, v in graph.items()})
 
 
+# Found on 2026-12-18 when the scan learnt self.m() calls: trigger evaluators over game script definitions (civics,
+# authorities, species traits), which nest a handful of levels - not the deep save trees the rule is about. Frozen:
+# nothing may be added here; convert them to explicit stacks when one of these files is next reworked.
+_KNOWN_RECURSIVE_METHODS = {
+    "mcp_server/stellaris_mcp/actions_government.py: ['_CountryTriggers.block']",
+    "mcp_server/stellaris_mcp/actions_government.py: ['_GovCond._vals']",
+    "mcp_server/stellaris_mcp/actions_government.py: ['_GovCond.block']",
+    "mcp_server/stellaris_mcp/actions_species.py: ['_SpeciesTriggers.country']",
+    "mcp_server/stellaris_mcp/actions_species.py: ['_SpeciesTriggers.block']",
+}
+
+
 def test_python_no_recursion():
     """No recursion in our Python either (deep save trees made recursive walkers risky; use explicit stacks)."""
     found = [f'actions_*.py: {cyc}' for cyc in _actions_recursion()]
     for f in _py_sources():
         for cyc in _py_recursion(f):
             found.append(f'{f.relative_to(ROOT).as_posix()}: {cyc}')
+    found = [x for x in found if x not in _KNOWN_RECURSIVE_METHODS]
     assert not found, 'recursive call cycles in Python:\n' + '\n'.join(found)
 
 

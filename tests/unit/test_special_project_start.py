@@ -20,11 +20,15 @@ PROJECTS = [
 ]
 
 
+QUEUES = {}   # tech_status.<area>_queue of the fake country, set per test
+
+
 class _Snap:
     date = '2242.05.03'
 
     def country(self, _cid):
-        return '0', {'events': {'special_project': PROJECTS}}
+        return '0', {'events': {'special_project': PROJECTS}, 'tech_status': dict(QUEUES),
+                     'budget': {'current_month': {'income': {'x': {'physics_research': '78'}}}}}
 
     def countries(self):
         return {'0': {}}
@@ -64,8 +68,10 @@ class _Ctx:
         return self._pipe
 
 
-def _patch(monkeypatch):
+def _patch(monkeypatch, queues=None):
     monkeypatch.setattr(ax, '_project_defs', lambda: DEFS)
+    QUEUES.clear()
+    QUEUES.update(queues or {})
 
 
 def test_rows_say_whether_a_ship_is_needed_and_skip_finished_projects(monkeypatch):
@@ -123,3 +129,75 @@ def test_definitions_are_read_from_the_game_files():
     a = d['AMOEBAS_PACIFICATION_PROJECT']
     assert a['needs_ship'] is False and a['cost'] == 3000.0 and a['department'] == 'physics_technology'
     assert any(v['needs_ship'] for v in d.values()) and len(d) > 500
+
+
+# Save facts (92 saves scanned 2026-12-18, and followed through campaign 9's autosaves 2240.01 - 2242.06): a shipless project
+# under research is the FIRST item of tech_status.<area>_queue ({progress= special_project=<id> date=}); the technology stays
+# behind it, its progress frozen (tech_ftl_inhibitor 324.43896 in four consecutive half-year saves), and advances again once
+# the project is gone (657.48756 five months later).
+TECH = {'progress': '1650.08418', 'technology': 'tech_volatile_motes', 'date': '2241.03.02'}
+
+
+def test_dry_run_says_which_technology_the_project_suspends(monkeypatch):
+    _patch(monkeypatch, {'physics_queue': [TECH]})
+    out = ax._start_special_project(_Ctx(), project_id=6, dry_run=True)
+    eff = out['research_effect']
+    assert eff['area'] == 'physics'
+    assert eff['suspends'] == {'technology': 'tech_volatile_motes', 'progress': 1650.1}
+    assert 'kept' in eff['note'] and 'resumes' in eff['note']
+    assert 'not verified' in eff['switch_back']          # nobody has tried set_research with a project queued
+
+
+def test_dry_run_with_an_idle_field_suspends_nothing(monkeypatch):
+    _patch(monkeypatch)
+    eff = ax._start_special_project(_Ctx(), project_id=6, dry_run=True)['research_effect']
+    assert eff['area'] == 'physics' and eff['suspends'] is None
+
+
+def test_project_already_in_the_queue_is_reported_as_in_research(monkeypatch):
+    _patch(monkeypatch, {'physics_queue': [{'progress': '137.35196', 'special_project': '6', 'date': '2242.02.22'}, TECH]})
+    rows = {r['project_id']: r for r in ax._special_projects(_Snap())}
+    assert rows[6]['in_research'] == {'area': 'physics', 'progress': 137.4, 'since': '2242.02.22'}
+    assert 'in_research' not in rows[5]
+    ctx = _Ctx()
+    out = ax._start_special_project(ctx, project_id=6)
+    assert out['ok'] is False and out['refused_by_tool'] is True and 'already' in out['output']
+    assert ctx._pipe.calls == []
+
+
+def test_research_queue_lists_the_project_in_front_and_marks_the_waiting_technology():
+    from stellaris_mcp import gamestate
+    c = {'events': {'special_project': PROJECTS},
+         'tech_status': {'physics_queue': [{'progress': '137.35196', 'special_project': '6', 'date': '2242.02.22'}, TECH],
+                         'society_queue': [{'progress': '12', 'technology': 'tech_cloning', 'date': '2242.02.02'}]}}
+    q = gamestate.research_queue(c)
+    assert q['engineering'] is None
+    assert q['society'][0]['key'] == 'tech_cloning' and 'waiting_behind_special_project' not in q['society'][0]
+    front, tech = q['physics']
+    assert front['key'] == 'special_project:6' and front['kind'] == 'special_project' and front['special_project_id'] == 6
+    assert front['name'] == 'AMOEBAS_PACIFICATION_PROJECT' and front['progress'] == 137.4
+    assert tech['key'] == 'tech_volatile_motes' and tech['waiting_behind_special_project'] is True and tech['progress'] == 1650.1
+
+
+def test_research_advice_reports_a_project_at_the_front_of_a_field(monkeypatch):
+    """research_advice read q[0] as a technology: with a project in front it reported tech None and the frozen
+    technology's ETA was computed from the project's progress."""
+    from stellaris_mcp import actions_reports as rep
+    _patch(monkeypatch, queues={'physics_queue': [
+        {'progress': '137.4', 'special_project': '6', 'date': '2242.02.22'},
+        {'progress': '1650.1', 'technology': 'tech_volatile_motes', 'date': '2241.07.01'}]})
+    monkeypatch.setattr(rep, '_tech_defs', lambda: {'tech_volatile_motes': {
+        'prereqs': [], 'cost': 4000, 'repeatable': False, 'tier': 2, 'category': 'x', 'area': 'physics'}})
+    monkeypatch.setattr(rep, '_tech_kind', lambda k: {'kind': 'economy', 'unlock_refs': []})
+    monkeypatch.setattr(rep, 'research_cost_mult', lambda: {'mult': None})
+
+    class Ctx:
+        def snapshot(self, _age):
+            return _Snap()
+    phys = rep._research_advice(Ctx())['areas']['physics']
+    assert phys['researching'] == ['tech_volatile_motes']          # no None for the project
+    cur = phys['current']
+    assert cur['special_project'] == 'AMOEBAS_PACIFICATION_PROJECT' and cur['special_project_id'] == 6
+    assert cur['progress'] == 137 and cur['points_per_month'] == 78.0
+    assert cur['suspended_tech'] == {'tech': 'tech_volatile_motes', 'progress': 1650}
+    assert 'tech' not in cur and 'eta_months' not in cur

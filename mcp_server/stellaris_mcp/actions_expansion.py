@@ -1216,9 +1216,13 @@ def _project_defs() -> dict:
 
 def _special_projects(s) -> list:
     """Our open special projects (country events.special_project): id, what, system, days_left (timed ones), needs_ship
-    (None = definition not found). Finished ones stay in the save with status=completed and are left out."""
+    (None = definition not found), in_research when a research field is working on it. Finished ones stay in the save with
+    status=completed and are left out."""
+    from .gamestate import research_queue
     from .localisation import render
     _, c = s.country(None)
+    queued = {x['special_project_id']: {'area': a, 'progress': x.get('progress'), 'since': x.get('since')}
+              for a, q in research_queue(c).items() for x in (q or []) if x.get('kind') == 'special_project'}
     D = s._section('debris') or {}
     P = (s._section('planets') or {}).get('planet') or {}
     out = []
@@ -1245,6 +1249,8 @@ def _special_projects(s) -> list:
             if df['requirements']:
                 row['requirements'] = df['requirements']
             row.update({k: df[k] for k in ('cost', 'department', 'days_to_research') if df.get(k) is not None})
+        if row['project_id'] in queued:
+            row['in_research'] = queued[row['project_id']]
         out.append(row)
     return out
 
@@ -1295,12 +1301,39 @@ def _research_project(ctx, fleet_id, project_id, dry_run: bool = False) -> dict:
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 
+def _project_research_effect(s, row: dict) -> dict:
+    """What starting a shipless project costs the research field named by its `department`. From the saves (92 scanned, and
+    campaign 9's autosaves followed 2240.01 - 2242.06): the project becomes the first item of that field's queue, the
+    technology behind it keeps its progress but does not advance, and it advances again once the project is gone."""
+    from .actions_reports import _research_rates
+    from .gamestate import research_queue
+    _, c = s.country(None)
+    area = str(row.get('department') or '').replace('_technology', '') or None
+    tech = next((x for x in (research_queue(c).get(area) or []) if x.get('kind') != 'special_project'), None)
+    rate = (_research_rates(c) or {}).get(area)
+    cost = row.get('cost')
+    return {
+        'area': area,
+        'suspends': {'technology': tech['key'], 'progress': tech.get('progress')} if tech else None,
+        'points_per_month_now': round(rate, 1) if rate else None,
+        'months_at_current_output': round(cost / rate, 1) if cost and rate else None,
+        'note': (f'the project goes to the front of the {area} queue and takes the whole {area} output while it runs; '
+                 + (f'{tech["key"]} waits behind it with its {tech.get("progress")} points kept and resumes when the project '
+                    'ends' if tech else f'no {area} technology is in research now, so nothing is suspended')
+                 + ' (seen in saves, not yet started live by us). months_at_current_output = file cost / current monthly '
+                   'output; whether the game scales a project cost the way it scales technology cost is not known'),
+        'switch_back': 'not verified: nobody has tried set_research on a field while a special project is at the front of its '
+                       'queue, so do not count on pausing the project that way',
+    }
+
+
 @action('start_special_project', '【会改动游戏】开始研究一个不需要舰船的特殊项目——和局势日志里点 "Research" 一样（消耗对应学科的研究点数）。'
         '需要科学船 / 舰队的项目（含战斗残骸）会被拒绝，改用 research_project',
         params={'project_id': '特殊项目 ID（list_special_projects，needs_ship=false 的）', 'dry_run': '只校验，默认 false'})
 def _start_special_project(ctx, project_id, dry_run: bool = False) -> dict:
     pid = int(project_id)
-    rows = _special_projects(ctx.snapshot(120))
+    snap = ctx.snapshot(120)
+    rows = _special_projects(snap)
     row = next((r for r in rows if r['project_id'] == pid), None)
     if row is None:
         return {'ok': False, 'refused_by_tool': True,
@@ -1312,9 +1345,15 @@ def _start_special_project(ctx, project_id, dry_run: bool = False) -> dict:
         return {'ok': False, 'refused_by_tool': True,
                 'output': f'{row["what"]} needs a ship or fleet on site ({row.get("requirements") or "debris: science ship"}): '
                           'use research_project {fleet_id, project_id}'}
+    if row.get('in_research'):
+        ir = row['in_research']
+        return {'ok': False, 'refused_by_tool': True,
+                'output': f'{row["what"]} is already being researched by {ir["area"]} since {ir["since"]} '
+                          f'({ir["progress"]} of {row.get("cost")} points)'}
+    effect = _project_research_effect(snap, row)
     r = ctx.pipe().request('start_special_project', project_id=pid, dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'project': row['what'],
-           'cost': row.get('cost'), 'department': row.get('department')}
+           'cost': row.get('cost'), 'department': row.get('department'), 'research_effect': effect}
     txt = str(r.get('output', ''))
     if not out['ok'] and txt.startswith('game rejected') and ':' not in txt:
         out['hint'] = ('the game gives no reason for this refusal; from reading its check (not yet seen live) it fails when the '

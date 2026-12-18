@@ -826,7 +826,7 @@ def _research_advice(ctx, max_age_s: float = 120) -> dict:
     out = {'snapshot_date': s.date, 'researched': len(have), 'areas': {}}
     rank = {'economy': 0, 'other': 1, 'military': 2}
     for a in ('physics', 'society', 'engineering'):
-        cur = [x.get('technology') for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
+        cur = [x.get('technology') for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict) and x.get('technology')]
         rows = []
         for k in [str(x) for x in _as_list_any(alts.get(a))]:
             d = defs.get(k) or {}
@@ -846,7 +846,19 @@ def _research_advice(ctx, max_age_s: float = 120) -> dict:
                     + ('；自动研究开着——它按 AI 权重选，偏军事。想换就 set_auto_research {area, on:false} 再 set_research' if auto else ''))
         out['areas'][a] = {'auto_research': auto, 'researching': cur, 'options_ranked': rows, 'warning': warn}
         q = [x for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
-        if q:
+        if q and q[0].get('special_project') is not None:
+            # a special project that needs no ship is researched by the field itself: it leads the queue and the technology
+            # behind it keeps its progress but does not advance (gamestate.research_queue, saves 2240.01 - 2242.06)
+            from .gamestate import research_queue
+            rq = research_queue(c).get(a) or []
+            tech = next((x for x in rq if x.get('kind') != 'special_project'), None)
+            out['areas'][a]['current'] = {
+                'special_project': rq[0]['name'], 'special_project_id': rq[0]['special_project_id'],
+                'progress': round(_f_float(q[0].get('progress'))),
+                'points_per_month': round(_f_float((_research_rates(c)).get(a)), 1),
+                'suspended_tech': {'tech': tech['key'], 'progress': round(tech.get('progress') or 0)} if tech else None,
+                'note': 'the field works on the project; the technology behind it resumes when the project ends'}
+        elif q:
             base = (defs.get(q[0].get('technology')) or {}).get('cost')
             prog = _f_float(q[0].get('progress'))
             rate = _f_float((_research_rates(c)).get(a))

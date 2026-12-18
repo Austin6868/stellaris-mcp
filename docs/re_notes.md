@@ -2386,3 +2386,22 @@ Minister gap: a colony could not remove a district level through the tools.
   bogus ID "game rejected starting special project 4294967290"; health check 44 pass / 0 fail.
 - NOT verified: the real start (the minister's call), what the validator says when research is already running on it,
   and whether a started shipless project shows `days_left` in the save.
+
+## 2026-12-18: a shipless special project is researched by a research field and suspends its technology
+
+Verified from saves only (92 saves scanned, all countries incl. AI, and campaign 9's autosaves followed 2240.01 - 2242.06);
+we have not started one live yet.
+- `tech_status.<area>_queue = { { progress= special_project=<id> date= } { progress= technology="tech_x" date= } }`.
+  The project is the FIRST item. The technology keeps its place behind it with its progress frozen (tech_ftl_inhibitor
+  324.43896 in four consecutive half-year saves; tech_cloning 3066.33 in two) and advances again once the project is gone
+  (657.48756 five months later). The project took about the field's whole monthly output (~64 points a month).
+- The field is the project definition's `department` minus `_technology`.
+- NOT verified: whether `set_research` on that field can put a technology back in front while the project is queued, and
+  whether a project's cost is scaled the way technology cost is (difficulty, empire size).
+- Code: `gamestate.research_queue(c)` is the one reader of the queues (`Snapshot.research()['current']`, items for a
+  project carry `kind: special_project`, `key: special_project:<id>`; a technology behind one carries
+  `waiting_behind_special_project`). `list_special_projects` rows carry `in_research`; `start_special_project` refuses a
+  project that is already in a queue and returns `research_effect` (area, suspended technology, months at current output);
+  `research_advice` reports a project at the front instead of reading it as a technology (it returned tech None before).
+- Pitfall met while editing: a helper inserted between `@action(...)` and its `def` silently moves the decorator to the
+  helper; `test_action_params_match_signature` catches it.

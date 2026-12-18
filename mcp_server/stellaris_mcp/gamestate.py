@@ -88,6 +88,38 @@ def _days_until(now, then) -> int | None:
         return None
 
 
+def research_queue(c: dict) -> dict:
+    """What each research field of a country is working on, front first; None = nothing chosen (the key is absent then).
+    tech_status.<area>_queue items are { technology="tech_x" progress= date= } (verified 2026-11-29) or
+    { special_project=<id> progress= date= }: a special project that needs no ship is researched by the field itself. It is
+    the FIRST item; the technology keeps its place behind it with its progress frozen and advances again once the project is
+    gone (92 saves scanned and campaign 9's autosaves followed 2240.01 - 2242.06, 2026-12-18)."""
+    ts = c.get('tech_status') or {}
+    names = {str(p.get('id')): p.get('special_project')
+             for p in _as_list((c.get('events') or {}).get('special_project')) if isinstance(p, dict)}
+    out = {}
+    for a in ('physics', 'society', 'engineering'):
+        rows, behind = [], False
+        for x in _as_list(ts.get(f'{a}_queue')):
+            if not isinstance(x, dict):
+                continue
+            prog = _f(x.get('progress'))
+            if x.get('special_project') is not None:
+                pid = str(x['special_project'])
+                row = {'key': f'special_project:{pid}', 'name': names.get(pid) or f'special project {pid}',
+                       'kind': 'special_project', 'special_project_id': int(pid), 'since': x.get('date')}
+                behind = True
+            else:
+                row = {'key': x.get('technology'), 'name': _loc(x.get('technology')), 'since': x.get('date')}
+                if behind:
+                    row['waiting_behind_special_project'] = True
+            if prog is not None:
+                row['progress'] = round(prog, 1)
+            rows.append(row)
+        out[a] = rows or None
+    return out
+
+
 class Snapshot:
     def __init__(self, path: str | Path, fog: bool = True):
         # A dump read while the game is rewriting it lacks its first sections (minister 2284.03: no 'player', date None ->
@@ -766,12 +798,7 @@ class Snapshot:
                              and k in ts.get('stored_techpoints_for_tech') else None}
                             for k in _as_list(alts.get(a))] for a in areas},
         }
-        # 【已验证 2026-11-29】在研项目在 tech_status.<area>_queue = { { technology=... date=... } }；没选时没有这个键
-        current = {}
-        for a in areas:
-            q = [x for x in _as_list(ts.get(f'{a}_queue')) if isinstance(x, dict)]
-            current[a] = [{'key': x.get('technology'), 'name': _loc(x.get('technology')), 'since': x.get('date')}
-                          for x in q] or None
+        current = research_queue(c)
         out['current'] = current
         return out
 

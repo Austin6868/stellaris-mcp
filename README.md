@@ -3,6 +3,8 @@
 Play a single-player game of Stellaris by talking to Claude. Claude gets the same controls a player has (research,
 build, move fleets, diplomacy, answer events) as MCP tools, and plays by the game's own rules.
 
+![About one game year of campaign play, one frame every two seconds of running clock](docs/media/timelapse.gif)
+
 This is an unofficial, personal fan project. It injects a DLL into the game, so it is for **single-player custom
 games only**: no Ironman, no multiplayer. Read the [disclaimer](#disclaimer) before you build or run it.
 
@@ -56,10 +58,8 @@ Ask Claude to use the `stellaris-minister` skill, or call the tools yourself. A 
 
 ## Timelapse
 
-![About one game year of campaign play, one frame every two seconds of running clock](docs/media/timelapse.gif)
-
 `tools/timelapse.py` records the game window while Claude plays and turns the frames into a clip
-([docs/media/timelapse.mp4](docs/media/timelapse.mp4) is the one above as a video):
+(the clip at the top of this page; [docs/media/timelapse.mp4](docs/media/timelapse.mp4) is the same as a video):
 
 ```
 .venv\Scripts\python tools\timelapse.py record --every-days 30

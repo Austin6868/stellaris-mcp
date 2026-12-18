@@ -40,6 +40,16 @@ def test_reasons_are_counted_most_common_first(monkeypatch):
                                   {'reason': 'no reason given', 'zones': 1}]
 
 
+def test_the_refusals_stay_short(monkeypatch):
+    """Live on planet 320: 35 rows for one slot, some over 1000 characters, for one useful line."""
+    answers = {f'zone_{i}': (False, REFUSED + 'Requires: Planetary Capital Upgrade') for i in range(5)}
+    answers |= {f'zone_long_{i}': (False, REFUSED + f'{i} ' + 'x' * 1500) for i in range(6)}
+    _, empty = run(monkeypatch, answers)
+    assert empty['why_empty'][0] == {'reason': 'Requires: Planetary Capital Upgrade', 'zones': 5}
+    assert len(empty['why_empty']) == 3 and empty['why_empty_other_zones'] == 4
+    assert all(len(r['reason']) <= 203 for r in empty['why_empty'])
+
+
 def test_no_reasons_when_something_can_be_built_or_is_queued(monkeypatch):
     _, empty = run(monkeypatch, {'zone_a': (False, REFUSED + 'no tech'), 'zone_b': (True, 'ok')})
     assert [o['zone'] for o in empty['can_build']] == ['zone_b'] and 'why_empty' not in empty

@@ -415,7 +415,7 @@ def _upgrade_building(ctx, planet_id, building_id, to: str, dry_run: bool = Fals
 
 
 @action('list_zone_slots', '某颗我方星球的区划和区域槽（只读）：每个区划有哪些槽、槽里建了什么区域（zone，界面叫"专精"），'
-        '空槽现在能建哪些区域（游戏逐个校验，带花费）；一个都不能建时 why_empty = 游戏给的拒绝原因。4.x 的工厂 / 铸造厂等建筑要建在对应区域里：先 build_zone，再在那个区划 build 建筑',
+        '空槽现在能建哪些区域（游戏逐个校验，带花费）；一个都不能建时 why_empty = 游戏给的最常见的三条拒绝原因。4.x 的工厂 / 铸造厂等建筑要建在对应区域里：先 build_zone，再在那个区划 build 建筑',
         params={'planet_id': '我方星球 ID'})
 def _list_zone_slots(ctx, planet_id) -> dict:
     from .localisation import table
@@ -440,7 +440,10 @@ def _list_zone_slots(ctx, planet_id) -> dict:
                         refused[(r.get('output') or '').removeprefix('game rejected the zone: ').strip() or 'no reason given'] += 1
                 sl['can_build'] = opts
                 if not opts and not sl.get('queued'):  # minister 2253: a bare [] hid "Requires: Planetary Capital Upgrade"
-                    sl['why_empty'] = [{'reason': k, 'zones': n} for k, n in refused.most_common()]
+                    top = refused.most_common(3)  # the rest is other origins' and deposits' zones: 35 rows live
+                    sl['why_empty'] = [{'reason': k if len(k) <= 200 else k[:200] + '...', 'zones': n} for k, n in top]
+                    if len(refused) > len(top):
+                        sl['why_empty_other_zones'] = sum(refused.values()) - sum(n for _, n in top)
     return {'planet_id': int(planet_id), 'districts': layout,
             'note': 'zone_factory（Civilian Industry）= 工匠岗位，矿物→消费品；zone_foundry（Heavy Industry）= 合金；zone_industrial（Mixed）= 两者。'
                     '建：run_action build_zone {planet_id, district_id, slot_id, zone}'}

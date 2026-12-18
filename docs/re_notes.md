@@ -2560,7 +2560,9 @@ checked read-only against the live dump of 2250.01 / 2250.04. Nothing native cha
 - `slot_city_02` (also `slot_city_04`, `slot_city_05`, `slot_resort_02`) unlocks with `has_upgraded_capital` = the colony's capital
   building has `capital_tier` >= 2. A fresh colony is tier 1, and every `build_zone` dry run answers
   "Requires: Planetary Capital Upgrade". Remedy: `list_building_upgrades {planet_id}` -> `upgrade_building`.
-- `list_zone_slots` gives `why_empty` (the game's refusals, counted) when `can_build` is empty; `growth_report` has
+- `list_zone_slots` gives `why_empty` (the three most common refusals, cut at 200 characters, rest counted in `why_empty_other_zones`) when `can_build` is empty; `growth_report` has
   `zone_slots_locked_by_capital_upgrade` and, like `upgrade_report`, no longer counts those slots as fillable.
 - A construction ship with the same station order in saves months apart may simply be travelling: three ships were on 8-12 jump
   trips. Compare `movement_manager.coordinate.origin` across the saves before calling an order stuck.
+- The colony capital upgrade (`building_colony_shelter` -> `building_capital`) that opens `slot_city_02` is refused below 1000
+  sapient pops (game text from `list_building_upgrades`, verified live on four colonies, 2253).

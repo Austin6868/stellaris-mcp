@@ -176,3 +176,22 @@ def test_dock_strips_a_caption_the_game_took_back():
     assert not WL.caption_to_strip(False, (2000, 1392), (2000, 1392))      # already bare
     assert not WL.caption_to_strip(True, (1024, 768), (2000, 1392))        # loading window: not the real one yet
     assert not WL.caption_to_strip(True, (2000, 1392), None)               # render size unknown: hands off
+
+
+def test_pinned_plan_keeps_the_shell_layout_on_screen():
+    """Shell app (2026-12-17): the pair was found at game (-673, 0), chat (1327, 302) - the follow rules of the
+    two-window dock let one stray move carry both off the screen. In the app the layout is fixed."""
+    work, size = (0, 0, 3440, 1392), (2000, 1392)
+    home = ((0, 0, 2000, 1392), (2000, 0, 3440, 1392))
+    assert WL.pinned_plan(work, size, home[0], home[1], False) == (None, None)
+    assert WL.pinned_plan(work, size, (-673, 0, 1327, 1392), (1327, 302, 2767, 1694), False) == home
+    assert WL.pinned_plan(work, size, (-673, 0, 1327, 1392), home[1], False) == (home[0], None)
+    assert WL.pinned_plan(work, size, (-673, 0, 1327, 1392), home[1], True) == (None, None)     # mouse button down
+    # the game leaves no room for a chat column: the game is pinned, the chat window is left alone
+    assert WL.pinned_plan((0, 0, 2200, 1392), size, (50, 0, 2050, 1392), (900, 0, 2200, 1392), False) == (
+        (0, 0, 2000, 1392), None)
+
+
+def test_the_shell_strip_cannot_be_dragged():
+    css = (Path(__file__).resolve().parents[2] / 'app' / 'strip.css').read_text(encoding='utf-8')
+    assert 'app-region: drag' not in css, 'a drag region moves the chat column out of its fixed place'

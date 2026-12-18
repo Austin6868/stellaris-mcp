@@ -178,6 +178,22 @@ def dock_plan(settled: tuple[Rect, Rect] | None, game: Rect, chat: Rect, draggin
     return ('game', target)
 
 
+def pinned_plan(work: Rect, game_size: tuple[int, int], game: Rect, chat: Rect,
+                dragging: bool) -> tuple[Rect | None, Rect | None]:
+    """The shell app's layout is fixed: the game at the work area's left / top with its own size, the chat column
+    in what is left. Returns (rect to give the game, rect to give the chat window), None = leave that window.
+
+    `dock_plan` follows whichever window moved, which is right for two free windows and wrong here: one stray
+    move carried the pair to game (-673, 0), chat (1327, 302) (2026-12-17). Nothing moves while the left mouse
+    button is down; the chat window is left alone when the game leaves no room for a column."""
+    if dragging:
+        return (None, None)
+    game_home = (work[0], work[1], work[0] + game_size[0], work[1] + game_size[1])
+    chat_home = chat_rect_for(work, game_size)
+    return (game_home if game != game_home else None,
+            chat_home if chat_home is not None and chat != chat_home else None)
+
+
 # ---------------------------------------------------------------- settings files
 
 def _rewrite(path: Path, fn) -> bool:

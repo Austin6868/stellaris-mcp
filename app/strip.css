@@ -2,14 +2,14 @@ html, body { margin: 0; height: 100%; background: #14161a; overflow: hidden; }
 #strip {
   height: 34px; display: flex; align-items: center; gap: 6px; padding: 0 0 0 10px;
   font: 12px/1 "Segoe UI", system-ui, sans-serif; color: #b9bec7; user-select: none;
-  border-bottom: 1px solid #262a31; box-sizing: border-box; -webkit-app-region: drag;
+  border-bottom: 1px solid #262a31; box-sizing: border-box;
 }
 #drag { flex: 1; align-self: stretch; }
 #dot { width: 8px; height: 8px; border-radius: 50%; background: #5b616b; flex: none; }
 #dot.on { background: #4cc38a; }
 #state { white-space: nowrap; margin-right: 4px; }
 button {
-  -webkit-app-region: no-drag; font: inherit; color: inherit; background: transparent;
+  font: inherit; color: inherit; background: transparent;
   border: 1px solid #333842; border-radius: 4px; height: 22px; padding: 0 8px; cursor: pointer;
 }
 button:hover { background: #232830; color: #e6e9ee; }

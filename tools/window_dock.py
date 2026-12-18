@@ -179,6 +179,18 @@ class Dock:
 
     def glue(self) -> None:
         game, chat = wl.window_rect(self.game), wl.visible_rect(self.chat)
+        if self.fixed_chat:                                     # the shell app: one fixed layout, nothing follows
+            if self.settled == (game, chat):                    # nothing moved (also: a window that refused)
+                return
+            to_game, to_chat = wl.pinned_plan(wl.work_area(), self.fixed_game_size(game) or wl.size_of(game),
+                                              game, chat, wl.left_button_down())
+            if to_game:
+                wl.set_game_rect(self.game, to_game)
+            if to_chat:
+                wl.set_visible_rect(self.chat, to_chat)
+            if not wl.left_button_down():
+                self.settled = (wl.window_rect(self.game), wl.visible_rect(self.chat))
+            return
         who, target = wl.dock_plan(self.settled, game, chat, wl.left_button_down(), self.fixed_game_size(game),
                                    wl.work_area())
         if who == 'wait':

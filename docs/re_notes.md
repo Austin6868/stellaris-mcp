@@ -1986,3 +1986,15 @@ Outpost influence price: `EXPANSION_COST_BASE = 75` is a base, not a floor. 2224
 points at the dry run; payment key `outpost_cost_floor` renamed `outpost_cost_base`. TODO: exact price from a
 `trigger check_modifier_value` probe of that modifier (new narrow whitelist line in `console.py`, like the leader
 caps); needs a loaded game to verify, float thresholds untested.
+
+## 2026-12-17: shell app layout is pinned (the pair drifted off-screen)
+Seen (user screenshot + measured twice): app window at (1327,302,2767,1694), game at (-673,0,1327,1392) on a
+3440x1392 work area. Cause, from the code (the triggering move itself was not observed): `Dock.glue()` used
+`dock_plan`, whose two rules "game moved -> chat follows" and "chat moved -> game goes beside it" are meant for
+two free windows; the app's strip was a drag region, so any move of either window carried the pair along and
+nothing brought it back. Fix: with `--chat-hwnd` the dock uses `window_layout.pinned_plan` (game at the work
+area's left / top with its own size, chat = `chat_rect_for`; nothing moves while the left button is down) and the
+strip has no drag region. The two-window dock (`launch_game.py` without the app) keeps `dock_plan`.
+Embedding the game as a child window (SetParent) stays untried: it would attach the game's input queue to the
+app's (documented Windows behaviour for cross-process parent/owner links), so a stalled game main thread
+(~0.3 s per console command, autosaves, loads) would stall typing in the chat.

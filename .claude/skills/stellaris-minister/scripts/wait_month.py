@@ -7,9 +7,50 @@ from econsum import ROOT
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-ARG = sys.argv[1] if len(sys.argv) > 1 else '1'
-DAYS = int(ARG[:-1]) if ARG.endswith('d') else None
-MONTHS = 0 if DAYS else int(ARG)
+USAGE = """Usage: python wait_month.py [N | Nd]
+
+UNPAUSES the game, lets it run, then PAUSES it again and prints 'paused <start date> -> <end date>'.
+
+  (no argument)  wait for the game month to change once (same as 1)
+  N              wait N game months, e.g. 3
+  Nd             wait N game days, e.g. 10d (close combat); N must be at least 1
+  -h, --help     print this text and exit without connecting to the game
+
+Gives up after 600 s of real time, and stops early (still pausing) when the date stays frozen for 15 s,
+usually an event popup: check list_popups. A bad argument exits with status 2 without touching the game."""
+
+
+def parse_args(argv):
+    """argv without the program name -> (DAYS or None, MONTHS). Pure: no game access. Raises ValueError on a bad argument."""
+    if len(argv) > 1:
+        raise ValueError('expected at most one argument, got %d' % len(argv))
+    arg = argv[0] if argv else '1'
+    try:
+        if arg.endswith('d'):
+            days = int(arg[:-1])
+            if days < 1:
+                raise ValueError
+            return days, 0
+        return None, int(arg)
+    except ValueError:
+        raise ValueError('cannot parse %r as N months or Nd days' % arg) from None
+
+
+def cli(argv):
+    """Entry point: sets the DAYS / MONTHS globals the helpers read, then runs the wait. --help / bad argument exit first."""
+    global DAYS, MONTHS
+    if any(a in ('-h', '--help') for a in argv):
+        print(USAGE)
+        sys.exit(0)
+    try:
+        DAYS, MONTHS = parse_args(argv)
+    except ValueError as e:
+        print('wait_month.py: error: %s\n%s' % (e, USAGE), file=sys.stderr)
+        sys.exit(2)
+    asyncio.run(main())
+
+
+DAYS, MONTHS = None, 1
 
 def ym(d):
     if DAYS:
@@ -67,4 +108,5 @@ async def main():
             end = (await console(s, 'game_paused true')).get('game_date')
             print('paused', start, '->', end, '(STALLED: date frozen 15 s, check list_popups)' if stalled else '')
 
-asyncio.run(main())
+if __name__ == '__main__':
+    cli(sys.argv[1:])

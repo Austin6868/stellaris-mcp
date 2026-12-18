@@ -267,8 +267,16 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept
 
 
 def _is_paused(pipe) -> bool | None:
-    """Paused state via the console's toggle (no read-only command exists): toggle, read the reported state, toggle back.
-    The two toggles run back to back on the main thread, so at most a frame passes in the other state."""
+    """Paused state from the game's own flag (lifecycle_status 'paused', one read, nothing changes). Without it (older core,
+    signature lost after a patch): the console's toggle - toggle, read the reported state, toggle back; the two toggles
+    run back to back on the main thread, so at most a frame passes in the other state."""
+    try:
+        import json as _json
+        flag = _json.loads(pipe.request('lifecycle_status').get('output') or '{}').get('paused')
+    except Exception:  # noqa: BLE001 - any failure of the read leaves the toggle
+        flag = None
+    if isinstance(flag, bool):
+        return flag
     a = (pipe.exec_console('game_paused').get('output') or '').lower()
     pipe.exec_console('game_paused')
     if 'to true' in a:

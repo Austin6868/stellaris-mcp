@@ -2193,3 +2193,29 @@ sub-ministers (steward, colony minister) each read them. Built by two Sonnet age
 - Verified: unit tests (`test_tick_lib.py`, `test_steward_report.py`, `test_watchlist_dedupe_items.py`,
   `test_hook_gating.py`), every flag above run against the live campaign. Not verified: the hook from a real subagent
   prompt (only by test payloads).
+
+## 2026-12-18: paused flag read, status gaps closed, wait_month arguments, parameter hints
+
+Minister-reported gaps after the layered status went live. Paused flag by the tool maker; the rest by Sonnet agents from
+specs, diffs reviewed and run read-only on campaign 9 (2234.08.04).
+- **Paused flag (`kGamePausedFlag`, 4.6.2).** The console `game_paused` handler (xref of "Toggled paused state to ")
+  does `cmp byte ptr [r9+disp32],0; sete sil` with r9 = the in-game idler (`*kInGameIdler`): one byte on the idler,
+  1 while paused. The displacement comes from the match (`scan::disp32`, 0x594 on 4.6.2, never hardcoded) and is
+  rejected outside 1..0x4000. `lifecycle_status` now carries `paused: true|false|null` (null = not in a game, signature
+  missed, unreadable, or a byte that is neither 0 nor 1). `actions_events._is_paused` prefers this read and only falls
+  back to the old probe (toggle `game_paused` twice = two writes) when it is null. `tick.py` header prints
+  `paused` / `running`, `pause=?` only for null.
+- **Outposts in the status.** `fleet_orders` outpost orders carry `system_id`; the facts include `owned_system_ids` and
+  `outpost_price {resources, kind, source}` = the best known price of ONE MORE outpost (`base` / `paid_now` /
+  `last_paid`), never a per-target price (what a given target will cost is not modelled). The constructors domain prints
+  `OUTPOSTS on order` with that label and `affordable now: no|unknown` for queued ones (the price is taken when an order
+  starts; a queued order that cannot be paid then vanishes silently), alert `outpost_unaffordable:<system>`.
+  `--since` reports `outpost built at <system>` and `queued outpost dropped`.
+- **Leaders and commanders.** `--since` lists leaders new / gone / reassigned / council changes and fleet commander
+  changes; the fleet domain prints `NO COMMANDER` for military fleets without one, alert `no_commander:<fleet_id>`.
+- **`wait_month.py`** takes `N` (months) or `Nd` (days), `--help` prints the usage without touching the clock, anything
+  else is refused before the game is unpaused (it used to treat a typo as the default and run the clock).
+- **Unknown action parameters** name the closest accepted ones (`_did_you_mean` in `actions_core.py`).
+- Verified live (read only): `--brief`, `--domain constructors`, `--since last` (showed `outpost built at Zoldiore`),
+  `wait_month.py --help` and a refused bad argument. Unit tests only: the queued-outpost cost text, the unaffordable
+  alert, leader and commander change lines.

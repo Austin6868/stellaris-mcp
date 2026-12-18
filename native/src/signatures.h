@@ -522,6 +522,11 @@ inline constexpr int kSaveFn = 30;
 //   游戏内 idler 全局（debug_dumpgamestate sub_fe4900 开头）：mov rax,[rip+全局]; mov rcx,[rax+0x1078]
 inline constexpr const char* kInGameIdler = "48 8B 05 ?? ?? ?? ?? 48 8B 88 ?? 10 00 00 48 85 C9 0F 84 ?? ?? ?? ??";
 inline constexpr int kInGameIdlerGlobal = 3;
+//   Paused flag on the in-game idler (4.6.2, console `game_paused` handler, xref of "Toggled paused state to "):
+//   cmp byte ptr [r9+disp32],0; sete sil; lea r14,[rip+..]; cmp dword ptr [rdx+0x14],0; je ..   r9 = *kInGameIdler global.
+//   The byte is 1 while paused (sete = the new state). disp32 was 0x594 on 4.6.2: read from the match, never hardcoded.
+inline constexpr const char* kGamePausedFlag = "41 80 B9 ?? ?? ?? ?? 00 40 0F 94 C6 4C 8D 35 ?? ?? ?? ?? 83 7A 14 00 74 ??";
+inline constexpr int kGpFlagOff = 3;
 //   回主菜单：退出确认框（standard_dialog_quit_to_menu，sub_14ca730 建）的确认槽 sub_14ca950：mov rcx,[rcx+0xa8]; jmp sub_a3dd80(idler)。
 //   sub_a3dd80 = 界面 Resign -> Exit to Menu 真正做的事（含铁人存档 sub_a3dc00、拆掉游戏内状态）。
 inline constexpr const char* kExitToMenu = "48 8B 89 A8 00 00 00 E9 ?? ?? ?? ?? 48 83 E9 38 E9 ?? ?? ?? ??";

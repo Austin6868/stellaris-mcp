@@ -11,7 +11,7 @@ Call -> domain map (every call the old econsum.main() / tick.extra() made is her
   science      get_research, get_traditions, fleet_orders, idle_report
   constructors fleet_orders, list_outpost_targets, list_station_targets, idle_report
   colonies     idle_report, list_colony_targets, growth_report
-  fleet        fleet_orders
+  fleet        fleet_orders, list_leaders
   diplomacy    list_countries, victory_status, list_diplomatic_proposals, galactic_community
   events       list_popups
 A call shared by several domains is made once.
@@ -42,6 +42,7 @@ CALLS = {
     'research': ('get_research', {'max_age_s': 60}),
     'traditions': ('run_action', {'name': 'get_traditions', 'params': {'max_age_s': 60}}),
     'fleet_orders': ('run_action', {'name': 'fleet_orders', 'params': {}}),
+    'leaders': ('run_action', {'name': 'list_leaders', 'params': {}}),
     'idle_report': ('run_action', {'name': 'idle_report', 'params': {}}),
     'outposts': ('list_outpost_targets', {'max_age_s': 60}),
     'stations': ('run_action', {'name': 'list_station_targets', 'params': {'max_age_s': 60}}),
@@ -58,7 +59,7 @@ DOMAIN_CALLS = {
     'science': ['research', 'traditions', 'fleet_orders', 'idle_report'],
     'constructors': ['fleet_orders', 'outposts', 'stations', 'idle_report'],
     'colonies': ['idle_report', 'colony_targets', 'growth'],
-    'fleet': ['fleet_orders'],
+    'fleet': ['fleet_orders', 'leaders'],
     'diplomacy': ['countries', 'victory', 'proposals', 'galcom'],
     'events': ['popups'],
 }
@@ -172,6 +173,45 @@ def _warned(data) -> list[dict]:
     return [f for f in _fleets(data) if f.get('warning') and not f.get('mia')]
 
 
+def _no_commander(data) -> list[dict]:
+    """Real combat fleets without a commander: class military (stations, civilians, transports have other classes) and the
+    game's own "没有指挥官" warning (same notion as fleet_orders); a fleet missing in action is waiting, not neglected."""
+    return [f for f in _fleets(data) if f.get('class') == 'shipclass_military' and '没有指挥官' in (f.get('warning') or '')
+            and not f.get('mia')]
+
+
+def _outpost_orders(data) -> list[dict]:
+    """Outpost build orders of our constructors (target class shipclass_starbase): the current order and the queued ones.
+    The target's `system_id` comes from fleet_orders when the server adds it; without it the system name is the key."""
+    out = []
+    for f in _fleets(data):
+        cur = f.get('order_target')
+        for state, o in [('current', cur)] + [('queued', q) for q in (f.get('queued_orders') or [])]:
+            if isinstance(o, dict) and o.get('class') == 'shipclass_starbase':
+                name = o.get('system') or o.get('planet') or '?'
+                sid = o.get('system_id')
+                out.append({'key': str(sid) if sid is not None else f'name:{name}', 'sid': sid, 'system': name,
+                            'fleet_id': f.get('fleet_id'), 'ship': f.get('name'), 'state': state})
+    return out
+
+
+def _outpost_cost(data, stock) -> tuple[str, str]:
+    """(cost label, affordable yes/no/unknown). No read action gives the price of a specific target: fleet_orders carries one
+    price for "one more outpost" (kind base = game files, last_paid = the last order that was paid, paid_now). The game adds
+    influence per jump of distance and cost modifiers change it, so the figure is never called exact; `no` only when the
+    stock does not even cover that figure."""
+    pr = _g(data, 'fleet_orders').get('outpost_price')
+    res = pr.get('resources') if isinstance(pr, dict) else None
+    if not res:
+        return 'cost unknown (no price read)', 'unknown'
+    bits = ', '.join(f'{k} {v:g}' for k, v in sorted(res.items()))
+    kind = pr.get('kind')
+    what = {'base': 'base from the game files', 'last_paid': 'last paid', 'paid_now': 'just paid'}.get(kind, str(kind))
+    lab = f'cost ~ {{{bits}}} ({what}; distance adds influence, modifiers change it)'
+    short = [f'{k} {round(stock.get(k) or 0)} < {v:g}' for k, v in sorted(res.items()) if k in stock and (stock.get(k) or 0) < v]
+    return lab, ('no (' + ', '.join(short) + ')') if short else 'unknown'
+
+
 def _ready_outposts(data) -> list[dict]:
     return [x for x in _g(data, 'outposts').get('targets', []) if x.get('fully_surveyed')]
 
@@ -258,6 +298,16 @@ def _constructors(data) -> list[str]:
     # station sites, likely because minerals were never in surplus). Give them manual orders.
     L.append(f"CONSTRUCTOR automation stalled (give manual orders): {_stuck(data, 'shipclass_constructor')}")
     L.append(f"OUTPOST ready: {[(x['system_id'], x['name'], x['jumps']) for x in _ready_outposts(data)][:8]}")
+    oo = _outpost_orders(data)
+    L.append(f'OUTPOSTS on order ({len(oo)}); the price is paid when an order starts, a queued one that cannot be paid then vanishes silently:')
+    stock = _g(data, 'summary').get('stockpile', {}) or {}
+    for o in oo:
+        head = f"  outpost {o['sid'] if o['sid'] is not None else '?'} {o['system']}: fleet {o['fleet_id']} {o['ship']}"
+        if o['state'] == 'current':
+            L.append(f'{head}, current order, paid when it starts')
+        else:
+            lab, aff = _outpost_cost(data, stock)
+            L.append(f'{head}, queued; {lab}; affordable now: {aff}')
     st = _g(data, 'stations')
 
     # Rank unbuilt stations by deposit size (d_energy_4 -> 4); energy first. 100 minerals, 1 energy upkeep each.
@@ -279,6 +329,7 @@ def _fleet(data) -> list[str]:
     mia = [(f['fleet_id'], f['name'], f['mia']['what'], 'back', f['mia']['back_on'], 'at', f['mia']['returns_to']) for f in _mia(data)]
     st = _g(data, 'stats')
     return [f'MISSING IN ACTION (wait, orders do nothing): {mia or "none"}',
+            f"NO COMMANDER (military fleets): {[(f['fleet_id'], f.get('name')) for f in _no_commander(data)] or 'none'}",
             f"WARN: {[(f['fleet_id'], f['warning'][:30]) for f in _warned(data)]}",
             f"NAVAL {st.get('naval_capacity_used')} / {st.get('naval_capacity_max')} wars {st.get('wars_in_progress')}"]
 
@@ -380,9 +431,21 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
         for i in _stuck(data, 'shipclass_constructor'):
             out.append(_a('constructors', f'constructor_stalled:{i}', f'constructor {i} automation stalled (give manual orders)', 'run_action fleet_orders'))
         # a ship missing in action takes no orders until it is back: no alert
+        for f in _no_commander(data):
+            out.append(_a('fleet', f"no_commander:{f['fleet_id']}", f"military fleet {f['fleet_id']} {f.get('name')} has no commander",
+                          'run_action list_leaders'))
+        if 'summary' in data:
+            stock = _g(data, 'summary').get('stockpile', {}) or {}
+            lab, aff = _outpost_cost(data, stock)
+            if aff.startswith('no'):
+                for o in _outpost_orders(data):
+                    if o['state'] == 'queued':
+                        out.append(_a('constructors', f"outpost_unaffordable:{o['key']}",
+                                      f"queued outpost at {o['system']} cannot be paid now: {aff[4:-1]} (price {lab.split('(')[0].strip()}); "
+                                      f"the order vanishes without a message when it starts", 'run_action fleet_orders'))
         for f in _warned(data):
             if '没有指挥官' in f['warning']:
-                continue  # "no commander (does not affect action)": a standing condition, not something to act on this quarter
+                continue  # reported by the no_commander alert above (military) or a standing condition (others)
             out.append(_a('fleet', f"fleet_warn:{f['fleet_id']}", f"fleet {f['fleet_id']}: {f['warning'][:60]}", 'run_action fleet_orders'))
     if 'outposts' in data:
         ready = _ready_outposts(data)
@@ -443,8 +506,11 @@ def header_line(data: dict) -> str:
     wars = st.get('wars_in_progress')
     war = 'war' if (wars or 0) > 0 else ('peace' if wars is not None else 'war?')
     state = lc.get('state')
-    # No read action reports pause: the only probe is the console toggle (a write), so it is not asked.
-    mode = 'pause=?' if state in (None, 'in_game') else str(state)
+    # lifecycle_status reads the game's own paused flag (None from a core without it: then the header says so).
+    if state in (None, 'in_game'):
+        mode = {True: 'paused', False: 'running'}.get(lc.get('paused'), 'pause=?')
+    else:
+        mode = str(state)
     age = e.get('snapshot_age_s')
     return f"TICK {e.get('date')} {mode} {war} rank {e.get('victory_rank')} (snapshot {age}s old)" if age is not None \
         else f"TICK {e.get('date')} {mode} {war} rank {e.get('victory_rank')}"
@@ -489,6 +555,18 @@ def facts(data: dict) -> dict:
     if 'fleet_orders' in data:
         f['civil'] = {str(x['fleet_id']): {'name': x.get('name'), 'class': x.get('class'), 'ordered': bool(x.get('order'))}
                       for x in _fleets(data) if x.get('class') in CIVIL}
+        f['outposts_q'] = {o['key']: {'sid': o['sid'], 'system': o['system'], 'state': o['state']} for o in _outpost_orders(data)}
+        if isinstance(_g(data, 'fleet_orders').get('owned_system_ids'), list):
+            f['owned_systems'] = sorted(str(x) for x in _g(data, 'fleet_orders')['owned_system_ids'])
+        f['commanders'] = {str(x['fleet_id']): {'name': x.get('name'), 'leader': None if x.get('leader_id') in (None, '') else str(x['leader_id'])}
+                           for x in _fleets(data) if x.get('class') == 'shipclass_military'}
+    if 'leaders' in data and isinstance(_g(data, 'leaders').get('our_leaders'), list):
+        f['leaders'] = {}
+        for x in _g(data, 'leaders')['our_leaders']:
+            a = x.get('assigned_to') if isinstance(x.get('assigned_to'), dict) else None
+            at = None if not a else ('envoy' if x.get('class') == 'envoy' else f"{a.get('type')}:{a.get('id')}")
+            f['leaders'][str(x.get('leader_id'))] = {'name': x.get('name'), 'class': x.get('class'), 'at': at,
+                                                      'seat': x.get('council_seat') not in (None, '', False)}
     if 'growth' in data:
         f['colonies'] = {str(p.get('planet_id')): p.get('name') for p in _g(data, 'growth').get('planets', [])}
     if 'idle_report' in data:
@@ -557,6 +635,42 @@ def diff_facts(old: dict, new: dict) -> list[str]:
         for i, s in old['civil'].items():
             if i not in new['civil']:
                 L.append(f"ship lost: {i} {s['name']}")
+    if both('outposts_q') and both('owned_systems'):
+        for k, o in old['outposts_q'].items():
+            if k in new['outposts_q'] or o.get('sid') is None:
+                continue
+            if o['sid'] in new['owned_systems'] and o['sid'] not in old['owned_systems']:
+                L.append(f"outpost built at {o['system']} ({o['sid']})")
+            elif o['state'] == 'queued' and o['sid'] not in new['owned_systems']:
+                L.append(f"queued outpost at {o['system']} ({o['sid']}) gone, system not ours (order dropped)")
+    if both('leaders'):
+        for i, x in new['leaders'].items():
+            if i not in old['leaders']:
+                L.append(f"new leader: {x['name']} ({x['class']})")
+        for i, x in old['leaders'].items():
+            if i not in new['leaders']:
+                L.append(f"leader gone: {x['name']} ({x['class']})")
+        for i, x in new['leaders'].items():
+            o = old['leaders'].get(i)
+            if not o:
+                continue
+            if o['at'] != x['at'] and not (x['class'] == 'commander' and str(o['at']).startswith('ship:') and str(x['at']).startswith('ship:')):
+                L.append(f"leader {x['name']} ({x['class']}): {o['at'] or 'unassigned'} -> {x['at'] or 'unassigned'}")
+            if o['seat'] != x['seat']:
+                L.append(f"{x['name']} {'joined' if x['seat'] else 'left'} the council")
+    if both('commanders'):
+        def who(facts, lid):
+            return (facts.get('leaders', {}).get(lid) or {}).get('name') or f'#{lid}'
+        for i, c in new['commanders'].items():
+            o = old['commanders'].get(i)
+            if o is None or o['leader'] == c['leader']:
+                continue
+            if o['leader'] and not c['leader']:
+                L.append(f"fleet {i} {c['name']} lost its commander ({who(old, o['leader'])})")
+            elif c['leader'] and not o['leader']:
+                L.append(f"fleet {i} {c['name']} now commanded by {who(new, c['leader'])}")
+            else:
+                L.append(f"fleet {i} {c['name']} commander {who(old, o['leader'])} -> {who(new, c['leader'])}")
     if both('colonies'):
         for i, n in new['colonies'].items():
             if i not in old['colonies']:

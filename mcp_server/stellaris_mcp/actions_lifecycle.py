@@ -45,7 +45,8 @@ def _all_saves() -> list:
 def _lifecycle_status(ctx) -> dict:
     st = _lifecycle(ctx.pipe())
     state = st.get('state') or 'unknown'
-    return {'state': state, 'in_game': state == 'in_game'}
+    paused = st.get('paused')  # read from the game's own flag; None outside a game or on a core without the signature
+    return {'state': state, 'in_game': state == 'in_game', 'paused': paused if isinstance(paused, bool) else None}
 
 
 @action('list_saves', '本地存档列表（只读）：最新的在前，带存档名、帝国名、游戏日期。云存档不在本地，列不出来',

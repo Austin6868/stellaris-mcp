@@ -37,7 +37,44 @@ def _fleet_orders(ctx, include_stations: bool = False) -> dict:
         elif f['class'] == 'shipclass_military' and not lead:
             row['warning'] = '没有指挥官（不影响行动，只是少了加成）'
         out.append(row)
-    return {'snapshot_date': s.date, 'fleets': out}
+    res = {'snapshot_date': s.date, 'fleets': out}
+    res.update(_outpost_facts(s, out))
+    return res
+
+
+def _outpost_facts(s, rows) -> dict:
+    """Read-only extras for the status tick: `system_id` on every outpost build order (current target and queued rows; the order rows
+    carry only the system name), `owned_system_ids` (systems with a starbase of ours: the ownership test for "outpost built"),
+    and `outpost_price` {resources, kind, source}: the best known price of one more outpost, never per target - kind
+    'paid_now' (an order of this snapshot that was just paid), 'last_paid' (the last paid order, civilian_orders.json) or
+    'base' (game files EXPANSION_COST_BASE + @outpost_cost; cost modifiers change both and distance adds influence)."""
+    out = {}
+    try:
+        planets = (s._section('planets') or {}).get('planet') or {}
+
+        def stamp(o):
+            if isinstance(o, dict) and o.get('class') == 'shipclass_starbase' and o.get('planet_id') is not None:
+                sid = ((planets.get(str(o['planet_id'])) or {}).get('coordinate') or {}).get('origin')
+                if sid not in (None, '4294967295'):
+                    o['system_id'] = str(sid)
+
+        any_outpost = False
+        for r in rows:
+            stamp(r.get('order_target'))
+            for q in r.get('queued_orders') or []:
+                stamp(q)
+            any_outpost = any_outpost or any(isinstance(o, dict) and o.get('class') == 'shipclass_starbase'
+                                             for o in [r.get('order_target')] + list(r.get('queued_orders') or []))
+        out['owned_system_ids'] = sorted(s.owned_system_ids())
+        if any_outpost:
+            from . import actions_alerts
+            price, source = actions_alerts.outpost_price(s)
+            kind = ('base' if source == actions_alerts._BASE_PRICE_SOURCE
+                    else 'paid_now' if source.startswith('an outpost order') else 'last_paid')
+            out['outpost_price'] = {'resources': {k: round(v, 1) for k, v in price.items()}, 'kind': kind, 'source': source}
+    except Exception as e:  # noqa: BLE001 - extras only; the fleet list must not fail on them
+        out['outpost_facts_error'] = f'{type(e).__name__}: {e}'[:160]
+    return out
 
 
 # ---------------- 舰队：移动 / 合并（命令层，和界面右键 / 合并按钮一样） + 周边舰队情报（只读） ----------------

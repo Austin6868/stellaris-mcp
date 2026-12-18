@@ -95,6 +95,21 @@ def action(name: str, description: str, params: dict[str, str] | None = None, sk
     return deco
 
 
+def _did_you_mean(bad, names) -> str:
+    """"; did you mean 'x'?" for each unknown parameter that is close to a real one: difflib match, or a shared word
+    token (split on '_'; a bare 'id' token is too weak). Empty string when nothing is close.
+    Only the call-time check uses it: a TypeError raised inside an action body never reaches this."""
+    import difflib
+    out = []
+    for k in bad:
+        toks = set(str(k).split('_')) - {'id', ''}
+        close = difflib.get_close_matches(str(k), names, n=3)
+        close += [n for n in names if n not in close and toks & (set(n.split('_')) - {'id', ''})]
+        if close:
+            out.append(f"{k!r} -> did you mean {' or '.join(repr(c) for c in close[:3])}?")
+    return ('；' + '; '.join(out)) if out else ''
+
+
 def _with_arg_check(orig, f, name):
     """未知参数 / 缺必填参数 → ValueError（服务端 _guard 会把 ValueError 原文转给模型）。
     起因（2026-12-02 大臣）：run_action growth_levers {planet_id: 3} 只报 "Error executing tool run_action"——TypeError 的原文被 mcp 藏掉了。"""
@@ -107,7 +122,7 @@ def _with_arg_check(orig, f, name):
     def w(ctx, *a, **kw):
         bad = [k for k in kw if k not in sig.parameters or k == 'ctx']
         if bad:
-            raise ValueError(f'{name} 不认识参数 {bad}；可用参数：{names}')
+            raise ValueError(f'{name} 不认识参数 {bad}；可用参数：{names}' + _did_you_mean(bad, names))
         try:
             sig.bind(ctx, *a, **kw)
         except TypeError as e:

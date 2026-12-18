@@ -26,7 +26,9 @@ def base() -> dict:
         'research': {'current': {'physics': [{'key': 'x'}], 'society': [{'key': 'y'}], 'engineering': [{'key': 'z'}]}, 'options': {}},
         'traditions': {'unity': 100, 'next_tradition_cost': 500, 'available_now': [], 'adopted_trees': [{'adopted': [{'key': 'tr_a'}]}]},
         'fleet_orders': {'fleets': [{'fleet_id': 409, 'name': 'C1', 'class': CON, 'order': 'build_station'},
-                                    {'fleet_id': 372, 'name': 'S1', 'class': SCI, 'order': 'automate_fleet_order', 'sub_order': 'survey'}]},
+                                    {'fleet_id': 372, 'name': 'S1', 'class': SCI, 'order': 'automate_fleet_order', 'sub_order': 'survey'}],
+                         'owned_system_ids': ['1', '2']},
+        'leaders': {'our_leaders': [{'leader_id': 11, 'name': 'Gov One', 'class': 'official', 'assigned_to': {'type': 'planet', 'id': '1'}, 'council_seat': None}]},
         'idle_report': {'todo': []},
         'outposts': {'targets': []},
         'stations': {'targets': [], 'stations_ordered': {'building': 1, 'queued': 0, 'total': 1}},
@@ -169,10 +171,13 @@ def test_missing_in_action_raises_no_alert_and_no_stuck():
     assert T.alerts(d, {}) == []
 
 
-def test_fleet_warning_without_commander_is_not_an_alert():
+def test_fleet_warning_without_commander_is_one_no_commander_alert_only():
     d = base()
-    d['fleet_orders']['fleets'].append({'fleet_id': 8, 'class': 'shipclass_military', 'warning': '没有指挥官'})
-    assert T.alerts(d, {}) == []
+    d['fleet_orders']['fleets'].append({'fleet_id': 8, 'name': 'Home Fleet', 'class': 'shipclass_military', 'warning': '没有指挥官（不影响行动）'})
+    al = T.alerts(d, {})
+    assert keys(al) == {'no_commander:8'}  # not also a generic fleet_warn
+    assert al[0]['domain'] == 'fleet' and 'Home Fleet' in al[0]['text'] and al[0]['drill']
+    assert any('NO COMMANDER' in x and 'Home Fleet' in x for x in T.render_domain(d, 'fleet'))
 
 
 def test_alerts_only_look_at_collected_domains():
@@ -323,3 +328,165 @@ def test_parse_floors_rejects_garbage():
     import pytest
     with pytest.raises(ValueError):
         T.parse_floors(['energy'])
+
+
+# ------------------------------------------------------------------ queued outposts, leaders, commanders
+def outpost_row(fid, cur_sys=None, queued=()):
+    """A constructor with a current outpost order and queued ones; targets are (system_id, system name)."""
+    r = {'fleet_id': str(fid), 'name': f'UNS C{fid}', 'class': CON, 'order': 'build_orbital_station_order', 'leader_id': None}
+    if cur_sys:
+        r['order_target'] = {'class': 'shipclass_starbase', 'planet_id': 1, 'planet': cur_sys[1], 'system': cur_sys[1], 'system_id': cur_sys[0]}
+    r['queued_orders'] = [{'order': 'build_orbital_station_order', 'class': 'shipclass_starbase', 'planet_id': 2, 'planet': n, 'system': n,
+                           'system_id': i} for i, n in queued]
+    r['queued_orders_n'] = len(r['queued_orders'])
+    return r
+
+
+def with_outposts(d, price=None, kind='base', **kw):
+    d['fleet_orders']['fleets'].append(outpost_row(5, **kw))
+    d['fleet_orders']['owned_system_ids'] = ['1', '2']
+    d['fleet_orders']['outpost_price'] = {'resources': price or {'influence': 100, 'alloys': 40}, 'kind': kind, 'source': 'src'}
+    return d
+
+
+def test_constructors_lists_queued_outposts_with_honest_cost_label():
+    d = with_outposts(base(), cur_sys=('77', 'Zoldiore'), queued=[('88', 'Iram')])
+    text = '\n'.join(T.render_domain(d, 'constructors'))
+    assert 'OUTPOSTS on order (2)' in text
+    assert 'Zoldiore' in text and 'Iram' in text and '88' in text and 'UNS C5' in text
+    assert 'base' in text and 'distance adds' in text  # base price, not claimed as the exact price
+    assert 'influence 100' in text and 'alloys 40' in text
+    assert 'paid when it starts' in text.split('Zoldiore')[1].split('Iram')[0]  # a started order is not asked about affordability
+    assert 'IDLE civil ships' in text
+    assert 'OUTPOSTS on order (0)' in '\n'.join(T.render_domain(base(), 'constructors'))
+
+
+def test_affordability_no_when_base_not_covered_unknown_otherwise():
+    d = with_outposts(base(), queued=[('88', 'Iram')])  # influence 40 < 100
+    text = '\n'.join(T.render_domain(d, 'constructors'))
+    assert 'affordable now: no' in text and 'influence' in text
+    d['summary']['stockpile'].update(influence=500, alloys=500)
+    text = '\n'.join(T.render_domain(d, 'constructors'))
+    assert 'affordable now: unknown' in text and 'affordable now: no' not in text
+    d['fleet_orders'].pop('outpost_price')  # an older server: no price at all
+    text = '\n'.join(T.render_domain(d, 'constructors'))
+    assert 'affordable now: unknown' in text and 'cost unknown' in text
+
+
+def test_last_paid_price_is_labelled_as_last_paid():
+    d = with_outposts(base(), kind='last_paid', queued=[('88', 'Iram')])
+    assert 'last paid' in '\n'.join(T.render_domain(d, 'constructors'))
+
+
+def test_unaffordable_queued_outpost_is_a_constructors_alert_with_drill():
+    d = with_outposts(base(), queued=[('88', 'Iram')])
+    al = [a for a in T.alerts(d, {}) if a['key'].startswith('outpost_unaffordable')]
+    assert len(al) == 1 and al[0]['domain'] == 'constructors' and 'Iram' in al[0]['text'] and al[0]['drill']
+    d['summary']['stockpile'].update(influence=500, alloys=500)
+    assert not [a for a in T.alerts(d, {}) if a['key'].startswith('outpost_unaffordable')]
+    cur = with_outposts(base(), cur_sys=('77', 'Zoldiore'))  # a started order was paid already
+    assert not [a for a in T.alerts(cur, {}) if a['key'].startswith('outpost_unaffordable')]
+
+
+def test_diff_queued_outpost_dropped_or_built():
+    def old():
+        return with_outposts(base(), queued=[('88', 'Iram'), ('99', 'Vega')])
+
+    def new(owned):
+        d = base()
+        d['fleet_orders']['fleets'].append(outpost_row(5))
+        d['fleet_orders']['owned_system_ids'] = owned
+        return d
+    lines = T.diff_facts(T.facts(old()), T.facts(new(['1', '2', '99'])))
+    assert any('queued outpost at Iram' in x and 'order dropped' in x for x in lines)
+    assert any('outpost built at Vega' in x for x in lines)
+    assert not any('Vega' in x and 'dropped' in x for x in lines)
+    # still queued: nothing
+    assert T.diff_facts(T.facts(old()), T.facts(old())) == []
+
+
+def test_diff_started_outpost_that_left_the_queue_is_not_called_dropped():
+    old = with_outposts(base(), cur_sys=('77', 'Zoldiore'))
+    new = base()
+    new['fleet_orders']['owned_system_ids'] = ['1', '2']
+    assert [x for x in T.diff_facts(T.facts(old), T.facts(new)) if 'ship' not in x] == []
+
+
+def test_old_snapshot_without_the_new_facts_prints_nothing_new():
+    old = T.facts(base())
+    for k in ('outposts_q', 'owned_systems', 'leaders', 'commanders'):
+        assert k in old
+        old.pop(k)
+    new = with_outposts(base(), queued=[('88', 'Iram')])
+    new['leaders']['our_leaders'].append({'leader_id': 12, 'name': 'New', 'class': 'scientist'})
+    new['fleet_orders']['fleets'].append({'fleet_id': '3', 'name': 'F3', 'class': 'shipclass_military', 'leader_id': None})
+    ships = lambda ls: [x for x in ls if 'ship' not in x]  # noqa: E731 - the extra constructor is a civil-ship line
+    assert ships(T.diff_facts(old, T.facts(new))) == []
+    # and the other way round (a snapshot older than the reader): nothing as well
+    assert ships(T.diff_facts(T.facts(new), old)) == []
+
+
+def leader(i, name, cls, at=None, seat=None):
+    return {'leader_id': i, 'name': name, 'class': cls, 'assigned_to': at, 'council_seat': seat}
+
+
+def test_diff_leaders_recruited_gone_assigned_and_council():
+    def add(b):
+        b['leaders']['our_leaders'].append(leader(12, 'Ada Lovelace', 'scientist'))
+    assert 'new leader: Ada Lovelace (scientist)' in mut(add)
+    lines = mut(lambda b: b['leaders'].update(our_leaders=[]))
+    assert any(x.startswith('leader gone: Gov One') for x in lines) and not any('dead' in x or 'died' in x for x in lines)
+    assert any('Gov One' in x and 'planet:1' in x and 'planet:9' in x for x in mut(
+        lambda b: b['leaders']['our_leaders'][0].update(assigned_to={'type': 'planet', 'id': '9'})))
+    assert any('Gov One' in x and 'council' in x for x in mut(lambda b: b['leaders']['our_leaders'][0].update(council_seat='5')))
+    # an envoy moving between jobs is not news
+    a, b = base(), base()
+    a['leaders']['our_leaders'].append(leader(30, 'Env', 'envoy', {'type': 'empire', 'id': '1'}))
+    b['leaders']['our_leaders'].append(leader(30, 'Env', 'envoy', {'type': 'country', 'id': '16'}))
+    assert T.diff_facts(T.facts(a), T.facts(b)) == []
+
+
+def mil(fid, lead):
+    return {'fleet_id': str(fid), 'name': f'F{fid}', 'class': 'shipclass_military', 'leader_id': lead}
+
+
+def test_diff_fleet_commander_lost_gained_changed():
+    def setup(lead):
+        d = base()
+        d['leaders']['our_leaders'] += [leader(21, 'Cmdr A', 'commander'), leader(22, 'Cmdr B', 'commander')]
+        d['fleet_orders']['fleets'].append(mil(3, lead))
+        return d
+    f = lambda a, b: T.diff_facts(T.facts(setup(a)), T.facts(setup(b)))  # noqa: E731
+    assert any('F3' in x and 'lost its commander' in x and 'Cmdr A' in x for x in f(21, None))
+    assert any('F3' in x and 'now commanded by Cmdr A' in x for x in f(None, 21))
+    assert any('F3' in x and 'Cmdr A' in x and 'Cmdr B' in x for x in f(21, 22))
+    assert f(21, 21) == []
+    # a commander moving between ships is reported once, by the fleet lines, not also as an assignment change
+    a, b = setup(21), setup(21)
+    a['leaders']['our_leaders'][1].update(assigned_to={'type': 'ship', 'id': '3'})
+    b['leaders']['our_leaders'][1].update(assigned_to={'type': 'ship', 'id': '4'})
+    assert T.diff_facts(T.facts(a), T.facts(b)) == []
+
+
+def test_no_commander_alert_skips_stations_civilians_and_missing_ships():
+    d = base()
+    d['fleet_orders']['fleets'] += [
+        {'fleet_id': 1, 'name': 'Starbase', 'class': 'shipclass_starbase', 'warning': '没有指挥官'},
+        {'fleet_id': 2, 'name': 'Transport', 'class': 'shipclass_transport', 'warning': '没有指挥官'},
+        {'fleet_id': 3, 'name': 'Lost', 'class': 'shipclass_military', 'warning': '没有指挥官', 'mia': {'what': 'ftl', 'back_on': 'x', 'returns_to': 'y'}},
+        {'fleet_id': 4, 'name': 'Ok', 'class': 'shipclass_military', 'leader_id': '9'}]
+    assert not [a for a in T.alerts(d, {}) if a['key'].startswith('no_commander')]
+
+
+def test_header_says_paused_or_running_from_the_lifecycle_read():
+    """lifecycle_status carries the game's own paused flag (2026-12-18): the header no longer prints 'pause=?'.
+    An older core sends no flag (None): only then the header admits it does not know."""
+    d = base()
+    d['lifecycle'] = {'state': 'in_game', 'paused': True}
+    assert ' paused ' in T.header_line(d) and 'pause=?' not in T.header_line(d)
+    d['lifecycle'] = {'state': 'in_game', 'paused': False}
+    assert ' running ' in T.header_line(d)
+    d['lifecycle'] = {'state': 'in_game', 'paused': None}
+    assert 'pause=?' in T.header_line(d)
+    d['lifecycle'] = {'state': 'main_menu', 'paused': None}
+    assert ' main_menu ' in T.header_line(d)

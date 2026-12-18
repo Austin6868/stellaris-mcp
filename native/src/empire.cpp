@@ -93,6 +93,7 @@ struct {
     int(__fastcall* save_fn)(void* mgr, void* name, bool cloud, bool overwrite) = nullptr;
     int save_mgr_off = -1;
     void** ingame_idler = nullptr;
+    int paused_off = -1;  // byte on the in-game idler, 1 while paused (kGamePausedFlag)
     void** cur_idler = nullptr;
     void(__fastcall* exit_to_menu)(void* idler) = nullptr;
     int launch_flag_off = -1;
@@ -228,6 +229,16 @@ bool safe_read_ptr(const void* addr, void** out) {
 bool safe_read_u32(const void* addr, uint32_t* out) {
     __try {
         *out = *reinterpret_cast<const uint32_t*>(addr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *out = 0;
+        return false;
+    }
+}
+
+bool safe_read_u8(const void* addr, uint8_t* out) {
+    __try {
+        *out = *reinterpret_cast<const uint8_t*>(addr);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *out = 0;
@@ -1458,6 +1469,10 @@ bool init(void* alloc, void* post) {
     }
     if (uint8_t* p = find_first("InGameIdler", kInGameIdler, &hits); p && hits == 1)
         G.ingame_idler = reinterpret_cast<void**>(scan::rel32(p + kInGameIdlerGlobal));
+    if (uint8_t* p = find_first("GamePausedFlag", kGamePausedFlag, &hits); p && hits == 1) {
+        G.paused_off = scan::disp32(p + kGpFlagOff);
+        if (G.paused_off <= 0 || G.paused_off > 0x4000) G.paused_off = -1;  // not a plausible field of the idler
+    }
     if (uint8_t* p = find_first("ExitToMenu", kExitToMenu, &hits); p && hits == 1)
         G.exit_to_menu = reinterpret_cast<void(__fastcall*)(void*)>(scan::rel32(p + kExitToMenuFn));
     if (uint8_t* p = find_first("FrontEndLaunch", kFrontEndLaunch, &hits); p && hits == 1) {
@@ -1793,12 +1808,16 @@ std::string lifecycle_status_json() {
     void* ig = G.ingame_idler ? *G.ingame_idler : nullptr;
     void* cur = G.cur_idler ? *G.cur_idler : nullptr;
     const char* state = "unknown";
-    if (in_game(nullptr)) state = "in_game";
-    else if (cur && is_frontend(cur)) state = "front_end";
-    char buf[400];
+    const char* paused = "null";  // known only in a game, and only when the flag's signature resolved
+    if (in_game(nullptr)) {
+        state = "in_game";
+        uint8_t flag = 0;
+        if (G.paused_off > 0 && safe_read_u8(static_cast<uint8_t*>(ig) + G.paused_off, &flag) && flag <= 1) paused = flag ? "true" : "false";
+    } else if (cur && is_frontend(cur)) state = "front_end";
+    char buf[440];
     snprintf(buf, sizeof buf,
-             "{\"state\":\"%s\",\"ingame_idler_vtbl\":\"0x%llx\",\"cur_idler_vtbl\":\"0x%llx\",\"save\":%s,\"exit\":%s,\"launch\":%s}", state,
-             vtbl_rva(ig), vtbl_rva(cur), (G.save_fn && G.ingame_idler) ? "true" : "false", G.exit_to_menu ? "true" : "false",
+             "{\"state\":\"%s\",\"paused\":%s,\"ingame_idler_vtbl\":\"0x%llx\",\"cur_idler_vtbl\":\"0x%llx\",\"save\":%s,\"exit\":%s,\"launch\":%s}",
+             state, paused, vtbl_rva(ig), vtbl_rva(cur), (G.save_fn && G.ingame_idler) ? "true" : "false", G.exit_to_menu ? "true" : "false",
              (G.cur_idler && G.launch_flag_off > 0) ? "true" : "false");
     return buf;
 }

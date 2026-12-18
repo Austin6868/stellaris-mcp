@@ -61,26 +61,41 @@ def _list_saves(ctx, limit: int = 20, folder: str | None = None) -> dict:
     return {'saves': out, 'note': '读档：run_action load_game {save, confirm:true}（会重启游戏）'}
 
 
+_SAVE_ATTEMPTS = 3    # the game drops a save without a word when a state dump follows it within ~0.3 s (save_guard)
+_SAVE_RETRY_S = 8.0   # a save that was not dropped is on disk in under a second
+_SAVE_SETTLE_S = 1.0  # after the file shows up, before it is read and before dumps may run again
+
+
 @action('save_game', '【会写存档文件】存一个本地存档（不走云存档），放在当前帝国的存档文件夹里，和界面"存档"一样',
         params={'name': '存档名（不含 .sav；不能有 \\ / : * ? " < > |）', 'overwrite': '同名存档已存在时覆盖，默认 false'})
 def _save_game(ctx, name: str, overwrite: bool = False) -> dict:
     import time as _t
+
+    from . import save_guard
     pipe = ctx.pipe()
     before = {r['save']: r['mtime'] for r in _all_saves()}
-    r = pipe.request('save_game', name=str(name), overwrite=bool(overwrite))
-    out = r.get('output') or ''
-    if not r.get('game_ok'):
-        return {'ok': False, 'output': out}
-    if out.endswith('returned 1)'):
-        return {'ok': False, 'output': out, 'error': f'存档 {name}.sav 已存在；要覆盖请加 overwrite=true'}
-    t0 = _t.time()
-    while _t.time() - t0 < 60:  # 游戏后台线程写文件
-        _t.sleep(1)
-        for row in _all_saves():
-            if row['save'].endswith('/' + str(name) + '.sav') and row['mtime'] != before.get(row['save']):
-                _t.sleep(1)
-                return {'ok': True, 'save': row['save'], 'meta': _save_meta(row['_path'])}
-    return {'ok': False, 'output': out, 'error': '60 秒内没看到存档文件（游戏返回值含义未全核对）'}
+    out = ''
+    try:
+        for attempt in range(1, _SAVE_ATTEMPTS + 1):
+            save_guard.begin()  # dumps from any process wait from here on (console.exec_lines)
+            r = pipe.request('save_game', name=str(name), overwrite=bool(overwrite))
+            out = r.get('output') or ''
+            if not r.get('game_ok'):
+                return {'ok': False, 'output': out}
+            if out.endswith('returned 1)') and attempt == 1:
+                return {'ok': False, 'output': out, 'error': f'存档 {name}.sav 已存在；要覆盖请加 overwrite=true'}
+            t0 = _t.time()
+            while _t.time() - t0 < _SAVE_RETRY_S:  # the game's background task writes the file
+                _t.sleep(0.1)
+                for row in _all_saves():
+                    if row['save'].endswith('/' + str(name) + '.sav') and row['mtime'] != before.get(row['save']):
+                        _t.sleep(_SAVE_SETTLE_S)
+                        return {'ok': True, 'save': row['save'], 'meta': _save_meta(row['_path']), 'attempts': attempt}
+        return {'ok': False, 'output': out, 'attempts': _SAVE_ATTEMPTS,
+                'error': f'no save file after {_SAVE_ATTEMPTS} requests, {_SAVE_RETRY_S:.0f} s each (the game accepted '
+                         'every request; a save is dropped when a state dump follows it within ~0.3 s)'}
+    finally:
+        save_guard.end()
 
 
 @action('exit_to_menu', '【会改动游戏】退出当前这局回到主菜单（= 界面 Resign → Exit to Menu）。不会自动存档，先 save_game',

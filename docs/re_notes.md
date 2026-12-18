@@ -1998,3 +1998,16 @@ strip has no drag region. The two-window dock (`launch_game.py` without the app)
 Embedding the game as a child window (SetParent) stays untried: it would attach the game's input queue to the
 app's (documented Windows behaviour for cross-process parent/owner links), so a stalled game main thread
 (~0.3 s per console command, autosaves, loads) would stall typing in the chat.
+
+## 2026-12-17: a state dump right after a save makes the game drop the save
+Verified (probe on the live game, one run per case, scratch save names, deleted afterwards). The save function
+(`kSaveGameCall`, returns 0 = started, a background task writes the file ~0.6-0.8 s later) and `debug_dumpgamestate`
+share the save task manager:
+- save alone -> file after 0.8 s; save + dump at +0.63 s -> file after 0.6 s; save + dump at +0.28 s -> no file in 25 s.
+- The failed `save_game minister_c9` of 2026-12-15 00:18:28.596 had a dump from another client 0.37 s later (bridge
+  log); a call on 2026-12-14 20:32:12 has the same shape. The game says nothing: no error.log line, return value 0.
+Fix (Python only): `save_guard.py` = marker file `<user dir>/mcp_save_in_flight` written by `save_game` before the
+request and removed when the file is on disk (stale after 20 s); `console.exec_lines` waits on it before any batch
+that contains a dump (every process: MCP servers, minister scripts, event watcher). `save_game` asks again when no
+file shows up within 8 s (3 requests) and returns `attempts`. Static check: the dump command is only sent from
+`console.py`. Not checked: whether a save requested right after a dump breaks the dump.

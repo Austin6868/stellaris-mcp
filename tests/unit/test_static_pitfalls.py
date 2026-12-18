@@ -811,3 +811,20 @@ def test_fixed_tools_accept_an_id_as_a_number():
             if a.arg.endswith('_id') and a.annotation is not None and 'int' not in ast.unparse(a.annotation):
                 bad.append(f'{fn.name}({a.arg}: {ast.unparse(a.annotation)})')
     assert not bad, f'id parameters that refuse a number: {bad}'
+
+
+def test_state_dumps_are_only_requested_through_the_console_module():
+    """2026-12-15: save_game returned "no file after 60 s" because another client's debug_dumpgamestate ran 0.37 s
+    after the save request; the game drops the save (reproduced 2026-12-17 at +0.28 s). console.exec_lines waits for
+    a save in flight before a dump, so nothing else may send the dump command itself."""
+    bad = []
+    for p in _py_sources():
+        if p.name in ('console.py', 'config.py', 'save_guard.py'):
+            continue
+        for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+            code = line.split('#', 1)[0]
+            if re.search(r"""['"][^'"]*debug_dumpgamestate""", code) and 'description' not in code and '"""' not in code:
+                bad.append(f'{p.relative_to(ROOT)}:{n}')
+    assert not bad, bad
+    src = (PKG / 'console.py').read_text(encoding='utf-8')
+    assert 'save_guard.wait_clear' in src

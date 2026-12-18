@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import config, keyboard
+from . import config, keyboard, save_guard
 
 GAME_LOG = config.USER_DIR / 'logs' / 'game.log'
 _LOG_EFFECT = re.compile(r'Log effect, file:.*?line: \d+\. (.*)$')
@@ -141,6 +141,8 @@ class GameConsole:
             raise ValueError('play / observe 必须单独执行（单独调用一次），不能和其他命令放在同一批')
         if refresh_snapshot:
             cmds.append(f'debug_dumpgamestate {config.DUMP_SUFFIX}')
+        if any(c.split()[:1] == ['debug_dumpgamestate'] for c in cmds):
+            save_guard.wait_clear()  # a dump right after a save makes the game drop the save
         nonce = secrets.token_hex(4)
         ack = f'mcp_ack_{nonce}'
         ack_cmd = f'effect log = "{ack}"'

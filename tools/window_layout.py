@@ -13,8 +13,11 @@ Pure text / geometry helpers are at the top (unit-tested); the Win32 part is bel
 from __future__ import annotations
 
 import ctypes
+import json
+import os
 import re
 import sys
+import tempfile
 from ctypes import wintypes
 from pathlib import Path
 
@@ -85,12 +88,58 @@ def set_pdx_settings(text: str, width: int, height: int, windowed: bool) -> str:
     return out
 
 
-def dock_mode(chat_visible: bool, chat_minimised: bool) -> str:
+def dock_mode(chat_visible: bool, chat_minimised: bool, away: bool = False, hold: bool = False) -> str:
     """What the docked game window does for a chat-window state: 'docked' (glued beside it, no taskbar button of
-    its own), 'hidden' (the chat app is minimised) or 'free' (no chat window: an ordinary window again)."""
+    its own), 'hidden' (the chat app is minimised, or the user works in another program: `away`) or 'free' (no chat
+    window: an ordinary window again). `hold`: a tool reads the game's pixels and asked to keep it shown while
+    the user is away (`keyboard.hold_shown`)."""
     if chat_minimised:
         return 'hidden'
-    return 'docked' if chat_visible else 'free'
+    if not chat_visible:
+        return 'free'
+    return 'hidden' if away and not hold else 'docked'
+
+
+# Foreground windows that are no program the user switched to: taskbar, Alt-Tab list, Start menu, desktop.
+NEUTRAL_CLASSES = frozenset({
+    'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'XamlExplorerHostIslandWindow', 'MultitaskingViewFrame',
+    'TaskSwitcherWnd', 'ForegroundStaging', 'Windows.UI.Core.CoreWindow', 'Progman', 'WorkerW',
+    'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland'})
+AWAY_DELAY_S = 0.25
+
+
+def foreground_kind(fg_pid: int, fg_class: str, our_pids) -> str:
+    """'ours' (the game or the chat app is in front), 'other' (another program) or 'neutral' (nothing, or a piece
+    of the Windows shell: no reason to change anything)."""
+    if not fg_pid or fg_class in NEUTRAL_CLASSES:
+        return 'neutral'
+    return 'ours' if fg_pid in our_pids else 'other'
+
+
+def away_step(away: bool, kind: str, other_for_s: float, delay_s: float = AWAY_DELAY_S) -> bool:
+    """Whether the user is away from the game and the chat: after another program has been in front for `delay_s`
+    (windows flicker through the foreground while switching); back at once when one of ours is in front."""
+    if kind == 'ours':
+        return False
+    if kind == 'other':
+        return away or other_for_s >= delay_s
+    return away
+
+
+def dock_state_file(env=None) -> Path:
+    """Where the dock tells the shell app what the game window does (mode + rectangle, screen pixels)."""
+    env = os.environ if env is None else env
+    base = env.get('STELLARIS_MCP_STATE') or os.path.join(env.get('LOCALAPPDATA') or tempfile.gettempdir(),
+                                                           'stellaris_mcp')
+    return Path(base) / 'dock_state.json'
+
+
+def write_dock_state(path: Path, mode: str, game: Rect | None) -> None:
+    """Replace the state file in one step (the app polls it: it must never read half a file)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps({'mode': mode, 'game': list(game) if game else None}), encoding='utf-8')
+    os.replace(tmp, path)
 
 
 def dock_continues(game_alive: bool, chat_alive: bool, fixed_chat: bool, game_gone_s: float, grace_s: float) -> bool:

@@ -9,8 +9,12 @@
 from __future__ import annotations
 
 import ctypes
+import json
+import os
+import tempfile
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -74,23 +78,82 @@ def _process_name(pid: int) -> str:
         kernel32.CloseHandle(h)
 
 
-def find_game_window(exe: str = 'stellaris.exe') -> int | None:
-    """找 stellaris.exe 的可见顶层窗口。"""
-    found: list[int] = []
+GAME_EXE = 'stellaris.exe'
+GAME_CLASS = 'SDL_app'
+
+
+def pick_game_window(rows, exe: str) -> int | None:
+    """The window of `exe` among `rows` = (hwnd, shown, exe name, has a title, class name): the first shown one with
+    a title; for the game also its main window while the dock keeps it hidden (the user works in another program:
+    posted keys and WM_CLOSE still reach it, only its pixels cannot be read: `hold_shown`)."""
+    hidden = None
+    for hwnd, shown, name, titled, cls in rows:
+        if name != exe:
+            continue
+        if shown and titled:
+            return hwnd
+        if hidden is None and not shown and exe == GAME_EXE and cls == GAME_CLASS:
+            hidden = hwnd
+    return hidden
+
+
+def find_game_window(exe: str = GAME_EXE) -> int | None:
+    """The top-level window of `exe`: a shown one, or the game's main window while the dock has it hidden."""
+    rows: list[tuple] = []
+    cls = ctypes.create_unicode_buffer(64)
 
     @WNDENUMPROC
     def cb(hwnd, _):
-        if not user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
-            return True
+        shown = bool(user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd))
+        cls.value = ''
+        if not shown:
+            user32.GetClassNameW(hwnd, cls, 64)
+            if cls.value != GAME_CLASS:                 # hidden helper windows: not worth a process lookup
+                return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if _process_name(pid.value) == exe and user32.GetWindowTextLengthW(hwnd) > 0:
-            found.append(hwnd)
-            return False
-        return True
+        rows.append((hwnd, shown, _process_name(pid.value), user32.GetWindowTextLengthW(hwnd) > 0, cls.value))
+        return not (shown and rows[-1][2] == exe and rows[-1][3])
 
     user32.EnumWindows(cb, 0)
-    return found[0] if found else None
+    return pick_game_window(rows, exe)
+
+
+def hold_file(env=None) -> Path:
+    """Where a tool asks the dock (tools/window_dock.py) to keep the game window shown; beside the dock's state."""
+    env = os.environ if env is None else env
+    base = env.get('STELLARIS_MCP_STATE') or os.path.join(env.get('LOCALAPPDATA') or tempfile.gettempdir(),
+                                                           'stellaris_mcp')
+    return Path(base) / 'dock_hold.json'
+
+
+def hold_shown(seconds: float, now: float | None = None, env=None) -> None:
+    """Ask the dock to keep the game window shown for `seconds` although the user works in another program (a
+    hidden window prints black, so whatever reads the game's pixels holds first). 0 gives the hold back. The window
+    is shown behind the user's program and never activated."""
+    path = hold_file(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    until = (time.time() if now is None else now) + seconds if seconds > 0 else 0.0
+    path.write_text(json.dumps({'until': until}), encoding='utf-8')
+
+
+def hold_left(now: float | None = None, env=None) -> float:
+    """Seconds the current hold still lasts (0.0 = none)."""
+    try:
+        until = float(json.loads(hold_file(env).read_text(encoding='utf-8')).get('until') or 0.0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0.0
+    return max(0.0, until - (time.time() if now is None else now))
+
+
+def wait_shown(hwnd: int, timeout: float = 3.0) -> bool:
+    """Wait until the window is on screen (the dock shows it within a poll or two of a hold)."""
+    t0 = time.time()
+    while not user32.IsWindowVisible(hwnd):
+        if time.time() - t0 >= timeout:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _send(inputs: list[INPUT]) -> None:

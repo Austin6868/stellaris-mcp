@@ -3,6 +3,8 @@
 // tie its input queue to ours, so a stalled game would freeze typing): tools/window_dock.py glues the game's own
 // window to the left edge of this one, hides it when this one is minimised and hands it back when this one closes.
 // Nothing here activates the game window or resizes it.
+// While the minister plays, a transparent window of ours (the lock overlay) lies on the game and takes the user's
+// clicks; it cannot take the keyboard. The minister's own input is posted to the game window and is not affected.
 const { app, BrowserWindow, Menu, WebContentsView, ipcMain, screen, shell } = require('electron')
 const { execFile, spawn, spawnSync } = require('node:child_process')
 const fs = require('node:fs')
@@ -16,6 +18,10 @@ const INSIDE = ['claude.ai', 'claude.com', 'anthropic.com', 'accounts.google.com
 const REPO = path.resolve(__dirname, '..')
 const DATA = path.join(os.homedir(), '.stellaris_mcp', 'shell')     // sign-in cookies live here, outside the repo
 const STATE_FILE = path.join(DATA, 'state.json')
+// tools/window_dock.py writes here what the game window does ({mode, game: [l, t, r, b] in screen pixels})
+const DOCK_STATE = path.join(process.env.STELLARIS_MCP_STATE ||
+  path.join(process.env.LOCALAPPDATA || os.homedir(), 'stellaris_mcp'), 'dock_state.json')
+const ONLY_SESSIONS = ['Prime Minister', 'Tooling']   // the chat's session list shows these and nothing else
 
 app.setPath('userData', DATA)
 
@@ -24,6 +30,10 @@ let view = null
 let dock = null
 let launchingUntil = 0
 let gameRunning = false
+let overlay = null
+let locked = true                                // the user's mouse is kept off the game until "Take control"
+let overlayRect = ''
+let muted = null                                 // null = the game has no audio session (yet)
 
 /** The repo's venv; from a git worktree that is the main checkout's, a few folders up. */
 function python(windowless) {
@@ -111,13 +121,98 @@ function launchGame() {
 function sendStatus() {
   if (!win || win.isDestroyed()) return
   const launching = !gameRunning && Date.now() < launchingUntil
-  win.webContents.send('status', { game: gameRunning, launching, dock: Boolean(dock) })
+  win.webContents.send('status', { game: gameRunning, launching, dock: Boolean(dock), locked, muted })
+}
+
+function readDockState() {
+  try {
+    return JSON.parse(fs.readFileSync(DOCK_STATE, 'utf8'))
+  } catch {
+    return {}
+  }
+}
+
+/** Lay the lock overlay exactly on the docked game, or take it away (unlocked, game hidden, moved or gone). */
+function placeOverlay() {
+  if (!overlay || overlay.isDestroyed() || !win) return
+  const state = locked && dock && gameRunning && !win.isMinimized() ? readDockState() : {}
+  const game = state.mode === 'docked' && Array.isArray(state.game) ? state.game : null
+  if (!game) {
+    if (overlay.isVisible()) overlay.hide()
+    overlayRect = ''
+    return
+  }
+  if (overlayRect !== game.join()) {
+    const [left, top, right, bottom] = game
+    overlay.setBounds(screen.screenToDipRect(null, { x: left, y: top, width: right - left, height: bottom - top }))
+    overlayRect = game.join()
+  }
+  if (!overlay.isVisible()) {
+    overlay.showInactive()
+    overlay.moveTop()                            // above the game; moveTop does not activate
+  }
+}
+
+function setLocked(value) {
+  locked = value
+  placeOverlay()
+  sendStatus()
+}
+
+function audio(action) {
+  execFile(python(false), [tool('game_audio.py'), action], { cwd: REPO, windowsHide: true, timeout: 10000 },
+    (_err, stdout) => {
+      try {
+        const result = JSON.parse(stdout)
+        muted = result.found ? Boolean(result.muted) : null
+      } catch {
+        muted = null
+      }
+      sendStatus()
+    })
+}
+
+/** Keep the chat's session list to the two sessions of this project (text match on the list's links). */
+function filterSessions(chat) {
+  const names = JSON.stringify(ONLY_SESSIONS)
+  chat.executeJavaScript(`(() => {
+    if (window.__shellFilter) return
+    const names = ${names}
+    const apply = () => {
+      for (const link of document.querySelectorAll('a[href^="/code/session_"]')) {
+        const text = link.textContent || ''
+        const keep = names.some((name) => text.includes(name))
+        const row = link.closest('li') || link
+        if (row.dataset.shellHidden !== String(!keep)) {
+          row.dataset.shellHidden = String(!keep)
+          row.style.display = keep ? '' : 'none'
+        }
+      }
+    }
+    window.__shellFilter = new MutationObserver(apply)
+    window.__shellFilter.observe(document.documentElement, { childList: true, subtree: true })
+    apply()
+  })()`).catch((err) => console.error('session filter:', err.message))
+}
+
+/** Development: run a script file in the chat page and write what it returns beside it (to learn the page). */
+function probe(chat) {
+  const file = process.env.STELLARIS_SHELL_PROBE
+  if (!file) return
+  setTimeout(() => {
+    chat.executeJavaScript(fs.readFileSync(file, 'utf8'))
+      .then((result) => fs.writeFileSync(file + '.out.json', JSON.stringify(result, null, 1)))
+      .catch((err) => fs.writeFileSync(file + '.out.json', JSON.stringify({ error: err.message })))
+  }, Number(process.env.STELLARIS_SHELL_PROBE_DELAY || 9000))
 }
 
 function pollGame() {
   execFile('tasklist', ['/FI', 'IMAGENAME eq stellaris.exe', '/FO', 'CSV', '/NH'], { windowsHide: true },
     (_err, stdout) => {
-      gameRunning = /stellaris\.exe/i.test(stdout || '')
+      const running = /stellaris\.exe/i.test(stdout || '')
+      if (running && (!gameRunning || muted === null)) audio('status')
+      if (!running) muted = null
+      gameRunning = running
       sendStatus()
     })
 }
@@ -156,8 +251,33 @@ function createWindow() {
   })
   chat.on('did-fail-load', (_event, code, text, url, isMainFrame) => isMainFrame && console.log('chat failed:', code, text))
   chat.on('did-navigate-in-page', (_event, url, isMainFrame) => isMainFrame && rememberUrl(url))
+  chat.on('dom-ready', () => {
+    if (host(chat.getURL()) === 'claude.ai') filterSessions(chat)
+  })
+  chat.once('did-finish-load', () => probe(chat))
   chat.loadURL(readState().url || CHAT_URL)
   if (process.env.STELLARIS_SHELL_DEVTOOLS) chat.openDevTools({ mode: 'detach' })
+
+  overlay = new BrowserWindow({
+    parent: win,                                 // stays above the chat column and goes away with it
+    transparent: true,
+    frame: false,
+    thickFrame: false,
+    hasShadow: false,
+    focusable: false,                            // a click on it never takes the keyboard from the chat
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
+  })
+  overlay.webContents.on('will-navigate', (event) => event.preventDefault())
+  overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  overlay.loadFile(path.join(__dirname, 'overlay.html'))
+  win.on('focus', () => locked || setLocked(true))   // back in the chat: the game is locked again
 
   win.once('ready-to-show', () => {
     if (process.env.STELLARIS_SHELL_INACTIVE) win.showInactive()   // tests: do not take the keyboard
@@ -166,11 +286,15 @@ function createWindow() {
     pollGame()
   })
   win.on('closed', () => {
-    win = view = null                            // the dock sees the window go, releases the game and exits
+    win = view = overlay = null                  // the dock sees the window go, releases the game and exits
   })
 }
 
 ipcMain.on('shell', (event, cmd) => {
+  if (overlay && !overlay.isDestroyed() && event.sender === overlay.webContents) {
+    if (cmd === 'unlock') setLocked(false)       // the overlay has this one command
+    return
+  }
   if (!win || event.sender !== win.webContents || !view) return
   const chat = view.webContents
   if (cmd === 'launch') launchGame()
@@ -178,6 +302,8 @@ ipcMain.on('shell', (event, cmd) => {
   else if (cmd === 'back') chat.navigationHistory.canGoBack() && chat.navigationHistory.goBack()
   else if (cmd === 'home') chat.loadURL(CHAT_URL)
   else if (cmd === 'reload') chat.reload()
+  else if (cmd === 'lock') setLocked(true)
+  else if (cmd === 'mute') audio('toggle')
   else if (cmd === 'min') win.minimize()
   else if (cmd === 'close') win.close()
 })
@@ -194,6 +320,7 @@ if (!app.requestSingleInstanceLock()) {
     Menu.setApplicationMenu(null)                // no Ctrl+W / Ctrl+R accelerators while typing in the chat
     createWindow()
     setInterval(pollGame, 4000)
+    setInterval(placeOverlay, 200)
   })
   app.on('window-all-closed', () => app.quit())
 }

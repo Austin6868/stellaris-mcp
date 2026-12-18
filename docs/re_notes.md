@@ -2011,3 +2011,32 @@ request and removed when the file is on disk (stale after 20 s); `console.exec_l
 that contains a dump (every process: MCP servers, minister scripts, event watcher). `save_game` asks again when no
 file shows up within 8 s (3 requests) and returns `attempts`. Static check: the dump command is only sent from
 `console.py`. Not checked: whether a save requested right after a dump breaks the dump.
+
+## 2026-12-17: shell app - game lock with a glow, mute, hidden when the user is away, two-session sidebar
+Verified live (passive checks, nothing activated, minister's game untouched) unless marked otherwise.
+- **Lock** (`app/overlay.*`, `app/main.js` `placeOverlay` / `setLocked`): a frameless, non-focusable, transparent
+  Electron window sits exactly on the game rect the dock reports; it draws a border glow and one pill
+  ("Minister is playing" + **Take control**). While locked the overlay swallows the mouse; Take control (or the
+  strip's Lock button) drops it; it locks again when the user goes back to the chat. Checked: `WindowFromPoint` at
+  the game's centre and two corners belongs to `electron.exe`, the foreground window did not change.
+  Known gap: Alt-Tab to the game still lets the *keyboard* through (the lock is a mouse lock).
+- **Dock state file** `%LOCALAPPDATA%\stellaris_mcp\dock_state.json` `{"mode": docked|hidden|free|off, "game": [l,t,r,b]}`
+  written by `tools/window_dock.py`, polled by the app every 200 ms to place the overlay.
+- **Hidden when away** (`window_layout.dock_mode(away=...)`, `Dock.user_away`): once the foreground window belongs to
+  neither the shell nor the game, the game window is hidden (SW_HIDE, no resize, no activation). The simulation keeps
+  running while hidden (2225.04.19 -> 05.23 in 12 s hidden); pipe commands are unaffected; posted keys still reach a
+  hidden window. Only mouse clicks need pixels on screen.
+- **Hold** (`keyboard.hold_shown(seconds)` / `hold_left` -> `%LOCALAPPDATA%\stellaris_mcp\dock_hold.json`): a tool that
+  must click (today only `game_ui.new_game_from_menu`) asks the dock to keep the game shown while the user is away,
+  `wait_shown` for it, and releases with `hold_shown(0)` in `finally`. Checked: shown docked 0.1 s after the hold,
+  hidden again 0.05 s after the release, focus unchanged throughout.
+- **Hidden-window lookup**: `keyboard.find_game_window` used to require a visible, titled window and returned None for a
+  hidden game. `pick_game_window` prefers shown+titled and, for stellaris.exe only, falls back to the hidden
+  `SDL_app` window (`tests/unit/test_game_window.py`).
+- **Mute** (`tools/game_audio.py status|mute|unmute|toggle`): per-program mute in the Windows mixer through Core Audio
+  (ctypes, documented COM vtable order, no new package). Nothing in the game or the campaign changes. The strip's
+  Mute button calls it. Round trip checked (false -> true -> false).
+- **Sidebar**: the chat page's session rows are `a[href^="/code/session_"]` inside `li`; `filterSessions` hides every
+  row whose title is not "Prime Minister" or "Tooling" and leaves the nav rows alone (probe: 2 hidden, nav kept).
+  A session only appears there with Remote Control on; "Tooling" is off, so only the minister shows today.
+- Not checked by eye: how the glow looks. Test runs use `STELLARIS_SHELL_INACTIVE=1` (window shown without activation).

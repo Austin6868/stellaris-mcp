@@ -1,4 +1,5 @@
 """tools/window_layout.py: the pure geometry and settings-text helpers behind `launch_game.py --layout`."""
+import json
 import re
 import sys
 from pathlib import Path
@@ -195,3 +196,54 @@ def test_pinned_plan_keeps_the_shell_layout_on_screen():
 def test_the_shell_strip_cannot_be_dragged():
     css = (Path(__file__).resolve().parents[2] / 'app' / 'strip.css').read_text(encoding='utf-8')
     assert 'app-region: drag' not in css, 'a drag region moves the chat column out of its fixed place'
+
+
+def test_foreground_kind_tells_our_windows_from_other_programs():
+    """User, 2026-12-17: "when i switch to another window please do not show me stellaris"."""
+    ours = {10, 20}
+    assert WL.foreground_kind(10, 'SDL_app', ours) == 'ours'
+    assert WL.foreground_kind(20, 'Chrome_WidgetWin_1', ours) == 'ours'
+    assert WL.foreground_kind(99, 'Chrome_WidgetWin_1', ours) == 'other'
+    assert WL.foreground_kind(0, '', ours) == 'neutral'                       # nothing in front: mid switch
+    for cls in ('Shell_TrayWnd', 'XamlExplorerHostIslandWindow', 'MultitaskingViewFrame', 'Progman'):
+        assert WL.foreground_kind(5, cls, ours) == 'neutral', cls            # taskbar, Alt-Tab list, desktop
+
+
+def test_away_needs_another_program_in_front_for_a_moment():
+    assert WL.away_step(False, 'other', 0.1, 0.25) is False                   # a flicker is not a switch
+    assert WL.away_step(False, 'other', 0.3, 0.25) is True
+    assert WL.away_step(True, 'neutral', 0.0, 0.25) is True                   # taskbar click: stays as it was
+    assert WL.away_step(False, 'neutral', 9.0, 0.25) is False
+    assert WL.away_step(True, 'ours', 0.0, 0.25) is False                     # back at once
+
+
+def test_dock_mode_hides_the_game_while_the_user_is_elsewhere():
+    assert WL.dock_mode(chat_visible=True, chat_minimised=False, away=True) == 'hidden'
+    assert WL.dock_mode(chat_visible=True, chat_minimised=False, away=False) == 'docked'
+    assert WL.dock_mode(chat_visible=False, chat_minimised=False, away=True) == 'free'   # no chat window: ordinary
+
+
+def test_dock_state_file_is_replaced_whole(tmp_path):
+    path = tmp_path / 'sub' / 'dock_state.json'
+    WL.write_dock_state(path, 'docked', (0, 0, 2000, 1392))
+    assert json.loads(path.read_text(encoding='utf-8')) == {'mode': 'docked', 'game': [0, 0, 2000, 1392]}
+    WL.write_dock_state(path, 'off', None)
+    assert json.loads(path.read_text(encoding='utf-8')) == {'mode': 'off', 'game': None}
+    assert [p.name for p in path.parent.iterdir()] == ['dock_state.json']    # no half-written leftovers
+    assert WL.dock_state_file({'STELLARIS_MCP_STATE': str(tmp_path)}) == tmp_path / 'dock_state.json'
+
+
+def test_the_lock_overlay_never_takes_the_keyboard():
+    """The overlay covers the game so the user's clicks do not reach it. It must not become the active window
+    (typing in the chat would stop) and nothing in the app may activate the game."""
+    app = Path(__file__).resolve().parents[2] / 'app'
+    main = (app / 'main.js').read_text(encoding='utf-8')
+    block = main[main.index('overlay = new BrowserWindow('):]
+    block = block[:block.index('})')]
+    for needed in ('focusable: false', 'transparent: true', 'parent: win', 'skipTaskbar: true'):
+        assert needed in block, needed
+    assert 'overlay.show()' not in main and 'overlay.focus()' not in main, 'showInactive only'
+    html = (app / 'overlay.html').read_text(encoding='utf-8')
+    assert "default-src 'none'" in html and 'data-cmd="unlock"' in html
+    strip = (app / 'index.html').read_text(encoding='utf-8')
+    assert 'data-cmd="lock"' in strip and 'data-cmd="mute"' in strip, 'lock and mute sit on the strip, outside the glow'

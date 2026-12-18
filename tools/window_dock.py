@@ -93,6 +93,10 @@ class Dock:
         self.game_size: tuple[int, int] | None = None           # window size that matches the game's render size
         self.game_lost_at: float | None = None
         self.caption_checked = 0.0                              # last look at a captioned game window
+        self.away = False                                       # another program is in front: game hidden
+        self.other_since: float | None = None
+        self.published: tuple | None = None                     # what dock_state.json says
+        self.state_file = wl.dock_state_file()
 
     def alive(self, hwnd: int | None) -> bool:
         return bool(hwnd) and bool(wl.user32.IsWindow(hwnd))
@@ -131,12 +135,16 @@ class Dock:
         if not self.find_windows():
             return False
         if not self.game:
+            self.publish('off')
             return True
         u = wl.user32
         chat_ok = self.alive(self.chat)
         minimised = chat_ok and bool(u.IsIconic(self.chat))
-        self.apply(wl.dock_mode(chat_ok and bool(u.IsWindowVisible(self.chat)), minimised))
+        away = self.user_away()
+        hold = away and keyboard.hold_left() > 0            # a tool is reading the game's pixels
+        self.apply(wl.dock_mode(chat_ok and bool(u.IsWindowVisible(self.chat)), minimised, away, hold))
         if self.mode != 'docked':
+            self.publish()
             return True
         self.strip_returned_caption()
         if u.IsZoomed(self.chat):                               # a maximised chat window covers the game's place
@@ -150,7 +158,41 @@ class Dock:
             elif fg == self.game:
                 wl.stack_behind(self.chat, self.game)
             self.last_fg = fg
+        self.publish()
         return True
+
+    def user_away(self) -> bool:
+        """True once the user works in another program (the game is then hidden; it keeps simulating: verified
+        2026-12-17, 2225.04.19 -> 05.23 in 12 s hidden)."""
+        u = wl.user32
+        fg = u.GetForegroundWindow()
+        pid, cls = ctypes.c_uint32(), ctypes.create_unicode_buffer(128)
+        ours = set()
+        for hwnd in (self.game, self.chat):
+            if self.alive(hwnd):
+                u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                ours.add(pid.value)
+        pid.value = 0
+        if fg:
+            u.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+            u.GetClassNameW(fg, cls, 128)
+        kind = wl.foreground_kind(pid.value, cls.value, ours)
+        now = time.time()
+        self.other_since = (self.other_since or now) if kind == 'other' else None
+        self.away = wl.away_step(self.away, kind, now - self.other_since if self.other_since else 0.0)
+        return self.away
+
+    def publish(self, mode: str | None = None) -> None:
+        """Tell the shell app (its lock overlay sits on the game) what the game window does, on change only."""
+        mode = mode or self.mode
+        state = (mode, wl.window_rect(self.game) if mode == 'docked' and self.alive(self.game) else None)
+        if state == self.published:
+            return
+        try:
+            wl.write_dock_state(self.state_file, *state)
+            self.published = state
+        except OSError:
+            pass                                                # the next step tries again
 
     def strip_returned_caption(self) -> None:
         """The game makes its real window with a title bar when the launcher placed the loading window too early
@@ -205,6 +247,7 @@ class Dock:
     def release(self) -> None:
         if self.alive(self.game):
             self.apply('free')
+        self.publish('off')
 
 
 def take_over(tries: int = 50) -> bool:

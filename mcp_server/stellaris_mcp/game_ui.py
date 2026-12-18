@@ -180,46 +180,53 @@ def new_game_from_menu(pipe, wait_s: float = 120.0) -> dict:
         u32.SetProcessDPIAware()
     except Exception:  # noqa: BLE001
         pass
-    keyboard.show_no_activate(hwnd)
-    size, rendered = client_size(hwnd), render_size()
-    if rendered and rendered != size:
-        return fail(f'the game window is {size[0]}x{size[1]} but the game renders {rendered[0]}x{rendered[1]}: its '
-                    'picture is stretched and clicks would land beside the buttons. Give the window its render size '
-                    'back (the dock, tools/window_dock.py, does that) or restart the game with tools/launch_game.py')
+    keyboard.hold_shown(wait_s + 60.0)       # the dock hides the game while the user works elsewhere
+    try:
+        keyboard.show_no_activate(hwnd)
+        if not keyboard.wait_shown(hwnd, 3.0):
+            return fail('the game window is hidden and did not come back (is the chat app minimised? restore it: '
+                        'the menu cannot be read from a hidden window)')
+        size, rendered = client_size(hwnd), render_size()
+        if rendered and rendered != size:
+            return fail(f'the game window is {size[0]}x{size[1]} but the game renders {rendered[0]}x{rendered[1]}: its '
+                        'picture is stretched and clicks would land beside the buttons. Give the window its render size '
+                        'back (the dock, tools/window_dock.py, does that) or restart the game with tools/launch_game.py')
 
-    menu = grab(hwnd)
-    for attempt in (1, 2):
-        click(hwnd, NEW_GAME_X, size[1] // 2 - NEW_GAME_ABOVE_MIDDLE)
-        if wait_screen_change(hwnd, menu, 5.0):
-            steps.append('clicked New Game' + (' (second try)' if attempt == 2 else ''))
-            break
-    else:
-        return fail('the empire dialog did not open after two clicks on New Game (is the game window hidden, or is '
-                    'another dialog open in the menu?)')
-    time.sleep(1.0)
-    click(hwnd, EMPIRE_ROW_X, FIRST_EMPIRE_ROW_Y)
-    steps.append('clicked the first empire of the list')
-    time.sleep(0.8)
-    empire_dialog = grab(hwnd)
-    keyboard.post_key(hwnd, VK_RETURN, SC_RETURN)
-    if not wait_screen_change(hwnd, empire_dialog, 6.0):
-        keyboard.post_key(hwnd, VK_ESCAPE, SC_ESCAPE)
-        return fail('RETURN did not take the empire dialog to the game details (closed the dialog again)')
-    steps.append('Select (RETURN)')
-    time.sleep(1.0)
-    keyboard.post_key(hwnd, VK_RETURN, SC_RETURN)
-    steps.append('Play (RETURN)')
-    t0 = time.time()
-    while time.time() - t0 < wait_s:
-        time.sleep(2)
-        try:
-            if state() == 'in_game':
+        menu = grab(hwnd)
+        for attempt in (1, 2):
+            click(hwnd, NEW_GAME_X, size[1] // 2 - NEW_GAME_ABOVE_MIDDLE)
+            if wait_screen_change(hwnd, menu, 5.0):
+                steps.append('clicked New Game' + (' (second try)' if attempt == 2 else ''))
                 break
-        except Exception:  # noqa: BLE001  (the pipe may not answer while the game loads)
-            pass
-    else:
-        return fail('the game did not start within %ds after Play' % wait_s)
-    steps.append('in game after %.0fs' % (time.time() - t0))
-    time.sleep(3)
-    info = pipe.request('game_info')
-    return {'ok': True, 'steps': steps, 'game_info': info.get('output')}
+        else:
+            return fail('the empire dialog did not open after two clicks on New Game (is the game window hidden, or is '
+                        'another dialog open in the menu?)')
+        time.sleep(1.0)
+        click(hwnd, EMPIRE_ROW_X, FIRST_EMPIRE_ROW_Y)
+        steps.append('clicked the first empire of the list')
+        time.sleep(0.8)
+        empire_dialog = grab(hwnd)
+        keyboard.post_key(hwnd, VK_RETURN, SC_RETURN)
+        if not wait_screen_change(hwnd, empire_dialog, 6.0):
+            keyboard.post_key(hwnd, VK_ESCAPE, SC_ESCAPE)
+            return fail('RETURN did not take the empire dialog to the game details (closed the dialog again)')
+        steps.append('Select (RETURN)')
+        time.sleep(1.0)
+        keyboard.post_key(hwnd, VK_RETURN, SC_RETURN)
+        steps.append('Play (RETURN)')
+        t0 = time.time()
+        while time.time() - t0 < wait_s:
+            time.sleep(2)
+            try:
+                if state() == 'in_game':
+                    break
+            except Exception:  # noqa: BLE001  (the pipe may not answer while the game loads)
+                pass
+        else:
+            return fail('the game did not start within %ds after Play' % wait_s)
+        steps.append('in game after %.0fs' % (time.time() - t0))
+        time.sleep(3)
+        info = pipe.request('game_info')
+        return {'ok': True, 'steps': steps, 'game_info': info.get('output')}
+    finally:
+        keyboard.hold_shown(0.0)

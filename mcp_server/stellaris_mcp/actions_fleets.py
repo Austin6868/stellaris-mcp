@@ -22,7 +22,8 @@ def _fleet_orders(ctx, include_stations: bool = False) -> dict:
     out = []
     for f in s.fleets_of(me, include_stations=bool(include_stations)):
         row = {k: f[k] for k in ('fleet_id', 'name', 'class', 'order', 'sub_order', 'heading_to')}
-        row.update({k: f[k] for k in ('order_target', 'queued_orders_n', 'queued_orders', 'mia') if k in f})
+        row.update({k: f[k] for k in ('order_target', 'queued_orders_n', 'queued_orders', 'mia',
+                                           'movement', 'arrives', 'arrives_in_days', 'position') if k in f})
         ships = (fleets_sec.get(str(f['fleet_id'])) or {}).get('ships') or []
         ships = ships if isinstance(ships, (list, tuple)) else [ships]
         lead = next((by_ship[str(x)] for x in ships if str(x) in by_ship), None)

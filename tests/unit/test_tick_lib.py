@@ -490,3 +490,44 @@ def test_header_says_paused_or_running_from_the_lifecycle_read():
     assert 'pause=?' in T.header_line(d)
     d['lifecycle'] = {'state': 'main_menu', 'paused': None}
     assert ' main_menu ' in T.header_line(d)
+
+
+# ------------------------------------------------------------------ under way vs stalled (2240.08, colony ship 1924)
+def _trip(b, pos, movement='flying', date=None):
+    b['fleet_orders']['fleets'].append({'fleet_id': 1924, 'name': 'Ark', 'class': 'shipclass_colonizer', 'order': 'colonize_planet_order',
+                                        'heading_to': 'Zoldiore', 'movement': movement, 'arrives': '2240.11.01',
+                                        'arrives_in_days': 88, 'position': pos})
+    if date:
+        b['summary']['date'] = date
+
+
+def _two(pos_a, pos_b, mv_a='flying', mv_b='flying', date_b='2231.04.03'):
+    a, b = base(), base()
+    _trip(a, pos_a, mv_a)
+    _trip(b, pos_b, mv_b, date_b)
+    return T.diff_facts(T.facts(a), T.facts(b))
+
+
+def test_fleet_domain_lists_ships_under_way_with_arrival():
+    b = base()
+    _trip(b, ['77', 10.9, -90.63], 'charging hyperlane jump (138/150)')
+    line = next(x for x in T.render_domain(b, 'fleet') if x.startswith('UNDER WAY'))
+    assert '1924' in line and 'charging hyperlane jump (138/150)' in line and '2240.11.01' in line and 'Zoldiore' in line
+    assert any(x.startswith('UNDER WAY') and 'none' in x for x in T.render_domain(base(), 'fleet'))
+
+
+def test_a_ship_that_moved_or_charged_between_snapshots_is_not_flagged():
+    assert not [x for x in _two(['77', 10.9, -90.63], ['53', 170.25, 55.52]) if 'not moved' in x]
+    assert not [x for x in _two(['77', 10.9, -90.63], ['77', 44.0, -60.0]) if 'not moved' in x]
+    same = ['77', 10.9, -90.63]
+    assert not [x for x in _two(same, same, 'charging hyperlane jump (100/150)', 'charging hyperlane jump (138/150)') if 'not moved' in x]
+
+
+def test_a_ship_under_way_that_did_not_move_for_a_month_is_flagged():
+    same = ['77', 10.9, -90.63]
+    hit = [x for x in _two(same, same) if 'not moved' in x]
+    assert len(hit) == 1 and '1924 Ark' in hit[0] and '2231.02.03' in hit[0]
+    # two snapshots a few days apart prove nothing (a charge counter of unknown unit, a paused game)
+    assert not [x for x in _two(same, same, date_b='2231.02.20') if 'not moved' in x]
+    # a row without a position (older server) is never compared
+    assert not [x for x in _two(None, None) if 'not moved' in x]

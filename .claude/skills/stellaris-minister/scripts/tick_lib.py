@@ -79,6 +79,8 @@ IDLE_DRILL = {
     'science_ship_no_scientist': 'run_action fleet_orders', 'automation_stalled': 'run_action fleet_orders',
 }
 CIVIL = ('shipclass_constructor', 'shipclass_science_ship')
+UNDER_WAY_SHOWN = 8
+STALL_DAYS = 30   # two snapshots closer than this prove nothing about a ship that has not moved
 
 
 async def call(s, name, args):
@@ -129,6 +131,20 @@ def _g(data, key) -> dict:
 
 def _fleets(data) -> list[dict]:
     return [f for f in _g(data, 'fleet_orders').get('fleets', []) if isinstance(f, dict)]
+
+
+def _under_way(data) -> list[dict]:
+    """Fleets the save shows moving (flying or charging a jump), longest trip first."""
+    return sorted((f for f in _fleets(data) if f.get('movement')), key=lambda f: -(f.get('arrives_in_days') or 0))
+
+
+def _day_no(date) -> int | None:
+    """Game date 'Y.M.D' as a day count (12 months of 30 days); None when it is not a date."""
+    try:
+        y, m, d = (int(x) for x in str(date).split('.'))
+    except ValueError:
+        return None
+    return y * 360 + (m - 1) * 30 + d - 1
 
 
 def _idle_items(data, domain) -> list[dict]:
@@ -328,7 +344,13 @@ def _fleet(data) -> list[str]:
     # A ship that is missing in action (emergency FTL, retreat) takes no orders until it is back: nothing to do
     mia = [(f['fleet_id'], f['name'], f['mia']['what'], 'back', f['mia']['back_on'], 'at', f['mia']['returns_to']) for f in _mia(data)]
     st = _g(data, 'stats')
+    # Under way is not stalled: a long route shows the same order for years (colony ship 1924, 2.5 years). The stall
+    # check is in diff_facts, between two snapshots.
+    way = [(f['fleet_id'], f.get('name'), str(f.get('class'))[10:], f['movement'], 'to', f.get('heading_to'), 'arrives', f.get('arrives'))
+           for f in _under_way(data)]
+    more = f' (+{len(way) - UNDER_WAY_SHOWN} more)' if len(way) > UNDER_WAY_SHOWN else ''
     return [f'MISSING IN ACTION (wait, orders do nothing): {mia or "none"}',
+            f'UNDER WAY (moving, leave alone): {way[:UNDER_WAY_SHOWN] or "none"}{more}',
             f"NO COMMANDER (military fleets): {[(f['fleet_id'], f.get('name')) for f in _no_commander(data)] or 'none'}",
             f"WARN: {[(f['fleet_id'], f['warning'][:30]) for f in _warned(data)]}",
             f"NAVAL {st.get('naval_capacity_used')} / {st.get('naval_capacity_max')} wars {st.get('wars_in_progress')}"]
@@ -555,6 +577,10 @@ def facts(data: dict) -> dict:
     if 'fleet_orders' in data:
         f['civil'] = {str(x['fleet_id']): {'name': x.get('name'), 'class': x.get('class'), 'ordered': bool(x.get('order'))}
                       for x in _fleets(data) if x.get('class') in CIVIL}
+        # position + movement text (the text carries the jump charge): identical a month apart = not moving
+        f['under_way'] = {str(x['fleet_id']): {'name': x.get('name'), 'movement': x['movement'],
+                                               'at': ':'.join(str(v) for v in x['position']) + ':' + str(x['movement'])}
+                          for x in _fleets(data) if x.get('movement') and isinstance(x.get('position'), list)}
         f['outposts_q'] = {o['key']: {'sid': o['sid'], 'system': o['system'], 'state': o['state']} for o in _outpost_orders(data)}
         if isinstance(_g(data, 'fleet_orders').get('owned_system_ids'), list):
             f['owned_systems'] = sorted(str(x) for x in _g(data, 'fleet_orders')['owned_system_ids'])
@@ -625,6 +651,14 @@ def diff_facts(old: dict, new: dict) -> list[str]:
     if both('traditions'):
         for t in sorted(set(new['traditions']) - set(old['traditions'])):
             L.append(f'tradition adopted: {t}')
+    if both('under_way') and both('date'):
+        d0, d1 = _day_no(old['date']), _day_no(new['date'])
+        if d0 is not None and d1 is not None and d1 - d0 >= STALL_DAYS:
+            for i, s in new['under_way'].items():
+                o = old['under_way'].get(i)
+                if o and o['at'] == s['at']:
+                    L.append(f"fleet {i} {s['name']} has not moved since {old['date']} although under way ({s['movement']}): "
+                             f"check it and re-issue its order")
     if both('civil'):
         for i, s in new['civil'].items():
             o = old['civil'].get(i)

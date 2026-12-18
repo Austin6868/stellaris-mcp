@@ -2357,3 +2357,16 @@ Minister gap: a colony could not remove a district level through the tools.
 - `Snapshot.fleets_of` rows (list_fleets, fleet_orders) now carry `movement` ("flying", "charging hyperlane jump
   (138/150)", or the raw state name for states not seen yet) and, when the date lies ahead, `arrives` +
   `arrives_in_days` (12 x 30-day calendar). Test: tests/unit/test_fleet_arrival.py.
+
+## 2026-12-18: "stalled" fleets were on schedule; the tick now compares positions (verified on autosaves, read-only)
+- Campaign-9 autosaves 2239.01 - 2241.01: no fleet of ours stalled. Fleet 2 (construction ship) moved through systems
+  53 -> 184 -> 294 -> 121 -> 270 with the arrival date steady at 2241.08.26-28; only its order name changed
+  (`build_orbital_station_order` -> `orbit_planet_order`, 2240.01 -> 2240.07). Colony ship 1924 was charging a jump.
+- `movement_manager.state` values seen for our fleets: `move_idle`, `move_system`, `move_wind_up`. `coordinate` =
+  `{origin, x, y}`; `ftl_windup` / `ftl_total_windup` (150) exist only during wind-up. Every moving fleet changed
+  position or wind-up between two samples, so "same position and same charge a month apart" is the stall signature.
+- Bug: `fleet_orders` copies named keys and dropped `movement` / `arrives` / `arrives_in_days` (added to `fleets_of`
+  in 28bc15b), so tick.py never saw them. Fixed; rows of moving fleets also carry `position: [system_id, x, y]`.
+- tick_lib: fleet domain prints `UNDER WAY` (id, name, class, movement, destination, arrival; longest trip first, 8
+  shown); `diff_facts` reports "has not moved since <date> although under way" only when the two snapshots are >= 30
+  days apart and position + movement text are identical. Not seen live yet (no real stall exists to test against).

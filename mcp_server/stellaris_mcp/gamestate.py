@@ -519,6 +519,11 @@ class Snapshot:
                     out[-1]['movement'] = f"charging hyperlane jump ({mm.get('ftl_windup')}/{mm.get('ftl_total_windup')})"
                 else:
                     out[-1]['movement'] = {'move_system': 'flying'}.get(mstate, mstate)
+                # Where it is now (system id, in-system x / y): two snapshots with the same position and the same jump
+                # charge are the only stall signature the save offers; every moving fleet of 2239.01 - 2241.01 changed one.
+                co = mm.get('coordinate') or {}
+                out[-1]['position'] = [None if loc is None else str(loc)] + [
+                    None if co.get(k) is None else round(_f(co.get(k)), 2) for k in ('x', 'y')]
                 left = _days_until(self.date, (mm.get('path') or {}).get('date'))
                 if left is not None and left > 0:
                     out[-1]['arrives'] = mm['path']['date']

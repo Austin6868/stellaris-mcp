@@ -108,6 +108,28 @@ const wchar_t kGripProp[] = L"stellaris_mcp_grips";
 
 bool grips_on(HWND hwnd) { return GetPropW(hwnd, kGripProp) != nullptr; }
 
+// ---- mouse parking (2026-12-18) ----
+// SDL answers WM_MOUSELEAVE by setting its mouse position to the real cursor clamped to the window, which is a point
+// on the window edge, and the game edge-scrolls on that position for as long as the cursor stays away, also while the
+// window is in the background (measured: the galaxy map slid to its corner in 5 s, every time the cursor went to
+// the chat on the right and after every posted click, when the parked cursor jumps back). So after SDL has handled a
+// leave it gets one more mouse position, the middle of the window. SDL then asks for leave tracking again, Windows
+// answers at once with another WM_MOUSELEAVE because the cursor is not there, and that one is dropped.
+// Main thread only (window procedure).
+bool g_mouse_parked = false;    // SDL holds our middle-of-the-window position
+bool g_leave_tracked = false;   // we asked Windows for the next WM_MOUSELEAVE
+
+void park_mouse(HWND hwnd) {
+    RECT rc{};
+    if (!GetClientRect(hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return;
+    g_mouse_parked = true;
+    CallWindowProcW(orig_for(hwnd), hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(rc.right / 2, rc.bottom / 2));
+}
+
+bool mouse_button_down() {
+    return ((GetKeyState(VK_LBUTTON) | GetKeyState(VK_RBUTTON) | GetKeyState(VK_MBUTTON)) & 0x8000) != 0;
+}
+
 LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_msg && g_msg != 0) {
         drain();
@@ -120,6 +142,23 @@ LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_WINDOWPOSCHANGING:
             if (grips_on(hwnd)) return DefWindowProcW(hwnd, msg, wp, lp);
             break;
+        case WM_MOUSEMOVE:
+            // a real move (or a posted click, whose cursor is parked on the point): SDL tracks the mouse again. SDL
+            // believes it is still tracking after a dropped leave, so the request for the next leave is ours.
+            g_mouse_parked = false;
+            if (!g_leave_tracked) {
+                TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, hwnd, 0};
+                g_leave_tracked = TrackMouseEvent(&t) != 0;
+            }
+            break;
+        case WM_MOUSELEAVE: {
+            g_leave_tracked = false;
+            if (g_mouse_parked) return 0;      // the echo of park_mouse
+            if (mouse_button_down()) break;    // a drag that left the window: SDL's own handling
+            LRESULT r = CallWindowProcW(orig_for(hwnd), hwnd, msg, wp, lp);
+            park_mouse(hwnd);
+            return r;
+        }
         default:
             break;
     }
@@ -181,6 +220,10 @@ bool ensure_installed() {
     for (int i = 0; i < g_nall; ++i)
         if (g_all[i].hwnd == ctx.found) { g_all[i].orig = prev; known = true; }
     if (!known && g_nall < 8) g_all[g_nall++] = {ctx.found, prev};
+    // A cursor that is already away when the subclass goes in (game start, hot reload) never produces a leave, and SDL
+    // keeps the edge position it had: ask for one parking now. Posted, because this may not be the window's thread.
+    POINT cur{};
+    if (GetCursorPos(&cur) && WindowFromPoint(cur) != ctx.found) PostMessageW(ctx.found, WM_MOUSELEAVE, 0, 0);
     bridge::log::write("game window %p (owner tid %lu == main tid) subclassed; private msg 0x%04X", g_hwnd, owner, g_msg);
     return true;
 }

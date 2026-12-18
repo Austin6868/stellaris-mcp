@@ -2122,3 +2122,22 @@ and nothing could take it back.
   (the binary has no RTTI; strings found: `observation_station_window`, `observation_station_missions`; `set_mission` is
   the script effect, which is not the command layer). To find it: record PostCommand while the mission is changed once in
   the UI, on a test game, not on the campaign.
+
+## 2026-12-18: the galaxy map slides to a corner while nobody touches the game (mouse left on the window edge)
+
+- **Measured (campaign 9, paused, cursor over the chat right of the game, and also under another window):** after every
+  re-frame the camera moved at a constant about -340 x / +84 y units per second and reached the corner (-1000, 1000)
+  in 5 s (`camera_frame` samples). The camera watcher re-frames once per away episode, so the view stayed there.
+- **Cause (fits every sample; SDL's behaviour is from its public source, not read out of the game binary):** SDL is
+  linked statically (window class `SDL_app`). On `WM_MOUSELEAVE` it sets its mouse position to the real cursor clamped
+  to the window, a point on the window edge, and the game edge-scrolls on that position for as long as the cursor is
+  away, also in the background and after every posted click (the parked cursor jumps back = another leave). A posted
+  `WM_MOUSEMOVE` alone does not last: SDL asks for leave tracking again and Windows answers with a leave at once.
+- **Fix (`native/src/mainthread.cpp`, `park_mouse`):** the window hook lets SDL handle the leave, then hands the original
+  window procedure one `WM_MOUSEMOVE` at the client centre and drops the leave that echoes back. A leave while a mouse
+  button is down is passed through untouched (drag). When the subclass is installed with the cursor already away
+  (game start, hot reload) one `WM_MOUSELEAVE` is posted so the same path runs.
+- **Verified live:** before the fix -558,779 -> -1000,1000 in 4 s; with the fix -174,629 -> -174,629 over 15 s directly
+  after a hot reload and over 10 s after a posted move, cursor right of the game the whole time. Health check 42 pass.
+  Not verified: the path after a real posted click (`game_ui.click`), not run because it would touch the campaign.
+- Static check: `test_mouse_is_parked_off_the_window_edge_when_it_leaves`.

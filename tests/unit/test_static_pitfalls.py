@@ -828,3 +828,20 @@ def test_state_dumps_are_only_requested_through_the_console_module():
     assert not bad, bad
     src = (PKG / 'console.py').read_text(encoding='utf-8')
     assert 'save_guard.wait_clear' in src
+
+
+def test_mouse_is_parked_off_the_window_edge_when_it_leaves():
+    """2026-12-18: the camera kept sliding to the map corner while nobody touched the game. SDL answers WM_MOUSELEAVE
+    by setting its mouse position to the real cursor clamped to the window, i.e. onto the edge nearest the chat, and
+    the game edge-scrolls on that position for as long as the cursor stays away (also after every posted click, when
+    the parked cursor jumps back). The window hook must follow a leave with a mouse position inside the window."""
+    src = (ROOT / 'native' / 'src' / 'mainthread.cpp').read_text(encoding='utf-8')
+    proc = src[src.index('LRESULT CALLBACK subclass_proc'):]
+    proc = proc[:proc.index('\n}\n')]
+    assert 'case WM_MOUSELEAVE' in proc, 'subclass_proc does not handle WM_MOUSELEAVE'
+    assert 'park_mouse(' in proc, 'subclass_proc does not park the mouse after a leave'
+    park = src[src.index('void park_mouse('):]
+    park = park[:park.index('\n}\n')]
+    assert 'WM_MOUSEMOVE' in park and 'CallWindowProcW' in park, 'park_mouse must hand SDL a position inside the window'
+    assert 'PostMessageW(ctx.found, WM_MOUSELEAVE' in src, \
+        'a cursor already away at install time (game start, hot reload) is never parked'

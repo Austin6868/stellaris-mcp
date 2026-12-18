@@ -369,8 +369,17 @@ def _player_cmd(op: str, **fields) -> dict:
 @_guard
 def set_research(tech_key: str) -> dict:
     """选一项研究（和在科技界面点选完全一样）。tech_key 必须是 get_research 返回的 options 里的 key，
-    如 "tech_lasers_2"。accepted=false 表示游戏拒绝（不在当前选项里等）。"""
-    return _player_cmd('research', tech=tech_key)
+    如 "tech_lasers_2"。accepted=false 表示游戏拒绝（不在当前选项里等）；领域正在研究别的项目时必被拒，
+    换研究用 run_action switch_research。"""
+    out = _player_cmd('research', tech=tech_key)
+    if not out['accepted']:
+        try:  # the hint is optional: whatever goes wrong here, the game's refusal still reaches the caller
+            hint = globals()['actions_registry'].research_refusal_hint(_ActionCtx().snapshot(30).research(), tech_key)
+        except Exception:  # noqa: BLE001
+            hint = None
+        if hint:
+            out['hint'] = hint
+    return out
 
 
 @mcp.tool()

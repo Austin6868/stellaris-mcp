@@ -2271,3 +2271,15 @@ at 2234.11.03. The tick header's paused / running text was not looked at while r
   and `has_policy_flag`; such options stay listed with both text variants (`action.1` option 0,
   `first_contact.15` option 0).
 - TODO(RE): the native route by which first-contact windows are created, so the core can record the real list.
+
+## 2026-12-18: set_research refuses while the area is busy - hint names switch_research
+- Minister, 2237.09: `set_research tech_galactic_ambitions` -> accepted false, "this technology cannot be researched now", while
+  society was on `tech_space_whale_weapon_1`. This is the game's own rule (the pick validator wants the area idle), not a
+  bridge fault; `switch_research` (cancel + pick, pipe op `research_switch`) already covers it and the minister had not found it.
+- Verified on 4.6.2: `sig CancelResearch` / `sig ResearchBuilder` 1 hit each; `switch_research {dry_run: true}` ok; the minister
+  then did the real switch and the 2237.09.03 dump shows society current = `tech_galactic_ambitions`.
+- Change: `actions_reports.research_refusal_hint(research, tech)` (pure, from the snapshot's research block: busy area ->
+  names the current tech and `switch_research`; already researching; not an option; idle area -> None, no invented cause).
+  `server.py set_research` adds it as `hint` on a refusal only, inside try/except so the refusal is never masked.
+  `server.py` is not hot-reloaded: the hint is live from the next MCP server restart. Helper checked against the live dump;
+  the refused-call path through the server is covered by unit tests only (not run live: no restart yet).

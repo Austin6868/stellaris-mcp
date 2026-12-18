@@ -889,6 +889,22 @@ def _loc_key(k):
         return k
 
 
+def research_refusal_hint(research: dict, tech: str) -> str | None:
+    """Why the game refused a plain research pick, as far as the snapshot's research block can tell; None when it cannot
+    (never invent a cause). The game's own check wants the tech's area idle, and its refusal text does not say so."""
+    options = research.get('options') or {}
+    area = next((a for a, opts in options.items() if tech in [o.get('key') for o in (opts or [])]), None)
+    if area is None:
+        return f'{tech} is not among the current research options (get_research lists them)'
+    cur = [x.get('key') for x in ((research.get('current') or {}).get(area) or []) if x.get('key')]
+    if not cur:
+        return None
+    if cur[0] == tech:
+        return f'{tech} is already being researched'
+    return (f'{area} is busy with {cur[0]}: the game takes a pick only when the area is idle. '
+            f'run_action switch_research {{"tech": "{tech}"}} cancels it and picks this one (progress on {cur[0]} is kept)')
+
+
 @action('switch_research', '【会改动游戏】中途换研究——和科技界面先取消当前研究再点新选项一样。tech 必须在该领域当前三选一里；'
         '领域正忙时 set_research 必被拒（游戏的"能否研究"检查要求领域空着），用这个。原项目进度保留（stored_techpoints_for_tech，2215 实测）',
         params={'tech': '要换成的科技键（research_advice / get_research 的选项）', 'dry_run': '只校验，默认 false'})

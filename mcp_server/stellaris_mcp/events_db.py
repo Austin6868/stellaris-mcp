@@ -285,6 +285,10 @@ def _target_saved(name: str, facts: dict) -> bool | None:
     return True if name in local else None if name in world else False
 
 
+_TOOLTIP_WRAPPERS = frozenset(('custom_tooltip', 'custom_tooltip_fail', 'custom_tooltip_success', 'hidden_trigger'))
+_TOOLTIP_TEXTS = frozenset(('text', 'fail_text', 'success_text'))
+
+
 def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | None = None) -> bool | None:
     """Does this trigger block hold for our country? None = undecided. A country fact counts only where the scope is
     known to be our country: at the root of a country_event, inside `owner = { }`, or inside `controller = { }` when
@@ -320,6 +324,16 @@ def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | Non
             sub = ['AND', v == 'no', _pairs(scripted[k]), 0, [], f[5]]
         elif k == 'exists' and isinstance(v, str) and v.lower().startswith('event_target:'):
             f[4].append(_target_saved(v[len('event_target:'):], facts))     # asks the popup, not the current scope
+            continue
+        elif k == 'always' and v in ('yes', 'no'):
+            f[4].append(v == 'yes')        # holds at any scope
+            continue
+        elif k in _TOOLTIP_WRAPPERS and isinstance(v, dict):
+            inner = [(kk, vv) for kk, vv in (_pairs(v) or []) if kk not in _TOOLTIP_TEXTS]
+            if not inner or len(stack) >= _EVAL_DEPTH:
+                f[4].append(None)          # nothing to decide (an empty AND would read as True)
+            else:
+                stack.append(['AND', False, inner, 0, [], f[5]])
             continue
         else:
             f[4].append(_leaf(k, v, facts) if f[5] else None)
@@ -764,8 +778,10 @@ def _option_tooltips(option: dict, name_key: str | None) -> list[str]:
     return out
 
 
-def _script(d: dict, drop_top: frozenset = frozenset(), limit: int = 500) -> str:
-    """A parsed block back as one line of script, without hidden_effect and custom_tooltip at any depth (explicit stack)."""
+def _script(d: dict, drop_top: frozenset = frozenset(), limit: int = 500, keep_tooltips: bool = False) -> str:
+    """A parsed block back as one line of script, without hidden_effect and custom_tooltip at any depth (explicit stack);
+    keep_tooltips=True keeps the custom_tooltip content."""
+    skipped = ('hidden_effect',) if keep_tooltips else ('hidden_effect', 'custom_tooltip')
     out: list[str] = []
     stack: list = [(k, v) for k, v in reversed(list(d.items())) if k not in drop_top and k != '_values']
     while stack:
@@ -774,7 +790,7 @@ def _script(d: dict, drop_top: frozenset = frozenset(), limit: int = 500) -> str
             out.append(it)
             continue
         k, v = it
-        if k in ('hidden_effect', 'custom_tooltip'):
+        if k in skipped:
             continue
         if isinstance(v, Repeated):
             stack.extend((k, x) for x in reversed(v))
@@ -798,6 +814,25 @@ def _script(d: dict, drop_top: frozenset = frozenset(), limit: int = 500) -> str
             out.append(head + (f'"{v}"' if ' ' in str(v) else str(v)))
     s = ' '.join(out)
     return s if len(s) <= limit else s[:limit] + ' ...'
+
+
+def option_state(d: dict | None, index: int, facts) -> dict:
+    """What the script says about option `index` for our country: {'shown': bool | None, 'enabled': bool | None}
+    (None = undecided). `shown` from its `trigger`, `enabled` from its `allow`. An event with an exclusive_trigger
+    decides nothing: how it hides the other options was not checked against the game."""
+    try:
+        o = d['options'][index]
+    except (TypeError, KeyError, IndexError):
+        return {'shown': None, 'enabled': None}
+    root_is_country, root_type = d.get('type') == 'country_event', d.get('type')
+
+    def decide(block):
+        if block is None:
+            return True
+        return trigger_holds(block, facts, root_is_country, root_type) if isinstance(facts, dict) else None
+
+    shown = None if any(x.get('_exclusive') for x in d['options']) else decide(o.get('_trigger'))
+    return {'shown': shown, 'enabled': decide(o.get('_allow'))}
 
 
 def option_extras(o: dict) -> dict:
@@ -840,6 +875,12 @@ def get(event_id: str) -> dict | None:
                         # what the window's effect summary is generated from: the option's effects outside hidden_effect
                         # (branches are all listed; the window shows the one that applies)
                         'effects_shown': _script(o, _NOT_EFFECTS)})
+        for part in ('trigger', 'allow'):
+            if isinstance(o.get(part), dict):
+                options[-1]['_' + part] = o[part]          # parsed, for option_state
+                options[-1][part] = _script(o[part], keep_tooltips=True)
+        if 'exclusive_trigger' in o:
+            options[-1]['_exclusive'] = True
         if len(names) > 1:
             options[-1]['name_variants'] = [{k: v for k, v in x.items() if k != '_trigger'} for x in names]
             options[-1]['_name_triggers'] = [x.get('_trigger') for x in names]   # parsed, for pick_option_name

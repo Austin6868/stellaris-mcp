@@ -2249,3 +2249,25 @@ Minister gap: it could not tell which buildable building adds jobs. `building_de
 Reported by the minister, not read by the tool maker: `lifecycle_status` gave `paused=false`, state `in_game` during a
 running `wait_month` in 2234.08 (the steward's reading), and `paused=true` six times with the date unchanged while paused
 at 2234.11.03. The tick header's paused / running text was not looked at while running (same flag, different printer).
+
+## 2026-12-18: popups the window hook never sees (first contact) - shown options decided from the event script
+
+- Symptom (minister, popup 202 `first_contact_critters.15`): `list_popups` listed every ethic variant of the option
+  and `answer_event` refused without `force`, claiming the popup was opened before the core loaded. First-contact
+  windows do not pass the hooked window factory, so the core never records which options the game drew
+  (`shown_options` null on the wire; an empty observed list is also sent as null).
+- Fix (Python only): when the game gives no list, each option's `trigger` / `allow` is evaluated from the event
+  definition for our country (`events_db.option_state`). `list_popups` rows carry `shown_source`: `game` (observed),
+  `script` (decided from the definition) or null (undecided). Options the script hides are dropped, undecided ones
+  stay listed and marked. `answer_event` refuses a script-hidden index with the reason, accepts a script-shown one
+  without `force`, and needs `force` only for an undecided one. The watcher line is built from the same view; the
+  core's event and the catch-up row carry no option count or keys, so the watcher fills them from the definition
+  (missing that raised KeyError on every live popup; `test_watcher_takes_the_events_the_core_really_sends`).
+- Verified: 16 unit tests (`tests/unit/test_popup_shown_fallback.py`); read-only against the 2236.10.01 snapshot,
+  UNE (fanatic egalitarian, xenophile): `first_contact_critters.15` -> 4 defined options, only index 3 listed,
+  source `script`, matching the game script's NOR materialist / spiritualist / gestalt trigger.
+  Not verified: answering such a popup on the live campaign (no write tests on the minister's game).
+- Still undecided: anything behind `is_homicidal` (its scripted trigger includes `has_menace_perk`, an unknown leaf)
+  and `has_policy_flag`; such options stay listed with both text variants (`action.1` option 0,
+  `first_contact.15` option 0).
+- TODO(RE): the native route by which first-contact windows are created, so the core can record the real list.

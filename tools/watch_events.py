@@ -11,7 +11,8 @@
 （重启间隙里出现的弹窗不会漏）；第一次运行或核心换过，只报启动之后的。
 
 每行格式：{"type":"event_popup","player_event_id":2,"event":"story.1","title":"...","kind":"maybe_decision","shown_known":true,
-           "options":[{"index":8,"text":"..."}],"repeat":false}   （shown_known=true 时只列界面实际显示的选项）
+           "options":[{"index":8,"text":"..."}],"repeat":false}   （shown_known=true 时只列界面实际显示的选项；shown_source: game = 游戏给的列表，
+           script = 游戏没给，按事件脚本的 trigger/allow 判定、已确定隐藏的不列，未定的带 trigger 文本且 shown_known=false）
 另有 {"type":"bridge", "status":"down"|"up"} 表示管道断开 / 恢复（游戏退出、核心热更换）。
 "repeat": true = 同一个弹窗被重新打开（读档、玩家从事件列表点开），默认不打印。
 补漏（2026-11-30）：有的弹窗不经过钩住的事件窗口工厂（实测"遇到陌生势力"两条漏报，推测是外交类事件走外交窗口），
@@ -31,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mcp_server'))
 from stellaris_mcp import events_db  # noqa: E402
+from stellaris_mcp.actions_events import _popup_view  # noqa: E402
 from stellaris_mcp.pipe import BridgeError, PipeClient  # noqa: E402
 
 
@@ -70,42 +72,36 @@ def describe(ev: dict) -> dict:
         # the popup's scope, when the dump on disk already holds this popup (one that has just opened usually is not in
         # it yet: list_popups exports and decides). It resolves the [Scope.GetName]-style commands of the text and
         # tells which event targets the popup saved (`exists = event_target:...` in a description's trigger).
+        snap = None
         ts = None
         names = any(o.get('name_variants') for o in d.get('options', []))
         if ev.get('key') and (d.get('desc_variants') or names or events_db.has_commands(ev['key'])):
-            s = our_snapshot()
-            ts = events_db.text_scope(s, ev.get('player_event_id'), d, facts) if s is not None else None
-        facts = events_db.target_facts(facts, ts)
+            snap = our_snapshot()
+            ts = events_db.text_scope(snap, ev.get('player_event_id'), d, facts) if snap is not None else None
+        # the option list follows list_popups: the game's own list, else the event script's trigger / allow
+        # (the core's event and the catch-up row carry no option count or keys: one row per option of the definition)
+        defs = d.get('options', [])
+        view = _popup_view({**ev, 'n_options': ev.get('n_options', len(defs)),
+                            'option_keys': ev.get('option_keys') or [o.get('key') or '' for o in defs]}, facts, snap)
+        tfacts = events_db.target_facts(facts, ts)
         desc = d.get('desc')
         if not desc and d.get('desc_variants'):
             # several variants: the one whose trigger holds for our country (minister 2219.10: the first one printed was
             # the text for non-human empires); all of them when that cannot be decided
-            desc = events_db.pick_desc(d, facts) or ' / '.join(v['text'] for v in d['desc_variants'] if v.get('text'))
-        opts = []
-        for i, o in enumerate(d.get('options', [])):
-            row = {'index': i, 'text': o.get('text') or o.get('key'), **events_db.option_extras(o)}
-            if o.get('name_variants'):      # several names, one per kind of empire (first_contact.15)
-                name = events_db.pick_option_name(d, i, facts)
-                row['text'] = name['text'] if name else ' / '.join(v['text'] or v['key'] for v in o['name_variants'])
-                if name and name.get('tooltip'):
-                    row['tooltip'] = [name['tooltip']] + list(row.get('tooltip') or [])
-            opts.append(row)
+            desc = events_db.pick_desc(d, tfacts) or ' / '.join(v['text'] for v in d['desc_variants'] if v.get('text'))
         if ts is not None:
             out['title'] = ts.text(out['title'])
             desc = ts.text(desc)
-            opts = [{**o, 'text': ts.text(o.get('text')),
-                     **({'tooltip': [ts.text(t) for t in o['tooltip']]} if isinstance(o.get('tooltip'), list) else {})}
-                    for o in opts]
         if desc:  # the push line stays short; list_popups has the whole text and every variant
             out['desc'] = desc if len(desc) <= DESC_MAX else desc[:DESC_MAX] + ' ... (run_action list_popups has the rest)'
-        shown = ev.get('shown_options')
-        if isinstance(shown, list) and shown:
-            # 游戏界面实际显示的选项（DLL 钩建按钮观察到的）；index 直接给 run_action answer_event 用
-            out['options'] = [o for o in opts if o['index'] in shown]
-            out['shown_known'] = True
-        else:
-            out['options'] = opts  # 不知道界面显示哪些：列全部（含各思潮变体）
-            out['shown_known'] = False
+        out['options'] = [{k: v for k, v in o.items() if k in ('index', 'text', 'tooltip', 'effects_shown', 'shown', 'trigger',
+                                                              'enabled', 'allow', 'name_variants', 'DANGER')}
+                          for o in view['options']]
+        for row in out['options']:
+            if row.get('name_variants'):    # several names, one per kind of empire (first_contact.15), none decided
+                row['text'] = ' / '.join(v['text'] or v['key'] for v in row.pop('name_variants'))
+        out['shown_known'] = view['shown_known']
+        out['shown_source'] = view['shown_source']
     return out
 
 

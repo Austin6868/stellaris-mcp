@@ -49,10 +49,13 @@ def _snap_at_hand(ctx):
         return None
 
 
-def _popup_view(p: dict, facts: dict | str | None = None, snap=None) -> dict:
+def _popup_view(p: dict, facts: dict | str | None = None, snap=None, keep_hidden: bool = False) -> dict:
     """One list_popups row. `facts` = events_db.country_facts of our country (picks the description variant, feeds the
     scripted-loc commands); `snap` = a snapshot that holds this popup: the [Scope.Function] commands of the text are then
-    resolved in the popup's own scope (events_db.TextScope). Without it the text stays as written."""
+    resolved in the popup's own scope (events_db.TextScope). Without it the text stays as written.
+    The game's own list of shown options (`shown_options`) wins (shown_source 'game'). Without it each option is decided from
+    the event script's `trigger` / `allow` for our country (shown_source 'script'; hidden ones dropped unless `keep_hidden`;
+    an undecided one stays in with its `trigger` text); no usable definition: nothing is decided (shown_source None)."""
     from . import events_db
     d = None
     try:
@@ -67,11 +70,22 @@ def _popup_view(p: dict, facts: dict | str | None = None, snap=None) -> dict:
     # the popup's own scope first: its saved event targets decide `exists = event_target:...` in the triggers below
     ts = events_db.text_scope(snap, p.get('player_event_id'), d, facts if isinstance(facts, dict) else None)
     facts = events_db.target_facts(facts, ts)
+    native = isinstance(shown, list)
+    source = 'game' if native else 'script' if aligned else None
     opts = []
     for i, k in enumerate(p.get('option_keys', [])):
+        st = {'shown': None, 'enabled': None} if native or not aligned else events_db.option_state(d, i, facts)
         opts.append({'index': i, 'key': k[len(prefix):] if k.startswith(prefix) else k,
                      'text': texts[i] if i < len(texts) else None,
-                     'shown': (i in shown) if isinstance(shown, list) else None})
+                     'shown': (i in shown) if native else st['shown']})
+        if source == 'script':
+            row = d['options'][i]
+            if st['shown'] is not True and row.get('trigger'):
+                opts[-1]['trigger'] = row['trigger']
+            if st['enabled'] is not True:
+                opts[-1]['enabled'] = st['enabled']
+                if row.get('allow'):
+                    opts[-1]['allow'] = row['allow']
         if i < len(dangers) and dangers[i]:
             opts[-1]['DANGER'] = dangers[i]
         if aligned:
@@ -88,8 +102,10 @@ def _popup_view(p: dict, facts: dict | str | None = None, snap=None) -> dict:
     out = {'player_event_id': p['player_event_id'], 'event': p['key'],
            'title': d.get('title') if d else None, 'desc': d.get('desc') if d else None,
            'kind': d.get('kind') if d else None,
-           'shown_known': isinstance(shown, list),
-           'options': [o for o in opts if o['shown']] if isinstance(shown, list) else opts}
+           'shown_known': native or (source == 'script' and all(o['shown'] is not None for o in opts)),
+           'shown_source': source,
+           'options': [o for o in opts if o['shown']] if native else
+                      opts if keep_hidden else [o for o in opts if o['shown'] is not False]}
     if d and d.get('desc_variants'):
         # several descriptions, each with a trigger: the window shows one. Decided here when every trigger can be
         # evaluated for our country (empire kind, country flags, species portrait, the game's scripted triggers) or
@@ -186,7 +202,10 @@ def auto_answer_notification(ctx, popup: dict) -> dict:
         'of systems, of countries we have met; scripted loc for our country); one that cannot be resolved stays as '
         'written, `scopes` then names what it talks about when that is known. Needs a snapshot that holds the popup: one '
         'export when the snapshot at hand predates a popup whose text has such commands. '
-        'shown_known=true 时只列游戏界面实际显示的选项，false 时列全部（含各思潮变体，界面只显示其中一部分）')
+        'Options: the game reports which ones its window shows (shown_source "game"). Without that list (first-contact '
+        'windows) they come from the event script\'s own trigger / allow for our country (shown_source "script"): hidden '
+        'ones are dropped, an undecided one stays in with its `trigger` text (shown null, shown_known false), one that is '
+        'shown but not enabled carries `enabled` and its `allow` text. shown_source null = no event definition: all listed.')
 def _list_popups(ctx) -> dict:
     r = ctx.pipe().list_popups()
     if not r.get('ok'):
@@ -217,11 +236,13 @@ def _list_popups(ctx) -> dict:
 
 
 @action('answer_event', '【会改动游戏，须皇帝在本会话批准】替皇帝点事件弹窗的选项——调用游戏自己的"点选项"函数，和在界面上点按钮完全一样'
-        '（游戏照常校验、弹窗随之关闭）。默认只允许选界面实际显示的选项；弹窗是在本核心加载前就开着的（shown_known=false），'
-        '须先由皇帝确认界面上显示的是哪个选项，再传 force=true。',
+        '（游戏照常校验、弹窗随之关闭）。'
+        'Without the game\'s list of shown options the tool decides from the event script (shown_source "script"): an option '
+        'the script hides or whose condition it cannot decide is refused with its trigger text; force=true is only for an '
+        'undecided option, after the emperor has looked at the window and confirmed it is there.',
         params={'player_event_id': 'list_popups 返回的 player_event_id',
                 'option': '选项 index（整数），或选项内部名 / 文本里的一段（必须唯一匹配）',
-                'force': '跳过"界面是否显示"检查（游戏自己的校验照样生效），默认 false',
+                'force': 'skip the shown-in-the-window check (the game\'s own validation still applies), default false',
                 'accept_danger': '选项带 DANGER（如接受机械堕落帝国的接种）时工具默认拒绝；true = 皇帝明确要选它'})
 def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept_danger: bool = False) -> dict:
     pipe = ctx.pipe()
@@ -231,14 +252,21 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept
         raise ValueError(f'没有开着的弹窗 player_event_id={pid}（当前：{sorted(pops)}）')
     from . import events_db
     snap = _snap_at_hand(ctx)
-    view = _popup_view(pops[pid], events_db.our_facts(snap) if snap is not None else None, snap)
-    all_opts = _popup_view({**pops[pid], 'shown_options': None})['options']
+    facts = events_db.our_facts(snap) if snap is not None else None
+    native = isinstance(pops[pid].get('shown_options'), list)
+    view = _popup_view(pops[pid], facts, snap, keep_hidden=True)
+    if native:    # the game's list decides; the options it left out stay addressable by index
+        all_opts = _popup_view({**pops[pid], 'shown_options': None}, facts, snap, keep_hidden=True)['options']
+        for o in all_opts:
+            o['shown'] = o['index'] in pops[pid]['shown_options']
+    else:
+        all_opts = view['options']
     if isinstance(option, int) or (isinstance(option, str) and option.strip().lstrip('-').isdigit()):
         idx = int(option)
     else:
         q = str(option).strip().lower()
         hits = [o for o in all_opts if q in (o['key'] or '').lower() or q in (o['text'] or '').lower()]
-        if view['shown_known']:
+        if view['shown_known'] or native:
             hits = [o for o in hits if o['shown']] or hits
         if len(hits) != 1:
             raise ValueError(f'选项 "{option}" 匹配到 {len(hits)} 个：{[(o["index"], o["key"]) for o in hits]}；请用 index')
@@ -249,10 +277,26 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept
         return {'ok': False, 'refused_by_tool': True, 'event': view['event'], 'option': pick,
                 'output': 'refused: ' + '; '.join(pick['DANGER']),
                 'hint': 'pick another option (e.g. refuse), or accept_danger=true if the emperor explicitly wants this one'}
+    send_force = bool(force)
+    if not native and not force and view['shown_source'] == 'script' and pick is not None:
+        # the game gave no list: the tool decides from the event script what it can; the rest needs the emperor's word
+        cond = '; '.join(f'{k}: {pick[k]}' for k in ('trigger', 'allow') if pick.get(k))
+        if pick['shown'] is False:
+            return {'ok': False, 'refused_by_tool': True, 'event': view['event'], 'option': pick,
+                    'output': f'refused: the event script hides this option for our empire ({cond})',
+                    'hint': 'pick one of the options list_popups shows'}
+        if pick['shown'] is None or pick.get('enabled') is not True and 'enabled' in pick:
+            what = 'whether the window shows it' if pick['shown'] is None else 'whether it is enabled'
+            return {'ok': False, 'refused_by_tool': True, 'event': view['event'], 'option': pick,
+                    'output': f'refused: the event script does not decide {what} ({cond})',
+                    'hint': 'force=true once the emperor has looked at the window and confirms the option is there'}
+        send_force = True       # shown and enabled by the script: the check the native side cannot do is done
     was_paused = _is_paused(pipe)
-    r = pipe.answer_event(pid, idx, force=bool(force))
+    r = pipe.answer_event(pid, idx, force=send_force)
     chosen = next((o for o in all_opts if o['index'] == idx), None)
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'event': view['event'], 'option': chosen}
+    if send_force and not force:
+        out['shown_source'] = 'script'
     # Keep a paused game paused (emperor: hard rule in the tool; 2410 an answer unpaused the game for 8 months). The answer runs
     # on a later frame, so re-check a few times.
     if was_paused:

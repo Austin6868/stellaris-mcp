@@ -379,6 +379,8 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
             kind = civ.get(f.get('class'))
             if not kind:
                 continue
+            if f.get('mia'):
+                continue  # missing in action: takes no orders until back; its path.date is stale, its warning is the MIA text
             if f.get('order') is None:
                 todo.append({'what': 'idle_ship', 'fleet_id': f['fleet_id'], 'name': f.get('name'), 'kind': kind,
                              'hint': {'建造船': 'rank_outpost_targets / list_station_targets，或 automate_fleet mining_stations,research_stations',
@@ -738,6 +740,27 @@ def track_research(s) -> None:
         pass
 
 
+def research_eta(base, prog: float, rate: float, mult) -> dict:
+    """cost_estimate / eta_months for the tech being researched, honest about what is unknown. base = file cost, mult = measured
+    real-cost multiplier (a lower bound) or None. Never prints 0 months for a tech that is not finished: when the progress
+    already exceeds the cost we know, the real cost is only known to be at least the progress (cost_at_least) and eta is None."""
+    real = base * mult if base and mult else None
+    known = real or base
+    out = {'cost_estimate': round(real) if real and real > prog else None}
+    if not known or not rate:
+        out['eta_months'] = None
+    elif prog >= known:
+        out['eta_months'] = None
+        out['cost_at_least'] = round(prog)
+        out['note'] = ('progress is already above the ' + ('estimated' if real else 'file') +
+                       ' cost: the real cost is higher and not known (at least cost_at_least), so there is no ETA')
+    else:
+        out['eta_months'] = round((known - prog) / rate, 1)
+        if not (real and real > prog):
+            out['eta_is_lower_bound'] = True
+    return out
+
+
 def research_cost_mult() -> dict:
     """{'mult': best lower bound of real cost / file cost from completed techs, 'samples': n} (mult None before any)."""
     import json
@@ -863,10 +886,8 @@ def _research_advice(ctx, max_age_s: float = 120) -> dict:
             prog = _f_float(q[0].get('progress'))
             rate = _f_float((_research_rates(c)).get(a))
             mult = research_cost_mult()
-            real = base * mult['mult'] if base and mult.get('mult') else None
             out['areas'][a]['current'] = {'tech': q[0].get('technology'), 'progress': round(prog), 'base_cost': base,
-                                          'cost_estimate': round(real) if real else None, 'points_per_month': round(rate, 1),
-                                          'eta_months': round(max(0.0, (real or base or 0) - prog) / rate, 1) if rate and (real or base) else None}
+                                          'points_per_month': round(rate, 1), **research_eta(base, prog, rate, mult.get('mult'))}
     out['cost_note'] = ('cost / base_cost = the tech file cost; the game multiplies it (4.6: difficulty-adjusted tech cost, '
                         'empire size above base). cost_estimate uses the multiplier measured from completed techs '
                         f'({research_cost_mult()}); before any completion it is unknown and the ETA is a lower bound')

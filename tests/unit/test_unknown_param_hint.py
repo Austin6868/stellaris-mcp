@@ -17,8 +17,8 @@ def test_fleet_id_suggests_from_fleet():
 
 
 def test_fleet_orders_lists_real_params():
-    msg = _err('fleet_orders', fleet_id=1)
-    assert 'fleet_id' in msg and '可用参数' in msg
+    msg = _err('fleet_orders', stations=1)
+    assert 'include_stations' in msg and '可用参数' in msg
 
 
 def test_nothing_close_gives_no_suggestion_and_id_alone_is_weak():

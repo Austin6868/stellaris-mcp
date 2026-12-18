@@ -2483,3 +2483,28 @@ we have not started one live yet.
   the bridge log are the `unpause` / `pause` tool followed by the script's own call, not two scripts. The script now
   stops on the game's pause flag (`lifecycle_status`) after 3 s; a date that does not move while the flag says running
   is called frozen only after 90 s (the date read is an `effect log` receipt and can lag behind a busy main thread).
+
+## 2026-12-18: nine minister gaps (leaders, research ETA, missing ships, popups)
+Python only; implemented by a subagent from a spec (first six) and by the tool maker (last three), reviewed and
+checked read-only against the live dump of 2250.01 / 2250.04. Nothing native changed.
+- **`assign_council` said "not confirmed"** although the seat was filled: the before/after facts had no council
+  entry. The leaders fact now carries `|council:<position id>`. Unit-tested only (a write).
+- **`list_leaders`**: rows carry `species_id` / `species` / `species_class`; the ruler and councillors are not idle.
+  Live: 13 leaders, all Human, none idle.
+- **`research_advice` ETA 0**: saved progress can exceed the cost in the tech file (the real cost carries empire-size
+  and other modifiers that are not in the save). Then `eta_months` is None with `cost_at_least` and a note; an ETA
+  computed from the file cost is marked `eta_is_lower_bound`.
+- **Missing ship with a past return date**: `mia.overdue` when `back_on` is before the snapshot date (the save keeps
+  the old date until the fleet is back); the tick and the idle report no longer call such a ship idle or scientist-less.
+- **`fleet_orders fleet_id=`**: one id or a comma list; unknown ids come back in `not_found`.
+- **`answer_event`**: reports `open_popups_after` and `paused_after`; `resume=true` continues the game only when the
+  answer worked, no popup is left and the game is paused (`resumed` / `resume_skipped`). It also returns
+  `read_back_confirmed` once the answered popup has left the game's open list: an event answer need not move any
+  number the before/after comparison looks at, so `confirmed` was always false. Unit-tested only (a write).
+- **`has_policy_flag`** (first-contact options, e.g. `owner = { has_policy_flag = first_contact_attack_allowed }`): the
+  country block lists the flags of the policies in force as `policy_flags = { "diplo_stance_expansionist"
+  "unrestricted_wars" ... }` (22 entries live, among them `first_contact_proactive`). In the list = holds, not in it =
+  does not, no list = undecided. Live: of the 231 options of all first-contact events, 14 stay undecided for us.
+- **`[This.System.GetName]` in a first-contact popup**: a contact of ours carries `location = <system id>`
+  (`first_contacts.contacts[id]`); `System` and `Solar_System` are the same link, also for our fleets. Live: contact 4
+  -> "Kehines", contact 35 -> "Tronde".

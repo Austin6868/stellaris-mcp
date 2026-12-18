@@ -41,8 +41,31 @@ def _leader_row(s, lid: str, l: dict) -> dict:
     except Exception:  # noqa: BLE001
         name = None
     return {'leader_id': int(lid), 'name': name, 'class': l.get('class'), 'level': l.get('level'),
+            **_species_fields(s, l),
             'traits': [t for t in traits if isinstance(t, str)],
             'assigned_to': _assignment(s, l.get('location'))}
+
+
+def _species_fields(s, l: dict) -> dict:
+    """species_id / species (the name the player sees) / species_class of a leader entry (`species` = id into species_db).
+    An id the database does not know gives the id and None, never a guess."""
+    from .localisation import render
+    sid = l.get('species')
+    sp = ((s._section('species_db') or {}).get(str(sid)) if sid is not None else None)
+    sp = sp if isinstance(sp, dict) else {}
+    try:
+        name = render(sp.get('name')) or None
+    except Exception:  # noqa: BLE001
+        name = None
+    return {'species_id': int(sid) if str(sid).isdigit() else sid, 'species': name, 'species_class': sp.get('class')}
+
+
+def _is_idle(s, l: dict, council_seat, is_ruler: bool) -> bool:
+    """No job: no location (or a stale first-contact post), no council seat, and not the ruler (the ruler has neither field
+    in the save and is never idle)."""
+    if is_ruler or council_seat is not None:
+        return False
+    return not isinstance(l.get('location'), dict) or bool(_stale_first_contact_post(s, l.get('location')))
 
 
 # ---------------- leader capacity (per class; the "3 / 3" on the leaders screen) ----------------
@@ -250,8 +273,8 @@ def _list_leaders(ctx, max_age_s: float = 60) -> dict:
         # were reported as idle leaders paying upkeep)
         cl = v.get('council_location')
         row['council_seat'] = cl.get('id') if isinstance(cl, dict) and cl.get('type') else None
-        row['idle'] = (not isinstance(v.get('location'), dict) or bool(_stale_first_contact_post(s, v.get('location'))))             and row['council_seat'] is None
         row['is_ruler'] = str(c.get('ruler')) == str(k)
+        row['idle'] = _is_idle(s, v, row['council_seat'], row['is_ruler'])
         ours.append(row)
     return {'snapshot_date': s.date, 'leader_capacity': _leader_capacity(ctx, s, mine), 'our_leaders': ours,
             'recruitable_pool': pool_rows,
@@ -536,17 +559,19 @@ def _list_council(ctx, max_age_s: float = 60) -> dict:
                'classes': cls_of.get(str(t), []), 'vacant': lid is None}
         if lid is not None:
             l = mine.get(lid) or {}
-            row['leader'] = {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level')}
+            row['leader'] = {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level'),
+                             **_species_fields(s, l)}
         positions.append(row)
     def busy(l):
         loc = l.get('location') if isinstance(l.get('location'), dict) else {}
         return loc.get('type') not in (None, 'none')
     free = [{'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level'),
-             'has_other_job': busy(l)}
+             **_species_fields(s, l), 'has_other_job': busy(l)}
             for lid, l in mine.items() if not (isinstance(l.get('council_location'), dict) and l['council_location'].get('type'))
             and str(c.get('ruler')) != lid]
     ruler = c.get('ruler')
-    return {'ruler': {'leader_id': int(ruler), 'name': s._leader_name(str(ruler)), 'class': (mine.get(str(ruler)) or {}).get('class')}
+    return {'ruler': {'leader_id': int(ruler), 'name': s._leader_name(str(ruler)), 'class': (mine.get(str(ruler)) or {}).get('class'),
+                      **_species_fields(s, mine.get(str(ruler)) or {})}
             if ruler is not None else None,
             'positions': positions, 'candidates_not_on_council': free,
             'pool_size': len(pool),

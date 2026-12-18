@@ -1,6 +1,6 @@
 # Tool maker handoff (update at every milestone)
 
-Last updated: 2026-12-18 (history scrubbed for the public repository; see the last entry)
+Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
 
 ## Standing instructions from the user (2026-12-14)
 - Goal: win Stellaris. I am the tool maker; the prime-minister session plays (campaign 9, started with `new_game`).
@@ -335,3 +335,12 @@ Last updated: 2026-12-18 (history scrubbed for the public repository; see the la
   paused after a popup (idea: report `paused_after`, optional `resume=true`).
   Unanswered by the user (no action without a yes): bridge hand-back of the foreground when Windows activates the
   game without a click.
+
+- Nine minister gaps (merged, see git log "Nine minister gaps"): `assign_council` confirmation (council in the leaders
+  fact), `list_leaders` species + ruler not idle, `research_advice` ETA None / lower bound, `mia.overdue`,
+  `fleet_orders fleet_id=`, `answer_event` `paused_after` / `open_popups_after` / `resume=true` /
+  `read_back_confirmed`, `has_policy_flag` from the country's `policy_flags`, `[This.System.GetName]` for first
+  contacts. Writes (`assign_council`, `answer_event resume`) are unit-tested only: watch the minister's first use.
+  Still noted, not built: `list_special_projects` description; constructor automation stall with mineral stations in
+  range; outpost target lists without build progress. Awaiting from the minister: the exact `wait_month` stop line
+  when a popup lands mid-wait; whether a planet-naming popup shows the name.

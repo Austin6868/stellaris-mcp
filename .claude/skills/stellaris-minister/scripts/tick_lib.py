@@ -342,7 +342,9 @@ def _constructors(data) -> list[str]:
 
 def _fleet(data) -> list[str]:
     # A ship that is missing in action (emergency FTL, retreat) takes no orders until it is back: nothing to do
-    mia = [(f['fleet_id'], f['name'], f['mia']['what'], 'back', f['mia']['back_on'], 'at', f['mia']['returns_to']) for f in _mia(data)]
+    mia = [(f['fleet_id'], f['name'], f['mia']['what'], f"return date {f['mia']['back_on']} has passed, still missing")
+           if f['mia'].get('overdue') else
+           (f['fleet_id'], f['name'], f['mia']['what'], 'back', f['mia']['back_on'], 'at', f['mia']['returns_to']) for f in _mia(data)]
     st = _g(data, 'stats')
     # Under way is not stalled: a long route shows the same order for years (colony ship 1924, 2.5 years). The stall
     # check is in diff_facts, between two snapshots.

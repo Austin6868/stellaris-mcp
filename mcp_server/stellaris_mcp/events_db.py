@@ -165,6 +165,8 @@ def _descriptions(desc, keys: bool = False) -> list[dict]:
 _KIND_TRIGGERS = {'is_regular_empire': {'regular'}, 'is_hive_empire': {'hive'}, 'is_machine_empire': {'machine'},
                   'is_gestalt': {'hive', 'machine'}}
 _LOGIC = frozenset(('AND', 'OR', 'NOR', 'NOT', 'NAND'))
+_SYSTEM_LINKS = frozenset(('solar_system', 'system'))    # two spellings of the same scope link in the game's texts
+_NULL_ID = '4294967295'
 _TO_OUR_COUNTRY = frozenset(('owner',))   # the popup is ours: the owner of its situation / planet / fleet / pop is us
 # `controller = { }` is our country only where the root is a ship or a fleet of ours (country.1150 is a ship_event);
 # the controller of a planet or a starbase can be an occupier.
@@ -268,6 +270,11 @@ def country_facts(country: dict | None, species_db: dict | None = None) -> dict:
         civ = civ.get('_values')
     civ = [civ] if isinstance(civ, str) else civ
     flags = c.get('flags')
+    # policy_flags = { "diplo_stance_expansionist" "unrestricted_wars" ... }: the flags of the policies in force
+    pol = c.get('policy_flags')
+    if isinstance(pol, dict):
+        pol = pol.get('_values')
+    pol = [pol] if isinstance(pol, str) else pol
     sp = (species_db or {}).get(str(c.get('founder_species_ref'))) if isinstance(species_db, dict) else None
     portrait = sp.get('portrait') if isinstance(sp, dict) else None
     return {'kind': empire_kind(authority), 'authority': authority if isinstance(authority, str) else None,
@@ -276,6 +283,7 @@ def country_facts(country: dict | None, species_db: dict | None = None) -> dict:
             'ethics': frozenset(e for e in eth if isinstance(e, str)) if isinstance(eth, list) and eth else None,
             'origin': origin if isinstance(origin, str) and origin else None,
             'civics': frozenset(x for x in civ if isinstance(x, str)) if isinstance(civ, list) else None,
+            'policy_flags': frozenset(x for x in pol if isinstance(x, str)) if isinstance(pol, list) else None,
             'menace_perks': _menace_perks(country)}
 
 
@@ -337,6 +345,8 @@ def _leaf(k: str, v, facts: dict) -> bool | None:
         return None if not facts.get('origin') else v == facts['origin']
     if k == 'has_civic':
         return None if facts.get('civics') is None else v in facts['civics']
+    if k == 'has_policy_flag':
+        return None if facts.get('policy_flags') is None else v in facts['policy_flags']
     if k == 'has_menace_perk':
         return None if facts.get('menace_perks') is None else (v in facts['menace_perks'])
     if k == 'has_valid_civic':    # a civic we do not have is not valid; one we have can still be invalid (its own
@@ -688,6 +698,8 @@ class TextScope:
                 ld = self.snap._section('leaders').get(str(fc['leader']))
                 ours = isinstance(ld, dict) and str(ld.get('country')) == self.me
                 return (_LEADER, str(fc['leader'])) if ours else None
+            if link in _SYSTEM_LINKS and fc.get('location') is not None and str(fc['location']) != _NULL_ID:
+                return 'galactic_object', str(fc['location'])      # where the contact was made (the panel shows it)
             return None
         if link == 'owner':
             if t == 'country':
@@ -696,7 +708,7 @@ class TextScope:
                 return us if i in self._ours() else None
             # the popup is ours, so the situation it is about is ours (the save's type string for it: not relied on)
             return us if t not in _KIND_OF and (t, i) == self.this and self.event_type == 'situation_event' else None
-        if link == 'solar_system' and t == 'fleet' and i in self._ours():
+        if link in _SYSTEM_LINKS and t == 'fleet' and i in self._ours():
             f = self.snap._section('fleet').get(i)
             origin = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin') if isinstance(f, dict) else None
             return ('galactic_object', str(origin)) if origin is not None else None

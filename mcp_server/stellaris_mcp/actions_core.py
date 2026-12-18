@@ -230,6 +230,10 @@ def _facts(s, groups=None) -> dict:
         if isinstance(l, dict) and str(l.get('country')) == me:
             loc = l.get('location') if isinstance(l.get('location'), dict) else {}
             out['leaders'][str(lid)] = f"{loc.get('assignment') or loc.get('type')}:{loc.get('id')}"
+            # a council seat lives in its own field; without it assign_council changed nothing the comparison could see
+            cl = l.get('council_location')
+            if isinstance(cl, dict) and cl.get('type'):
+                out['leaders'][str(lid)] += f"|council:{cl.get('id')}"
     out['edicts'] = sorted(str(e.get('edict')) for e in _as_list_any(c.get('edicts')) if isinstance(e, dict))
     out['policies'] = {str(p.get('policy')): str(p.get('selected')) for p in _as_list_any(c.get('active_policies')) if isinstance(p, dict)}
     out['traditions'] = sorted(_as_list_any(c.get('traditions')))

@@ -581,6 +581,11 @@ class Snapshot:
             if f.get('mia_type') and str(loc) in ('4294967295', 'None'):
                 out[-1]['mia'] = {'type': f['mia_type'], 'what': self._MIA_WHAT.get(f['mia_type'], f['mia_type']),
                                   'back_on': (mm.get('path') or {}).get('date'), 'returns_to': out[-1]['heading_to']}
+                # path.date is not refreshed while the fleet sits there (live save 2249.03.01: 2247.11.25, with
+                # time_since_last_path_update 232): a date in the past is a stale record, not an expected return
+                late = _days_until(self.date, out[-1]['mia']['back_on'])
+                if late is not None and late < 0:
+                    out[-1]['mia']['overdue'] = True
             if order_name:
                 tgt = self._order_row(order_name, order[order_name])
                 tgt.pop('order', None)

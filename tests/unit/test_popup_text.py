@@ -643,6 +643,28 @@ def test_first_contact_popup_names_our_envoy_and_the_contact(game, monkeypatch):
     assert ruler.text('[This.Ruler.GetName] [This.Ruler.GetHisHer]') == 'Anna Ruiz [This.Ruler.GetHisHer]'   # no gender read
 
 
+def test_first_contact_popup_names_the_system_of_the_contact(game):
+    """Minister 2249 (first contact popups): "[This.System.GetName]" stayed as written. A contact of ours carries
+    `location = <system id>` (campaign 9, 2250: location=395); no location, the save's null id or another country's
+    contact leave the text alone."""
+    class Snap(_ContactSnap):
+        DATA = {**_ContactSnap.DATA, 'first_contacts': {'contacts': {
+            '5': {'owner': 0, 'country': 9, 'location': '77', 'leader': 6},
+            '6': {'owner': 3, 'country': 0, 'location': 77},
+            '7': {'owner': 0, 'country': 3, 'location': 4294967295},
+            '8': {'owner': 0, 'country': 9}}}}
+    raw = 'in [This.System.GetName] / [This.Solar_System.GetName] / [From.System.GetName]'
+    ts = events_db.TextScope(Snap(), _contact_scope(5), _snap_facts(), 'first_contact_event')
+    assert ts.text(raw) == 'in Iswyria / Iswyria / Iswyria'
+    for cid in (6, 7, 8):
+        assert events_db.TextScope(Snap(), _contact_scope(cid), _snap_facts(), 'first_contact_event').text(raw) == raw
+
+
+def test_system_is_another_word_for_the_solar_system_of_our_fleet(game):
+    ts = events_db.TextScope(FakeSnap(), {'type': 'ship', 'id': 700}, _snap_facts(), 'ship_event')
+    assert ts.text('[This.System.GetName] = [This.Solar_System.GetName]') == 'Sol = Sol'
+
+
 P43 = {'player_event_id': 95, 'key': 'test.43', 'n_options': 2,
        'option_keys': ['test.43.option.0', 'test.43.option.1'], 'shown_options': [0, 1]}
 

@@ -249,8 +249,12 @@ def _list_popups(ctx) -> dict:
         params={'player_event_id': 'list_popups 返回的 player_event_id',
                 'option': '选项 index（整数），或选项内部名 / 文本里的一段（必须唯一匹配）',
                 'force': 'skip the shown-in-the-window check (the game\'s own validation still applies), default false',
-                'accept_danger': '选项带 DANGER（如接受机械堕落帝国的接种）时工具默认拒绝；true = 皇帝明确要选它'})
-def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept_danger: bool = False) -> dict:
+                'accept_danger': '选项带 DANGER（如接受机械堕落帝国的接种）时工具默认拒绝；true = 皇帝明确要选它',
+                'resume': 'the caller\'s explicit request to continue the game after the answer (same as calling unpause afterwards): '
+                          'unpauses only when the answer worked, no popup is left open and the game is paused. Default false: a game '
+                          'that was paused stays paused (see paused_after / open_popups_after in the result)'})
+def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept_danger: bool = False,
+                  resume: bool = False) -> dict:
     pipe = ctx.pipe()
     pops = {p['player_event_id']: p for p in pipe.list_popups().get('popups', [])}
     pid = int(player_event_id)
@@ -313,6 +317,36 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept
                 pipe.exec_console('game_paused true')
                 out['repaused'] = True
     out['was_paused'] = was_paused
+    # What the caller needs to decide about continuing: the pause flag now and the popups still open (the answer closes its
+    # popup on a later frame, so look a few times before counting it as still open).
+    import time
+    left = None
+    for i in range(4):
+        left = pipe.list_popups().get('popups') or []
+        if not any(str(p.get('player_event_id')) == str(pid) for p in left) or i == 3:
+            break
+        time.sleep(0.3)
+    out['open_popups_after'] = len(left)
+    if out['ok'] and not any(str(p.get('player_event_id')) == str(pid) for p in left):
+        # an answer need not move any number the before/after comparison looks at: the popup leaving the game's own open
+        # list is the read-back (minister 2249: every answer came back `confirmed: false`)
+        out['read_back_confirmed'] = f'popup {pid} left the open list after the answer'
+    out['paused_after'] = _is_paused(pipe)
+    if resume:
+        why = None if out['ok'] else 'the answer did not work'
+        if why is None and left:
+            why = f'{len(left)} popup(s) still open'
+        if why is None and out['paused_after'] is None:
+            why = 'pause state unknown'
+        if why is None and out['paused_after'] is False:
+            why = 'game is not paused'
+        if why:
+            out['resumed'] = False
+            out['resume_skipped'] = why
+        else:
+            pipe.exec_console('game_paused false')   # explicit false, never the argument-less toggle (what the unpause tool sends)
+            out['paused_after'] = _is_paused(pipe)
+            out['resumed'] = out['paused_after'] is False
     return out
 
 

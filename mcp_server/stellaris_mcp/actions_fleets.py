@@ -8,8 +8,10 @@ from .actions_core import _as_list_any, _designs_of, _f_float, _system_owners, _
 
 
 @action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令；带领袖。科学船没有科学家时标 warning（不会勘测 / 自动化不动）',
-        params={'include_stations': '是否包含空间站，默认 false'})
-def _fleet_orders(ctx, include_stations: bool = False) -> dict:
+        params={'include_stations': '是否包含空间站，默认 false',
+                'fleet_id': 'only these fleets: one id, a list or a comma-separated string; a station asked for by id is included '
+                            'even with include_stations false; ids that are not ours are listed in not_found'})
+def _fleet_orders(ctx, include_stations: bool = False, fleet_id=None) -> dict:
     s = ctx.snapshot()
     me = s.player_country_id()
     fleets_sec = s._section('fleet')
@@ -20,7 +22,13 @@ def _fleet_orders(ctx, include_stations: bool = False) -> dict:
         if isinstance(loc, dict) and loc.get('type') == 'ship' and str(l.get('country')) == str(me):
             by_ship[str(loc.get('id'))] = (int(lid), l.get('class'))
     out = []
-    for f in s.fleets_of(me, include_stations=bool(include_stations)):
+    wanted = None
+    if fleet_id is not None:
+        parts = fleet_id if isinstance(fleet_id, (list, tuple, set)) else str(fleet_id).split(',')
+        wanted = [str(x).strip() for x in parts if str(x).strip()]
+    for f in s.fleets_of(me, include_stations=bool(include_stations) or wanted is not None):
+        if wanted is not None and str(f['fleet_id']) not in wanted:
+            continue
         row = {k: f[k] for k in ('fleet_id', 'name', 'class', 'order', 'sub_order', 'heading_to')}
         row.update({k: f[k] for k in ('order_target', 'queued_orders_n', 'queued_orders', 'mia',
                                            'movement', 'arrives', 'arrives_in_days', 'position') if k in f})
@@ -30,15 +38,19 @@ def _fleet_orders(ctx, include_stations: bool = False) -> dict:
         row['leader_id'] = lead[0] if lead else None
         if row.get('mia'):
             m = row['mia']
+            at = f" at {m['returns_to']}" if m['returns_to'] else ''
             row['warning'] = (f"MIA ({m['what']}): not on the map, orders do nothing until it is back"
-                              + (f" (expected {m['back_on']}" + (f" at {m['returns_to']}" if m['returns_to'] else '') + ')'
-                                 if m['back_on'] else ''))
+                              + ((f" (return date {m['back_on']} has passed, still missing{at})" if m.get('overdue')
+                                  else f" (expected {m['back_on']}{at})") if m['back_on'] else ''))
         elif f['class'] == 'shipclass_science_ship' and not lead:
             row['warning'] = '没有科学家：不会勘测，自动化也不动。list_leaders 找科学家 → assign_leader'
         elif f['class'] == 'shipclass_military' and not lead:
             row['warning'] = '没有指挥官（不影响行动，只是少了加成）'
         out.append(row)
     res = {'snapshot_date': s.date, 'fleets': out}
+    if wanted is not None:
+        have = {str(r['fleet_id']) for r in out}
+        res['not_found'] = [w for w in dict.fromkeys(wanted) if w not in have]
     res.update(_outpost_facts(s, out))
     return res
 

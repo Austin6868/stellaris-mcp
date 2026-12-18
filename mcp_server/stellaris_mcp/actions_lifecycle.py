@@ -41,12 +41,29 @@ def _all_saves() -> list:
 
 
 @action('lifecycle_status', 'Read-only: where the game is. state = in_game / front_end (main menu) / other (loading), and '
-        'in_game = true when a campaign is running (session setup check)')
+        'in_game = true when a campaign is running (session setup check); paused = the game\'s own flag; '
+        'open_popups = how many event popups are open (null when unknown)')
 def _lifecycle_status(ctx) -> dict:
     st = _lifecycle(ctx.pipe())
     state = st.get('state') or 'unknown'
     paused = st.get('paused')  # read from the game's own flag; None outside a game or on a core without the signature
-    return {'state': state, 'in_game': state == 'in_game', 'paused': paused if isinstance(paused, bool) else None}
+    return {'state': state, 'in_game': state == 'in_game', 'paused': paused if isinstance(paused, bool) else None,
+            'open_popups': _open_popups(ctx.pipe()) if state == 'in_game' else None}
+
+
+def _open_popups(pipe):
+    """How many event popups are open (a memory read, no export); None when that cannot be read. Popups that do not
+    pause the game leave no other trace for a script that only waits on the date."""
+    lister = getattr(pipe, 'list_popups', None)
+    if lister is None:
+        return None
+    try:
+        r = lister()
+    except Exception:  # noqa: BLE001 - the status stays readable without the count
+        return None
+    if not isinstance(r, dict) or not r.get('ok') or not isinstance(r.get('popups'), list):
+        return None
+    return len(r['popups'])
 
 
 @action('list_saves', '本地存档列表（只读）：最新的在前，带存档名、帝国名、游戏日期。云存档不在本地，列不出来',

@@ -71,3 +71,29 @@ def test_native_reads_the_flag_offset_from_the_games_code():
     body = body[:body.index('\n}\n')]
     assert 'paused_off' in body and 'safe_read_u8' in body and '\\"paused\\"' in body
     assert '0x594' not in emp  # the 4.6.2 value: never hardcoded
+
+
+class _PopupPipe(_Pipe):
+    def __init__(self, status, popups):
+        super().__init__(status)
+        self.popups, self.listed = popups, 0
+
+    def list_popups(self):
+        self.listed += 1
+        if self.popups is None:
+            return {'ok': False, 'error': 'no popup list'}
+        return {'ok': True, 'popups': [{'player_event_id': i} for i in range(self.popups)]}
+
+
+def test_lifecycle_status_counts_the_open_popups():
+    """Minister, 2026-12-18: a wait ended on its target date with popups open and nothing said so (popups that do not
+    pause the game). The count is a memory read, so the status that wait_month already asks for carries it."""
+    assert actions_lifecycle._lifecycle_status(_Ctx(_PopupPipe({'state': 'in_game', 'paused': False}, 3)))['open_popups'] == 3
+    assert actions_lifecycle._lifecycle_status(_Ctx(_PopupPipe({'state': 'in_game', 'paused': True}, 0)))['open_popups'] == 0
+
+
+def test_lifecycle_status_does_not_guess_the_popup_count():
+    assert actions_lifecycle._lifecycle_status(_Ctx(_PopupPipe({'state': 'in_game'}, None)))['open_popups'] is None
+    assert actions_lifecycle._lifecycle_status(_Ctx(_Pipe({'state': 'in_game'})))['open_popups'] is None   # older pipe
+    menu = _PopupPipe({'state': 'front_end'}, 2)
+    assert actions_lifecycle._lifecycle_status(_Ctx(menu))['open_popups'] is None and menu.listed == 0

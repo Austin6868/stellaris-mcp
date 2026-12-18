@@ -2508,3 +2508,15 @@ checked read-only against the live dump of 2250.01 / 2250.04. Nothing native cha
 - **`[This.System.GetName]` in a first-contact popup**: a contact of ours carries `location = <system id>`
   (`first_contacts.contacts[id]`); `System` and `Solar_System` are the same link, also for our fleets. Live: contact 4
   -> "Kehines", contact 35 -> "Tronde".
+
+## 2026-12-18: a wait that ends with popups open says so
+- Minister: `wait_month` printed `paused 2250.1.2 -> 2250.4.3` with no note while popups were open. Not a missed stop:
+  the wait reached its target date. Popups that do not pause the game never set the pause flag, so the STOPPED rule
+  (pause flag, 3 s) cannot see them.
+- `lifecycle_status` now carries `open_popups` (length of the pipe's `list_popups`, a memory read, no export; null
+  outside a game or when the list cannot be read). `wait_month.py` reads it once after its final pause and appends
+  `(N popup(s) open - check list_popups)` to the end line, whatever ended the wait.
+- Verified live, read-only (game running, 2250): status returned `open_popups: 0`, equal to the raw list. The end line
+  itself is unit-tested only (`test_wait_month_stall.py`); running the script would advance the minister's game.
+- The minister's `confirmed: false` on `assign_council` / `answer_event` at 2250.04.03: the bridge log's last
+  `answer_event` is 14:08:25, the fix (d3a7700) was merged at 14:11:37, so those calls ran on the old code.

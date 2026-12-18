@@ -128,11 +128,29 @@ async def console(s, line):
     return await _json_tool(s, 'exec_console', {'lines': [line]})
 
 
-async def paused_flag(s):
-    """The game's own pause flag (True / False), None when it cannot be read. A read: ~1 ms on the main thread."""
+async def game_status(s):
+    """(paused, open_popups) from the game: its own pause flag (True / False / None when unreadable) and how many
+    event popups are open (None when unknown). Reads: ~1 ms on the main thread."""
     j = await _json_tool(s, 'run_action', {'name': 'lifecycle_status'})
-    v = j.get('paused', (j.get('result') or {}).get('paused') if isinstance(j.get('result'), dict) else None)
-    return v if isinstance(v, bool) else None
+    if 'paused' not in j and isinstance(j.get('result'), dict):
+        j = j['result']
+    v, n = j.get('paused'), j.get('open_popups')
+    return (v if isinstance(v, bool) else None), (n if isinstance(n, int) and not isinstance(n, bool) else None)
+
+
+async def paused_flag(s):
+    return (await game_status(s))[0]
+
+
+def popup_note(n):
+    """Popups that do not pause the game do not stop a wait: the end line still has to name them."""
+    if not n:
+        return ''
+    return '(%d popup%s open - check list_popups)' % (n, '' if n == 1 else 's')
+
+
+def end_line(start, end, note, popups):
+    return ' '.join(x for x in ('paused', str(start), '->', str(end), note, popup_note(popups)) if x)
 
 
 async def main():
@@ -179,7 +197,7 @@ async def main():
                 note = STOP_NOTES[why]
                 if '%d' in note:
                     note %= int(time.time() - (watch.changed_at if why == 'frozen' else watch.read_at))
-            print('paused', start, '->', end or watch.last, note)
+            print(end_line(start, end or watch.last, note, (await game_status(s))[1]))
 
 if __name__ == '__main__':
     cli(sys.argv[1:])

@@ -76,3 +76,16 @@ def test_every_verdict_has_a_message_and_the_loop_asks_the_pause_flag(monkeypatc
     src = (SCRIPTS / 'wait_month.py').read_text(encoding='utf-8')
     assert 'lifecycle_status' in src
     assert 'elif time.time() - last_change > 15' not in src
+
+
+def test_a_wait_that_ends_with_popups_open_says_so(monkeypatch):
+    """Minister, 2026-12-18: 'paused 2250.1.2 -> 2250.4.3' with no note while popups were open. Popups that do not
+    pause the game do not stop the wait, so the end line names them whatever ended the wait."""
+    wm = _load(monkeypatch)
+    assert wm.popup_note(None) == '' and wm.popup_note(0) == ''
+    assert '2 popup' in wm.popup_note(2) and 'list_popups' in wm.popup_note(2)
+    line = wm.end_line('2250.1.2', '2250.4.3', '', 2)
+    assert line.startswith('paused 2250.1.2 -> 2250.4.3') and '2 popup' in line
+    assert wm.end_line('2250.1.2', '2250.4.3', '', 0) == 'paused 2250.1.2 -> 2250.4.3'
+    stopped = wm.end_line('2249.12.3', '2250.1.1', wm.STOP_NOTES['paused'], 1)
+    assert 'STOPPED' in stopped and '1 popup' in stopped

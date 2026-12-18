@@ -1,0 +1,70 @@
+# Stellaris MCP Bridge
+
+Play a single-player game of Stellaris by talking to Claude. Claude gets the same controls a player has (research,
+build, move fleets, diplomacy, answer events) as MCP tools, and plays by the game's own rules.
+
+This is a personal project. It injects a DLL into the game, so it is for **single-player custom games only**: no
+Ironman, no multiplayer. The built binaries are not part of this repository and must not be distributed.
+
+## How it works
+
+```
+Claude  <->  MCP server (Python)  <->  named pipe  <->  bridge DLL inside the game  <->  the game's own commands
+```
+
+- **Bridge (`native/`)**: a small loader (`version.dll`) that the game picks up at start, and a core DLL that can be
+  swapped while the game runs. It finds the game's functions by byte signatures and runs player commands on the
+  game's main thread: the same commands the UI sends when you click.
+- **MCP server (`mcp_server/`)**: wraps those commands as tools, and reads game state from the game's own state
+  dump, filtered by fog of war.
+- **Minister skill (`.claude/skills/stellaris-minister/`)**: the instructions and scripts a Claude session uses to
+  play a whole campaign.
+- **Shell app (`app/`)**: an optional Electron window with the game on the left and the chat on the right.
+
+## Fair play
+
+Claude changes the game only through player commands. They cost the usual resources and pass the game's own checks.
+No console cheats, no looking through fog of war, no reloading a save to undo a bad outcome.
+
+## Requirements
+
+- Windows x64, Stellaris on Steam (written against 4.6.x; a game patch can move the signatures)
+- Python 3.12+
+- Visual Studio 2022 Build Tools (C++, CMake, Ninja) for the bridge
+- Node.js, only for the shell app
+
+## Setup
+
+1. Create a virtual environment in `.venv` and install the packages listed in `pyproject.toml` (`mcp`, `pywin32`;
+   `ruff` and `pytest` for development).
+2. Build the bridge: `native\build.cmd`
+3. With the game closed, install it:
+   `powershell -ExecutionPolicy Bypass -File native\deploy.ps1 install`
+   (the game directory comes from `STELLARIS_GAME_DIR`; `uninstall` removes it again).
+4. Point `.mcp.json` at your checkout and open the folder in Claude Code.
+5. Start the game: `.venv\Scripts\python tools\launch_game.py --layout side`
+
+Check that everything is connected with `.venv\Scripts\python tools\health_check.py`.
+
+## Playing
+
+Ask Claude to use the `stellaris-minister` skill, or call the tools yourself. A handful of tools are fixed
+(`get_empire_summary`, `list_fleets`, `set_research`, ...); everything else is reached through `list_actions` and
+`run_action`, so new abilities appear without reconnecting.
+
+## Development
+
+```
+.venv\Scripts\ruff check mcp_server tools tests .claude/skills/stellaris-minister/scripts
+.venv\Scripts\python -m pytest -q tests/unit
+```
+
+- After a native change: `native\build.cmd`, pause the game, then `.venv\Scripts\python tools\reload_core.py`.
+- Python action modules reload on their own when the file changes.
+- Tests under `tests/` that change the game need `STELLARIS_TEST_GAME=1`. Never run them on a campaign you care about.
+
+## Where to read more
+
+- [CLAUDE.md](CLAUDE.md): working rules and architecture in brief
+- [docs/re_notes.md](docs/re_notes.md): every reverse-engineering finding, layout and pitfall (long; search it)
+- [docs/command_catalog.md](docs/command_catalog.md): the game's player commands

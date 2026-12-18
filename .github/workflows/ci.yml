@@ -10,6 +10,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0      # the personal-details check reads every commit
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -19,6 +21,8 @@ jobs:
         run: ruff check mcp_server tools tests .claude/skills/stellaris-minister/scripts
       - name: Static pitfall checks
         run: python -m pytest -q tests/unit
+      - name: No personal details in any commit (files, messages, identities)
+        run: python tools/check_private.py history HEAD
 
   native:
     # Build the injected DLLs (loader + core) so C++ compile errors are caught before a hot reload

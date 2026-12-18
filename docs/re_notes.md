@@ -2405,3 +2405,19 @@ we have not started one live yet.
   `research_advice` reports a project at the front instead of reading it as a technology (it returned tech None before).
 - Pitfall met while editing: a helper inserted between `@action(...)` and its `def` silently moves the decorator to the
   helper; `test_action_params_match_signature` catches it.
+
+## 2026-12-18: the repository went public; personal details are refused where they enter (verified)
+- Before publication the history was rewritten (fast-export, filter, fast-import): the Windows account name inside old
+  blobs became `you`, `.claude/handoff/toolmaker.md` was dropped from every earlier commit. Commit hashes quoted in
+  these notes before this date are from the old history: find a commit by its subject (`git log --grep`).
+- `tools/check_private.py` is the one definition of "personal": user profile paths with a real name, desktop-app
+  session ids and bare UUIDs, mail addresses other than the no-reply ones, common token shapes, the local account name
+  and the lines of `.git/info/private_terms.txt`. Modes: `tracked`, `staged`, `message <file>`, `push`, `history [rev]`.
+  It runs in `.githooks/pre-commit`, `commit-msg`, `pre-push` (enable per clone: `git config core.hooksPath .githooks`),
+  in `tests/unit/test_static_pitfalls.py` and in CI over the full history. Tried: a staged file with a profile path and
+  a message with a session id were both refused and HEAD did not move; a push range containing the old handoff file
+  was refused; a clean message and an empty range pass.
+- Hook commands in `.claude/settings.json` use `$USERPROFILE`: Claude Code on Windows runs hooks through Git Bash
+  (observed parent chain python.exe <- bash.exe <- claude.exe); under cmd / PowerShell the same strings fail.
+  `.mcp.json` uses `${USERPROFILE}`, expanded by Claude Code in `command` and `env` (`claude mcp list` on a probe file).
+- `.githooks/*` is `eol=lf` in `.gitattributes`: with `core.autocrlf=true` a CRLF hook fails under Git for Windows sh.

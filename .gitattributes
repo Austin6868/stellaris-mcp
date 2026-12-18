@@ -1,0 +1,2 @@
+# Git for Windows runs hooks with sh: CRLF line endings break them
+.githooks/* text eol=lf

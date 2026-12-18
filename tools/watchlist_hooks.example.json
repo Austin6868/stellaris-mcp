@@ -2,11 +2,11 @@
   "hooks": {
     "UserPromptSubmit": [
       {"hooks": [{"type": "command", "timeout": 30,
-        "command": "\"C:/Users/you/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"C:/Users/you/Desktop/Repos/stellaris-mcp/tools/watchlist.py\" check --hook UserPromptSubmit"}]}
+        "command": "\"$USERPROFILE/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"$USERPROFILE/Desktop/Repos/stellaris-mcp/tools/watchlist.py\" check --hook UserPromptSubmit"}]}
     ],
     "PostToolUse": [
       {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "timeout": 30,
-        "command": "\"C:/Users/you/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"C:/Users/you/Desktop/Repos/stellaris-mcp/tools/watchlist.py\" check --hook PostToolUse"}]}
+        "command": "\"$USERPROFILE/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"$USERPROFILE/Desktop/Repos/stellaris-mcp/tools/watchlist.py\" check --hook PostToolUse"}]}
     ]
   }
 }

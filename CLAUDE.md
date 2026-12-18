@@ -37,7 +37,7 @@ Claude <-> MCP server (Python, mcp 2.x MCPServer, stdio) <-> \\.\pipe\stellaris_
 
 ## Which checkout is live
 The MCP server (`.mcp.json`), the hooks (`.claude/settings.json`) and the venv all point at the **main checkout**
-`C:\Users\you\Desktop\Repos\stellaris-mcp`. Code edited in a worktree is not live until it is merged there.
+`%USERPROFILE%\Desktop\Repos\stellaris-mcp`. Code edited in a worktree is not live until it is merged there.
 The minister session must run with cwd = the main checkout (its skill state lives there).
 
 ## Tool-maker workflow
@@ -49,6 +49,8 @@ The minister session must run with cwd = the main checkout (its skill state live
 - Before every commit: `.venv\Scripts\ruff check mcp_server tools tests .claude/skills/stellaris-minister/scripts`
   and `.venv\Scripts\python -m pytest -q tests/unit`. Every new bug class becomes a check in
   `tests/unit/test_static_pitfalls.py` first, then gets fixed.
+- The repository is public. Tracked files and commit messages carry no account paths (`%USERPROFILE%`), session
+  ids, mail addresses or secrets: `tools/check_private.py` runs in the git hooks (`.githooks`), the unit suite and CI.
 - `tests/e2e_stdio.py` and `tests/m3_pipe_test.py` change the game: they need `STELLARIS_TEST_GAME=1` and must
   never run on a campaign in progress.
 - Launch with `tools/launch_game.py`; `-quick` loading is unreliable, the game loads the newest `.sav` by mtime

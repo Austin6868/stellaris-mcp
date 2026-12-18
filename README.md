@@ -41,7 +41,9 @@ No console cheats, no looking through fog of war, no reloading a save to undo a 
 3. With the game closed, install it:
    `powershell -ExecutionPolicy Bypass -File native\deploy.ps1 install`
    (the game directory comes from `STELLARIS_GAME_DIR`; `uninstall` removes it again).
-4. Point `.mcp.json` at your checkout and open the folder in Claude Code.
+4. `.mcp.json` and the hooks in `.claude/settings.json` expect the checkout at
+   `%USERPROFILE%\Desktop\Repos\stellaris-mcp`; change those paths if yours is elsewhere. Then open the folder in
+   Claude Code.
 5. Start the game: `.venv\Scripts\python tools\launch_game.py --layout side`
 
 Check that everything is connected with `.venv\Scripts\python tools\health_check.py`.
@@ -62,6 +64,9 @@ Ask Claude to use the `stellaris-minister` skill, or call the tools yourself. A 
 - After a native change: `native\build.cmd`, pause the game, then `.venv\Scripts\python tools\reload_core.py`.
 - Python action modules reload on their own when the file changes.
 - Tests under `tests/` that change the game need `STELLARIS_TEST_GAME=1`. Never run them on a campaign you care about.
+- The repository is public: run `git config core.hooksPath .githooks` once per clone. The hooks refuse commits, commit
+  messages and pushes that carry account paths, session ids, mail addresses or secrets (`tools/check_private.py`; CI
+  runs the same scan over every commit). Words of your own to refuse go in `.git/info/private_terms.txt`.
 
 ## Where to read more
 

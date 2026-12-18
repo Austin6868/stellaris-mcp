@@ -1,10 +1,9 @@
 {
   "mcpServers": {
     "stellaris": {
-      "command": "C:\\Users\\you\\Desktop\\Repos\\stellaris-mcp\\.venv\\Scripts\\python.exe",
+      "command": "${USERPROFILE}\\Desktop\\Repos\\stellaris-mcp\\.venv\\Scripts\\python.exe",
       "args": ["-m", "stellaris_mcp.server"],
-      "cwd": "C:\\Users\\you\\Desktop\\Repos\\stellaris-mcp\\mcp_server",
-      "env": { "PYTHONPATH": "C:\\Users\\you\\Desktop\\Repos\\stellaris-mcp\\mcp_server" }
+      "env": { "PYTHONPATH": "${USERPROFILE}\\Desktop\\Repos\\stellaris-mcp\\mcp_server" }
     }
   }
 }

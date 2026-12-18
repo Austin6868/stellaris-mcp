@@ -879,3 +879,58 @@ def test_mouse_is_parked_off_the_window_edge_when_it_leaves():
     assert 'WM_MOUSEMOVE' in park and 'CallWindowProcW' in park, 'park_mouse must hand SDL a position inside the window'
     assert 'PostMessageW(ctx.found, WM_MOUSELEAVE' in src, \
         'a cursor already away at install time (game start, hot reload) is never parked'
+
+
+def _check_private():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('check_private', ROOT / 'tools' / 'check_private.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_no_personal_details_in_tracked_files():
+    """The repository is public (2026-12-18). Before that, five tracked files carried absolute paths with the
+    local account name and the handoff file carried session ids and a city. Tracked files name the user profile
+    as %USERPROFILE% / ${USERPROFILE} / $USERPROFILE and carry no session ids, mail addresses or secrets."""
+    bad = _check_private().scan_tracked()
+    assert not bad, bad
+
+
+def test_private_scanner_catches_each_kind():
+    """The scanner must flag every kind of detail that reached the repository before it went public, and must
+    pass the placeholders the files use instead. Samples are assembled here so this file stays clean."""
+    cp = _check_private()
+    name = 'jdoe' + '42'
+    samples = {
+        'user profile path': ['C:' + chr(92) + 'Users' + chr(92) + name + chr(92) + 'Desktop', '/c/Users/' + name + '/x',
+                              'C:/Users/' + name, '/home/' + name + '/repo'],
+        'session id': ['local_' + '009d3a7f' + '-04a4-4d32-a4e8-0b21ae598f7c', '271bc539' + '-2c3c-47ca-82c7-037c783c185d'],
+        'mail address': [name + '@' + 'gmail.com', 'first.last' + '@' + 'corp.co.uk'],
+        'secret': ['ghp_' + 'a' * 36, 'sk-ant-' + 'b' * 30, '-----BEGIN RSA ' + 'PRIVATE KEY-----'],
+        'local private term': ['lives in ' + 'Springfield'],
+    }
+    for label, texts in samples.items():
+        for text in texts:
+            got = [k for k, _ in cp.scan_text('first line' + chr(10) + text, terms=['springfield'])]
+            assert got == [label], (label, got)
+    clean = ['%USERPROFILE%' + chr(92) + 'Desktop', '$USERPROFILE/Desktop/Repos', '${USERPROFILE}' + chr(92) + 'x',
+             'C:/Users/you/x', 'C:' + chr(92) + 'Users' + chr(92) + 'Public', 'Documents/Paradox Interactive',
+             'Claude <noreply' + '@' + 'anthropic.com>', '1234+name' + '@' + 'users.noreply.github.com', 'sig@0x40']
+    for text in clean:
+        assert cp.scan_text(text, terms=['springfield']) == [], text
+    assert cp.scan_text('a' + chr(10) + 'b' + chr(10) + 'C:/Users/' + name, terms=[])[0][1] == 3
+
+
+def test_private_scanner_runs_where_text_enters_the_repository():
+    """A check that only runs in the test suite finds a leak after it is committed. The same scanner runs on
+    staged files, on the commit message and on the commits of a push (git hooks), and in CI."""
+    hooks = {'pre-commit': 'staged', 'commit-msg': 'message', 'pre-push': 'push'}
+    for hook, mode in hooks.items():
+        body = (ROOT / '.githooks' / hook).read_text(encoding='utf-8')
+        assert 'check_private.py' in body and f' {mode}' in body, hook
+        assert chr(13) not in body, f'{hook}: CRLF line endings break the hook under Git for Windows sh'
+    attrs = (ROOT / '.gitattributes').read_text(encoding='utf-8')
+    assert '.githooks/* text eol=lf' in attrs
+    ci = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+    assert 'check_private.py history' in ci

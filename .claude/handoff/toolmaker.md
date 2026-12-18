@@ -1,0 +1,321 @@
+# Tool maker handoff (update at every milestone)
+
+Last updated: 2026-12-18 (history scrubbed for the public repository; see the last entry)
+
+## Standing instructions from the user (2026-12-14)
+- Goal: win Stellaris. I am the tool maker; the prime-minister session plays (campaign 9, started with `new_game`).
+- English from now on. Save tokens: 200k context cap, early compaction, handoff doc, slim CLAUDE.md.
+- I write specs; well-encapsulated implementation goes to subagents (Sonnet is fine for mechanical work).
+- User approved "commit + merge": I may `git merge --ff-only` my branch into the main checkout. Since 2026-12-18 also `git push origin main` after each merge (user asked; repo private; never binaries / saves / secrets).
+- Layout wish: minimal UI, game left / Claude right, "same window" feel.
+- Coordinate with the minister directly, without the user relaying (user, 2026-12-14: "coordinate yourselves without my
+  supervision", "I grant all the required authorizations"): nudge it to continue when it is idle with work left, e.g.
+  after a usage-limit reset. No auto-resume exists; both sessions stop at the usage limit. My reading of the grant:
+  minister-reported tool gaps (incl. a factions view) may be built without asking; push, model changes, the
+  `GetCursorPos` hook and anything outside fair play still need an explicit yes.
+
+## State (merged into main, nothing in flight)
+- Game v4.6.2 in campaign 9 (UNE, started 2026-12-14 ~03:41), windowed 2000x1392, caption stripped, docked to the
+  Claude window. Dock runs from the main checkout. In-game health check on 4.6.2: 41 pass / 0 fail / 0 skip.
+- 6429a2e: nine signatures relocated for 4.6.2, every sig 1 hit; health check at the main menu 15 pass / 0 fail /
+  23 skip. In-game checks NOT yet run on 4.6.2.
+- Focus-free input (user: "whenever game is made active it interrupts my typing"): nothing activates the game any
+  more (static check `test_nothing_takes_the_focus_from_the_user`). Keys = `keyboard.post_key`; mouse =
+  `game_ui.click` (parks the real cursor ~0.45 s, posts move/down/up). `new_game` = click New Game, click first
+  empire row (UNE; the list remembers the last selection), RETURN, RETURN; warns when the empire is not the UNE.
+  Verified end to end by the minister's first run on fd81488.
+- The running game is never resized (back buffer keeps the launch size; outside resize = stretched picture, clicks
+  miss). Dock moves only and restores the render size; grips are Alt-drag = move only; `launch_game.py --layout`
+  refuses another size while the game runs. docs/re_notes.md "Focus-free input, and why ...".
+- Open offer to the user: in-process `GetCursorPos` IAT hook = clicks with no cursor jump (and live resize with
+  scaled mouse would become possible). Not built; needs a user yes.
+- Hook role registry: `tools/compact_hooks.py setrole <role|clear> --session <id> [--home <checkout>]`
+  (`%LOCALAPPDATA%\stellaris_mcp\roles.json`). The Prime Minister session (ids are not kept in this tracked file: find it by title
+  with `list_sessions`, and its Claude Code id in roles.json) has cwd = MY worktree and is registered as minister with
+  home = main checkout. It waits for the emperor's go before `new_game`.
+- Live code = main checkout `%USERPROFILE%\Desktop\Repos\stellaris-mcp`. Harness guard blocks Write into
+  main's `.claude/` from this session; git merge works. Main has uncommitted minister skill files: leave them.
+- Use main's venv for checks: `$USERPROFILE/Desktop/Repos/stellaris-mcp/.venv/Scripts/python`.
+- Pitfall: `start_session` from a worktree session with cwd = project + `use_worktree:false` lands in the worktree.
+
+- 396123c (merged, live): `lifecycle_status` action; `survey_in_progress` in `system_survey` /
+  `rank_outpost_targets`; econsum 'SCIENCE stuck' = automated with no sub-order only. Minister told.
+
+- f4a52c6 (merged, live): system_survey no longer blanks every planet of a half-surveyed system (system-level
+  dry-run False was used per planet). Open, unexplained: minister saw research stockpile -103/-78/-157 in the
+  `changes` of a paused `adopt_tradition`; asked it to report whether other paused writes show the same.
+
+- 9c76c7b (merged, live, verified 2202.09): leader capacity. `list_leaders` -> `leader_capacity.by_class`
+  (used / max / free, over_by + xp_mult when over); `recruit_leader` -> `leader_capacity` + `over_cap_warning`;
+  cap-exempt pool leaders carry `counts_towards_cap: false`. Max is not in the save: read with console
+  `trigger check_modifier_value` probes (cached per game month) through one narrow whitelist regex in
+  `console.py` `_FAIR_OK`; every other `trigger` stays refused. Over-cap upkeep amount: TODO(RE). Minister told.
+
+- 6cbd452 (merged, live): the research-stockpile question is closed. `*_research` in the country resources is a buffer
+  (monthly income added, dropped at the next payment); `_facts` no longer compares it. Tech progress was never lost.
+  Open: `set_edict map_the_stars` took unity -5.1 against script cost 10 (TODO(RE), docs/re_notes.md).
+
+- ba532ec (merged, live, verified 2203.03): `list_leaders` governor `assigned_to` = planet id + name + `colony_id`
+  (the save's leader `location.id` is the colony id for type planet). Minister told.
+
+## Next
+1. `new_game` focus-free path verified end to end by the minister (03:41, in game after 9s). Nothing owed there.
+2. Write actions on 4.6.2 are only covered by the health check's rejection paths: watch the minister's first
+   real builds / orders / save_game for `confirmed: false`.
+3. Watch whether the game keeps simulating while its window is hidden by the dock (chat minimised).
+
+- Queued fleet orders (merged, see git log "list_fleets: queued orders"): `fleets_of` rows carry `order_target`,
+  `queued_orders_n`, `queued_orders` (fleet `order` block sorted by order_id). Minister gap from the 2205.04 review.
+  Other gap it named, not built: no factions action (needs a user yes; low value this early).
+
+- a70aa40 (merged, live, clean on 2206.05.09): queued outposts. `outpost append` -> `payment` +
+  `queue_payment_warning`; `idle_report` todo `construction_order_dropped` / `queued_builds_exceed_stock`; hook
+  block "[Construction orders]". Positive path only unit-tested (no dropped order seen live yet). Minister told.
+  Still open: `set_edict` unity cost mismatch (needs a minister sample), over-cap leader upkeep TODO(RE),
+  user decisions on a factions action and the `GetCursorPos` hook.
+
+- e90bdbb + bb43607 (merged, live, health check 42 pass / 0 fail on 4.6.2): planet build queues. `planet_queue`
+  (rows in build order, `item_id` = save `construction.item_mgr` key; also in `get_planet` and the tick),
+  `queue_move {planet_id, item_id, to|position}` and `queue_cancel {planet_id, item_id}` (native pipe op
+  `queue_item`, sigs QueueCancelTip / QueueMoveTip / QueueMoveClick = 2 hits by design). Live: dry runs only
+  (2208.03.04). Not yet seen: a real move (top / bottom landing spot) and a real cancel (refund lines in
+  `changes`); asked the minister to report its first real use. Minister told.
+
+- bc56f1d (merged, live; unit-tested only, NOT run live): monthly market orders. `get_empire_summary` ->
+  `monthly_balance` (budget only), `monthly_trades`, `monthly_net`; watchlist `runway` + econsum LOW RUNWAY use the
+  net; `list_monthly_trades.unfilled` + tick `MONTHLY ORDERS:` / `NOT FILLED:` lines. Why the game skipped the CG
+  buy is unproven (TODO(RE), docs/re_notes.md 2026-12-14): (a) buys paid from trade value before the month's income,
+  or (b) max five orders run. Minister told and asked for a six-order sample.
+  Follow-up (minister, live 2208.12.02): new tick lines correct on real data; six orders all ran with ~155 trade, so
+  reading (b) is ruled out and the tool texts now state (a) only (still inferred from saves, TODO(RE)).
+  `queue_cancel` verified live 2208.09.02 (confirmed, 100% refund of an unstarted item); `queue_move` not yet used live.
+
+- 672a6e9 (merged, live): `load_game` AttributeError fixed (`.stdout` had slipped into a comment) + static check.
+  The minister's `load_game` at 14:09 then worked (game pid 11816, parent = explorer route).
+- 2026-12-14 afternoon: the old game was closed at 05:41:53 as "hung" during the Claude desktop app's self-update
+  (forced package shutdown; mechanism unproven, docs/re_notes.md same date). The dock died too and `load_game` did not
+  redo the layout (user: "window does not look docked"). Fixed: `load_game` ends with `_restore_layout()`
+  (`launch_game.py --place-only` via explorer, pythonw); `launch_game.py` launches the game detached as well.
+  `load_game` end to end with the new step: not yet run.
+- User (14:13): "focus is stolen a lot". Measuring with a foreground-change logger (scratchpad `fgwatch.py`) before
+  changing anything. Known one-off focus takers: explorer's console for the .bat, the game window at launch.
+- Focus fix (2026-12-14, user "focus is stolen a lot"): measured, the only thief was `_launch_detached`'s .bat (a
+  Windows Terminal window in the foreground for 0.3 s per load_game / layout restore). Now a .lnk with show command 7;
+  verified no foreground change. Normal play: zero foreground changes in ~8 min. NOT verified: the game's own window
+  at launch (watch the next `load_game`). Watcher script pattern: SetWinEventHook(EVENT_SYSTEM_FOREGROUND) in ctypes.
+
+- Console cost (merged): every `effect` / `trigger` console command holds the game's main thread ~0.33 s (game-side,
+  TODO(RE) why); date probes now cost one effect, `wait_month.py` probes every 1 - 5 s, leader-cap re-read = 1 probe.
+  A native date read would remove the rest (not built). docs/re_notes.md "effect / trigger console commands cost".
+
+- Camera (2026-12-14, user: "not home system, filling screen with empire territory"): pipe op `camera_frame`
+  (native/src/camera.cpp, sigs CameraGoto / CameraHeightToStep / CameraStepReset) writes the galaxy camera's target;
+  `tools/camera_home.py` frames the owned systems' padded box in the HUD-free part of the window (`camera_for`),
+  posts M only to leave a system view. Verified live from a far view and from a system view, no focus taken.
+  `--watch` (launch_game starts it) fires once per 60 s absence. docs/re_notes.md "Galaxy camera".
+- `list_factions` (read-only, actions_factions.py): support / approval / demands per own faction; `met` is null,
+  no leader / unity; faction commands not built (minister said they can wait).
+
+- Proposal direction (merged, see git log "answer_proposal refuses"): rows in our table B with party_b = key_low = us are
+  offers TO us (static, 4.6.2); `list_diplomatic_proposals` rows carry proposer / answerer / direction / awaiting_us and
+  `answer_proposal` refuses everything else. The minister's 2211.03 rows were most likely Tendor's offers, not ours
+  (not proven live). Open: see one incoming offer in the UI next to its row; table A rows are TODO(RE).
+
+- Fleet-upgrade report (2212): list was right; the game's auto-generated corvette design flipped S2PD1 -> S3 -> S2PD1
+  (new id), ships never changed parts. `list_fleet_upgrades` rows now carry `changes` (parts removed / added).
+  Unexplained: fleet 727's paid upgrade (25.6 alloys) left no trace. Open: `query_gamestate ships.<id>` fog-denied
+  for own ships. docs/re_notes.md "the auto-generated design flipped".
+
+- Proposal direction rule verified live 2212.08.25 (two Tendor offers, list b, state 1, a=1 / b=0). `answer_proposal`
+  now returns `answered` (row left the pending table) and a decline comes back `confirmed: true` instead of a warning.
+
+- Starbase queue (merged, see git log "list_starbase_options: under_construction"): queued starbase modules / buildings /
+  upgrades are read from the save; a queued slot is no longer listed as free; unaffordable counts exclude potential / fit
+  failures. Ysum's second anchorage was 90/180 at 2213.01.01 (done ~2213.04.01), nothing was lost.
+
+- Outpost alloys (minister gap 2214.03): `outpost append` `payment` / `queue_payment_warning` cover influence AND alloys
+  (price from `actions_alerts.outpost_price`); any paused write action that spends a resource the queued construction
+  orders then cannot pay returns `queued_orders_warning`. docs/re_notes.md "an outpost is paid in alloys too".
+
+- 2026-12-14 16:34:29: the game exited cleanly (bridge log "detached (process exit)", no crash dump); 20 s later
+  Windows loaded an EasyAntiCheat driver = the user started another game, so they most likely closed Stellaris. Not a
+  tool fault. Last save `minister_c9.sav` 15:58 at 2214.06.01. Both sessions then stopped on the usage limit (reset
+  19:00 local); user said "continue" at ~19:00, minister told to `load_game`. fcfd786 note delivered to the minister.
+  Open from fcfd786: `payment` on a real accepted `outpost append` and `queued_orders_warning` on a real spend are not
+  yet seen in game. Constructor 409 has a duplicate queued outpost (order 19, planet 4067) - minister told.
+- 19:07 relaunch by the minister's `load_game` verified: pid 35020, no signature misses (TraditionDb / DistrictDb /
+  FleetTbl / FleetMergeCmd have 2 hits, same as before), caption stripped, game (0,0,2000,1392) docked left of the
+  chat window (2000..3440), dock process running. `_restore_layout` works after a relaunch.
+
+- 2026-12-14 evening (merged, live): `load_game` names a crash folder only when it is newer than the launch (load #1 at
+  19:03 was an outside close during loading, not a crash; the ntdll "Application Error" record a few seconds after
+  launch is routine and non-fatal). Queued mining / research stations are priced from `@civilian_station_cost` when no
+  paid order is known (load_game clears `civilian_orders.json`); `queued_build_costs` -> `stale` + `stale_build_orders`
+  (station already there / duplicate target), unit-tested only. docs/re_notes.md same date. Minister told.
+
+- Agenda confirmation (merged, unit-tested only): `launch_agenda` confirms by live `agenda_state` ready 1 -> 0, `set_agenda`
+  by the fresh dump's `council_agenda`; both through `read_back_confirmed`. Watch the minister's next launch / set.
+
+- Station targets already building / queued are marked `ordered` in `list_station_targets`, `build_station` warns on a
+  duplicate, tick.py filters them (minister 2215.06). Outpost payment block verified live by the minister; influence
+  75 vs the game's 76 on 2215.03.03 is unexplained (1 point).
+
+- Popup text + station count (merged, see git log "list_popups: description"): `events_db.get` has `desc` /
+  `desc_variants`, option `tooltip` + `effects_shown`; event script comments are stripped before the parse;
+  `list_station_targets.stations_ordered` counts from the fleets' orders. Tooltip-key convention is static-only.
+
+- 2026-12-14 (merged, live): game script files are parsed without their comments (`clausewitz.parse_script`); `list_situations` shows target planet, per-approach offered / tooltip / upkeep / monthly_progress; `set_situation_approach` refuses a not-offered approach; `list_popups` picks the description variant of our empire kind (`when` on each variant otherwise). `close_start_screen` is now marked as a write: never sweep live actions by marker, use an explicit list (my sweep posted one RETURN to the live game at 19:48; nothing was open).
+
+- Description variants (see git log "description variant"): `list_popups` / `answer_event` / the watcher pick the
+  event description whose trigger holds for our country (`events_db.trigger_holds`, `country_facts`, `pick_desc`).
+  273 of 1041 multi-variant events decided; ethics / civics / origin leaves not built. Not yet seen live with a popup.
+
+- 2026-12-15 (merged; see git log "popup text: bracket commands"): popup / watcher text resolves bracket commands,
+  description variant by civics and ship controller, capital via colony id, scripted_loc index (0.04 s). Fixed tools take
+  `*_id` as str or int (needs an MCP server restart to go live). Not seen on a live popup yet. Unbuilt: `GetHomeWorldName`,
+  `GetAllianceName`, `GetSirMadam`.
+
+- 2026-12-17 (merged): shell app `app/` (Electron; `app\start.cmd`; dock `--chat-hwnd`), first-contact popup text,
+  pre-communications names masked under fog, outpost alert "about N" (base 75 is not a floor; exact price probe = TODO,
+  needs a loaded game). Minister shows in the app's pane only with Remote Control on (asked the user).
+
+- bf1046c (merged, live, verified 2026-12-17): shell app layout pinned. With `--chat-hwnd` the dock uses
+  `wl.pinned_plan` (game (0,0,2000,1392), app (2000,0,3440,1392)); pushed both windows to the drifted position and
+  they came back within 2.5 s. Strip is no drag region. App runs from main as my background task `b5g6pv316`
+  (`STELLARIS_SHELL_INACTIVE=1`). Minister nudged 2026-12-17 to `load_game` and continue campaign 9.
+  Open with the user: Remote Control on the minister session (so it shows in the app's chat column); a SetParent
+  embedding experiment at the main menu (untested; expected to tie chat typing to the game's main thread).
+
+## 2026-12-17 (late): save fix + shell app lock/mute/away, all merged and live
+- 3a919b2: `save_game` waits for a save in flight before any state dump (a dump within ~0.3 s made the game drop the
+  save), retries, reports `attempts`. `save_guard.py`; static check = one dump issuer.
+- bd410ef: shell app (`app/`, Electron, run from the MAIN checkout: `cd $M/app && ./node_modules/electron/dist/electron.exe .`;
+  it spawns `tools/window_dock.py`). Lock overlay with glow + "Take control", strip Lock / Mute buttons
+  (`tools/game_audio.py`), game hidden while the user works in another program (it keeps simulating),
+  `keyboard.hold_shown` for tools that must click (only `new_game`), sidebar filtered to "Prime Minister" + "Tooling".
+  Details: docs/re_notes.md "2026-12-17: shell app - game lock ...". Passive live checks passed; the glow was not
+  looked at by eye. Known gap: Alt-Tab to the game lets the keyboard through (mouse-only lock).
+- The app runs as my background task (started 22:55 with STELLARIS_SHELL_INACTIVE=1). If it is gone, the game stays
+  hidden until the app (or `tools/window_dock.py`) runs again.
+- "Tooling" (me) has Remote Control off, so it is not in the app's sidebar; ask the user before turning it on.
+- Open minister gaps: pre-FTL popup name unresolved ('Fareen Society_Name'); `watchlist_add` free-text `check`
+  rejected with a Chinese-only error.
+
+- de89c1e (merged, live): localisation loader reads lines with a trailing `# comment` and keys with an apostrophe
+  (pre-FTL names showed 'Inari Society_Name'; 1261 + 60 English keys were missing); `watchlist_add` takes a free-text
+  `check` as a plain reminder. Both were minister-reported gaps. 179 unit tests pass. Shell app still runs as my
+  background task be0esvke3 from the main checkout (bd410ef code).
+- d1f5926 (merged, live, checked with list_countries at 2226.12): text that is a bare `$OTHER_KEY$` reference is
+  followed (country 24 = 'Baloryz'). Minister told (queued). Open: glow not judged by eye; Alt-Tab to the game lets
+  the keyboard through (mouse-only lock); my session is not in the app sidebar until Remote Control is on for it
+  (needs a user yes).
+
+## 2026-12-17 (usage limit hit mid-turn)
+- Merged and live: c998e0b (starbase_queue_cancel, outpost-upgrade capacity guard), 57bac49 (build_station re-issue +
+  replace_current; not live-verified), 42e2f54 (popup option names per empire; shell app starts the camera watcher with
+  its dock, from the next app start), d085ec8 (numbered names = "3rd Fleet", seen live; MIA rows `mia {type, what,
+  back_on, returns_to}` in fleets_of / fleet_orders / econsum, unit-tested only). Minister told about all four.
+- OPEN: `mia.back_on` = movement_manager.path.date said 2228.11.29 for fleet 372, but on 2228.06.02 the ship was back
+  and surveying. Check on the next MIA ship whether path.date is the return date at all; fix or rename the field.
+- Observation-post mission setter: TODO(RE), see docs/re_notes.md 2026-12-17. Needs a recorded UI click on a test game.
+- Camera watcher (tools/camera_home.py) was down; started by hand 2026-12-17. Shell app = background task be0esvke3.
+- User questions answered: this Tooling session is not in the app's side panel because its Remote Control is off (do
+  not turn it on without a yes).
+
+- 2026-12-18, 6ac24d7 (merged, pushed, core live, health 42 pass): map drift fixed. SDL put its mouse on the window edge
+  at WM_MOUSELEAVE and the game edge-scrolled for as long as the cursor was away; the window hook now parks SDL's mouse
+  at the client centre after a leave and once at install. Verified live (no drift 15 s after reload). Not verified
+  after a real posted click. docs/re_notes.md 2026-12-18.
+- 2026-12-18 user direction (memory `agent-swarm-model-tiers`): top-level sessions stay Fable 5.2 / Opus 5.5 high;
+  cheap agents implement (I spec + verify, e2e); sub-ministers for routine input-heavy work (trading). Not built yet.
+- Minister gaps still open: `shipyard_queue {starbase_id}` read; `rank_outpost_targets` Uzun (167) says
+  unsurveyed_planets 0 while the game says not fully surveyed; construction-orders hook predicted the wrong survivor of
+  duplicate outpost orders (1574 vs 409 at Paraggir 575). Also open: `mia.back_on` accuracy; observation-post mission
+  setter TODO(RE).
+
+- 41bf870 (merged, pushed, live, minister told 2026-12-18): `shipyard_queue` read action; `rank_outpost_targets` survey
+  columns (`survey_complete_per_game`, `first_surveyed_by_other_empire`, `unsurveyed_is_minimum`; save keeps only the first
+  surveyor); duplicate build orders name both ships, no survivor predicted. Built by a Sonnet agent, verified by me:
+  ruff clean, 223 unit tests, live read checks (Sol queue empty, Uzun 167 / Yeelon 153 show minimum 1 and the game refuses).
+  Not seen live: one of our yards with a queued ship; a real duplicate order. Tie-break TODO(RE).
+- 11689e4: README.md added (user side quest). Setup steps are written from the repo's scripts, not from a clean-machine run.
+
+- cb1bdc7 (merged, pushed, live; verified read-only on campaign 9 at 2233.02-05): layered status for the minister and its
+  Sonnet sub-ministers. `tick.py --brief | --domain a,b | --since last|DATE | --reader NAME | --set-floor RES=N|none |
+  --floors` (logic in `tick_lib.py`, state `tick_state.json`), `steward_report.py add|show` (hand-back file
+  `steward_report.json`), reminder hook injects only changed / due items after the first full one (key = session +
+  `agent_id`; cache + lock per checkout). Minister told (message queued). Known gaps, not built: `pause=?` in the header
+  (no read action reports pause), no leader changes in `--since`, no outpost cost, no alert for "no commander" / MIA.
+  Not verified: the hook on a real sub-agent prompt. Nothing in flight.
+
+- 07c6462 + 9e54a25 (merged, pushed, live; minister told 2026-12-18): paused flag read from the game (sig GamePausedFlag
+  1 hit; minister confirmed paused=false while running and true while paused, 2234.08-11; tick header not looked at while running); `list_build_options` rows carry
+  `adds_jobs` / `jobs_added` / `upkeep` / `*_conditional` from `building_defs.py` (definition files; workforce units,
+  100 = one job; empire-type + civic triggers decided, others conditional). Live read on planet 239 clean.
+  `_py_recursion` now follows `self.m()`; 5 older recursive methods frozen in `_KNOWN_RECURSIVE_METHODS`.
+- Nothing in flight. Open offers needing a user yes: 2-hourly minister restart check, `GetCursorPos` hook, SetParent embed.
+
+- a45072a (merged, pushed, live; minister told 2026-12-18): popups the window hook never sees (first contact) get
+  their shown options from the event script (`events_db.option_state`); `list_popups` rows carry `shown_source`
+  game / script / null; `answer_event` needs `force` only for undecided options. Watcher builds its line from the
+  same view (fills option count / keys from the definition). 16 unit tests + read-only check on
+  `first_contact_critters.15`; answering one live NOT verified. Undecided leaves: `is_homicidal` (via
+  `has_menace_perk`), `has_policy_flag`. Native first-contact window route: TODO(RE). The two watcher processes
+  started 12-18 06:44 run the old `watch_events.py` until the minister restarts them.
+
+- set_research hint (merged, pushed 2026-12-18): a refused `set_research` returns `hint` (area busy -> names
+  `switch_research`; already researching; not an option). Helper `actions_reports.research_refusal_hint` is live;
+  the `server.py` part needs the next MCP server restart. Minister told and has already switched with `switch_research`
+  (society = tech_galactic_ambitions at 2237.09.03). Refused-call path through the server not run live yet.
+
+- bd2c155 (merged, pushed, read-only verified on Earth): `list_build_options` -> `zones` summary and
+  `replace_building_id` listing; `build` shares `_replace_target`. Earlier claim "validator looser than UI" was wrong:
+  the government zone was full 6/6. Not verified: a real replacement order.
+- 16299e5 (merged, pushed, read-only verified 2239.03.04): `resettle_pops` dry run returns `preview` (cost from
+  `common/pop_categories`, before cost multipliers) and under the forbidding policy `blocked_by` + `policy`.
+  Not verified: previewed cost vs a real move. Minister told about both (2026-12-18).
+- SHIPPED b344df0 (merged, pushed, live): `demolish_district {planet_id, type, dry_run}`. Reload done with the game held
+  at 2240.08.03, health 43 pass / 0 fail, `sig DistrictDemolishUi: 1 hit(s)`. Verified with dry runs only; a REAL
+  demolish is unverified (minister asked to report level_before / level_after / demolished on first use).
+- SHIPPED 28bc15b (merged, pushed, live): fleet rows carry `movement` + `arrives` + `arrives_in_days`
+  (`movement_manager.path.date` while state != move_idle). Colony ship 1924 "stalled" report = slow ship on a 2.5-year
+  route; arrival date 2240.11.01 held in the saves since 2239.01 and it was in Zoldiore on 11.04. Minister told
+  (message queued 08:40, not confirmed read). Not checked: that colonisation of planet 4246 starts.
+- Minister released after the reload (08:20). Electron shell = my background task be0esvke3, still running.
+
+- SHIPPED 6871d2f (merged, pushed, live read check OK at 2241.05.04): tick stall check. `fleet_orders` passes
+  `movement` / `arrives` / `arrives_in_days` / `position` (it had dropped them); tick fleet domain prints `UNDER WAY`;
+  `diff_facts` says "has not moved since" only when two snapshots are >= 30 days apart with identical position +
+  movement text. Autosaves showed no real stall (fleet 2 was on schedule), so the stall line is unverified live.
+  Minister told.
+
+- 1896b0d (merged, pushed, live; core reloaded 08:43, health 44 pass): `start_special_project {project_id, dry_run}` =
+  Situation Log "Research" for shipless projects (sig `SpecialProjectStartCmd`, 1 hit). Dry run on project 6 accepted;
+  the REAL start is not verified - the minister was asked to report `changes` and whether days_left / progress then
+  shows. Action refuses needs-ship / unknown / not-open projects itself (the game validator does not).
+
+- 34e557d (merged, pushed, live; dry run checked on the campaign at 2242.08): a shipless special project is researched by
+  the field named by its `department`; it leads `<area>_queue` and the technology behind it is frozen until the project
+  ends (saves only, docs/re_notes.md 2026-12-18). `start_special_project` dry run returns `research_effect`; a project
+  already queued is refused; `list_special_projects` rows carry `in_research`; `research_advice` / `get_research` read a
+  project at the front as a project. Not verified: `set_research` switching back, project cost scaling. Minister told.
+
+- 2026-12-18, the repository is PUBLIC (user: "let's make the repo public", "Scrub first and then make public").
+  History was rewritten before publication: the account name in old blobs became `you`, this handoff file was dropped
+  from every earlier commit and re-added clean. **Every commit hash written above this entry (and in docs/re_notes.md
+  before this date) is from the pre-publication history and no longer resolves: find the commit by its subject,
+  `git log --grep "<words>"`.** The old history is kept only in a private archive repository and in local reflogs.
+  Rules from now on: no account paths (`%USERPROFILE%` / `$USERPROFILE` / `${USERPROFILE}`), no session ids, no mail
+  addresses, no names of places or people, no secrets in tracked files or commit messages. `tools/check_private.py`
+  enforces it in `.githooks` (pre-commit, commit-msg, pre-push; `git config core.hooksPath .githooks` is set for this
+  clone), in the unit suite and in CI over every commit. Own words to refuse: `.git/info/private_terms.txt`.
+  Session ids live in `%LOCALAPPDATA%\stellaris_mcp\roles.json` and in `list_sessions`, never here.
+  `.mcp.json` / `.claude/settings.json` use the profile variable; hooks run under Git Bash (checked: python <- bash <-
+  claude). Not yet checked: the stellaris MCP server starting from the new `.mcp.json` in a NEW app session.
+  No licence file: the user has not chosen one.
+
+## Queued by the user (2026-12-18, "when tokens are available")
+1. Make the side panel of the shell app (`app/`) prettier.
+2. Timelapse recording for demos (capture the game window without taking focus, assemble a video / GIF).
+3. Record one timelapse (any period) and add it to the repository (keep it small; it is game footage, so the README
+   disclaimer line about "no game content" needs a matching word).

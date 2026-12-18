@@ -112,8 +112,30 @@ planet_event = {
 	desc = { text = test.40.desc.ind trigger = { controller = { is_industrialist_test = yes } } }
 	option = { name = test.42.A }
 }
+first_contact_event = {
+	id = test.43
+	title = test.43.name
+	desc = { text = test.43.desc trigger = { exists = event_target:known_planet } }
+	desc = { text = test.43.desc.no trigger = { NOT = { exists = event_target:known_planet } } }
+	option = { name = test.43.B }
+	option = {
+		name = { trigger = { owner = { is_xenophile_test = yes } } text = TEST_FASCINATING }
+		name = { trigger = { owner = { is_xenophobe_test = yes } } text = TEST_WORRYING }
+		name = { trigger = { owner = { is_xenophile_test = no is_xenophobe_test = no } } text = test.43.A }
+		custom_tooltip = test.43.tt
+	}
+}
 '''
 LOC = '''l_english:
+ test.43.name:0 "Contact"
+ test.43.desc:0 "Probes at the planet [known_planet.GetName]."
+ test.43.desc.no:0 "Probes in the [known_system.GetName] system."
+ test.43.A:0 "Interesting."
+ test.43.B:0 "Attack."
+ test.43.tt:0 "Talks begin."
+ TEST_FASCINATING:0 "Fascinating."
+ TEST_FASCINATING.tooltip:0 "We like them."
+ TEST_WORRYING:0 "Worrying."
  test.5.name:0 "The Mysterious Labyrinth"
  test.5.desc:1 "Our colonists on [This.GetName] found a §Ystructure§!."
  test.5.A:0 "Send a team to investigate."
@@ -171,6 +193,8 @@ loop_a = { loop_b = yes loop_b = yes }
 loop_b = { loop_a = yes loop_a = yes }
 is_wilderness_empire = { has_origin = origin_wilderness }
 is_industrialist_test = { OR = { has_valid_civic = civic_ind_test has_valid_civic = civic_corp_ind_test } }
+is_xenophile_test = { OR = { has_ethic = ethic_xenophile has_ethic = ethic_fanatic_xenophile } }
+is_xenophobe_test = { OR = { has_ethic = ethic_xenophobe has_ethic = ethic_fanatic_xenophobe } }
 '''
 # GetResearchers has the shape of the game's own (common/scripted_loc/00_scripted_loc.txt, 4.6.2)
 SCRIPTED_LOC = '''
@@ -617,3 +641,83 @@ def test_first_contact_popup_names_our_envoy_and_the_contact(game, monkeypatch):
     monkeypatch.setattr(config, 'LANGUAGE', 'english')
     ruler = events_db.TextScope(_ContactSnap(), {'type': 'country', 'id': 0}, _snap_facts(), 'country_event')
     assert ruler.text('[This.Ruler.GetName] [This.Ruler.GetHisHer]') == 'Anna Ruiz [This.Ruler.GetHisHer]'   # no gender read
+
+
+P43 = {'player_event_id': 95, 'key': 'test.43', 'n_options': 2,
+       'option_keys': ['test.43.option.0', 'test.43.option.1'], 'shown_options': [0, 1]}
+
+
+def _snap43(local=('known_system',), world=()):
+    """Popup 95 as first_contact.15 sat in the save of 2227.06: scope = { type=first_contact id from={ type=country
+    saved_event_target={ type id name } } }; the save's top-level saved_event_target section = the global targets."""
+    targets = [{'type': 'galactic_object', 'id': 77, 'name': n} for n in local]
+
+    class Snap(_ContactSnap):
+        DATA = {**_ContactSnap.DATA,
+                'player_event': [{'id': 95, 'event': 'test.43', 'country': 0, 'scope': {
+                    'type': 'first_contact', 'id': 5, 'from': {'type': 'country', 'id': 0, 'saved_event_target': targets}}}],
+                'saved_event_target': [{'type': 'planet', 'id': 12, 'name': n} for n in world]}
+    return Snap()
+
+
+def test_option_with_several_names_shows_the_one_for_our_empire(game):
+    """Minister 2227 (first_contact.15): the second option came back with key and text None. Its name is three
+    `name = { trigger text }` blocks (xenophile / xenophobe / neither); the window shows the one whose trigger holds."""
+    o = events_db.get('test.43')['options'][1]
+    assert o['key'] is None and o['text'] is None
+    assert [v['text'] for v in o['name_variants']] == ['Fascinating.', 'Worrying.', 'Interesting.']
+    assert all(set(v) <= {'key', 'text', 'conditional', 'when'} for v in o['name_variants'])
+    import json
+    json.dumps(events_db.get('test.43'))
+    row = actions_events._popup_view(P43, _snap_facts(), _snap43())['options'][1]      # our country is xenophile
+    assert row['text'] == 'Fascinating.' and 'name_variants' not in row
+    assert row['tooltip'] == ['We like them.', 'Talks begin.']     # the picked name's own .tooltip key comes first
+    phobe = {**_snap_facts(), 'ethics': frozenset(('ethic_xenophobe',))}
+    assert actions_events._popup_view(P43, phobe, _snap43())['options'][1]['text'] == 'Worrying.'
+    plain = {**_snap_facts(), 'ethics': frozenset(('ethic_militarist',))}
+    row = actions_events._popup_view(P43, plain, _snap43())['options'][1]
+    assert row['text'] == 'Interesting.' and row['tooltip'] == ['Talks begin.']
+    # nothing known about our country: all three are listed with their conditions, none is guessed
+    row = actions_events._popup_view(P43)['options'][1]
+    assert row['text'] is None and len(row['name_variants']) == 3 and 'is_xenophobe_test' in row['name_variants'][1]['when']
+    assert actions_events._popup_view(P43, _snap_facts(), _snap43())['options'][0]['text'] == 'Attack.'
+    import watch_events
+    watch_events_facts = _snap_facts()
+    import pytest as _pt
+    mp = _pt.MonkeyPatch()
+    try:
+        mp.setattr(watch_events, 'our_facts', lambda: watch_events_facts)
+        mp.setattr(watch_events, 'our_snapshot', lambda: None)
+        assert watch_events.describe(P43)['options'][1]['text'] == 'Fascinating.'
+        mp.setattr(watch_events, 'our_facts', lambda: None)
+        assert watch_events.describe(P43)['options'][1]['text'] == 'Fascinating. / Worrying. / Interesting.'
+    finally:
+        mp.undo()
+
+
+def test_description_variant_is_decided_from_the_popups_saved_targets(game):
+    """Minister 2227 (first_contact.15): both descriptions were listed, each behind `exists = event_target:known_planet`
+    or its negation. The targets an event saves are in the popup's scope in the save, so the window's choice is known."""
+    v = actions_events._popup_view(P43, _snap_facts(), _snap43())
+    assert v['desc'] == 'Probes in the Iswyria system.' and 'desc_variants' not in v
+    v = actions_events._popup_view(P43, _snap_facts(), _snap43(local=('known_system', 'Known_Planet')))
+    assert v['desc'].startswith('Probes at the planet') and 'desc_variants' not in v
+    # a target of that name saved globally, not by this popup: not decided here
+    v = actions_events._popup_view(P43, _snap_facts(), _snap43(world=('known_planet',)))
+    assert v['desc'] is None and len(v['desc_variants']) == 2
+    assert v['desc_variants'][1]['text'] == 'Probes in the Iswyria system.'
+    # no snapshot with this popup: the scope is unknown, so is the choice
+    assert len(actions_events._popup_view(P43, _snap_facts())['desc_variants']) == 2
+    assert len(actions_events._popup_view(P43, _snap_facts(), FakeSnap())['desc_variants']) == 2
+    f = {**_snap_facts(), 'event_targets': frozenset(('known_system',)), 'global_event_targets': frozenset()}
+    trig = events_db.get('test.43')['_desc_triggers']
+    assert events_db.trigger_holds(trig[0], f, False) is False and events_db.trigger_holds(trig[1], f, False) is True
+    assert events_db.trigger_holds(trig[0], _snap_facts(), False) is None
+    import watch_events
+    import pytest as _pt
+    mp = _pt.MonkeyPatch()
+    try:
+        mp.setattr(watch_events, 'our_snapshot', lambda: _snap43())
+        assert watch_events.describe(P43)['desc'] == 'Probes in the Iswyria system.'
+    finally:
+        mp.undo()

@@ -64,6 +64,9 @@ def _popup_view(p: dict, facts: dict | str | None = None, snap=None) -> dict:
     dangers = [o.get('danger') or [] for o in d['options']] if aligned else []
     shown = p.get('shown_options')
     prefix = f"{p['key']}.option."
+    # the popup's own scope first: its saved event targets decide `exists = event_target:...` in the triggers below
+    ts = events_db.text_scope(snap, p.get('player_event_id'), d, facts if isinstance(facts, dict) else None)
+    facts = events_db.target_facts(facts, ts)
     opts = []
     for i, k in enumerate(p.get('option_keys', [])):
         opts.append({'index': i, 'key': k[len(prefix):] if k.startswith(prefix) else k,
@@ -73,6 +76,15 @@ def _popup_view(p: dict, facts: dict | str | None = None, snap=None) -> dict:
             opts[-1]['DANGER'] = dangers[i]
         if aligned:
             opts[-1].update(events_db.option_extras(d['options'][i]))
+            if d['options'][i].get('name_variants'):
+                # several names, each with a trigger (first_contact.15): the one for our empire, else all of them
+                name = events_db.pick_option_name(d, i, facts)
+                if name is None:
+                    opts[-1]['name_variants'] = d['options'][i]['name_variants']
+                else:
+                    opts[-1]['text'] = name['text']
+                    if name.get('tooltip'):
+                        opts[-1]['tooltip'] = [name['tooltip']] + list(opts[-1].get('tooltip') or [])
     out = {'player_event_id': p['player_event_id'], 'event': p['key'],
            'title': d.get('title') if d else None, 'desc': d.get('desc') if d else None,
            'kind': d.get('kind') if d else None,
@@ -80,14 +92,13 @@ def _popup_view(p: dict, facts: dict | str | None = None, snap=None) -> dict:
            'options': [o for o in opts if o['shown']] if isinstance(shown, list) else opts}
     if d and d.get('desc_variants'):
         # several descriptions, each with a trigger: the window shows one. Decided here when every trigger can be
-        # evaluated for our country (empire kind, country flags, species portrait, the game's scripted triggers);
-        # otherwise all are listed with their condition (`when`).
+        # evaluated for our country (empire kind, country flags, species portrait, the game's scripted triggers) or
+        # from the popup's saved event targets; otherwise all are listed with their condition (`when`).
         picked = events_db.pick_desc(d, facts)
         if picked is not None:
             out['desc'] = picked
         else:
             out['desc_variants'] = d['desc_variants']
-    ts = events_db.text_scope(snap, p.get('player_event_id'), d, facts if isinstance(facts, dict) else None)
     if ts is not None:      # new objects throughout: `d` is the cached event
         out['title'], out['desc'] = ts.text(out['title']), ts.text(out['desc'])
         if out.get('desc_variants'):
@@ -97,6 +108,8 @@ def _popup_view(p: dict, facts: dict | str | None = None, snap=None) -> dict:
             o = {**o, 'text': ts.text(o.get('text'))}
             if isinstance(o.get('tooltip'), list):
                 o['tooltip'] = [ts.text(t) for t in o['tooltip']]
+            if o.get('name_variants'):
+                o['name_variants'] = [{**v, 'text': ts.text(v.get('text'))} for v in o['name_variants']]
             opts.append(o)
         out['options'] = opts
         if ts.notes:        # a command left as written whose scope can still be named

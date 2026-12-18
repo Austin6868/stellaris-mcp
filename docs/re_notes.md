@@ -2085,3 +2085,21 @@ and nothing could take it back.
   only. Built and unit-tested; the live two-step is NOT yet verified (it changes the minister's game), and whether a
   cancelled in-progress station refunds its cost is not observed.
 - Not handled: the same refusal for outposts, observation posts and survey orders.
+
+## 2026-12-17: popup options with several names; `exists = event_target:` in a description trigger
+- An event option's `name` has the same two shapes as `desc`: a key, or several `name = { trigger = {..} text = key }`
+  blocks (first_contact.15: xenophile / xenophobe / neither). `events_db.get()` read only the single shape, so such an
+  option came back with key and text None and nothing else (minister, 2227). Now: `name_variants` (key, text,
+  conditional, when); `pick_option_name` decides with the rule of `pick_desc` (every trigger decided, exactly one
+  holds); the picked name's own `<key>.tooltip` text, when the files have one, leads the option's tooltip list.
+- `exists = event_target:<name>` in a variant's trigger asks the popup, not the current scope. Decided from the
+  popup's saved targets (`TextScope.targets`, the `saved_event_target` entries along the player_event `from` chain):
+  saved there -> True; neither there nor in the save's top-level `saved_event_target` -> False; only global, or the
+  popup's scope not read -> undecided (whether a global target answers in an event scope was NOT checked in game).
+  `events_db.target_facts(facts, ts)` adds both name sets; `_popup_view` and `watch_events.describe` build the scope
+  before picking. The watcher's dump is often older than a popup that has just opened: then all variants are listed,
+  `list_popups` (which exports) decides.
+- Verified: unit tests only (fake event test.43). Not seen on a live popup yet.
+- Shell app: `startDock()` now also spawns `camera_home.py --watch`. Cause of "not focused on the empire": the game
+  was already running when the app opened, so `launch_game.py` (the only starter) never ran. Takes effect at the next
+  app start; a second watcher exits by itself.

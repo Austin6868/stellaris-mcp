@@ -247,3 +247,11 @@ def test_the_lock_overlay_never_takes_the_keyboard():
     assert "default-src 'none'" in html and 'data-cmd="unlock"' in html
     strip = (app / 'index.html').read_text(encoding='utf-8')
     assert 'data-cmd="lock"' in strip and 'data-cmd="mute"' in strip, 'lock and mute sit on the strip, outside the glow'
+
+
+def test_shell_app_starts_the_camera_watcher():
+    """2026-12-17 ("and we are focused on the empire?"): the game was already running when the shell app opened, so
+    launch_game.py never ran and no watcher framed the territory. The app starts it with its dock; a second watcher
+    exits by itself (camera_home's mutex)."""
+    main = (ROOT / 'app' / 'main.js').read_text(encoding='utf-8')
+    assert re.search(r"tool\('camera_home\.py'\), '--watch'", main)

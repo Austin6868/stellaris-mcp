@@ -66,19 +66,30 @@ def describe(ev: dict) -> dict:
     if d:
         out['title'] = d.get('title')
         out['kind'] = d.get('kind')
+        facts = our_facts()
+        # the popup's scope, when the dump on disk already holds this popup (one that has just opened usually is not in
+        # it yet: list_popups exports and decides). It resolves the [Scope.GetName]-style commands of the text and
+        # tells which event targets the popup saved (`exists = event_target:...` in a description's trigger).
+        ts = None
+        names = any(o.get('name_variants') for o in d.get('options', []))
+        if ev.get('key') and (d.get('desc_variants') or names or events_db.has_commands(ev['key'])):
+            s = our_snapshot()
+            ts = events_db.text_scope(s, ev.get('player_event_id'), d, facts) if s is not None else None
+        facts = events_db.target_facts(facts, ts)
         desc = d.get('desc')
         if not desc and d.get('desc_variants'):
             # several variants: the one whose trigger holds for our country (minister 2219.10: the first one printed was
             # the text for non-human empires); all of them when that cannot be decided
-            desc = events_db.pick_desc(d, our_facts()) or ' / '.join(v['text'] for v in d['desc_variants'] if v.get('text'))
-        opts = [{'index': i, 'text': o.get('text') or o.get('key'), **events_db.option_extras(o)}
-                for i, o in enumerate(d.get('options', []))]
-        # [Scope.GetName]-style commands: resolved when the dump on disk already holds this popup (a popup that has just
-        # opened usually is not in it yet: the text then stays as written, list_popups exports and resolves)
-        ts = None
-        if ev.get('key') and events_db.has_commands(ev['key']):
-            s = our_snapshot()
-            ts = events_db.text_scope(s, ev.get('player_event_id'), d, events_db.our_facts(s)) if s is not None else None
+            desc = events_db.pick_desc(d, facts) or ' / '.join(v['text'] for v in d['desc_variants'] if v.get('text'))
+        opts = []
+        for i, o in enumerate(d.get('options', [])):
+            row = {'index': i, 'text': o.get('text') or o.get('key'), **events_db.option_extras(o)}
+            if o.get('name_variants'):      # several names, one per kind of empire (first_contact.15)
+                name = events_db.pick_option_name(d, i, facts)
+                row['text'] = name['text'] if name else ' / '.join(v['text'] or v['key'] for v in o['name_variants'])
+                if name and name.get('tooltip'):
+                    row['tooltip'] = [name['tooltip']] + list(row.get('tooltip') or [])
+            opts.append(row)
         if ts is not None:
             out['title'] = ts.text(out['title'])
             desc = ts.text(desc)

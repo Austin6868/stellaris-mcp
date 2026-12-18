@@ -104,6 +104,10 @@ function startDock() {
   dock = spawn(python(true), [tool('window_dock.py'), '--chat-hwnd', hwnd],
     { cwd: REPO, stdio: 'ignore', windowsHide: true })
   dock.on('error', (err) => console.error('dock:', err.message))
+  // the camera watcher frames the empire while nobody is at the game; launch_game.py starts it too, but not when the
+  // game was already running as this app opened. A second watcher exits by itself.
+  spawn(python(true), [tool('camera_home.py'), '--watch'],
+    { cwd: REPO, detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref()
   dock.on('exit', () => {
     dock = null
     sendStatus()

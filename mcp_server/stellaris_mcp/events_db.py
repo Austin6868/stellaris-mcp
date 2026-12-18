@@ -134,15 +134,17 @@ _NOT_EFFECTS = frozenset(('name', 'icon', 'trigger', 'allow', 'exclusive_trigger
                           'default_hide_option', 'is_dialog_only', 'response_text', 'tag', 'custom_gui', 'sound'))
 
 
-def _descriptions(desc) -> list[dict]:
+def _descriptions(desc, keys: bool = False) -> list[dict]:
     """`desc = key` or one / several `desc = { text = key trigger = { ... } }`: [{'text', 'conditional', 'when'}] in file
-    order; `when` is the variant's trigger as script and `_trigger` the parsed block (only on a conditional one)."""
+    order; `when` is the variant's trigger as script and `_trigger` the parsed block (only on a conditional one).
+    An option's `name` has the same two shapes (first_contact.15: three names, one per ethic); `keys` adds the
+    localisation key of each as 'key'."""
     out = []
     for v in (desc if isinstance(desc, Repeated) else [desc]):
         key = v if isinstance(v, str) else (v.get('text') if isinstance(v, dict) else None)
         if isinstance(key, str) and key:
             trig = v.get('trigger') if isinstance(v, dict) else None
-            out.append({'text': _loc(key), 'conditional': trig is not None})
+            out.append({**({'key': key} if keys else {}), 'text': _loc(key), 'conditional': trig is not None})
             if trig is not None:
                 out[-1]['when'] = _script(trig) if isinstance(trig, dict) else str(trig)
                 out[-1]['_trigger'] = trig
@@ -270,6 +272,19 @@ def _leaf(k: str, v, facts: dict) -> bool | None:
     return None
 
 
+def _target_saved(name: str, facts: dict) -> bool | None:
+    """`exists = event_target:<name>` for the open popup. facts['event_targets'] = the names saved in the popup's own
+    scope (save: player_event scope, `saved_event_target` along the `from` chain), facts['global_event_targets'] = the
+    names in the save's top-level saved_event_target section; both lower-case, both set by target_facts(). Saved by the
+    popup -> True; in neither -> False; only the global one, or the popup's scope not read -> None (whether a global
+    target answers here was not checked against the game: 2227.06, first_contact.15 had only local ones)."""
+    local, world = facts.get('event_targets'), facts.get('global_event_targets')
+    if local is None or world is None:
+        return None
+    name = name.lower()
+    return True if name in local else None if name in world else False
+
+
 def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | None = None) -> bool | None:
     """Does this trigger block hold for our country? None = undecided. A country fact counts only where the scope is
     known to be our country: at the root of a country_event, inside `owner = { }`, or inside `controller = { }` when
@@ -303,6 +318,9 @@ def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | Non
             sub = ['AND', False, _pairs(v), 0, [], True]
         elif k not in _KIND_TRIGGERS and k in scripted and isinstance(v, str) and v in ('yes', 'no'):
             sub = ['AND', v == 'no', _pairs(scripted[k]), 0, [], f[5]]
+        elif k == 'exists' and isinstance(v, str) and v.lower().startswith('event_target:'):
+            f[4].append(_target_saved(v[len('event_target:'):], facts))     # asks the popup, not the current scope
+            continue
         else:
             f[4].append(_leaf(k, v, facts) if f[5] else None)
             continue
@@ -317,11 +335,15 @@ def pick_desc(d: dict | None, facts: dict | str | None) -> str | None:
     exactly one holds. Anything else (a trigger about something not read here, two that hold, no facts) -> None, and the
     caller lists the variants with their conditions instead of guessing. `facts` = country_facts(); a bare empire kind
     ('regular' / 'hive' / 'machine') is accepted too."""
-    variants = (d or {}).get('desc_variants') or []
-    trigs = (d or {}).get('_desc_triggers') or []
+    v = _pick_variant(d, (d or {}).get('desc_variants'), (d or {}).get('_desc_triggers'), facts)
+    return v['text'] if v else None
+
+
+def _pick_variant(d: dict | None, variants, trigs, facts: dict | str | None) -> dict | None:
+    variants, trigs = variants or [], trigs or []
     if isinstance(facts, str):
         facts = {'kind': facts}
-    if not variants or not isinstance(facts, dict) or len(trigs) != len(variants):
+    if not d or not variants or not isinstance(facts, dict) or len(trigs) != len(variants):
         return None
     root_is_country = d.get('type') == 'country_event'
     held = []
@@ -331,7 +353,41 @@ def pick_desc(d: dict | None, facts: dict | str | None) -> str | None:
             return None
         if h:
             held.append(v)
-    return held[0]['text'] if len(held) == 1 else None
+    return held[0] if len(held) == 1 else None
+
+
+def pick_option_name(d: dict | None, index: int, facts: dict | str | None) -> dict | None:
+    """For an option with several `name = { trigger text }` blocks (get(): 'name_variants'): the one the window shows to
+    our empire, as {'key', 'text', 'tooltip'?} - same rule as pick_desc (every trigger decided, exactly one holds), else
+    None. 'tooltip' = the text of that name's own `<key>.tooltip` localisation key when the game files have one."""
+    try:
+        o = d['options'][index]
+    except (TypeError, KeyError, IndexError):
+        return None
+    v = _pick_variant(d, o.get('name_variants'), o.get('_name_triggers'), facts)
+    if not v:
+        return None
+    out = {'key': v['key'], 'text': v['text']}
+    if f"{v['key']}.tooltip" in table():
+        out['tooltip'] = _loc(f"{v['key']}.tooltip")
+    return out
+
+
+def target_facts(facts: dict | str | None, ts) -> dict | str | None:
+    """`facts` plus what the open popup's scope tells a trigger (`ts` = text_scope() of that popup): the names of the
+    event targets it saved and the names of the global ones. Without a scope `facts` comes back unchanged and
+    `exists = event_target:...` stays undecided."""
+    if ts is None:
+        return facts
+    world = set()
+    try:
+        for t in _listed(ts.snap._section_any('saved_event_target')):
+            if isinstance(t, dict) and isinstance(t.get('name'), str):
+                world.add(t['name'].lower())
+    except Exception:  # noqa: BLE001
+        return facts
+    base = {'kind': facts} if isinstance(facts, str) else (facts or {})
+    return {**base, 'event_targets': frozenset(ts.targets), 'global_event_targets': frozenset(world)}
 
 
 # ---- [Scope.Function] commands in the window text ----
@@ -365,6 +421,7 @@ def has_commands(event_id: str) -> bool:
     texts = [d.get('title'), d.get('desc')] + [v.get('text') for v in d.get('desc_variants') or []]
     for o in d.get('options') or []:
         texts.append(o.get('text'))
+        texts.extend(v.get('text') for v in o.get('name_variants') or [])
         texts.extend(o.get('tooltip') or [])
     return any(isinstance(t, str) and _TOKEN.search(t) for t in texts)
 
@@ -771,8 +828,11 @@ def get(event_id: str) -> dict | None:
     for o in opts:
         if not isinstance(o, dict):
             continue
-        name = o.get('name')
-        key = name if isinstance(name, str) else (name.get('text') if isinstance(name, dict) else None)
+        # one name -> key / text; several `name = { trigger text }` (first_contact.15: xenophile / xenophobe / neither,
+        # minister 2227: key and text came back None with nothing else) -> both None + name_variants, the window shows
+        # the one whose trigger holds (pick_option_name)
+        names = _descriptions(o.get('name'), keys=True)
+        key = names[0]['key'] if len(names) == 1 else None
         options.append({'key': key, 'text': _loc(key),
                         'conditional': any(k in o for k in ('trigger', 'allow', 'exclusive_trigger')),
                         'danger': _option_dangers(o),
@@ -780,6 +840,9 @@ def get(event_id: str) -> dict | None:
                         # what the window's effect summary is generated from: the option's effects outside hidden_effect
                         # (branches are all listed; the window shows the one that applies)
                         'effects_shown': _script(o, _NOT_EFFECTS)})
+        if len(names) > 1:
+            options[-1]['name_variants'] = [{k: v for k, v in x.items() if k != '_trigger'} for x in names]
+            options[-1]['_name_triggers'] = [x.get('_trigger') for x in names]   # parsed, for pick_option_name
     title = d.get('title')
     title_key = title if isinstance(title, str) else None
     kind, why = _classify(options, d.get('hide_window') == 'yes')

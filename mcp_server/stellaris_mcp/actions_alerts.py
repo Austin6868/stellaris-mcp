@@ -1463,8 +1463,9 @@ def stale_build_orders(s) -> list:
         out.append(dict(d, text=(
             f"{d['fleet']} (fleet {d['fleet_id']}) has a queued {kind} order for {d['planet']} (planet {d['planet_id']}) that "
             f"cannot be built: {why}. It is left out of the queued cost. A build order the game cannot carry out has been "
-            'dropped together with the orders queued behind it before, so re-issue that constructor\'s queue without it '
-            '(a new order without append replaces the queue)')))
+            'dropped together with the orders queued behind it before, so re-issue that constructor\'s queue without it: '
+            'build_station without append for the first target to keep (it replaces the queue, also when that target '
+            'is already in it), then append the others')))
     return out
 
 

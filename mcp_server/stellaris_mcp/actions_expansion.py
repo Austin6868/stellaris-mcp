@@ -3,6 +3,8 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
+import time
+
 from . import actions_diplomacy, actions_government, actions_planets
 from .actions_core import _as_list_any, _dlc_requirements, _f_int, _planet_label, _strip_fmt_any, _system_owners, _visible_systems, action
 
@@ -387,18 +389,32 @@ def _station_orders(s) -> dict:
         return {}
 
 
-@action('build_station', '【会改动游戏】派建造船在星球上修采矿站 / 研究站——和地图右键"建空间站"一样（游戏校验、扣资源）',
+_ALREADY_HELD = 'already performing this order'  # the game's refusal for a target this very ship holds (current or queued)
+_REISSUE_WAIT_S = 0.25  # a posted command runs on the game's next frame: the build right behind the move can still see the old queue
+_REISSUE_TRIES = 8
+
+
+@action('build_station', '【会改动游戏】派建造船在星球上修采矿站 / 研究站——和地图右键"建空间站"一样（游戏校验、扣资源）。'
+        'Without append on a planet this ship already has queued, the game refuses the identical order: the tool then '
+        'does what the UI needs - a plain move to the planet (replaces the queue), then the build queued behind it',
         params={'fleet_id': '建造船舰队 ID', 'planet_id': '目标星球（list_station_targets 里的）',
                 'station': 'auto（默认，按资源点）/ mining / research', 'append': '追加到这艘船的指令队列（相当于按住 Shift），默认 false',
-                'dry_run': '只校验，默认 false'})
-def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool = False, dry_run: bool = False) -> dict:
+                'dry_run': '只校验，默认 false',
+                'replace_current': 'default false: when the ship is already carrying out this very build, restart it '
+                                   '(drops its progress) to clear the queue behind it'})
+def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool = False, dry_run: bool = False,
+                   replace_current: bool = False) -> dict:
     s = ctx.snapshot(300)
     p = (s._section('planets')['planet']).get(str(planet_id))
     if not isinstance(p, dict):
         raise ValueError(f'没有星球 {planet_id}')
     kind = {'mining': 5, 'research': 6}.get(station) or _station_kind(_planet_deposits(s, p))
-    r = ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0, target_id=int(planet_id),
-                           system_id=-1, kind=kind, append=bool(append), dry_run=bool(dry_run))
+
+    def build(app, dry):
+        return ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0,
+                                  target_id=int(planet_id), system_id=-1, kind=kind, append=bool(app), dry_run=bool(dry))
+
+    r = build(append, dry_run)
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'station': 'research' if kind == 6 else 'mining',
            'dry_run': bool(dry_run)}
     o = _station_orders(s).get(str(planet_id))
@@ -406,6 +422,44 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
         out['duplicate_warning'] = (f'{o["fleet"]} (fleet {o["fleet_id"]}) is already {"building" if o["state"] == "building" else "queued to build"} '
                                     f'a station on planet {planet_id} (snapshot {s.date}); a planet holds one station, a second '
                                     'order cannot be built')
+    if out['ok'] or _ALREADY_HELD not in str(r.get('output') or '').lower():
+        return out
+    # The ship holds this target already (minister 2224.10.03: a queue could not be rebuilt starting from one of its own targets)
+    if append:
+        out['hint'] = ('this ship already has this station in its orders, nothing to add. To make it the ship\'s only '
+                       'order (dropping the rest of its queue) call build_station without append')
+        return out
+    building = bool(o) and str(o['fleet_id']) == str(fleet_id) and o['state'] == 'building'
+    if building and not replace_current:
+        out['hint'] = ('this ship is carrying out exactly this build right now (snapshot ' + str(s.date) + '). Restarting it '
+                       'drops its progress; whether the paid cost comes back has not been observed. To clear the queue '
+                       'behind it anyway pass replace_current=true, or start the new queue from another target')
+        return out
+    mv = ctx.pipe().request('fleet_move', fleet_id=int(fleet_id), target_id=int(planet_id), target_type=1, append=False,
+                            dry_run=bool(dry_run))
+    how = ('the game refuses an identical order for a target the ship already holds, so the queue is replaced with a '
+           'plain move to the planet and the build is queued behind it (two UI commands)')
+    if not mv.get('game_ok'):
+        out.update(output=f're-issue not possible, the game refused the move to planet {planet_id}: {mv.get("output")}',
+                   hint=how + '. Nothing was changed')
+        return out
+    if dry_run:
+        out.update(ok=True, output=f'game accepts the move to planet {planet_id} that replaces the queue',
+                   reissue=how + '. Only the move can be checked ahead: the build is refused until the old queue is gone'
+                   + ('. The ship is building this station now: its progress is dropped' if building else ''))
+        return out
+    b = {}
+    for i in range(_REISSUE_TRIES):
+        b = build(True, False)
+        if b.get('game_ok') or _ALREADY_HELD not in str(b.get('output') or '').lower():
+            break
+        if i + 1 < _REISSUE_TRIES:
+            time.sleep(_REISSUE_WAIT_S)
+    out.update(ok=bool(b.get('game_ok')), output=b.get('output'), reissued=True, queue_replaced=True)
+    out['note'] = how + ('. The ship was building this station: that progress was dropped' if building else '')
+    if not out['ok']:
+        out['hint'] = ('the queue was replaced (the ship is moving to the planet) but the build was not accepted: '
+                       'call build_station {append: true} for this planet again')
     return out
 
 

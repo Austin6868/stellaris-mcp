@@ -2072,3 +2072,16 @@ and nothing could take it back.
   warning texts said. How the engine scales it per starbase over the limit is not in the script files: TODO(RE),
   unverified. Text lives in `actions_fleets.OVER_CAPACITY_NOTE`.
 - Verified: unit tests `tests/unit/test_starbase_queue.py` (7 new). Live: see the dry run recorded below / in git log.
+
+## 2026-12-17: build_station on a target the same constructor already holds
+- Verified by dry run (campaign 9, 2227.01.22, fleet 409 with planet 1166 queued): `fleet_target_order build` is refused
+  "This Ship is already performing this order." with append false and with append true; `fleet_move` (non-append) to the
+  same planet and to the planet of the ship's current build order (1156) is accepted.
+- Minister, 2224.10.03 (live): a non-append order to a target the ship did not hold replaced the queue; the held targets
+  then appended fine. So the identical-order check runs before the queue is replaced.
+- `build_station` without append now does the UI's two commands when it meets that refusal: non-append `fleet_move` to
+  the planet, then the build with append (retried up to 8 x 0.25 s while the refusal persists: a posted command runs on
+  the game's next frame). A build in progress is restarted only with `replace_current: true`. Dry run checks the move
+  only. Built and unit-tested; the live two-step is NOT yet verified (it changes the minister's game), and whether a
+  cancelled in-progress station refunds its cost is not observed.
+- Not handled: the same refusal for outposts, observation posts and survey orders.

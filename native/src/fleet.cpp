@@ -46,6 +46,7 @@ struct {
     const void* emergency_vtbl = nullptr;
     const void* project_vtbl = nullptr;
     const void* project_start_vtbl = nullptr;
+    const void* anomaly_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -344,6 +345,33 @@ int project_raw(uint32_t fid, uint32_t project_id, uint32_t player, bool dry, ch
     }
 }
 
+// Right-click "Research Anomaly" (signatures.h kAnomalyResearchCmd)
+int anomaly_raw(uint32_t fid, uint32_t planet_id, uint32_t player, bool append, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.anomaly_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = planet_id;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = append ? 1 : 2;  // 2 = replace the orders, 1 = behind them
+        char why[600];
+        if (!validate_with_reason(c, why, sizeof why)) {
+            snprintf(msg, cap, "game rejected the anomaly order: %s", why[0] ? why : "(no reason text)");
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts: fleet %u researches the anomaly on planet %u", fid, planet_id); return 1; }
+        void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "fleet %u: research of the anomaly on planet %u %s", fid, planet_id, append ? "queued" : "ordered");
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the anomaly order");
+        return -1;
+    }
+}
+
 // Does the function in vtable slot `slot_off` call `target` (call rel32) within its first `len` bytes? (SEH-guarded reads)
 bool slot_calls(const void* vtbl, size_t slot_off, size_t len, const uint8_t* target) {
     __try {
@@ -546,6 +574,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* sp = find_first("FleetSplitCmd", kFleetSplitCmd)) G.split_vtbl = scan::rel32(sp + kFsVtbl);
     if (uint8_t* ef = find_first("EmergencyFtlCmd", kEmergencyFtlCmd)) G.emergency_vtbl = scan::rel32(ef + kEfVtbl);
     if (uint8_t* ps = find_first("SpecialProjectStartCmd", kSpecialProjectStartCmd)) G.project_start_vtbl = scan::rel32(ps + kSpsVtbl);
+    if (uint8_t* ar = find_first("AnomalyResearchCmd", kAnomalyResearchCmd)) G.anomaly_vtbl = scan::rel32(ar + kAnomalyVtbl);
     if (uint8_t* reach = find_first("SpecialProjectReach", kSpecialProjectReach)) {
         // several command classes share the clone template; keep the one whose validate (slot 0x40) calls the reach check
         scan::Range text = scan::main_text();
@@ -631,6 +660,17 @@ bool research_project(uint32_t fid, uint32_t project_id, uint32_t player, bool d
     int rc = project_raw(fid, project_id, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.project_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet %u research project %u rc=%d %s", fid, project_id, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool research_anomaly(uint32_t fid, uint32_t planet_id, uint32_t player, bool append, bool dry, std::string& out) {
+    if (!(G.anomaly_vtbl && G.fleet_tbl && G.post)) { out = "anomaly research not available (signature missing)"; return false; }
+    char msg[800];
+    uint64_t before = commands::enqueue_count();
+    int rc = anomaly_raw(fid, planet_id, player, append, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.anomaly_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet %u research anomaly on %u append=%d rc=%d %s", fid, planet_id, append, rc, msg);
     out = msg;
     return rc == 1;
 }

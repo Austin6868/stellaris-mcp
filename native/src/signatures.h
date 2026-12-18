@@ -896,6 +896,16 @@ inline constexpr const char* kSpecialProjectStartCmd =
     "8B 46 1C 89 43 24 C7 43 28 01 00 00 00 C6 43 2C 00 48 8B D3 48 8B CF";
 inline constexpr int kSpsVtbl = 0x20;
 
+// Research an anomaly (2026-12-18, static, 4.6.2): command vtable 0x25b05a8, 0x30 bytes (clone slot 0x60 sub_b6c700 allocates
+// 0x30): header + +0x20 fleet ID, +0x24 planet ID, +0x28 int queue mode: 2 = replace the orders, 1 = append (0 looks like
+// "insert in front", not used). Validate slot 0x40 (command, reason): refusals such as FLEETORDER_RESEARCH_NO_ANOMALY, at most
+// 100 orders. The match is one of the game's own builders (stack object, +0x28 = 1). Unique match.
+inline constexpr const char* kAnomalyResearchCmd =
+    "C7 44 24 28 FF FF FF FF 45 33 C0 44 89 44 24 2C C7 44 24 30 00 00 FF FF 66 44 89 44 24 34 44 88 44 24 36 44 89 44 24 38 "
+    "48 8D 0D ?? ?? ?? ?? 48 89 4C 24 20 48 85 C0 75 ?? C7 44 24 40 FF FF FF FF EB ?? 8B 40 30 89 44 24 40 48 85 D2 75 ?? "
+    "C7 44 24 44 FF FF FF FF EB ?? 8B 42 18 89 44 24 44 C7 44 24 48 01 00 00 00 33 D2 48 8D 4C 24 20 E8 ?? ?? ?? ?? 90 48 83 C4 58 C3";
+inline constexpr int kAnomalyVtbl = 0x2b;
+
 // Fleet split / "new fleet from ships" (2026-12-02, static): command vtable 0x2560150, 0x78 bytes, built by the fleet view
 // sub_13a0040 (FLEET_IN_FTL / NOT_ALLOWED_TO_LEAVE_FLEET in its validator sub_b55370): +0x20 country; +0x28 CVector<u32> of
 // ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 DESTINATION fleet ID: -1 = a new fleet

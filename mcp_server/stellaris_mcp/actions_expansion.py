@@ -421,7 +421,7 @@ _REISSUE_TRIES = 8
                 'station': 'auto（默认，按资源点）/ mining / research', 'append': '追加到这艘船的指令队列（相当于按住 Shift），默认 false',
                 'dry_run': '只校验，默认 false',
                 'replace_current': 'default false: when the ship is already carrying out this very build, restart it '
-                                   '(drops its progress) to clear the queue behind it'})
+                                   'to clear the queue behind it'})
 def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool = False, dry_run: bool = False,
                    replace_current: bool = False) -> dict:
     s = ctx.snapshot(300)
@@ -451,9 +451,9 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
         return out
     building = bool(o) and str(o['fleet_id']) == str(fleet_id) and o['state'] == 'building'
     if building and not replace_current:
-        out['hint'] = ('this ship is carrying out exactly this build right now (snapshot ' + str(s.date) + '). Restarting it '
-                       'drops its progress; whether the paid cost comes back has not been observed. To clear the queue '
-                       'behind it anyway pass replace_current=true, or start the new queue from another target')
+        out['hint'] = ('this ship is carrying out exactly this build right now (snapshot ' + str(s.date) + '). Replacing '
+                       'the queue clears the orders behind it; seen once (2254.04), the game kept the running build and '
+                       'refused a second order for it. To clear the queue behind it anyway pass replace_current=true, or start the new queue from another target')
         return out
     mv = ctx.pipe().request('fleet_move', fleet_id=int(fleet_id), target_id=int(planet_id), target_type=1, append=False,
                             dry_run=bool(dry_run))
@@ -466,7 +466,7 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
     if dry_run:
         out.update(ok=True, output=f'game accepts the move to planet {planet_id} that replaces the queue',
                    reissue=how + '. Only the move can be checked ahead: the build is refused until the old queue is gone'
-                   + ('. The ship is building this station now: its progress is dropped' if building else ''))
+                   + ('. The ship is building this station now: the orders behind it go, the running build may stay' if building else ''))
         return out
     b = {}
     for i in range(_REISSUE_TRIES):
@@ -476,8 +476,11 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
         if i + 1 < _REISSUE_TRIES:
             time.sleep(_REISSUE_WAIT_S)
     out.update(ok=bool(b.get('game_ok')), output=b.get('output'), reissued=True, queue_replaced=True)
-    out['note'] = how + ('. The ship was building this station: that progress was dropped' if building else '')
-    if not out['ok']:
+    out['note'] = how + ('. The ship was building this station: whether that build goes on or starts again is in fleet_orders' if building else '')
+    if not out['ok'] and building and _ALREADY_HELD in str(out['output'] or '').lower():
+        out['hint'] = ('the game still holds the running build of this station and takes no second order for it; the orders that '
+                       'were queued behind it are gone. Check fleet_orders, then queue the next targets with append: true')
+    elif not out['ok']:
         out['hint'] = ('the queue was replaced (the ship is moving to the planet) but the build was not accepted: '
                        'call build_station {append: true} for this planet again')
     return out

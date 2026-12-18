@@ -2572,3 +2572,20 @@ Minister, 2254.01. The `agenda_ready` alert (game_alerts, since 2026-12-04) was 
 alerts; the peacetime path (`wait_month.py`, then `tick.py`) reads `idle_report`, which had no agenda check. `idle_report` now
 lists `agenda_ready` and `agenda_not_set`, and a failed live read lands in its `errors`; `tick.py` shows all three as alerts.
 Rule: a new peacetime reminder belongs in `idle_report` (tick shows unknown kinds by itself); `game_alerts` alone is not seen.
+
+## 2026-12-18: anomalies - list, direct order, reminder (4.6.2)
+- Command "research anomaly": vtable 0x25b05a8, 0x30 bytes (clone slot 0x60 allocates exactly that). +0x20 fleet id, +0x24 planet
+  id, +0x28 queue mode: 2 = replace, 1 = append. Validator slot 0x40 returns the refusal text. Signature `AnomalyResearchCmd`, 1 hit.
+  The validator is verified live by dry runs (accepts, and "There is no route..."). **No real order sent yet**: the queue modes are
+  static reading only.
+- Known anomalies = `country.events.anomalies` (planet ids). `planet.anomaly` (category) is filled for unsurveyed planets too, so
+  only the country list may be shown (fog). Level = `common/anomalies/*.txt` `level` (may be a file-local `@variable`).
+- Days = defines `SCIENCE_SHIP_ANOMALY_RESEARCH_DAYS`, 19 values, middle = equal levels. Scientist level = `level` +
+  `bonus_skill_level`. Confirmed by the game's refusal texts: 1 / 2 / 3 / 4 / 6 levels short = 60 / 180 / 420 / 600 / 1320 more days
+  than the 120 of equal levels. Traits and modifiers are not included.
+- `current_order.automate_fleet_order.settings_anomalies` = what the automation does now; `last_automation_settings` = only the last
+  choice in the UI.
+- `idle_report` item `anomalies_waiting`: ours, done within 365 base days by a present scientist, and no science ship on it.
+- `build_station replace_current=true` on a station under construction (minister, 2254.04, paused): the game kept the running build,
+  refused the second order ("already performing this order") and dropped the orders behind it. The old text claimed lost progress.
+- First real `queue_stations`: 8 of 8 orders accepted, ship at 9 orders. Whether all eight get built is still to be observed.

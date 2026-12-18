@@ -16,6 +16,8 @@ bool move(uint32_t fleet_id, uint32_t target_id, uint8_t target_type, bool appen
 bool merge(const std::vector<uint32_t>& fleet_ids, uint32_t player, bool dry_run, std::string& out);
 // Emergency FTL jump (fleet panel button): disengage from combat, fleet goes MIA
 bool emergency_ftl(uint32_t fleet_id, uint32_t player, bool dry_run, std::string& out);
+// Science ship researches the anomaly on a planet (append = behind its current orders)
+bool research_anomaly(uint32_t fleet_id, uint32_t planet_id, uint32_t player, bool append, bool dry_run, std::string& out);
 bool research_project(uint32_t fleet_id, uint32_t project_id, uint32_t player, bool dry_run, std::string& out);
 // Situation Log "Research" on a special project that needs no ship (the caller checks that it needs none)
 bool start_special_project(uint32_t project_id, uint32_t player, bool dry_run, std::string& out);

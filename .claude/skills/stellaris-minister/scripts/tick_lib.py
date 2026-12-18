@@ -66,6 +66,7 @@ DOMAIN_CALLS = {
 # idle_report `what` kinds by domain (a kind we do not know is shown with the colonies)
 IDLE_KIND_DOMAIN = {
     'research_idle': 'science', 'tradition_adoptable': 'science', 'perk_pickable': 'science', 'science_ship_no_scientist': 'science',
+    'anomalies_waiting': 'science',
     'idle_ship': 'constructors', 'automation_stalled': 'constructors', 'construction_order_dropped': 'constructors',
     'colony_build_queue_empty': 'colonies', 'queued_build_cannot_be_built': 'colonies', 'queued_builds_exceed_stock': 'colonies',
     'leader_idle_paying_upkeep': 'colonies', 'council_vacant': 'colonies', 'envoy_idle': 'colonies',
@@ -78,6 +79,7 @@ IDLE_DRILL = {
     'colony_build_queue_empty': 'run_action growth_report', 'leader_idle_paying_upkeep': 'run_action list_leaders',
     'envoy_idle': 'run_action list_leaders', 'perk_pickable': 'run_action pick_ascension_perk',
     'science_ship_no_scientist': 'run_action fleet_orders', 'automation_stalled': 'run_action fleet_orders',
+    'anomalies_waiting': 'run_action list_anomalies -> research_anomaly',
     'agenda_ready': 'run_action launch_agenda, then list_agendas -> set_agenda', 'agenda_not_set': 'run_action list_agendas -> set_agenda',
 }
 CIVIL = ('shipclass_constructor', 'shipclass_science_ship')

@@ -359,3 +359,7 @@ Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
   `tick.py`). Live read on 2254.03.02 clean, with an agenda running; the two reminders themselves are unit-tested only: watch the next
   finished agenda. Minister told. Still owed by the minister: first real `queue_stations` result, and what a constructor does at a
   target that is already built. Standing duty (user, 2026-12-18): watch CI after every push, fix a red run first. Nothing in flight.
+
+- 2026-12-18, anomalies (merged, core reloaded, health 45/0/0): `list_anomalies`, `research_anomaly`, `idle_report` item
+  `anomalies_waiting`, native op `fleet_research_anomaly`; `build_station replace_current` no longer claims lost progress. Owed by
+  observation: the first real `research_anomaly` (replace, then append), whether all 8 `queue_stations` orders get built.

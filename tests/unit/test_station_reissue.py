@@ -124,3 +124,30 @@ def test_hook_advice_names_the_way_that_works():
     from stellaris_mcp import actions_alerts
     src = inspect.getsource(actions_alerts)
     assert 'a new order without append replaces the queue' not in src
+
+
+class _RunningBuildPipe(_Pipe):
+    """Minister 2254.04.14, planet 5349: the move was accepted and the queue behind was gone, but the running build stayed
+    (progress 4.0, minerals still paid in the fleet's orders) and the game kept refusing the second order for it."""
+
+    def request(self, op, **kw):
+        r = super().request(op, **kw)
+        self.held = True
+        return r
+
+
+def test_a_running_build_the_game_keeps_is_not_called_dropped(monkeypatch):
+    _orders(monkeypatch, 'building')
+    r = ax._build_station(_Ctx(_RunningBuildPipe()), 409, 1166, replace_current=True)
+    assert not r['ok'] and r['queue_replaced']
+    text = (r['note'] + r['hint']).lower()
+    assert 'was dropped' not in text and 'still' in text and 'fleet_orders' in text
+
+
+def test_no_text_promises_that_progress_is_dropped(monkeypatch):
+    _orders(monkeypatch, 'building')
+    asked = ax._build_station(_Ctx(_Pipe()), 409, 1166)
+    dry = ax._build_station(_Ctx(_Pipe()), 409, 1166, replace_current=True, dry_run=True)
+    done = ax._build_station(_Ctx(_Pipe()), 409, 1166, replace_current=True)
+    for text in (asked['hint'], dry['reissue'], done['note']):
+        assert 'progress is dropped' not in text and 'progress was dropped' not in text and 'drops its progress' not in text

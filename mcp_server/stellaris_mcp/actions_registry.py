@@ -21,7 +21,7 @@ import importlib
 import sys
 
 PARTS = ['actions_core', 'actions_general', 'actions_events', 'actions_government', 'actions_planets', 'actions_market',
-         'actions_expansion', 'actions_fleets', 'actions_leaders', 'actions_factions', 'actions_diplomacy', 'actions_war', 'actions_lifecycle',
+         'actions_expansion', 'actions_anomalies', 'actions_fleets', 'actions_leaders', 'actions_factions', 'actions_diplomacy', 'actions_war', 'actions_lifecycle',
          'actions_species', 'actions_reports', 'actions_automation', 'actions_economy', 'actions_plans', 'actions_alerts', 'actions_combat',
          'actions_advisor', 'actions_map',
          'actions_strategic']

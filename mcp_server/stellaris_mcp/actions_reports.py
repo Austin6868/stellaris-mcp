@@ -477,6 +477,17 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
                          'hint': 'finished and no longer progressing: launch_agenda (free), then list_agendas -> set_agenda'})
     except Exception as e:  # noqa: BLE001
         errors.append(f'agenda: {e}')
+    # anomalies in our systems nobody looks into (minister 2254.04: about eight station sites were blocked by them unnoticed)
+    try:
+        from . import actions_anomalies
+        w = actions_anomalies.anomalies_waiting(s)
+        if w:
+            todo.append({'what': 'anomalies_waiting', 'count': w['count'], 'blocking_stations': w['blocking_stations'],
+                         'name': f"{w['count']} in our systems, {w['blocking_stations']} on station sites, no science ship takes them",
+                         'planets': [f"{r['planet']} ({r['planet_id']}) level {r['level']}, {r['base_days']} base days" for r in w['planets'][:8]],
+                         'hint': 'list_anomalies -> research_anomaly {fleet_id, planet_id, append}, or automate_fleet with the option anomalies'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'anomalies: {e}')
     # 4) 殖民地建造队列
     try:
         busy = set()

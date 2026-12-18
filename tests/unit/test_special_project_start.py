@@ -201,3 +201,48 @@ def test_research_advice_reports_a_project_at_the_front_of_a_field(monkeypatch):
     assert cur['progress'] == 137 and cur['points_per_month'] == 78.0
     assert cur['suspended_tech'] == {'tech': 'tech_volatile_motes', 'progress': 1650}
     assert 'tech' not in cur and 'eta_months' not in cur
+
+
+# Minister, 2245 on: projects 14 and 15 stayed on hold because the rows only said ABANDONED_TERRAFORMING_1_PROJECT / _2_PROJECT.
+TERRA = {'ABANDONED_TERRAFORMING_1_PROJECT': {'cost': 1000.0, 'department': 'society_technology', 'days_to_research': None,
+                                              'needs_ship': False, 'requirements': []},
+         'ABANDONED_TERRAFORMING_2_PROJECT': {'cost': 1000.0, 'department': 'engineering_technology', 'days_to_research': None,
+                                              'needs_ship': False, 'requirements': [],
+                                              'same_option_group_as': ['ABANDONED_TERRAFORMING_1_PROJECT']}}
+TEXTS = {'ABANDONED_TERRAFORMING_1_PROJECT': 'Resume Process',
+         'ABANDONED_TERRAFORMING_1_PROJECT_DESC': '$SHARED_DESC$',
+         'SHARED_DESC': '[From.GetName] was partially terraformed; the equipment is on the [From.GetPlanetMoon].\\n[Root.GetName]',
+         'ABANDONED_TERRAFORMING_2_PROJECT': 'Dismantle Equipment'}
+
+
+def test_rows_carry_the_situation_logs_text_and_the_alternative(monkeypatch):
+    from stellaris_mcp import localisation
+    monkeypatch.setattr(ax, '_project_defs', lambda: TERRA)
+    monkeypatch.setattr(localisation, 'table', lambda *a: TEXTS)
+    at = {'type': '2', 'id': '77'}
+    monkeypatch.setattr(_Snap, 'country', lambda self, _c: ('0', {'tech_status': {}, 'events': {'special_project': [
+        {'id': '14', 'special_project': 'ABANDONED_TERRAFORMING_1_PROJECT', 'coordinate': at},
+        {'id': '15', 'special_project': 'ABANDONED_TERRAFORMING_2_PROJECT', 'coordinate': at},
+        {'id': '16', 'special_project': 'ABANDONED_TERRAFORMING_2_PROJECT', 'coordinate': {'type': '2', 'id': '78'}}]}}))
+    planets = {'planet': {'77': {'name': {'key': 'Mirfak', 'literal': 'yes'}, 'moon_of': '70', 'coordinate': {'origin': '12'}},
+                          '78': {'name': {'key': 'Other', 'literal': 'yes'}, 'coordinate': {'origin': '12'}}}}
+    monkeypatch.setattr(_Snap, '_section', lambda self, n: {'planets': planets}.get(n, {}))
+    rows = {r['project_id']: r for r in ax._special_projects(_Snap())}
+    assert rows[14]['title'] == 'Resume Process' and rows[15]['title'] == 'Dismantle Equipment'
+    assert rows[14]['planet_id'] == 77 and rows[14]['planet'] == 'Mirfak'
+    # the project's own location fills From; another scope is not known here and stays as written
+    assert rows[14]['description'] == 'Mirfak was partially terraformed; the equipment is on the moon. [Root.GetName]'
+    assert 'description' not in rows[15]                     # no text in the files: nothing made up
+    assert rows[14]['alternative_to'] == [15] and rows[15]['alternative_to'] == [14]
+    assert 'alternative_to' not in rows[16]                  # the same choice on another planet is another choice
+
+
+def test_option_groups_are_read_from_the_game_files():
+    from stellaris_mcp import config
+    if not (config.GAME_DIR / 'common' / 'special_projects').is_dir():
+        import pytest
+        pytest.skip('game files not installed')
+    ax._PROJECT_DEFS.clear()
+    d = ax._project_defs()
+    assert d['ABANDONED_TERRAFORMING_2_PROJECT']['same_option_group_as'] == ['ABANDONED_TERRAFORMING_1_PROJECT']
+    assert 'same_option_group_as' not in d['AMOEBAS_PACIFICATION_PROJECT']

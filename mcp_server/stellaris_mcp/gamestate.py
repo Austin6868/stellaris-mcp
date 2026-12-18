@@ -460,6 +460,20 @@ class Snapshot:
 
     _QUEUE_SHOWN = 8
 
+    @staticmethod
+    def build_order_progress(node: dict) -> dict:
+        """building / can_reach / progress / cost / paid of a build_orbital_station_order node (meaning: see _order_row)."""
+        row = {'building': node.get('in_progress') == 'yes' or (_f(node.get('progress')) or 0) > 0}
+        if node.get('can_reach') in ('yes', 'no'):
+            row['can_reach'] = node['can_reach'] == 'yes'
+        if node.get('progress') not in (None, '0', 0) and _f(node.get('progress')):
+            row['progress'] = _f(node['progress'])
+        if node.get('cost') not in (None, '0', 0) and _f(node.get('cost')):
+            row['cost'] = _f(node['cost'])
+        if isinstance(node.get('resources'), dict) and node['resources']:
+            row['paid'] = {k: _f(v) for k, v in node['resources'].items()}
+        return row
+
     def _order_row(self, name: str, node) -> dict:
         """One order as the fleet view's order list shows it: what, and on which planet / in which system.
         The target sits on the order itself or on one of its nested sub_orders (walked with a loop, never recursion)."""
@@ -472,15 +486,7 @@ class Snapshot:
             # and 29 all still had in_progress=no and cost=0 (in_progress=yes was never seen), so in_progress alone would
             # call a build that is under way "not started": building = progress > 0 or in_progress. The unit of
             # progress is not established (probably days), so it is passed on raw, never converted.
-            row['building'] = node.get('in_progress') == 'yes' or (_f(node.get('progress')) or 0) > 0
-            if node.get('can_reach') in ('yes', 'no'):
-                row['can_reach'] = node['can_reach'] == 'yes'
-            if node.get('progress') not in (None, '0', 0) and _f(node.get('progress')):
-                row['progress'] = _f(node['progress'])
-            if node.get('cost') not in (None, '0', 0) and _f(node.get('cost')):
-                row['cost'] = _f(node['cost'])
-            if isinstance(node.get('resources'), dict) and node['resources']:
-                row['paid'] = {k: _f(v) for k, v in node['resources'].items()}
+            row.update(Snapshot.build_order_progress(node))
         planet_id = system_id = None
         for _ in range(6):
             if not isinstance(node, dict):
@@ -725,6 +731,8 @@ class Snapshot:
                         dist[t] = dist[sid] + 1
                         nxt.append(t)
             frontier = nxt
+        from . import actions_alerts  # lazy: actions_alerts sits above this module
+        ordered = actions_alerts.outpost_orders_by_system(self)
         out = []
         for sid, d in sorted(dist.items(), key=lambda x: (x[1], x[0])):
             if d == 0:
@@ -740,6 +748,8 @@ class Snapshot:
             fe = self.fallen_empire_text(sid)
             if fe:
                 row['fallen_empire_border'] = fe
+            if sid in ordered:  # one of our constructors is on its way / building here, or has it queued
+                row['outpost_ordered'] = ordered[sid]
             out.append(row)
         return out
 

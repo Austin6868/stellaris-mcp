@@ -2536,3 +2536,22 @@ checked read-only against the live dump of 2250.01 / 2250.04. Nothing native cha
   preftl.180 gets its title and nested keys, preftl.1100 its planet, nothing unresolved; of the seven preftl.180
   options two are shown, four hidden, one undecided. Unit-tested only: a real popup on screen, `assign_envoy` and a
   write on a running game.
+
+## 2026-12-18: queue_stations, project texts, ordered outposts in the target lists
+- `queue_stations {fleet_id}` Shift-queues the free station targets, nearest first from where the ship's orders end, each a
+  normal game-checked build order. It stops where stock - queued builds - `keep_minerals` runs out: the game drops a queued
+  build without a message when the stock is short at its start. A planet with `shipclass_orbital_station` in the save is no
+  target (2252.10.04: the game refused all 129 of them). `list_station_targets` uses the same list: 32 requests, not 161.
+- The game still ACCEPTS a planet that another ship has only queued (not started), so the tools skip ordered planets themselves.
+- TODO(RE), cause not found: fleet 1574 had `automate_fleet_order` without a sub-order from 2245.01 to 2246.07 while planets
+  5236, 967, 5230 and 5237 had no station; the game accepted each as a manual order; minerals were about 1134. Untested
+  ideas: wrong mode / flags for constructors (our defaults, mode 2 and flags 3, were recorded from a science ship), sites
+  the automation excludes, a mineral reserve.
+- An automated constructor's build sits in `automate_fleet_order.sub_order`; `_constructor_orders` now reads it, so such a
+  station no longer shows as a free target.
+- Special projects: title = localisation `<KEY>`, text = `<KEY>_DESC`. Only `[From.GetName]` / `[From.GetPlanetMoon]` are
+  filled in, with the project's planet; `[This...]` stays as written. `same_option_group_as` in the definition gives
+  `alternative_to` among open projects at the same place. "Only one can be done" is our reading of that key, not proven.
+- Outpost target lists carry `outpost_ordered` (ship, under way / queued, building, progress).
+- Verified live, read-only (2252.10.04): project texts, 14 and 15 as alternatives, four queued outposts, the queueing loop
+  with dry-run requests (existing orders ignored, so that something was free). No real `queue_stations` order sent yet.

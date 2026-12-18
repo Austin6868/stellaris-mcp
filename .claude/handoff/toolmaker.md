@@ -347,3 +347,7 @@ Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
 - Pre-FTL popups / exclusive options / dump ageing after a write / first-contact row (merged, see git log "Five more
   minister gaps" and the last docs/re_notes.md entry). Unit-tested only: `assign_envoy` and any write on a running game,
   and a real preftl popup on screen: watch the minister's first use. The older "not built" list above still stands.
+- `queue_stations`, special project texts + `alternative_to`, `outpost_ordered` in the target lists (merged, see git log
+  "Three minister gaps" and the last docs/re_notes.md entry). Closes the older "not built" list except the cause of the
+  constructor automation stall (TODO(RE) in the notes). A real `queue_stations` order is unit-tested only: watch the
+  minister's first use.

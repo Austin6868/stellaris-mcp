@@ -341,6 +341,25 @@ def _nearest_constructor(s, system_id, max_hops: int = 12):
     return best
 
 
+def _station_candidates(s) -> list:
+    """[(row, kind)] of the uncolonised planets with deposits in our systems. Planets that have their
+    station are left out (save: shipclass_orbital_station; the game refused all 129 of them on 2252.10.04). Not checked with
+    the game: one with an anomaly, or that needs a technology we lack, is in here."""
+    pl = s._section('planets')['planet']
+    go = s._section('galactic_object')
+    out = []
+    for sid in sorted(s.owned_system_ids(), key=int):
+        for pid in _as_list_any(go.get(sid, {}).get('planet')):
+            p = pl.get(str(pid)) or {}
+            free = p.get('colony') is None and p.get('shipclass_orbital_station') is None
+            types = _planet_deposits(s, p) if free else None
+            if types:
+                kind = _station_kind(types)
+                out.append(({'planet_id': int(pid), 'name': _planet_label(p), 'system_id': sid, 'system': s._system_name(sid),
+                             'deposits': types, 'station': 'research' if kind == 6 else 'mining'}, kind))
+    return out
+
+
 @action('list_station_targets', '我方星系里还能修采矿站 / 研究站的星球（只读，游戏校验）：带资源点类型、站种、离哪艘建造船最近不算，'
         '用第一艘建造船 dry-run',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
@@ -351,27 +370,17 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
         return {'targets': [], 'note': '没有建造船'}
     fid = int(cons[0]['fleet_id'])
     pl = s._section('planets')['planet']
-    go = s._section('galactic_object')
     pipe = ctx.pipe()
     out = []
     ordered = _station_orders(s)
-    for sid in sorted(s.owned_system_ids(), key=int):
-        for pid in go.get(sid, {}).get('planet') or []:
-            p = pl.get(str(pid)) or {}
-            if p.get('colony') is not None:
-                continue
-            types = _planet_deposits(s, p)
-            if not types:
-                continue
-            kind = _station_kind(types)
-            r = pipe.request('fleet_target_order', order='build', fleet_id=fid, target_type=0, target_id=int(pid), system_id=-1,
-                             kind=kind, dry_run=True)
-            if r.get('game_ok'):
-                row = {'planet_id': int(pid), 'name': _planet_label(p), 'system_id': sid, 'system': s._system_name(sid),
-                       'deposits': types, 'station': 'research' if kind == 6 else 'mining'}
-                if str(pid) in ordered:
-                    row['ordered'] = ordered[str(pid)]
-                out.append(row)
+    for row, kind in _station_candidates(s):
+        pid = row['planet_id']
+        r = pipe.request('fleet_target_order', order='build', fleet_id=fid, target_type=0, target_id=pid, system_id=-1,
+                         kind=kind, dry_run=True)
+        if r.get('game_ok'):
+            if str(pid) in ordered:
+                row['ordered'] = ordered[str(pid)]
+            out.append(row)
     # Every station a constructor is building or has queued, from the fleets' own orders: the game's dry run usually
     # refuses a claimed planet, so counting the ordered rows of `targets` said 0 with 8 on order (minister 2215.09.01).
     rows = []
@@ -385,7 +394,7 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
     return {'snapshot_date': s.date, 'checked_with_fleet': fid, 'constructors': [c['fleet_id'] for c in cons], 'targets': out,
             'free_targets': sum(1 for t in out if not t.get('ordered')), 'already_ordered': len(rows),
             'stations_ordered': {'building': n_build, 'queued': len(rows) - n_build, 'total': len(rows), 'planets': rows},
-            'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选）。被拒的（已有站、缺科技如 Zro）不列。'
+            'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选），several at once: queue_stations {fleet_id}。被拒的（已有站、缺科技如 Zro）不列。'
                     'ordered = a constructor is already building it or has it queued (the game does not always '
                     'refuse a second order for the same planet): do not order those again. stations_ordered = every '
                     'station on order (building / queued, by planet and fleet), also the ones the game leaves out of '
@@ -471,6 +480,100 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
     if not out['ok']:
         out['hint'] = ('the queue was replaced (the ship is moving to the planet) but the build was not accepted: '
                        'call build_station {append: true} for this planet again')
+    return out
+
+
+def _station_price(s) -> float | None:
+    """Minerals of one mining / research station: the dearer of the last started orders of the two kinds, else the game
+    files' base value; None when it is not a minerals price we know (bio ships pay food)."""
+    from . import actions_alerts
+    seen = actions_alerts._civ_state(s).get('_price') or {}
+    paid = [seen[k] for k in actions_alerts._STATION_CLASSES if isinstance(seen.get(k), dict) and seen[k]]
+    if paid:
+        return max((float(p['minerals']) for p in paid if p.get('minerals')), default=None)
+    return actions_alerts.civilian_station_cost()
+
+
+def _orders_end_system(s, fleet_id) -> str | None:
+    """The system where the ship's build orders end (last queued one, else the current one), else where it is now."""
+    from . import actions_alerts, actions_map
+    P = s._section('planets')['planet']
+    last = None
+    for fid, _f, key, b in actions_alerts._constructor_orders(s):
+        sid = ((P.get(str((b.get('deposit_holder') or {}).get('id'))) or {}).get('coordinate') or {}).get('origin')
+        if fid == str(fleet_id) and sid is not None:
+            rank = (key == 'order', _f_int(b.get('order_id')) or 0)
+            last = max(last, (rank, str(sid))) if last else (rank, str(sid))
+    return last[1] if last else actions_map._fleet_sys_id((s._section('fleet') or {}).get(str(fleet_id)) or {})
+
+
+@action('queue_stations', '【会改动游戏】Queue several mining / research stations on one construction ship in one call: the free '
+        'station targets of our systems, nearest first from where the ship\'s orders end, each an ordinary Shift-queued build '
+        '(game-checked, normal cost). Stops where the minerals end, because the game drops a queued build without a message '
+        'when the stock is short at its start',
+        params={'fleet_id': 'our construction ship', 'max_stations': 'at most this many, default 6',
+                'keep_minerals': 'minerals to leave untouched, default 0 (negative = count on that much income meanwhile)',
+                'dry_run': 'only show the plan, default false',
+                'replace_automation': 'default false: when the ship\'s automation is carrying out an order right now, drop that '
+                                      'order (automation without an order is always replaced)'})
+def _queue_stations(ctx, fleet_id, max_stations: int = 6, keep_minerals: float = 0, dry_run: bool = False,
+                    replace_automation: bool = False) -> dict:
+    from . import actions_alerts, actions_map
+    s = ctx.snapshot(30)
+    fid = int(fleet_id)
+    if str(fid) not in {str(f['fleet_id']) for f in _constructors(s)}:
+        raise ValueError(f'fleet {fid} is not one of our construction ships: {[f["fleet_id"] for f in _constructors(s)]}')
+    cur = ((s._section('fleet') or {}).get(str(fid)) or {}).get('current_order')
+    auto = cur.get('automate_fleet_order') if isinstance(cur, dict) else None
+    automated = auto is not None
+    if automated and isinstance(auto, dict) and auto.get('sub_order') and not replace_automation:
+        return {'ok': False, 'refused_by_tool': True, 'queued': [], 'dry_run': bool(dry_run),
+                'output': f'the automation of fleet {fid} is carrying out an order right now ({", ".join(auto["sub_order"])}); orders '
+                          'of ours would replace it. Use another ship, wait, or pass replace_automation=true'}
+    ordered = _station_orders(s)
+    if automated:  # its own automated build goes away with the automation
+        ordered = {p: o for p, o in ordered.items() if str(o['fleet_id']) != str(fid)}
+    _, c = s.country(None)
+    res = ((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources') or {}
+    stock, price = float(res.get('minerals') or 0), _station_price(s)
+    queued_cost = float(actions_alerts.queued_build_costs(s)['cost'].get('minerals') or 0)
+    room = max(0, int((stock - queued_cost - float(keep_minerals)) // price)) if price else None
+    limit = max(0, int(max_stations))
+    todo = [(row, kind) for row, kind in _station_candidates(s) if str(row['planet_id']) not in ordered]
+    at = _orders_end_system(s, fid)
+    pipe = ctx.pipe()
+    queued, left = [], []
+    while todo and len(queued) < limit and (room is None or len(queued) < room):
+        dist = actions_map.hops_from(s, at, 1000) if at else {}
+        # no hyperlane way there (gateway, wormhole or none at all): last, and the game's check decides
+        todo.sort(key=lambda x: (dist.get(x[0]['system_id'], 1 << 30), x[0]['planet_id']))
+        row, kind = todo.pop(0)
+        req = dict(order='build', fleet_id=fid, target_type=0, target_id=row['planet_id'], system_id=-1, kind=kind,
+                   append=bool(queued) or not automated)  # behind an automation order nothing would ever start
+        r = pipe.request('fleet_target_order', dry_run=True, **req)
+        if r.get('game_ok') and not dry_run:
+            r = pipe.request('fleet_target_order', dry_run=False, **req)
+        if not r.get('game_ok'):
+            left.append({**row, 'reason': str(r.get('output'))})
+            continue
+        queued.append({**row, 'jumps': dist.get(row['system_id'])})
+        at = row['system_id']
+    if todo:
+        out_of_minerals = room is not None and len(queued) >= room
+        why = 'not enough minerals for another station' if out_of_minerals else f'max_stations ({limit}) reached'
+        left += [{**row, 'reason': why + ' (not checked with the game)'} for row, _ in todo]
+    out = {'ok': bool(queued), 'dry_run': bool(dry_run), 'snapshot_date': s.date, 'queued': queued, 'left_out': left,
+           'already_ordered': len(ordered),
+           'minerals': {'stock': stock, 'already_queued': queued_cost, 'kept': float(keep_minerals), 'per_station': price,
+                        'affordable_now': room}}
+    if price is None:
+        out['price_unknown'] = 'the price of a station is not known here: no limit by minerals was applied'
+    if automated and queued:
+        out['automation_replaced'] = True
+        out['note'] = 'the first order replaces the automation of this ship; switch it on again with automate_fleet when the queue is done'
+    if not queued:
+        out['output'] = ('nothing queued: ' + ('not enough minerals for a station' if room == 0 and todo else
+                                               'see left_out' if left else 'no free station target in our systems'))
     return out
 
 
@@ -884,6 +987,8 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
                      'survey_complete_per_game': sv['surveyed_per_game'], 'hyperlanes': sv['hyperlanes'],
                      'survey_in_progress': activity.get(str(sv['system_id'])) or [],
                      'bordering': sorted({n['owner'] for n in sv['neighbours'] if n['owner'] not in ('us', 'unclaimed', 'unknown (unexplored)')})})
+        if t.get('outpost_ordered'):
+            rows[-1]['outpost_ordered'] = t['outpost_ordered']
     rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
     rows = rows[:max(1, int(top))]
     pipe = ctx.pipe()
@@ -905,7 +1010,9 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
                     'would accept a survey order there, i.e. the outpost is refused as not fully surveyed; then unsurveyed_planets '
                     'is at least 1 (unsurveyed_is_minimum=true) - send a science ship (survey_system) first. '
                     'game_check = 用 checked_with_fleet（默认离该星系最近的建造船，constructor_jumps 跳）让游戏 dry-run 的结果'
-                    '（"This Ship is already performing this order" = 这艘船正在修）'}
+                    '（"This Ship is already performing this order" = 这艘船正在修）. '
+                    'outpost_ordered = one of our construction ships has this outpost as its current order (under way; building / '
+                    'progress say whether work on site has begun) or queued: do not order it again'}
 
 
 def _planet_buildings(s, planet_id) -> list:
@@ -1222,7 +1329,32 @@ def _project_defs() -> dict:
             _PROJECT_DEFS[str(v['key'])] = {
                 'cost': _num(v.get('cost'), local), 'department': v.get('tech_department'),
                 'days_to_research': _num(v.get('days_to_research'), local), 'needs_ship': bool(keys), 'requirements': keys}
+            group = [str(x) for x in _as_list_any(v.get('same_option_group_as')) if isinstance(x, (str, int))]
+            if group:
+                _PROJECT_DEFS[str(v['key'])]['same_option_group_as'] = group
     return _PROJECT_DEFS
+
+
+def _project_text(key: str, planet: dict | None) -> dict:
+    """{title, description} of a project as the situation log words them: localisation <KEY> and <KEY>_DESC. Only the
+    project's own planet is filled in ([From.GetName], [From.GetPlanetMoon]); any other scope stays as written."""
+    import re
+    from .localisation import _follow, table
+    out = {}
+    for field, k in (('title', key), ('description', key + '_DESC')):
+        t = table().get(k)
+        for _ in range(4):  # $KEY$ references may point at further references
+            if not t or '$' not in t:
+                break
+            t = re.sub(r'\$([^$\s]+)\$', _follow, t)
+        if not t:
+            continue
+        if planet:
+            name, body = _planet_label(planet), 'moon' if planet.get('moon_of') is not None else 'planet'
+            t = re.sub(r'\[from\.(?:planet\.)?getname\]', lambda _m, v=name: v, t, flags=re.I)
+            t = re.sub(r'\[from\.(?:planet\.)?getplanetmoon\]', lambda _m, v=body: v, t, flags=re.I)
+        out[field] = ' '.join(_strip_fmt_any(t).replace('\\n', ' ').split())
+    return out
 
 
 def _special_projects(s) -> list:
@@ -1237,12 +1369,13 @@ def _special_projects(s) -> list:
     D = s._section('debris') or {}
     P = (s._section('planets') or {}).get('planet') or {}
     out = []
+    choice = {}  # project id -> (definition key, where it is, keys of its option group)
     for sp in _as_list_any((c.get('events') or {}).get('special_project')):
         if not isinstance(sp, dict) or str(sp.get('status')) == 'completed':
             continue
         coord = sp.get('coordinate') or {}
         sysid = None
-        df = None
+        df = planet = None
         if sp.get('debris') is not None:
             d = D.get(str(sp['debris'])) or {}
             sysid = str((d.get('coordinate') or {}).get('origin'))
@@ -1251,11 +1384,17 @@ def _special_projects(s) -> list:
         else:
             what = sp.get('special_project')
             if str(coord.get('type')) == '2':
-                sysid = str(((P.get(str(coord.get('id'))) or {}).get('coordinate') or {}).get('origin'))
+                planet = P.get(str(coord.get('id'))) or None
+                sysid = str(((planet or {}).get('coordinate') or {}).get('origin'))
             df = _project_defs().get(str(what))
+            choice[int(sp['id'])] = (str(what), (str(coord.get('type')), str(coord.get('id'))), (df or {}).get('same_option_group_as') or [])
         row = {'project_id': int(sp['id']), 'what': what, 'system_id': int(sysid) if sysid and sysid.isdigit() else None,
                'system': s._system_name(sysid) if sysid else None, 'days_left': _f_int(sp.get('days_left')) if sp.get('days_left') else None,
                'needs_ship': True if sp.get('debris') is not None else (df['needs_ship'] if df else None)}
+        if sp.get('debris') is None:
+            row.update(_project_text(str(what), planet))
+        if planet:
+            row.update(planet_id=int(coord['id']), planet=_planet_label(planet))
         if df:
             if df['requirements']:
                 row['requirements'] = df['requirements']
@@ -1263,6 +1402,11 @@ def _special_projects(s) -> list:
         if row['project_id'] in queued:
             row['in_research'] = queued[row['project_id']]
         out.append(row)
+    for row in out:
+        key, where, group = choice.get(row['project_id'], (None, None, []))
+        alt = sorted(i for i, (k2, w2, g2) in choice.items() if i != row['project_id'] and w2 == where and (k2 in group or key in g2))
+        if alt:
+            row['alternative_to'] = alt
     return out
 
 
@@ -1301,7 +1445,10 @@ def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
     return {'snapshot_date': s.date, 'projects': rows,
             'note': 'order: run_action research_project {fleet_id, project_id} (the ship flies there and researches; debris give tech '
                     'progress on the components seen). A ship must be able to reach it (access / borders). needs_ship=false: no '
-                    'ship can take it; start it with run_action start_special_project {project_id} (research points of `department`)'}
+                    'ship can take it; start it with run_action start_special_project {project_id} (research points of `department`). '
+                    'title / description = the situation log\'s text ([...] left in it = a scope this tool does not know). '
+                    'alternative_to = open projects in the same option group at the same place (same_option_group_as in the '
+                    'game files): presumably only one of them can be done, so choose before starting'}
 
 
 @action('research_project', '【会改动游戏】派科学船研究一个特殊项目（含战斗残骸）——和局势日志 / 右键残骸点 "Research Project" 一样（游戏校验，带原因）。'

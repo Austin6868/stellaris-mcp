@@ -135,7 +135,7 @@ def _with_arg_check(orig, f, name):
 # 'stockpile' and the country-only lists are always included (cheap); unknown actions get every group.
 _FACT_GROUPS_BY_ACTION = {
     **{a: ('fleets',) for a in ('move_fleet', 'merge_fleets', 'split_fleet', 'park_fleet', 'set_fleet_stance', 'attack_fleet',
-                                'land_armies', 'build_station', 'survey_system', 'outpost', 'automate_fleet', 'automate_science_ship',
+                                'land_armies', 'build_station', 'queue_stations', 'survey_system', 'outpost', 'automate_fleet', 'automate_science_ship',
                                 'upgrade_fleet', 'emergency_retreat', 'disband_fleet', 'disband_ship', 'embark_armies',
                                 'research_project', 'build_megastructure', 'build_habitat', 'build_observation_post')},
     **{a: ('queue',) for a in ('build', 'build_zone', 'upgrade_building', 'starbase_build', 'recruit_army', 'reinforce_fleets',

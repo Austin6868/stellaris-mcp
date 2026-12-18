@@ -1360,6 +1360,27 @@ def _constructor_orders(s):
                     for b in _as_list_any(o.get('build_orbital_station_order')):
                         if isinstance(b, dict):
                             yield fid, f, key, b
+                    # what an automated constructor is building sits one level down: automate_fleet_order.sub_order
+                    stack.extend(a['sub_order'] for a in _as_list_any(o.get('automate_fleet_order'))
+                                 if isinstance(a, dict) and isinstance(a.get('sub_order'), dict))
+
+
+def outpost_orders_by_system(s) -> dict:
+    """{system_id: {fleet_id, fleet, state: 'under way' | 'queued', order_id, building, progress, paid, can_reach}} for the
+    outposts our constructors are carrying out or have queued (a starbase order targets the system's star)."""
+    from .gamestate import Snapshot
+    from .localisation import render
+    P = (s._section('planets') or {}).get('planet') or {}
+    out = {}
+    for fid, f, key, b in _constructor_orders(s):
+        if b.get('class') != 'shipclass_starbase':
+            continue
+        sid = ((P.get(str((b.get('deposit_holder') or {}).get('id'))) or {}).get('coordinate') or {}).get('origin')
+        if sid is None or (key != 'current_order' and str(sid) in out):
+            continue
+        out[str(sid)] = {'fleet_id': fid, 'fleet': render(f.get('name')) or fid, 'order_id': b.get('order_id'),
+                         'state': 'under way' if key == 'current_order' else 'queued', **Snapshot.build_order_progress(b)}
+    return out
 
 
 def station_orders_by_planet(s) -> dict:

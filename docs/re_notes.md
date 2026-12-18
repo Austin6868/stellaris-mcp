@@ -2243,3 +2243,9 @@ Minister gap: it could not tell which buildable building adds jobs. `building_de
   (`test_recursion_scan_sees_methods`). That found 5 older recursive methods (trigger evaluators over script
   definitions in `actions_government.py` and `actions_species.py`, depth = nesting of a definition file): frozen in
   `_KNOWN_RECURSIVE_METHODS`, not converted. New code gets no exemption.
+
+## 2026-12-18: GamePausedFlag confirmed in both states (campaign 9)
+
+Reported by the minister, not read by the tool maker: `lifecycle_status` gave `paused=false`, state `in_game` during a
+running `wait_month` in 2234.08 (the steward's reading), and `paused=true` six times with the date unchanged while paused
+at 2234.11.03. The tick header's paused / running text was not looked at while running (same flag, different printer).

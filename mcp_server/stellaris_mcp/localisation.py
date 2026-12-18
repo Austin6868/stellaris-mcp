@@ -48,6 +48,35 @@ def _ordinal(num: str) -> str:
     return f'{n}{suffix}'
 
 
+# Number placeholders of a numbered name ("$ORD$ Fleet", "Unit $R$"). They are also localisation keys: the lines
+# C / CC / CCC / CC0 / R / HEX / ORD / ORD0 of localisation/english/name_system_l_english.yml hold the game's rule for
+# writing the number, never text to paste into the name. English rules only: the rule grammar is not interpreted.
+_NUM_KEYS = ('ORD0', 'ORD', 'CCC', 'CC0', 'CC', 'C', 'HEX', 'R')
+_NUM_VAR = re.compile(r'\$(' + '|'.join(_NUM_KEYS) + r')\$')
+_ROMAN = (('', 'C', 'CC', 'CCC', 'CD', 'D', 'DC', 'DCC', 'DCCC', 'CM'), ('', 'X', 'XX', 'XXX', 'XL', 'L', 'LX', 'LXX', 'LXXX', 'XC'),
+          ('', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'))
+
+
+def _number_text(kind: str, num: str) -> str:
+    try:
+        n = int(num)
+    except (TypeError, ValueError):
+        return num
+    if kind in ('ORD0', 'CC0', 'HEX'):  # the rule starts with "-1,": the first one is number 0
+        n -= 1
+    if kind in ('ORD', 'ORD0'):
+        return _ordinal(str(n))
+    if kind in ('CC', 'CC0'):
+        return f'{n:02d}'
+    if kind == 'CCC':
+        return f'{n:03d}'
+    if kind == 'HEX':
+        return f'{n:03x}'
+    if kind == 'R' and 0 < n < 1000:
+        return _ROMAN[0][n // 100] + _ROMAN[1][n // 10 % 10] + _ROMAN[2][n % 10]
+    return str(n)
+
+
 _MAX_DEPTH = 8
 
 
@@ -84,6 +113,13 @@ def _children(obj, depth):
     return out
 
 
+def _follow(m):
+    name = m.group(1).split('|')[0]
+    if name in _NUM_KEYS:  # a number placeholder for %SEQ%, not a reference to the rule line of the same name
+        return m.group(0)
+    return _lookup(name) or m.group(0)
+
+
 def _render_node(obj, depth, R) -> str:
     """Render one dict node; R(child, child_depth) returns an already-rendered child."""
     key = obj.get('key', '')
@@ -97,7 +133,7 @@ def _render_node(obj, depth, R) -> str:
         # 序号名，如 fmt=HUMAN1_FLEET ("$ORD$ Fleet")，num=1 → "1st Fleet"
         fmt = R(vs.get('fmt'), depth + 1)
         num = R(vs.get('num'), depth + 1)
-        return fmt.replace('$ORD$', _ordinal(num)).replace('$C$', num).replace('$R$', num)
+        return _NUM_VAR.sub(lambda m: _number_text(m.group(1), num), fmt)
     text = _lookup(key)
     if text is None:
         if vs:
@@ -117,7 +153,7 @@ def _render_node(obj, depth, R) -> str:
 
     text = _VAR.sub(sub, text)
     for _ in range(_MAX_DEPTH):  # "$OTHER_KEY$" left over = a reference to another localisation line
-        followed = _VAR.sub(lambda m: _lookup(m.group(1).split('|')[0]) or m.group(0), text)
+        followed = _VAR.sub(_follow, text)
         if followed == text:
             break
         text = followed

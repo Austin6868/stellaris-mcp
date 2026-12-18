@@ -42,3 +42,31 @@ def test_text_that_points_at_another_key_is_followed(monkeypatch):
     assert L.render({'key': 'with_var', 'variables': [{'key': 'who', 'value': {'key': 'A_planet'}}]}) == 'Baloryz of Baloryz'
     assert L.render({'key': 'missing', 'variables': []}) == 'missing'
     assert '$' in L.render({'key': 'loop_a'})  # a reference cycle ends, it does not hang
+
+
+_SEQ_TABLE = {
+    'HUMAN1_FLEET': '$ORD$ Fleet', 'SHIP_R': 'Unit $R$', 'PAD': 'Wing $CC$', 'ZERO': '$ORD0$ Guard', 'HEXN': 'Node $HEX$',
+    # the game's own number rules (name_system_l_english.yml): never text to paste into a name
+    'C': '(100?:(0 1 2 3 4 5 6 7 8 9); 10?:(0 1 2 3 4 5 6 7 8 9); 1:(0 1 2 3 4 5 6 7 8 9))',
+    'CC': '(100?:(0 1 2 3 4 5 6 7 8 9); 10:(0 1 2 3 4 5 6 7 8 9); 1:(0 1 2 3 4 5 6 7 8 9))',
+    'R': '(100?:(| C CC CCC CD D DC DCC DCCC CM); 10?:(| X XX XXX XL L LX LXX LXXX XC); 1:(| I II III IV V VI VII VIII IX))',
+    'HEX': '-1, (256:(0 1 2 3 4 5 6 7 8 9 a b c d e f); 16:(0 1 2 3 4 5 6 7 8 9 a b c d e f); 1:(0 1 2 3 4 5 6 7 8 9 a b c d e f))',
+    'ORD': 'n100+10+(0-9):$C$th, n10+1:$C$st, n10+2:$C$nd, n10+3:$C$rd, def:$C$th',
+    'ORD0': '-1, n100+10+(0-9):$C$th, n10+1:$C$st, n10+2:$C$nd, n10+3:$C$rd, def:$C$th',
+}
+
+
+def _seq(fmt, num):
+    return {'key': '%SEQ%', 'variables': [{'key': 'fmt', 'value': {'key': fmt}}, {'key': 'num', 'value': {'key': str(num)}}]}
+
+
+@pytest.mark.parametrize(('fmt', 'num', 'text'), [
+    ('HUMAN1_FLEET', 3, '3rd Fleet'), ('HUMAN1_FLEET', 12, '12th Fleet'), ('HUMAN1_FLEET', 21, '21st Fleet'),
+    ('SHIP_R', 14, 'Unit XIV'), ('PAD', 7, 'Wing 07'), ('ZERO', 2, '1st Guard'), ('HEXN', 27, 'Node 01a'),
+])
+def test_numbered_name_gets_its_number_not_the_games_number_rule(monkeypatch, fmt, num, text):
+    """Minister 2227.12: the vacancy hook printed "n100+10+(0-9):(100?:(0 1 2 ...th Fleet" for the 3rd Fleet. `$ORD$` in
+    a fleet's name format is a number placeholder, but ORD / C / R are also localisation keys (the number rules), and
+    the pass that follows `$OTHER_KEY$` references pasted the rule in before the number was."""
+    monkeypatch.setattr(L, 'table', lambda language=None: _SEQ_TABLE)
+    assert L.render(_seq(fmt, num)) == text

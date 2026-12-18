@@ -22,12 +22,17 @@ def _fleet_orders(ctx, include_stations: bool = False) -> dict:
     out = []
     for f in s.fleets_of(me, include_stations=bool(include_stations)):
         row = {k: f[k] for k in ('fleet_id', 'name', 'class', 'order', 'sub_order', 'heading_to')}
-        row.update({k: f[k] for k in ('order_target', 'queued_orders_n', 'queued_orders') if k in f})
+        row.update({k: f[k] for k in ('order_target', 'queued_orders_n', 'queued_orders', 'mia') if k in f})
         ships = (fleets_sec.get(str(f['fleet_id'])) or {}).get('ships') or []
         ships = ships if isinstance(ships, (list, tuple)) else [ships]
         lead = next((by_ship[str(x)] for x in ships if str(x) in by_ship), None)
         row['leader_id'] = lead[0] if lead else None
-        if f['class'] == 'shipclass_science_ship' and not lead:
+        if row.get('mia'):
+            m = row['mia']
+            row['warning'] = (f"MIA ({m['what']}): not on the map, orders do nothing until it is back"
+                              + (f" (expected {m['back_on']}" + (f" at {m['returns_to']}" if m['returns_to'] else '') + ')'
+                                 if m['back_on'] else ''))
+        elif f['class'] == 'shipclass_science_ship' and not lead:
             row['warning'] = '没有科学家：不会勘测，自动化也不动。list_leaders 找科学家 → assign_leader'
         elif f['class'] == 'shipclass_military' and not lead:
             row['warning'] = '没有指挥官（不影响行动，只是少了加成）'

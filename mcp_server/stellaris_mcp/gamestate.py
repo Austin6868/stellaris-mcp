@@ -465,6 +465,8 @@ class Snapshot:
         rows.sort(key=lambda r: r[:2])
         return [self._order_row(name, n) for _, _, name, n in rows]
 
+    _MIA_WHAT = {'mia_emergency_ftl': 'emergency FTL', 'mia_return_home': 'returning home after a retreat'}
+
     def fleets_of(self, cid: str, include_stations: bool = False, _skip_fog: bool = False) -> list[dict]:
         if not _skip_fog:
             self._require_own(cid, '舰队')
@@ -497,6 +499,12 @@ class Snapshot:
                         # 【已验证】自动化 = automate_fleet_order，修前哨 = build_orbital_station_order；None = 无指令
                         'order': order_name, 'sub_order': sub,
                         'heading_to': self._system_name(dest) if dest not in (None, '4294967295') else None})
+            # Missing in action (save 2228.03.04, science ship after emergency FTL): in no system (origin 4294967295) with
+            # mia_type; expected return = movement_manager.path.date, the system it returns to = movement_manager.target.
+            # mia_type alone proves nothing: it stays in the save after the fleet is back.
+            if f.get('mia_type') and str(loc) in ('4294967295', 'None'):
+                out[-1]['mia'] = {'type': f['mia_type'], 'what': self._MIA_WHAT.get(f['mia_type'], f['mia_type']),
+                                  'back_on': (mm.get('path') or {}).get('date'), 'returns_to': out[-1]['heading_to']}
             if order_name:
                 tgt = self._order_row(order_name, order[order_name])
                 tgt.pop('order', None)

@@ -2103,3 +2103,22 @@ and nothing could take it back.
 - Shell app: `startDock()` now also spawns `camera_home.py --watch`. Cause of "not focused on the empire": the game
   was already running when the app opened, so `launch_game.py` (the only starter) never ran. Takes effect at the next
   app start; a second watcher exits by itself.
+
+## 2026-12-17: numbered names, missing-in-action fleets, observation-post mission (open)
+- **Numbered names (unit-tested, not yet seen live).** A `%SEQ%` name's format (`$ORD$ Fleet`, `Unit $R$`, `Wing $CC$`) uses
+  the keys ORD / ORD0 / C / CC / CC0 / CCC / HEX / R. `localisation/english/name_system_l_english.yml` also has lines with
+  those very keys: they are the game's number *rules* ("n100+10+...th"), not texts. The follow-references loop resolved
+  `$ORD$` to that rule, so the minister saw "n100+10+…th Fleet". `localisation._number_text` now writes the number itself
+  (ORD0 / CC0 / HEX count from 0; CC / CC0 two digits, CCC three, HEX three hex digits, R roman) and `_follow` never
+  resolves those keys.
+- **Missing in action (save 2228.03.04, science fleet 372 after an emergency jump).** The fleet is in no system:
+  `movement_manager.coordinate.origin=4294967295`; top level `mia_type=mia_emergency_ftl` (the other value used by the
+  alerts is `mia_return_home`); expected return `movement_manager.path.date`; the system it returns to
+  `movement_manager.target.coordinate.origin`. The start date is not in the save. `mia_type` stays in the save after the
+  fleet is back, so only "no system + mia_type" counts. `fleets_of` rows carry `mia {type, what, back_on, returns_to}`;
+  `fleet_orders` passes it on with a warning; econsum no longer lists such a ship as stuck and prints MISSING IN ACTION.
+- **Observation-post mission: reading is there, setting is TODO(RE).** `list_primitives` shows each post's
+  `mission.mission`. The setter is a player command that is not in `docs/command_catalog.md` under any telling name
+  (the binary has no RTTI; strings found: `observation_station_window`, `observation_station_missions`; `set_mission` is
+  the script effect, which is not the command layer). To find it: record PostCommand while the mission is changed once in
+  the UI, on a test game, not on the campaign.

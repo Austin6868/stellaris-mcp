@@ -54,6 +54,7 @@ struct {
     MakeCmdFn make_building_cmd = nullptr;
     const void* cmd_vtbl = nullptr;
     const void* district_vtbl = nullptr;
+    const void* demolish_vtbl = nullptr;  // district demolish command (signatures.h kDistrictDemolishUi)
     void** planet_tbl = nullptr;
     void** colony_tbl = nullptr;
     void** zone_tbl = nullptr;
@@ -111,6 +112,7 @@ struct {
     const void* queue_vtbl[5] = {};
 } G;
 bool g_ready_district = false, g_ready_building = false, g_ready_ship = false, g_ready_queue = false;
+bool g_ready_demolish = false;
 void** g_district_candidate = nullptr;
 void** g_building_candidates[16] = {};
 int g_n_building_candidates = 0;
@@ -305,6 +307,44 @@ int district_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t play
         }
         delete_obj(b);
         return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
+// Demolish one level of a district: the same command the planet view's demolish button posts after its confirmation
+// dialog (signatures.h kDistrictDemolishUi). The game's validator checks neither ownership nor a null type, so both are
+// checked here first. The command is plain data (no buildable object), so there is nothing to construct or free.
+// rc: 1 = posted / dry run accepted by the game; 0 = refused; -1 = exception
+using DemolishValidateFn = bool(__fastcall*)(void* cmd);
+int demolish_district_raw(uint32_t planet_id, const char* key, size_t klen, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        PlanetInfo pi{};
+        if (!planet_info_raw(planet_id, &pi, msg, cap)) return 0;
+        if (pi.owner != player) { snprintf(msg, cap, "planet %u is not ours (owner %u)", planet_id, pi.owner); return 0; }
+        ensure_dbs();
+        if (!G.district_db) { snprintf(msg, cap, "district database not loaded yet"); return 0; }
+        uint8_t* dtype = db_find(G.district_db, key, klen);
+        if (!dtype) { snprintf(msg, cap, "unknown district type"); return 0; }
+        alignas(16) uint8_t c[0x30];
+        fill_header(c, G.demolish_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = pi.colony_id;
+        *reinterpret_cast<void**>(c + 0x28) = dtype;
+        auto validate = reinterpret_cast<DemolishValidateFn>(reinterpret_cast<void* const*>(G.demolish_vtbl)[8]);  // slot 0x40
+        if (!validate || !validate(c)) {
+            snprintf(msg, cap, "game rejected the demolish: planet %u has no %.*s", planet_id, static_cast<int>(klen), key);
+            return 0;
+        }
+        if (dry) {
+            snprintf(msg, cap, "game accepts demolishing one %.*s on planet %u", static_cast<int>(klen), key, planet_id);
+            return 1;
+        }
+        void* heap = G.alloc(0x30);  // the UI helper fills a fresh 0x30 block with these same bytes
+        memcpy(heap, c, 0x30);
+        G.post(heap, 0);
+        snprintf(msg, cap, "demolish of one %.*s posted on planet %u", static_cast<int>(klen), key, planet_id);
+        return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
         return -1;
@@ -999,6 +1039,8 @@ bool init(void* alloc, void* post) {
         G.validate = reinterpret_cast<ValidateFn>(scan::rel32(d + kDbValidate));
         G.copy = reinterpret_cast<CopyFn>(scan::rel32(d + kDbCopy));
     }
+    if (uint8_t* dd = find_one("DistrictDemolishUi", kDistrictDemolishUi, &hits); dd && hits == 1)
+        G.demolish_vtbl = scan::rel32(dd + kDduVtbl);
     if (auto* v = reinterpret_cast<uint8_t*>(G.validate)) {
         // sub_bd48f0：+0x16 mov rax,[rip+] 资源数据库；+0x7c lea rax,[rip+] 资源包虚表；+0xa2 call sub_bd4d20（先核对指令字节）
         if (v[0x16] == 0x48 && v[0x17] == 0x8B && v[0x18] == 0x05 && v[0x7c] == 0x48 && v[0x7d] == 0x8D && v[0x7e] == 0x05 &&
@@ -1180,7 +1222,9 @@ bool init(void* alloc, void* post) {
     g_ready_ship = G.alloc && G.post && G.validate && G.copy && G.cmd_vtbl && G.starbase_tbl && G.design_tbl &&
                    G.make_ship_buildable && G.dr_tmp_vtbl && G.dr_ctor && G.dr_dtor && G.dr_vtbl && G.dr_global_a &&
                    G.dr_global_b;
-    bridge::log::write("planet build ready: district=%d building=%d ship=%d", g_ready_district, g_ready_building, g_ready_ship);
+    g_ready_demolish = G.alloc && G.post && G.demolish_vtbl && G.planet_tbl && g_district_candidate;
+    bridge::log::write("planet build ready: district=%d building=%d ship=%d demolish=%d", g_ready_district, g_ready_building,
+                       g_ready_ship, g_ready_demolish);
     return g_ready_district || g_ready_building || g_ready_ship;
 }
 
@@ -1368,6 +1412,20 @@ bool upgrade_building(uint32_t planet_id, uint32_t building_id, const std::strin
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("upgrade_building planet %u building %u -> %s rc=%d %s", planet_id, building_id, key.c_str(), rc, msg);
     out = msg;
+    return rc == 1;
+}
+
+bool demolish_district(uint32_t planet_id, const std::string& key, uint32_t player, bool dry, std::string& out) {
+    if (!g_ready_demolish) { out = "district demolish not available (signature missing)"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = demolish_district_raw(planet_id, key.c_str(), key.size(), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !(commands::enqueue_count() != before && commands::last_enqueued_vtbl() == G.demolish_vtbl)) {
+        snprintf(msg, sizeof msg, "posted but the game did not enqueue it");
+        rc = 0;
+    }
+    out = msg;
+    if (!dry) bridge::log::write("demolish_district %u %s -> rc=%d %s", planet_id, key.c_str(), rc, msg);
     return rc == 1;
 }
 

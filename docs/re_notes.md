@@ -2314,3 +2314,30 @@ at 2234.11.03. The tick header's paused / running text was not looked at while r
 - Verified live 2239.03.04, read only: Earth worker group 2500 -> 100 moves, 100 energy + 10 unity; civilian group
   9 -> 9 energy + 0.9 unity; `game_accepts_change_now: true`. Not verified: the previewed cost against a real move
   (the campaign is the minister's), and the size of `planet_resettlement_unemployed_mult +1`.
+
+## 2026-12-18: District demolish (`demolish_district`), 4.6.2
+Minister gap: a colony could not remove a district level through the tools.
+- Signature `kDistrictDemolishUi` (1 hit) sits in the UI's make-and-post helper, the function the DESTROY_DISTRICT_DESC
+  confirmation dialog calls with (colony id, district type). `+0x0f` = rel32 of the demolish command's vtable.
+- Command object 0x30: standard 0x20 header, `+0x20` u32 **colony id** (not the planet id), `+0x28` pointer to the
+  district **type** (the kDistrictDb entry, not an instance). Validate = slot 0x40 `bool(this)` with **no reason
+  argument**; it only checks "this colony has a district of this type" and dereferences the type pointer (null crashes).
+  It checks neither ownership nor `can_demolish`. Execute (slot 0x48) removes one level. The helper posts a fresh 0x30
+  block with PostCommand(obj, 0); the bridge does the same (no object to construct or free).
+- The bridge therefore adds what the UI enforces: native side = planet must be ours, type must exist in the district
+  database; Python side (`actions_planets._demolish_district`) = colony is ours, the type is built there (level >= 1),
+  the type is not `can_demolish = no` in `common/districts` (4.6.2: only `district_crashed_slaver_ship`), the planet is
+  not occupied (conservative; whether the UI greys the button under occupation is TODO(RE)).
+- One level per call. A real call re-reads the save and reports `level_before` / `level_after` / `demolished`, and
+  returns `ok: false` when the level did not move.
+- Static only, not established: execute may silently keep the last level of a "protected" district (capital / required
+  district: inference from a flag in the removal routine) although validate accepts it; what `[type+8]` is; whether
+  demolishing refunds anything. Sister commands seen but not wired: demolish building (vtable in the same family,
+  colony id + building instance id + a third id that is probably the country) and downgrade building.
+- Verified live 2240.08.03 (paused, dry runs only): `sig DistrictDemolishUi: 1 hit(s)`, `planet build ready: ...
+  demolish=1`, health check 43 pass / 0 fail. The game's validator accepts `district_city` on Earth (level 4) and
+  rejects a type the colony lacks; the native layer answers "unknown district type" for a key not in the database and
+  "no such planet" for a bogus id; the action refuses an absent type and an unknown planet before the game is asked.
+  District levels identical before and after the dry runs. NOT verified: a real demolish (the campaign is the
+  minister's; first real use should report `level_before` / `level_after`), and the native not-ours refusal on a
+  foreign colony.

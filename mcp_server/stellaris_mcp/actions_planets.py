@@ -1204,6 +1204,94 @@ def _queue_move_plan(order: list, item_id, to=None, position=None) -> dict:
     return {'move': move, 'count': count, 'from_position': cur + 1, 'to_position': target + 1, 'expected_order': expected}
 
 
+# ---- district demolish (the planet view's demolish button on a district row) ----
+_NO_DEMOLISH: dict[str, set] = {}
+
+
+def _no_demolish_types(folder=None) -> set[str]:
+    """District types whose definition says `can_demolish = no` (common/districts): the planet view shows no demolish
+    button for them, and the game's command validator does not check it."""
+    import pathlib
+    import re
+    if folder is None:
+        from . import config
+        folder = config.GAME_DIR / 'common' / 'districts'
+    key = str(folder)
+    if key not in _NO_DEMOLISH:
+        out = set()
+        for f in sorted(pathlib.Path(folder).glob('*.txt')):
+            text = re.sub(r'#[^\n]*', '', f.read_text(encoding='utf-8-sig', errors='replace'))
+            depth, name, start = 0, None, 0
+            for m in re.finditer(r'([A-Za-z0-9_]+)\s*=\s*\{|[{}]', text):
+                tok = m.group(0)
+                if tok == '}':
+                    depth -= 1
+                    if depth == 0 and name is not None:
+                        if re.search(r'\bcan_demolish\s*=\s*no\b', text[start:m.start()]):
+                            out.add(name)
+                        name = None
+                    continue
+                if depth == 0 and m.group(1):
+                    name, start = m.group(1), m.end()
+                depth += 1
+        _NO_DEMOLISH[key] = out
+    return _NO_DEMOLISH[key]
+
+
+def _district_levels(s, planet_id) -> tuple[int, dict, dict]:
+    """(planet id, planet entry, {district type: built levels}) for a colony of ours; ValueError otherwise."""
+    pid = int(planet_id)
+    P = (s._section('planets') or {}).get('planet', {}).get(str(pid))
+    if not isinstance(P, dict):
+        raise ValueError(f'planet {pid} does not exist')
+    if str(P.get('owner')) != str(s.player_country_id()) or P.get('colony') is None:
+        raise ValueError(f"planet {pid} is not ours (owner {P.get('owner')}, colony {P.get('colony')}): nothing to demolish there")
+    col = (s._section('colony') or {}).get(str(P['colony'])) or {}
+    D = s._section('districts') or {}
+    levels: dict[str, int] = {}
+    for did in _as_list_any(col.get('districts')):
+        d = D.get(str(did))
+        if isinstance(d, dict) and d.get('type'):
+            levels[str(d['type'])] = levels.get(str(d['type']), 0) + (_f_int(d.get('level')) or 0)
+    return pid, P, levels
+
+
+@action('demolish_district', '【会改动游戏】Demolish ONE level of a district on our planet - the same as the demolish button on a '
+        'district row of the planet view plus its confirmation (the game validates that the district exists; ownership, '
+        'built level and `can_demolish` are checked here because the game does not). One call = one level; nothing is '
+        'queued, it happens at once and cannot be undone except by building the district again. Jobs and housing of '
+        'that level go with it. dry_run=true asks the game without changing anything',
+        params={'planet_id': 'our planet', 'type': 'district type, e.g. district_city (get_planet / list_build_options)',
+                'dry_run': 'validate only, default false'})
+def _demolish_district(ctx, planet_id, type, dry_run: bool = False) -> dict:  # noqa: A002 - `type` is the tool parameter name
+    s = ctx.snapshot(30)
+    dtype = str(type)
+    pid, P, levels = _district_levels(s, planet_id)
+    built = {k: v for k, v in sorted(levels.items()) if v > 0}
+    if levels.get(dtype, 0) <= 0:
+        raise ValueError(f'planet {pid} has no {dtype} to demolish (built: {built or "none"})')
+    if dtype in _no_demolish_types():
+        raise ValueError(f'{dtype} has can_demolish = no in common/districts: the planet view shows no demolish button for it')
+    ctrl = P.get('controller')
+    if ctrl is not None and str(ctrl) != str(P.get('owner')):
+        # TODO(RE): whether the UI offers the button on an occupied planet is unknown; refused until verified
+        raise ValueError(f'planet {pid} is occupied (controller {ctrl}): demolishing there is refused until the UI rule is verified')
+    r = ctx.pipe().demolish_district(pid, dtype, bool(dry_run))
+    out = {'ok': bool(r.get('ok')) and bool(r.get('game_ok')), 'output': r.get('output') or r.get('error'), 'dry_run': bool(dry_run),
+           'planet_id': pid, 'district_type': dtype, 'level_before': levels[dtype],
+           'note': 'one level per call; the district entry stays at level 0 when the last level goes. Not verified: '
+                   'whether the game keeps the last level of a district it protects (then level_after == level_before)'}
+    if out['ok'] and not dry_run:
+        after = _district_levels(ctx.snapshot(0), pid)[2].get(dtype, 0)
+        out['level_after'] = after
+        out['demolished'] = after < levels[dtype]
+        if not out['demolished']:
+            out['ok'] = False
+            out['output'] = (f'the game took the command but {dtype} is still at level {after} on planet {pid}: nothing was '
+                             'demolished (a district the game protects, or the command has not run yet - check get_planet)')
+    return out
+
+
 def _our_queue(s, planet_id):
     pid, planet, _colony = _our_planet(s, planet_id)
     if str(planet.get('owner')) != str(s.player_country_id()):

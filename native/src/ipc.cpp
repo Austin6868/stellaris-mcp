@@ -1115,6 +1115,23 @@ std::string handle(const std::string& line) {
             15000);
         return task_response(id, r);
     }
+    if (op->second.str == "demolish_district") {
+        bool has_p = false;
+        double pid = num(req, "planet_id", -1, &has_p);
+        auto t = req.find("type");
+        if (!has_p || pid < 0 || t == req.end() || t->second.kind != json::Value::String || t->second.str.empty())
+            return error_response(id, "demolish_district needs planet_id, type");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t p = static_cast<uint32_t>(pid);
+        std::string key = t->second.str;
+        auto r = mainthread::run_task(
+            [p, key, dry](std::string& out) {
+                return planet_build::demolish_district(p, key, actions::player_country_id(), dry, out);
+            },
+            15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "build_district" || op->second.str == "build_building") {
         bool is_b = op->second.str == "build_building";
         bool has_p = false, has_z = false;

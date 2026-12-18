@@ -110,6 +110,9 @@ class Checker:
             r = self.c.build_district(NO_SUCH_ID, 'district_city', dry_run=True)
             self.record('build_district: bogus planet rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such planet {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.demolish_district(NO_SUCH_ID, 'district_city', dry_run=True)
+            self.record('demolish_district: bogus planet rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == f'no such planet {NO_SUCH_ID}', repr(r.get('output')))
             r = self.c.build_ship(0, NO_SUCH_ID, dry_run=True)
             self.record('build_ship: bogus design rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') in (f'no such ship design {NO_SUCH_ID}', 'no such starbase 0'), repr(r.get('output')))

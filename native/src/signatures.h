@@ -233,6 +233,16 @@ inline constexpr int kDbCmdVtbl = 0xd9;        // lea rax, CAddBuildableToQueueC
 inline constexpr int kDbValidate = 0xe8;       // call sub_bd48f0(&cmd, 0)
 inline constexpr int kDbCopy = 0x108;          // call sub_bd4760(dst, src)
 
+// Demolish one district level (static analysis of 4.6.2, 2026-12-18; docs/re_notes.md "District demolish"). The match is
+// inside the UI's make-and-post helper sub_11b1f00(this, const u32* colony_id, DistrictType* const* type), called by the
+// DESTROY_DISTRICT_DESC confirmation dialog. Command object 0x30: standard 0x20 header, +0x20 u32 colony id, +0x28
+// district type pointer (the kDistrictDb entry). Vtable slots: 0x40 validate(this) -> bool, with no reason argument,
+// checks only "the colony has a district of this type" and calls a virtual on the type pointer (never pass null);
+// 0x48 execute removes exactly one level; 0x60 clone. The helper posts with PostCommand(obj, 0).
+inline constexpr const char* kDistrictDemolishUi =
+    "44 89 75 0B 44 88 75 0D 44 89 75 0F 4C 8D 25 ?? ?? ?? ?? 4C 89 65 F7 8B 1A 89 5D 17 48 89 75 1F 48 8B 06 48 8B CE";
+inline constexpr int kDduVtbl = 0x0f;  // lea r12,[rip+]: the demolish command's vtable (0x2585110)
+
 // 建建筑：界面处理函数 sub_16a36a0（区域里的建筑槽）。sub_bd5b60(&cmd, 国家, 殖民地, 区域, 建筑类型, 现有建筑, 替换?)
 // 直接造出整条命令；现有建筑 = sub_ef3990(殖民地, 区域, 槽位, 建筑类型+0x1990, 国家)，槽位 < 0 时返回"无建筑"默认对象。
 // 区域表 0x33410c0（项 +8 = ID）。

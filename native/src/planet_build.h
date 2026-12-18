@@ -9,6 +9,9 @@ bool init(void* alloc, void* post);  // alloc / post 由 actions 模块解析后
 
 // player = 当前玩家国家 ID（只允许在自己的星球上建）。dry_run = 只问游戏校验能否通过，不投递。
 bool build_district(uint32_t planet_id, const std::string& district_type, uint32_t player, bool dry_run, std::string& out);
+// Demolish one level of a district of this type on our planet (the planet view's demolish button + confirm). The game's
+// validator only checks that the colony has such a district; ownership is checked here, `can_demolish` in Python.
+bool demolish_district(uint32_t planet_id, const std::string& district_type, uint32_t player, bool dry_run, std::string& out);
 // slot：-1 = 建在空槽；>=0 = 替换该区域里这个位置（存档 buildings.<id>.position）的现有建筑（同界面点已有建筑换建）
 bool build_building(uint32_t planet_id, uint32_t zone_id, const std::string& building_type, uint32_t player, bool dry_run,
                     std::string& out, int slot = -1);

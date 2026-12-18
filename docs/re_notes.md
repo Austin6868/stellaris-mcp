@@ -2566,3 +2566,9 @@ checked read-only against the live dump of 2250.01 / 2250.04. Nothing native cha
   trips. Compare `movement_manager.coordinate.origin` across the saves before calling an order stuck.
 - The colony capital upgrade (`building_colony_shelter` -> `building_capital`) that opens `slot_city_02` is refused below 1000
   sapient pops (game text from `list_building_upgrades`, verified live on four colonies, 2253).
+
+## 2026-12-18: a finished council agenda was never announced in peacetime
+Minister, 2254.01. The `agenda_ready` alert (game_alerts, since 2026-12-04) was fine, but only `war_loop.py` prints those
+alerts; the peacetime path (`wait_month.py`, then `tick.py`) reads `idle_report`, which had no agenda check. `idle_report` now
+lists `agenda_ready` and `agenda_not_set`, and a failed live read lands in its `errors`; `tick.py` shows all three as alerts.
+Rule: a new peacetime reminder belongs in `idle_report` (tick shows unknown kinds by itself); `game_alerts` alone is not seen.

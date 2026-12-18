@@ -390,7 +390,7 @@ def _reinforce_fleets(ctx, fleet_id=None, template_id=None, dry_run: bool = Fals
 
 # ---------------- 闲置巡检（2026-12-02：建造船 Amazon 在 Ijax 闲了一阵没人发现） ----------------
 @action('idle_report', '闲置巡检（只读，一次看全）：没指令的民用船（建造 / 科学 / 殖民）、没科学家的科学船、某领域没在研究也没开自动研究、'
-        '付维护费却没岗位的领袖、空议会席位、建造队列空着的殖民地、能采的传统 / 能选的天赋、待处理弹窗。每轮推进前后跑一次',
+        '付维护费却没岗位的领袖、空议会席位、已完成待启动 / 没设的议会议程、建造队列空着的殖民地、能采的传统 / 能选的天赋、待处理弹窗。每轮推进前后跑一次',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _idle_report(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
@@ -462,6 +462,21 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
                              'hint': 'assign_council'})
     except Exception as e:  # noqa: BLE001
         errors.append(f'council: {e}')
+    # council agenda: launching is manual and a full agenda stops progressing (minister 2254.01: seen only by chance in peacetime)
+    try:
+        from .localisation import render
+        key = (s.country(None)[1].get('government') or {}).get('council_agenda')
+        live = actions_government.agenda_live(ctx)
+        if not key:
+            todo.append({'what': 'agenda_not_set', 'name': 'no council agenda is running', 'hint': 'list_agendas -> set_agenda'})
+        elif live is None:
+            errors.append('agenda: the live progress could not be read, so a finished agenda would not show here (list_agendas)')
+        elif live['ready'] == 1:
+            todo.append({'what': 'agenda_ready', 'agenda': key, 'name': render({'key': f'council_agenda_{key}_name'}) or key,
+                         'progress': live.get('progress'), 'cost': live.get('cost'),
+                         'hint': 'finished and no longer progressing: launch_agenda (free), then list_agendas -> set_agenda'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'agenda: {e}')
     # 4) 殖民地建造队列
     try:
         busy = set()

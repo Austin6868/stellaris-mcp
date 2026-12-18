@@ -69,6 +69,7 @@ IDLE_KIND_DOMAIN = {
     'idle_ship': 'constructors', 'automation_stalled': 'constructors', 'construction_order_dropped': 'constructors',
     'colony_build_queue_empty': 'colonies', 'queued_build_cannot_be_built': 'colonies', 'queued_builds_exceed_stock': 'colonies',
     'leader_idle_paying_upkeep': 'colonies', 'council_vacant': 'colonies', 'envoy_idle': 'colonies',
+    'agenda_ready': 'colonies', 'agenda_not_set': 'colonies',
     'popups_pending': 'events',
 }
 # `what` kinds the alerts already cover through their own rule (popups, research, tradition, idle ships, council)
@@ -77,6 +78,7 @@ IDLE_DRILL = {
     'colony_build_queue_empty': 'run_action growth_report', 'leader_idle_paying_upkeep': 'run_action list_leaders',
     'envoy_idle': 'run_action list_leaders', 'perk_pickable': 'run_action pick_ascension_perk',
     'science_ship_no_scientist': 'run_action fleet_orders', 'automation_stalled': 'run_action fleet_orders',
+    'agenda_ready': 'run_action launch_agenda, then list_agendas -> set_agenda', 'agenda_not_set': 'run_action list_agendas -> set_agenda',
 }
 CIVIL = ('shipclass_constructor', 'shipclass_science_ship')
 UNDER_WAY_SHOWN = 8
@@ -486,6 +488,10 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
             names = ', '.join(str(t.get('name') or t.get('planet') or t.get('leader_id') or t.get('fleet_id')) for t in items)
             out.append(_a(IDLE_KIND_DOMAIN.get(what, 'colonies'), f'idle:{what}', f'{what} x{len(items)}: {names}'[:160],
                           IDLE_DRILL.get(what, 'run_action idle_report')))
+        errs = _g(data, 'idle_report').get('errors') or []
+        if errs:  # a check that failed is not a calm empire
+            out.append(_a('colonies', 'idle_report_errors', f"{len(errs)} idle checks failed: {'; '.join(map(str, errs))}"[:200],
+                          'run_action idle_report'))
         for t in _g(data, 'idle_report').get('todo', []):
             if t.get('what') == 'council_vacant':
                 out.append(_a('colonies', f"council:{t.get('position_id')}", f"council seat {t.get('type')} vacant (-25%)", 'run_action assign_council'))

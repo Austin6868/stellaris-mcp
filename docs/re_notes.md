@@ -2283,3 +2283,17 @@ at 2234.11.03. The tick header's paused / running text was not looked at while r
   `server.py set_research` adds it as `hint` on a refusal only, inside try/except so the refusal is never masked.
   `server.py` is not hot-reloaded: the hint is live from the next MCP server restart. Helper checked against the live dump;
   the refused-call path through the server is covered by unit tests only (not run live: no restart yet).
+
+## 2026-12-18: "build accepts a replacement the listing never offers" is a listing gap, not a loose validator
+- Report (minister, 2237): `build` took `building_foundry_1` replacing a luxury residence on Earth although
+  `list_build_options` never offered a foundry there.
+- Verified live (read-only, Earth = planet 3): the government zone (`zone_default`, zone 171) holds 6 / 6 buildings.
+  The native new-slot batch (`build_dry_batch`, no slot argument) accepts 0 of 515 building keys there because the
+  zone is full; the same validator called with the building's own slot (`pipe.build_building(..., dry_run=True,
+  slot=position)`) accepts 15 types. `building_foundry_1` carries `building_sets = { industrial foundry }` and
+  `zone_default` excludes generator / mining / farming sets, not industrial: the UI offers the same replacement.
+- Fix (Python only): `list_build_options {planet_id, replace_building_id}` lists what the game accepts on that
+  building's slot (~1.6 s for 515 keys, 2 ms each); the normal listing carries `zones` with `buildings_n`,
+  `new_options_n` and, for a zone that takes no new building, `replaceable_building_ids` + a hint. `build` and the
+  listing share `_replace_target` (capital / `can_demolish = no`, building not on the planet, wrong zone refused).
+- Not verified: an actual replacement order through the new listing (the campaign is the minister's; dry run only).

@@ -70,16 +70,95 @@ _STD_DISTRICTS = {'district_city', 'district_mining', 'district_generator', 'dis
                   'district_hab_mining', 'district_hab_energy', 'district_hab_industrial', 'district_hab_science'}
 
 
+def _empire_for_jobs(s) -> dict | None:
+    """Our own country's authority, ethics, origin and civics for the job triggers in the building definitions (None
+    when unreadable: the triggers then stay conditional)."""
+    try:
+        gov = s.country(None)[1].get('government') or {}
+        ethos = s.country(None)[1].get('ethos') or {}
+        empire = {'authority': gov.get('authority') if isinstance(gov, dict) else None,
+                  'ethics': [e for e in _as_list_any(ethos.get('ethics') if isinstance(ethos, dict) else None) if isinstance(e, str)],
+                  'origin': gov.get('origin') if isinstance(gov, dict) else None}
+        if isinstance(gov, dict) and 'civics' in gov:  # absent key = unknown, civic triggers then stay conditional
+            empire['civics'] = [c for c in _as_list_any(gov.get('civics')) if isinstance(c, str)]
+        return empire
+    except Exception:  # noqa: BLE001 - leave the triggers undecided rather than fail the listing
+        return None
+
+
+def _replace_target(buildings: list, flags: dict, planet_id, replace_building_id, zone_id=None) -> dict:
+    """The standing building a replacement order targets (its zone and position), with the UI's refusals: the game's
+    validator also accepts replacing a capital building, the UI does not."""
+    hit = next((b for b in buildings if b['building_id'] == int(replace_building_id)), None)
+    if hit is None:
+        raise ValueError(f'建筑 {replace_building_id} 不在星球 {planet_id} 上（list_planet_buildings）')
+    fl = flags.get(str(hit['type']), {})
+    if not fl.get('can_demolish', True) or fl.get('capital'):
+        # 游戏的命令校验会放行（实测换 System Capital-Complex 也说接受），但界面不让拆 / 换这类建筑
+        raise ValueError(f'{hit["type"]} 是首府 / 不可拆除建筑（can_demolish = no），界面不允许替换')
+    if zone_id is not None and int(zone_id) != hit['zone_id']:
+        raise ValueError(f'建筑 {replace_building_id} 在区域 {hit["zone_id"]}，不是 {zone_id}')
+    return hit
+
+
+def _replacement_rows(pipe, planet_id, hit: dict, keys: list, keep: tuple) -> list:
+    """What the game accepts in place of one standing building: a dry run per building type on that building's own
+    slot (the batch op validates new slots only; one dry run is ~2 ms of main thread, 515 types ~2 s)."""
+    rows = []
+    for k in keys:
+        if k == hit['type']:
+            continue
+        r = pipe.build_building(int(planet_id), int(hit['zone_id']), str(k), dry_run=True, slot=int(hit['position']))
+        msg = str(r.get('output') or '')
+        st = _classify_build(msg)
+        if st in keep:
+            rows.append({'building': k, 'status': st, 'detail': msg})
+    return rows
+
+
+def _zone_summary(zones: list, buildings: list, new_rows: list, flags: dict) -> list:
+    """Per zone: buildings standing and new-slot options accepted. A zone with buildings and no new option is full (or
+    takes nothing else): the listing is then empty for it although a replacement can still be valid."""
+    out = []
+    for zid, ztype in zones:
+        here = [b for b in buildings if b['zone_id'] == int(zid)]
+        row = {'zone_id': int(zid), 'zone_type': ztype, 'buildings_n': len(here),
+               'new_options_n': sum(1 for r in new_rows if r['zone_id'] == int(zid))}
+        if here and not row['new_options_n']:
+            ok = [b['building_id'] for b in here
+                  if flags.get(str(b['type']), {}).get('can_demolish', True) and not flags.get(str(b['type']), {}).get('capital')]
+            row['replaceable_building_ids'] = ok
+            row['hint'] = ('no new building is accepted here (zone full, or nothing else allowed): replacements are listed by '
+                           'list_build_options {planet_id, replace_building_id}')
+        out.append(row)
+    return out
+
+
 @action('list_build_options', '某颗星球现在能建什么（只读，游戏自己校验）：区划、每个区划里能建的建筑，带花费；'
         'status = ok（可以建）/ unaffordable（游戏认可但付不起，给出差额）。默认首都',
         params={'planet_id': '星球 ID，默认首都', 'max_age_s': '快照最大陈旧秒数，默认 60',
-                'include_unaffordable': '是否列出付不起的，默认 true'})
-def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaffordable: bool = True) -> dict:
+                'include_unaffordable': '是否列出付不起的，默认 true',
+                'replace_building_id': 'only list what the game accepts in place of this standing building '
+                                       '(building_id from list_planet_buildings); a full zone has no new-slot options'})
+def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaffordable: bool = True,
+                        replace_building_id=None) -> dict:
     s = ctx.snapshot(max_age_s)
     pid, planet, colony = _our_planet(s, planet_id)
     pipe = ctx.pipe()
     gd = ctx.config.GAME_DIR / 'common'
     keep = ('ok', 'unaffordable') if include_unaffordable else ('ok',)
+    if replace_building_id is not None:
+        hit = _replace_target(actions_expansion._planet_buildings(s, pid), actions_expansion._building_flags(), pid, replace_building_id)
+        rows = _replacement_rows(pipe, pid, hit, _top_keys(gd / 'buildings'), keep)
+        info = building_defs.describe({r['building'] for r in rows}, ctx.config.GAME_DIR, _empire_for_jobs(s))
+        for r in rows:
+            r.update(info.get(r['building']) or {})
+        return {'planet_id': pid, 'planet': planet.get('name'),
+                'replace': {k: hit.get(k) for k in ('building_id', 'type', 'zone_id', 'zone_type', 'position')},
+                'replacements': rows, 'jobs_for_empire': building_defs.empire_label(_empire_for_jobs(s)),
+                'jobs_note': building_defs.JOBS_UNIT_NOTE,
+                'note': 'order: run_action build {kind:"building", planet_id, type, replace_building_id, dry_run}. The standing '
+                        'building is lost with its jobs; the game checks the order again when it is placed'}
     dsec = s.gs.section('districts')
     dids = colony.get('districts') or []
     dids = dids if isinstance(dids, (list, tuple)) else [dids]
@@ -104,11 +183,13 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
     # 碰巧同号），之前把区划 ID 当区域 ID 传，结果列错 / 下到别的区域（甚至别的星球）的单。这里只遍历本星球各区划槽里真实存在的区域。
     _, layout = _planet_zone_layout(s, pid)
     zsec = s._section('zone_slots') or {}
+    zone_list = []
     for d in layout:
         for sl in d['slots']:
             zid = (zsec.get(str(sl['slot_id'])) or {}).get('zone')
             if zid is None or not sl['zone_type']:
                 continue
+            zone_list.append((int(zid), sl['zone_type']))
             bres = pipe.build_dry_batch('building', bkeys, planet_id=pid, zone_id=int(zid)).get('results', {})
             for k, v in bres.items():
                 st = _classify_build(v['msg'])
@@ -118,21 +199,12 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
     # jobs / upkeep of each building from the game's own definition files (never raises: a row then carries job_info_unresolved)
     # the empire-type triggers are decided against our own country (government authority, civics, origin + ethos ethics;
     # not fog-filtered)
-    empire = None
-    try:
-        gov = s.country(None)[1].get('government') or {}
-        ethos = s.country(None)[1].get('ethos') or {}
-        empire = {'authority': gov.get('authority') if isinstance(gov, dict) else None,
-                  'ethics': [e for e in _as_list_any(ethos.get('ethics') if isinstance(ethos, dict) else None) if isinstance(e, str)],
-                  'origin': gov.get('origin') if isinstance(gov, dict) else None}
-        if isinstance(gov, dict) and 'civics' in gov:  # absent key = unknown, civic triggers then stay conditional
-            empire['civics'] = [c for c in _as_list_any(gov.get('civics')) if isinstance(c, str)]
-    except Exception:  # noqa: BLE001 - leave the triggers undecided rather than fail the listing
-        empire = None
+    empire = _empire_for_jobs(s)
     info = building_defs.describe({b['building'] for b in buildings}, ctx.config.GAME_DIR, empire)
     for b in buildings:
         b.update(info.get(b['building']) or {})
-    return {'planet_id': pid, 'planet': planet.get('name'), 'districts': districts, 'buildings': buildings,
+    zones = _zone_summary(zone_list, actions_expansion._planet_buildings(s, pid), buildings, actions_expansion._building_flags())
+    return {'planet_id': pid, 'planet': planet.get('name'), 'districts': districts, 'buildings': buildings, 'zones': zones,
             'jobs_for_empire': building_defs.empire_label(empire), 'jobs_note': building_defs.JOBS_UNIT_NOTE,
             'note': '下单：run_action build {kind:"district", planet_id, type} 或 {kind:"building", planet_id, zone_id, type}（zone_id 用这里列出的）。'
                     '没有区域的区划放不了建筑：先 build_zone。status=district_cap：殖民地区划总数到顶，付得起也建不了'}
@@ -191,15 +263,8 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
         slot = -1
         if replace_building_id is not None:
             # 替换现有建筑（界面点建筑 → 换建）：从存档找它所在的区域和位置
-            hit = next((b for b in actions_expansion._planet_buildings(ctx.snapshot(120), planet_id) if b['building_id'] == int(replace_building_id)), None)
-            if hit is None:
-                raise ValueError(f'建筑 {replace_building_id} 不在星球 {planet_id} 上（list_planet_buildings）')
-            fl = actions_expansion._building_flags().get(str(hit['type']), {})
-            if not fl.get('can_demolish', True) or fl.get('capital'):
-                # 游戏的命令校验会放行（实测换 System Capital-Complex 也说接受），但界面不让拆 / 换这类建筑
-                raise ValueError(f'{hit["type"]} 是首府 / 不可拆除建筑（can_demolish = no），界面不允许替换')
-            if zid is not None and int(zid) != hit['zone_id']:
-                raise ValueError(f'建筑 {replace_building_id} 在区域 {hit["zone_id"]}，不是 {zid}')
+            hit = _replace_target(actions_expansion._planet_buildings(ctx.snapshot(120), planet_id),
+                                  actions_expansion._building_flags(), planet_id, replace_building_id, zid)
             zid, slot = hit['zone_id'], hit['position']
         if zid is None:
             raise ValueError('kind=building 要给 zone_id（list_build_options 里的）')

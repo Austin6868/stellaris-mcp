@@ -1950,3 +1950,39 @@ open afterwards, so nothing here has been seen on a live popup yet.
 - Fixed tools (`server.py`): every `*_id` parameter is `str | int`. A JSON number for `fleet_id` was refused by the MCP
   layer itself ("Input should be a valid string") before our code ran. `server.py` is not hot-reloaded: live after the
   next MCP server restart. Static check `test_fixed_tools_accept_an_id_as_a_number`.
+
+## 2026-12-17: shell app (game + chat in one frame); first-contact popup text; pre-communications names; outpost price
+Shell app (`app/`, Electron 45.8.1, started with `app\start.cmd`; verified live from the worktree, game at the main menu):
+- One frameless window titled `Stellaris Minister` = a 34 px strip + a `WebContentsView` (partition `persist:claude`,
+  user data in `~/.stellaris_mcp/shell`) on `https://claude.ai/code`. The game is NOT embedded: a parent / owner link
+  ties the two input queues together (a stalled game would freeze typing). The app spawns
+  `tools/window_dock.py --chat-hwnd <its hwnd>`; that dock replaces a running one (`take_over`: stop event + mutex),
+  lives exactly as long as the app window (`wl.dock_continues`), waits through game restarts and hands the game back
+  as an ordinary window when the app closes. `window_dock.py --plan` prints work area / game size / chat rect as JSON.
+- Electron 45 has no npm install script: after `npm install` the binary comes from `node node_modules/electron/install.js`.
+- Cold start: the game can create its real window WITH a title bar when the launcher placed the loading window too
+  early. The dock now strips it (`strip_returned_caption`: caption present and client size == render size), same
+  call as the launcher's, client size unchanged. Verified once on a cold start.
+- The minister session is visible in that pane only with Remote Control on for it (needs the user's yes).
+- Not tested: the strip's "start game" button.
+
+First-contact popups (`events_db.py`, save of 2224): the event scope is `{ type=first_contact id=N }`;
+`first_contacts.contacts[N]` = `{ owner country name leader ... }`. Links resolved for OUR contact only: `owner`,
+`contactcountry` (the country once met, otherwise the contact's own name, e.g. "Lambda Aliens"), `leader` (our envoy).
+Leader pronoun commands (GetHerHis / GetSheHe / GetHimHer / ..., `...Cap` variants) are rendered for male / female in
+English only; other genders and languages stay unresolved (not known, not guessed). Not verified against the game's
+exact rendered ContactCountry text.
+
+Pre-communications empires (`gamestate.py`, save of 2224.01.01): a relation of ours with `contact=yes`, no
+`communications=yes` and `pre_communications_name = { key="Werewolves" }` is an empire the game still lists under that
+alias. Under fog the parsed country's `name` / `adjective` are replaced by the alias in the section itself, the id is
+dropped from `known_country_ids()` (no diplomacy / intel), `list_countries` shows a stub row
+(`communications: false`) and `diplomacy()` gives no power bucket. Real-save run: `pre = {'16777221'}`. Primitives
+carry the same fields; what the UI calls them before communications is not verified, so they are left untouched.
+
+Outpost influence price: `EXPANSION_COST_BASE = 75` is a base, not a floor. 2224.01 the game charged 60 (dry run
+"Lacking 10" at 50 influence, accepted at 62) where the alert said "at least 75": cost modifiers
+(`country_starbase_influence_cost_mult`) lower it, distance raises it. The alert now says "about N [estimate]" and
+points at the dry run; payment key `outpost_cost_floor` renamed `outpost_cost_base`. TODO: exact price from a
+`trigger check_modifier_value` probe of that modifier (new narrow whitelist line in `console.py`, like the leader
+caps); needs a loaded game to verify, float thresholds untested.

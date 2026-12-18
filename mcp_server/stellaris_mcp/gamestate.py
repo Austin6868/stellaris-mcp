@@ -106,9 +106,46 @@ class Snapshot:
         return None
 
     def countries(self) -> dict:
+        self._pre_communications()
         return self.gs.section('country')
 
+    def _pre_communications(self) -> dict:
+        """{country id: the name the game shows for it} for empires we have contact with but no communications yet (first
+        contact in progress or aborted). Save of 2224.01.01: such a relation of ours has contact=yes, no communications
+        and pre_communications_name (e.g. { key="Werewolves" }, the name of the first contact). Under fog the country's
+        name and adjective are replaced by that name in the parsed section itself, so no reader can print the real one
+        (minister 2224: a popup and list_first_contacts named an empire the game still listed as "Werewolves").
+        Primitives carry the same fields but have no first contact; what the UI calls them before communications is
+        not verified, so they are left as they were. TODO(RE): species / flag / government of such an empire are still
+        in the dict; tools reach them only through known_country_ids, which leaves these empires out."""
+        pc = getattr(self, '_pre_comm', None)
+        if pc is None:
+            pc = {}
+            C = self.gs.section('country')
+            pid = self.player_country_id()
+            me = C.get(pid) if pid is not None else None
+            rels = ((me.get('relations_manager') or {}).get('relation')) if isinstance(me, dict) else None
+            for r in _as_list(rels):
+                if (not isinstance(r, dict) or r.get('contact') != 'yes' or r.get('communications') == 'yes'
+                        or r.get('country') is None):
+                    continue
+                cid = str(r['country'])
+                c = C.get(cid)
+                if not isinstance(c, dict) or c.get('type') == 'primitive':
+                    continue
+                pc[cid] = r.get('pre_communications_name') or {'key': 'Unknown aliens'}
+                if self.fog:
+                    C[cid] = {**c, 'name': pc[cid], 'adjective': pc[cid]}
+            self._pre_comm = pc
+        return pc
+
+    def pre_communications_ids(self) -> set[str]:
+        """Empires we have found but cannot talk to yet: only their pre-communications name is known."""
+        return set(self._pre_communications())
+
     def _section(self, key: str) -> dict:
+        if key == 'country':
+            return self.countries()
         try:
             v = self.gs.section(key)
         except KeyError:
@@ -127,13 +164,15 @@ class Snapshot:
         return [r for r in _as_list((c.get('relations_manager') or {}).get('relation')) if isinstance(r, dict)]
 
     def known_country_ids(self) -> set[str]:
-        """玩家已接触的国家（含玩家自己）。"""
+        """Countries the player knows (itself included): contact=yes, minus the empires without communications yet
+        (pre_communications_ids) - the game shows those under an alias and opens no diplomacy, intel or war screen
+        for them."""
         pid = self.player_country_id()
         known = {pid}
         for r in self._relations(pid):
             if r.get('contact') == 'yes' and r.get('country'):
                 known.add(str(r['country']))
-        return known
+        return known - self.pre_communications_ids()
 
     def _require_own(self, cid: str, what: str) -> None:
         if self.fog and cid != self.player_country_id():
@@ -220,14 +259,19 @@ class Snapshot:
         out = []
         pid = self.player_country_id()
         known = self.known_country_ids() if self.fog else None
+        pre = self.pre_communications_ids() if self.fog else set()
         ours = self._military_power(pid)
         for cid, c in self.countries().items():
             if not isinstance(c, dict):
                 continue
-            if known is not None and cid not in known:
+            if known is not None and cid not in known and cid not in pre:
                 continue
             ctype = c.get('type')
             if not include_non_default and ctype != 'default':
+                continue
+            if cid in pre:
+                out.append({'country_id': cid, 'name': render(c.get('name')), 'type': ctype, 'is_player': False,
+                            'communications': False, 'note': 'first contact in progress: only this name is known'})
                 continue
             row = {'country_id': cid, 'name': render(c.get('name')), 'type': ctype, 'is_player': cid == pid}
             if self.fog and cid != pid:
@@ -733,6 +777,7 @@ class Snapshot:
         pid = self.player_country_id()
         ours = self._military_power(pid)
         rels = []
+        pre = self.pre_communications_ids() if self.fog else set()
         for r in self._relations(pid):
             cid = str(r.get('country'))
             other = self.countries().get(cid) or {}
@@ -741,7 +786,7 @@ class Snapshot:
                    'trust': _f(r.get('trust')), 'threat': _f(r.get('threat')),
                    'shared_rivals': _f(r.get('shared_rivals')),
                    'borders': r.get('border_range') not in (None, '2147483647'),
-                   'military_power_vs_us': _power_bucket(self._military_power(cid), ours)}
+                   'military_power_vs_us': None if cid in pre else _power_bucket(self._military_power(cid), ours)}
             # 其他标量字段（条约、意见等，开局存档里还没出现过）原样带上，避免漏信息
             extra = {k: v for k, v in r.items() if isinstance(v, str) and k not in
                      ('owner', 'country', 'contact', 'communications', 'trust', 'threat', 'shared_rivals', 'border_range')}
@@ -749,8 +794,9 @@ class Snapshot:
                 row['other_fields'] = extra
             # 对方对我方的看法（对方国家 relations_manager 里 country=我方 的那条；外交界面"对方对你的意见"能看到，不算越过迷雾）
             row['our_view_of_them'] = _f(r.get('relation_current'))
-            theirs = next((x for x in _as_list((other.get('relations_manager') or {}).get('relation'))
-                           if isinstance(x, dict) and str(x.get('country')) == str(pid)), None)
+            theirs = None if cid in pre else next(
+                (x for x in _as_list((other.get('relations_manager') or {}).get('relation'))
+                 if isinstance(x, dict) and str(x.get('country')) == str(pid)), None)
             if theirs:
                 mods = [m for m in _as_list(theirs.get('modifier')) if isinstance(m, dict)]
                 row['their_view_of_us'] = _f(theirs.get('relation_current'))

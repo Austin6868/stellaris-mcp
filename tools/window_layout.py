@@ -24,6 +24,8 @@ DEFAULT_CHAT_WIDTH = 1440                   # pixels left for the Claude app in 
 MIN_GAME_WIDTH = 1280                       # smallest game size the side layout is planned for
 MIN_GAME_HEIGHT = 720
 MIN_CHAT_WIDTH = 400                        # below this there is no room worth tiling the chat app into
+APP_WINDOW_TITLE = 'Stellaris Minister'     # app/main.js gives its window this title
+APP_WINDOW_CLASS = 'Chrome_WidgetWin_1'     # every Electron top-level window
 GRIP_PROP = 'stellaris_mcp_grips'           # window property read by the bridge core: Alt-drag moves / resizes
 
 
@@ -89,6 +91,26 @@ def dock_mode(chat_visible: bool, chat_minimised: bool) -> str:
     if chat_minimised:
         return 'hidden'
     return 'docked' if chat_visible else 'free'
+
+
+def dock_continues(game_alive: bool, chat_alive: bool, fixed_chat: bool, game_gone_s: float, grace_s: float) -> bool:
+    """Whether the dock keeps running. Docked to the Claude app it ends once the game has been gone for longer than
+    the grace period (the game re-creates its window while loading). Started by the shell app for its own window
+    (`fixed_chat`) it lives exactly as long as that window, with or without a game."""
+    if fixed_chat:
+        return chat_alive
+    return game_alive or game_gone_s < grace_s
+
+
+def caption_to_strip(has_caption: bool, client: tuple[int, int], rendered: tuple[int, int] | None) -> bool:
+    """True when the dock should take the game's title bar off: the game made its real window (client = render
+    size) with a caption after the launcher had placed the loading window. Stripping keeps the client size."""
+    return has_caption and rendered is not None and tuple(client) == tuple(rendered)
+
+
+def is_app_window(title: str, class_name: str) -> bool:
+    """The shell app's window (app/main.js): an Electron top-level window with exactly this title."""
+    return title == APP_WINDOW_TITLE and class_name == APP_WINDOW_CLASS
 
 
 def size_of(r: Rect) -> tuple[int, int]:
@@ -272,6 +294,10 @@ def strip_caption(hwnd: int) -> bool:
     return True
 
 
+def has_caption(hwnd: int) -> bool:
+    return bool(user32.GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION)
+
+
 def place_game(hwnd: int, origin: tuple[int, int], size: tuple[int, int]) -> Rect:
     """Restore the game window, drop its caption and put a client area of `size` at `origin`.
 
@@ -305,6 +331,25 @@ def enable_grips(hwnd: int) -> None:
     """Mark the caption-less game window for the bridge core (native/src/mainthread.cpp): while Alt is held a drag
     moves the window (no resizing: the game cannot follow a new size while it runs)."""
     user32.SetPropW(hwnd, GRIP_PROP, 1)
+
+
+def app_window() -> int | None:
+    """The shell app's window while that app runs, else None."""
+    found: list[int] = []
+    buf = ctypes.create_unicode_buffer(256)
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        user32.GetWindowTextW(hwnd, buf, 256)
+        title = buf.value
+        user32.GetClassNameW(hwnd, buf, 256)
+        if is_app_window(title, buf.value):
+            found.append(hwnd)
+            return False
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return found[0] if found else None
 
 
 def left_button_down() -> bool:

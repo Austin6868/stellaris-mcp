@@ -1,0 +1,13 @@
+{
+  "name": "stellaris-minister-shell",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One window for the game and the chat: a frameless chat column the Stellaris window is docked to.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.8.1"
+  }
+}

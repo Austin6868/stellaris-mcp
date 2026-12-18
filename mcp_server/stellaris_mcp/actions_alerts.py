@@ -1310,8 +1310,9 @@ def _outpost_base_price() -> dict:
     return {r: v for r, v in (('influence', expansion_cost_base()), ('alloys', outpost_alloy_base())) if v}
 
 
-_BASE_PRICE_SOURCE = ('game files EXPANSION_COST_BASE + @outpost_cost (base values next to our border: distance adds '
-                      'influence, cost modifiers change both)')
+# Not a floor: 2224.01 the game charged 60 influence (cost modifiers) where this said "at least 75".
+_BASE_PRICE_SOURCE = ('game files EXPANSION_COST_BASE + @outpost_cost (base values: our cost modifiers lower or raise both, '
+                      'distance adds influence)')
 
 
 def outpost_price(s) -> tuple:
@@ -1483,10 +1484,13 @@ def queued_build_shortfalls(s) -> list:
         outposts = qb['by_class'].get('shipclass_starbase', 0)
         if r == 'influence':
             est = qb['estimated'].get('shipclass_starbase')
-            text = (f"{outposts} queued outpost(s) need influence {'at least ' if est else ''}{v:.0f}, stock {have:.0f} "
+            text = (f"{outposts} queued outpost(s) need influence {'about ' if est else ''}{v:.0f}, stock {have:.0f} "
                     f"(net {net:+.1f}/month). An outpost is paid when its order starts, not when it is queued; if influence is "
                     'short at that moment the game drops the order without a message. Wait for the influence before the '
-                    'constructor gets there, or cancel the order you cannot pay' + (f' [priced from: {est}]' if est else ''))
+                    'constructor gets there, or cancel the order you cannot pay'
+                    + (f' [estimate, the real price can be lower or higher; from: {est}. The game\'s own answer is the dry run: '
+                       'outpost {dry_run: true} / rank_outpost_targets game_check say "Lacking N" when the stock is short]'
+                       if est else ''))
         else:
             text = (f"{qb['orders']} queued construction orders will cost {r} {v:.0f}, stock {have:.0f} (net {net:+.0f}/month; "
                     'each order is charged when it starts and dropped if it cannot be paid'

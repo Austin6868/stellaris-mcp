@@ -69,7 +69,7 @@ def _queued_outpost_payment(s) -> dict:
                'stock': {r: round(v, 1) for r, v in stock.items()},
                'net_per_month': {r: round(v, 2) for r, v in net.items()},
                'influence_now': round(st['stock'].get('influence', 0.0), 1),
-               'outpost_cost_floor': actions_alerts.expansion_cost_base(), 'as_of': s.date,
+               'outpost_cost_base': actions_alerts.expansion_cost_base(), 'as_of': s.date,
                'note': 'a queued outpost is paid (influence and alloys) when the constructor starts that order, not now; if '
                        'either is short at that moment the game drops the order without a message (idle_report / the turn '
                        'reminder report it). Alloys spent elsewhere in the meantime count against it'}

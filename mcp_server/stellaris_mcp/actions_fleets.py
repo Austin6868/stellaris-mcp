@@ -283,6 +283,7 @@ def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, m
             for ref in (c.get('fleets_manager') or {}).get('owned_fleets') or []:
                 owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = cid
     known = s.known_country_ids()
+    pre = s.pre_communications_ids()
     out = []
     for fid, f in fleets.items():
         if not isinstance(f, dict):
@@ -300,7 +301,7 @@ def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, m
         ctype = c.get('type') if isinstance(c, dict) else None
         is_empire = ctype in ('default', 'fallen_empire')
         if is_empire:
-            who = render(c.get('name')) if o in known else '未知势力（未接触）'
+            who = render(c.get('name')) if (o in known or o in pre) else '未知势力（未接触）'  # pre: the alias
             kind = '帝国' if ctype == 'default' else '堕落帝国'
         elif ctype == 'pirate':
             who, kind = '海盗', '海盗'
@@ -813,6 +814,7 @@ def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
             for ref in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
                 owner[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = str(cid)
     known = {str(x) for x in s.known_country_ids()}
+    pre = s.pre_communications_ids()
     at_war = _at_war_with(s)
     sysowner = _system_owners(s)
 
@@ -857,7 +859,7 @@ def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
                 row['speed'] = speed(f)
                 ours.append(row)
             elif f.get('ship_class') not in ('shipclass_mining_station', 'shipclass_research_station', 'shipclass_observation_station'):
-                row['owner'] = render((s.countries().get(o) or {}).get('name')) if o in known else '未知势力'
+                row['owner'] = render((s.countries().get(o) or {}).get('name')) if (o in known or o in pre) else '未知势力'
                 row['at_war'] = o in at_war
                 others.append(row)
         pairs = []

@@ -581,7 +581,11 @@ def test_queued_outpost_that_cannot_be_paid_is_reported(tmp_path, monkeypatch):
     qb = A.queued_build_costs(s1)
     assert qb['cost'] == {'influence': 75.0, 'alloys': 100.0} and qb['unpriced'] == 0 and 'shipclass_starbase' in qb['estimated']
     short = A.queued_build_shortfalls(s1)
-    assert [w['resource'] for w in short] == ['influence'] and 'at least 75' in short[0]['text']
+    assert [w['resource'] for w in short] == ['influence']
+    # 2224.01: the hook called the base value a floor ("at least 75") while the game charged 60 under our cost
+    # modifiers (dry run accepted at 62). A base value is an estimate in both directions and the text must say so.
+    assert 'at least' not in short[0]['text'] and 'about 75' in short[0]['text'] and short[0]['estimated'] is True
+    assert 'dry_run' in short[0]['text'] and 'modifiers' in short[0]['text']
     assert A.dropped_civilian_orders(s1) == []
     s2 = Snap('2205.10.01', None)  # the order is gone and Sirius is not ours
     d = A.dropped_civilian_orders(s2)

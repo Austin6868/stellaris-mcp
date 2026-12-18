@@ -10,15 +10,22 @@ While this runs (started by `launch_game.py` in the side layout, windowless via 
 - activating either window raises the other one with it.
 If the Claude window goes away the game becomes an ordinary window again; the dock ends when the game exits.
 
+Started by the shell app (`app/`, an Electron window that holds the chat) with `--chat-hwnd <its window>` the dock
+glues the game to that window instead and lives exactly as long as it: it waits through game restarts and hands
+the game back as an ordinary window when the app closes. It replaces a dock that is already running.
+
 Deliberately NOT done with SetParent or an owner link: both attach the two processes' input queues, so every
 stall of the game's main thread (loading a save, autosaves) would freeze typing in the chat as well. This is an
 outside process that only watches and moves the windows.
 
 Usage:  window_dock.py            run (one instance; a second start exits at once)
         window_dock.py --stop     end the running dock and give the game its taskbar button back
+        window_dock.py --chat-hwnd N   dock to this window (the shell app's), replacing a running dock
+        window_dock.py --plan     print the work area, the game size and the rect left for the chat, as JSON
 """
 import argparse
 import ctypes
+import json
 import sys
 import time
 from pathlib import Path
@@ -26,7 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mcp_server'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import window_layout as wl  # noqa: E402
-from stellaris_mcp import game_ui, keyboard  # noqa: E402
+from stellaris_mcp import config, game_ui, keyboard  # noqa: E402
 
 CHAT_EXE = 'claude.exe'
 MUTEX_NAME = 'stellaris_mcp_window_dock'
@@ -42,7 +49,9 @@ kernel32.CreateMutexW.restype = ctypes.c_void_p
 kernel32.CreateEventW.restype = ctypes.c_void_p
 kernel32.OpenEventW.restype = ctypes.c_void_p
 kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+kernel32.ResetEvent.argtypes = [ctypes.c_void_p]
 kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
 
 
 def stop_running() -> bool:
@@ -50,6 +59,7 @@ def stop_running() -> bool:
     if not h:
         return False
     kernel32.SetEvent(h)
+    kernel32.CloseHandle(h)                     # an open handle would keep the signalled event alive for the next dock
     return True
 
 
@@ -73,31 +83,35 @@ def find_game_any() -> int | None:
 
 
 class Dock:
-    def __init__(self) -> None:
+    def __init__(self, chat_hwnd: int | None = None) -> None:
         self.game: int | None = None
-        self.chat: int | None = None
+        self.chat: int | None = chat_hwnd
+        self.fixed_chat = chat_hwnd                             # the shell app's window: never look for another
         self.mode = 'free'
         self.settled: tuple[wl.Rect, wl.Rect] | None = None     # (game, chat) rects after the last glue step
         self.last_fg: int | None = None
         self.game_size: tuple[int, int] | None = None           # window size that matches the game's render size
         self.game_lost_at: float | None = None
+        self.caption_checked = 0.0                              # last look at a captioned game window
 
     def alive(self, hwnd: int | None) -> bool:
         return bool(hwnd) and bool(wl.user32.IsWindow(hwnd))
 
     def find_windows(self) -> bool:
-        """Refresh both handles. False once the game has been gone for longer than the grace period."""
+        """Refresh both handles. False when the dock is over (wl.dock_continues)."""
         if not self.alive(self.game):
             self.game = keyboard.find_game_window() or find_game_any()
             self.mode, self.settled = 'free', None              # a new window starts undocked
             self.game_size = None
-            if not self.game:
-                self.game_lost_at = self.game_lost_at or time.time()
-                return time.time() - self.game_lost_at < GAME_GONE_GRACE_S
-        self.game_lost_at = None
-        if not self.alive(self.chat):
+        if self.game:
+            self.game_lost_at = None
+        else:
+            self.game_lost_at = self.game_lost_at or time.time()
+        if not self.fixed_chat and not self.alive(self.chat):
             self.chat = keyboard.find_game_window(CHAT_EXE)
-        return True
+        gone_s = time.time() - self.game_lost_at if self.game_lost_at else 0.0
+        return wl.dock_continues(bool(self.game), self.alive(self.chat), bool(self.fixed_chat), gone_s,
+                                 GAME_GONE_GRACE_S)
 
     def apply(self, mode: str) -> None:
         if mode == self.mode:
@@ -124,6 +138,7 @@ class Dock:
         self.apply(wl.dock_mode(chat_ok and bool(u.IsWindowVisible(self.chat)), minimised))
         if self.mode != 'docked':
             return True
+        self.strip_returned_caption()
         if u.IsZoomed(self.chat):                               # a maximised chat window covers the game's place
             self.settled = None
         else:
@@ -136,6 +151,18 @@ class Dock:
                 wl.stack_behind(self.chat, self.game)
             self.last_fg = fg
         return True
+
+    def strip_returned_caption(self) -> None:
+        """The game makes its real window with a title bar when the launcher placed the loading window too early
+        (cold start, 2026-12-17). Same call as the launcher's: the client area keeps the render size."""
+        if not wl.has_caption(self.game) or time.time() - self.caption_checked < 1.0:
+            return
+        self.caption_checked = time.time()
+        rendered = game_ui.render_size()
+        if wl.caption_to_strip(True, wl.client_size(self.game), rendered):
+            left, top = wl.window_rect(self.game)[:2]
+            wl.place_game(self.game, (max(left, wl.work_area()[0]), top), rendered)
+            self.settled, self.game_size = None, None
 
     def fixed_game_size(self, game: wl.Rect) -> tuple[int, int] | None:
         """The window size the game must keep = its render size (system.log) plus the window frame. A size the game
@@ -168,12 +195,36 @@ class Dock:
             self.apply('free')
 
 
-def run() -> int:
-    kernel32.CreateMutexW(None, False, MUTEX_NAME)
-    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+def take_over(tries: int = 50) -> bool:
+    """Become the one running dock; with `tries` > 1 a dock that is already running is told to stop first."""
+    for i in range(tries):
+        ctypes.set_last_error(0)
+        mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        if ctypes.get_last_error() != ERROR_ALREADY_EXISTS:
+            return True                                         # the handle is kept until this process ends
+        kernel32.CloseHandle(mutex)
+        if i + 1 < tries:
+            stop_running()
+            time.sleep(0.1)
+    return False
+
+
+def plan() -> dict:
+    """What the shell app needs to place its window: all in screen pixels."""
+    game = keyboard.find_game_window() or find_game_any()
+    # the client area, not the window: a game that still wears its title bar loses it once the dock runs
+    size = (game_ui.render_size() or wl.client_size(game)) if game else wl.current_game_size(config.USER_DIR)
+    work = wl.work_area()
+    return {'work': work, 'game_size': size, 'game_running': bool(game),
+            'chat': wl.chat_rect_for(work, size) if size else None}
+
+
+def run(chat_hwnd: int | None = None) -> int:
+    if not take_over(50 if chat_hwnd else 1):
         return 0
     stop = kernel32.CreateEventW(None, True, False, STOP_EVENT_NAME)
-    dock = Dock()
+    kernel32.ResetEvent(stop)                   # a signal still set was meant for the dock this one replaced
+    dock = Dock(chat_hwnd)
     try:
         while dock.step():
             if kernel32.WaitForSingleObject(stop, int(POLL_S * 1000)) == WAIT_OBJECT_0:
@@ -186,11 +237,16 @@ def run() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--stop', action='store_true')
+    ap.add_argument('--chat-hwnd', type=int, default=None)
+    ap.add_argument('--plan', action='store_true')
     args = ap.parse_args()
+    if args.plan:
+        print(json.dumps(plan()))
+        return 0
     if args.stop:
         print('dock stopped' if stop_running() else 'no dock running')
         return 0
-    return run()
+    return run(args.chat_hwnd)
 
 
 if __name__ == '__main__':

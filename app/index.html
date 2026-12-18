@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>Stellaris Minister</title>
+<link rel="stylesheet" href="strip.css">
+</head>
+<body>
+<header id="strip">
+  <span id="dot" class="off"></span>
+  <span id="state">Game not running</span>
+  <button id="launch" data-cmd="launch" title="Start the game and dock it here">Launch game</button>
+  <button id="dock" data-cmd="dock" title="Dock the game to this window again" hidden>Dock game</button>
+  <span id="drag"></span>
+  <button data-cmd="back" title="Back">&#x2190;</button>
+  <button data-cmd="home" title="Open the Claude Code session list">Sessions</button>
+  <button data-cmd="reload" title="Reload the chat">Reload</button>
+  <button data-cmd="min" class="win" title="Minimise (the game hides with it)">&#x2013;</button>
+  <button data-cmd="close" class="win close" title="Close (the game stays open)">&#x2715;</button>
+</header>
+<script src="strip.js"></script>
+</body>
+</html>

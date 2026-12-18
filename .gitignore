@@ -42,3 +42,6 @@ native/build/
 .claude/skills/stellaris-minister/standing_answers.json
 .claude/skills/stellaris-minister/standing_policies.json
 .claude/handoff/
+
+# shell app (app/): Electron is installed by app/start.cmd
+app/node_modules/

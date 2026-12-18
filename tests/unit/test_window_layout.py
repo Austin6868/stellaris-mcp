@@ -1,4 +1,5 @@
 """tools/window_layout.py: the pure geometry and settings-text helpers behind `launch_game.py --layout`."""
+import re
 import sys
 from pathlib import Path
 
@@ -118,6 +119,25 @@ def test_dock_plan():
     assert WL.dock_plan(stuck, stuck[0], stuck[1], False) == ('none', None)
 
 
+def test_dock_lifetime():
+    # docked to the Claude app: ends once the game has been gone for longer than the grace period
+    assert WL.dock_continues(True, True, False, 0.0, 90.0)
+    assert WL.dock_continues(False, True, False, 30.0, 90.0)
+    assert not WL.dock_continues(False, True, False, 91.0, 90.0)
+    assert WL.dock_continues(True, False, False, 0.0, 90.0)          # Claude closed: the game stays, undocked
+    # started by the shell app: lives exactly as long as the app's window, through game restarts
+    assert WL.dock_continues(False, True, True, 3600.0, 90.0)
+    assert not WL.dock_continues(True, False, True, 0.0, 90.0)
+
+
+def test_app_window_is_told_by_title_and_class():
+    assert WL.is_app_window('Stellaris Minister', 'Chrome_WidgetWin_1')
+    assert not WL.is_app_window('Stellaris Minister', 'CabinetWClass')          # an Explorer folder of that name
+    assert not WL.is_app_window('Claude', 'Chrome_WidgetWin_1')
+    title = re.search(r"const TITLE = '([^']+)'", (ROOT / 'app' / 'main.js').read_text('utf-8')).group(1)
+    assert title == WL.APP_WINDOW_TITLE
+
+
 def test_dock_never_leaves_the_game_stretched():
     """2026-12-14: the game keeps its launch back buffer; a window of another size shows a stretched picture and
     hit-tests beside the buttons. The dock gives the render size back and never plans another size."""
@@ -147,3 +167,12 @@ def test_game_resize_skips_sdl_size_veto():
     import inspect
     for fn in (WL.place_game, WL.set_game_rect):
         assert 'SWP_NOSENDCHANGING' in inspect.getsource(fn), fn.__name__
+
+
+def test_dock_strips_a_caption_the_game_took_back():
+    # 2026-12-17: a cold start was still on the 1024x768 loading window when the launcher placed it; the game then
+    # made its real window with a title bar (2016x1431 around a 2000x1392 client) and nothing took it off again.
+    assert WL.caption_to_strip(True, (2000, 1392), (2000, 1392))
+    assert not WL.caption_to_strip(False, (2000, 1392), (2000, 1392))      # already bare
+    assert not WL.caption_to_strip(True, (1024, 768), (2000, 1392))        # loading window: not the real one yet
+    assert not WL.caption_to_strip(True, (2000, 1392), None)               # render size unknown: hands off

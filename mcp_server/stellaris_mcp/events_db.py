@@ -345,8 +345,14 @@ _TOKEN = re.compile(r'\[([A-Za-z_][A-Za-z0-9_:]*(?:\.[A-Za-z_][A-Za-z0-9_:]*)+)\
 _FROMS = re.compile(r'(?:from)+\Z')
 _LEADER = '#leader'       # our own marker for a leader reached through `ruler`; no save scope type is assumed for leaders
 _PLANET = '#planet'       # the same for a planet reached through `capital` (the save's scope type for planets: not seen yet)
+_CONTACT = '#contact'     # the other side of a first contact of ours before we have met: it has only the contact's name
+_FIRST_CONTACT = 'first_contact'   # scope type seen in the save of 2224 (first_contact.5010: { type=first_contact id=5 })
 _KIND_OF = {'country': 'country', 'ship': 'ship', 'fleet': 'fleet', 'galactic_object': 'system', _LEADER: 'leader',
-            _PLANET: 'planet'}
+            _PLANET: 'planet', _CONTACT: 'first contact'}
+# gendered words of a leader, (male, female), English only; the game's word for any other gender: not known, not guessed
+_PRONOUNS = {'gethisher': ('his', 'her'), 'getherhis': ('his', 'her'), 'getshehe': ('he', 'she'),
+             'gethimher': ('him', 'her'), 'getherhim': ('him', 'her'),
+             'gethimselfherself': ('himself', 'herself'), 'getherselfhimself': ('himself', 'herself')}
 
 
 def _listed(v) -> list:
@@ -465,8 +471,10 @@ class TextScope:
     """Resolves bracket commands of one popup's text. `scope` = popup_scope(); `facts` = country_facts() of our country
     (None: scripted-loc commands stay as written); `event_type` = 'country_event' / 'situation_event' / ...
     Scope heads: This, Root, From / FromFrom..., event_target:<name>, a saved target's bare name; anything else is read as
-    a link from This. Links: owner, solar_system, fleet, ruler, capital (our own country only). Commands: GetName, GetAdj, GetRulerName and, for our own
-    country, the game's scripted loc. Names are case-insensitive, as in the game. No recursion.
+    a link from This. Links: owner, solar_system, fleet, ruler, capital (our own country only); of a first contact of
+    ours: owner, contactcountry, leader (our envoy). Commands: GetName, GetAdj, GetRulerName, a leader's GetHerHis /
+    GetSheHe / ... (English) and, for our own country, the game's scripted loc. Names are case-insensitive, as in the
+    game. No recursion.
     `notes` collects, for a command that stays as written, what its scope is when that can be named."""
 
     def __init__(self, snap, scope: dict | None, facts: dict | None = None, event_type: str | None = None):
@@ -504,6 +512,10 @@ class TextScope:
             self._known = {str(x) for x in self.snap.known_country_ids()}
         return cid == self.me or cid in self._known
 
+    def _contact(self, fc_id: str) -> dict | None:
+        fc = (self.snap._section('first_contacts').get('contacts') or {}).get(fc_id)
+        return fc if isinstance(fc, dict) and str(fc.get('owner')) == self.me else None
+
     def _our_fleet_of_ship(self, ship_id: str) -> str | None:
         sh = self.snap._section('ships').get(ship_id)
         fid = str(sh.get('fleet')) if isinstance(sh, dict) and sh.get('fleet') is not None else None
@@ -519,6 +531,21 @@ class TextScope:
             if link == 'fleet':
                 return 'fleet', fid
             t, i = 'fleet', fid                            # owner / solar_system of a ship = those of its fleet
+        if t == _FIRST_CONTACT:
+            # first_contacts.contacts[id] = { owner country name leader ... }; only our own study is ours to read
+            fc = self._contact(i)
+            if fc is None:
+                return None
+            if link == 'owner':
+                return us
+            if link == 'contactcountry' and fc.get('country') is not None:
+                cid = str(fc['country'])
+                return ('country', cid) if self._met(cid) else (_CONTACT, i)
+            if link == 'leader' and fc.get('leader') is not None:
+                ld = self.snap._section('leaders').get(str(fc['leader']))
+                ours = isinstance(ld, dict) and str(ld.get('country')) == self.me
+                return (_LEADER, str(fc['leader'])) if ours else None
+            return None
         if link == 'owner':
             if t == 'country':
                 return t, i
@@ -578,6 +605,9 @@ class TextScope:
             return self.snap._system_name(i) or None
         if t == _LEADER:
             return self.snap._leader_name(i) or None
+        if t == _CONTACT:     # the name the First Contact panel lists it under ("Lambda Aliens"), not the country's
+            fc = self._contact(i)
+            return (render(fc.get('name')) or None) if fc else None
         if t == _PLANET:      # only reached through our own capital
             pl = (self.snap._section('planets').get('planet') or {}).get(i)
             return (render(pl.get('name')) or None) if isinstance(pl, dict) else None
@@ -594,6 +624,14 @@ class TextScope:
         out = None
         if func == 'getname':
             out = self._name(obj)
+        elif t == _LEADER:
+            cap = func.endswith('cap') and func[:-3] in _PRONOUNS
+            words = _PRONOUNS.get(func[:-3] if cap else func)
+            ld = self.snap._section('leaders').get(i)
+            gender = ld.get('gender') if isinstance(ld, dict) else None
+            if words and config.LANGUAGE == 'english' and gender in ('male', 'female'):
+                out = words[gender == 'female']
+                out = out.capitalize() if cap else out
         elif t == 'country' and self._met(i):
             c = self.snap.countries().get(i)
             if func == 'getadj':

@@ -81,7 +81,7 @@ def place(tile_chat: bool, timeout: float = 120.0, size: tuple[int, int] | None 
     print(f'game window {rect}, client {wl.client_size(hwnd)}, settings size {size}')
     chat = wl.chat_rect_for(work, size)
     if tile_chat and chat:
-        chat_hwnd = keyboard.find_game_window(CHAT_EXE)
+        chat_hwnd = wl.app_window() or keyboard.find_game_window(CHAT_EXE)    # the shell app, when it runs
         if chat_hwnd:
             print(f'chat window {wl.place_tiled(chat_hwnd, chat)}')
         else:
@@ -149,10 +149,10 @@ def main() -> None:
     placed = place(not args.no_chat, size=live_size)
     if placed and side_layout(live_size) and not (args.no_chat or args.no_dock):
         start_dock()
-    if placed and not args.no_camera:
-        start_camera_home()
     elif window_dock.stop_running():                      # full screen or opted out: no dock
         print('window dock stopped')
+    if placed and not args.no_camera:
+        start_camera_home()
 
 
 if __name__ == '__main__':

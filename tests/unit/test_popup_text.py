@@ -146,6 +146,7 @@ LOC = '''l_english:
  getresearchers_hive:0 "research drones"
  getresearchers_wilderness:0 "research symbionts"
  getresearchers_normal:0 "researchers"
+ Lambda:0 "Lambda"
  mood_a:0 "calm"
  mood_b:0 "eager"
  coin_a:0 "heads"
@@ -569,3 +570,50 @@ def test_watcher_resolves_text_commands_from_the_dump_on_disk(game, monkeypatch)
     assert e['options'][0]['text'] == 'Tell Anna Ruiz.' and e['options'][0]['tooltip'] == ['Sol is marked.']
     monkeypatch.setattr(watch_events, 'our_snapshot', lambda: None)
     assert watch_events.describe(P30)['title'] == 'Signal from [gateway_system.GetName]'
+
+
+class _ContactSnap(FakeSnap):
+    """first_contacts.contacts as in the save of 2224 (contact 5: owner, country, name = "%ADJ%" of two parts, leader =
+    our envoy; the popup's scope is { type=first_contact id=5 from={ the same } })."""
+    _ALIAS = {'key': '%ADJ%', 'variables': [{'key': '1', 'value': {'key': 'Lambda', 'variables': [
+        {'key': '1', 'value': {'key': 'Aliens'}}]}}]}
+    DATA = {**FakeSnap.DATA,
+            'first_contacts': {'contacts': {
+                '5': {'owner': 0, 'country': 9, 'name': _ALIAS, 'leader': 6},
+                '6': {'owner': 3, 'country': 0, 'name': _ALIAS, 'leader': 7},     # their study of us: not ours to read
+                '7': {'owner': 0, 'country': 3, 'name': _ALIAS, 'leader': 8},     # a country we have since met
+                '8': {'owner': 0, 'country': 9, 'name': _ALIAS, 'leader': 4294967295}}},
+            'leaders': {**FakeSnap.DATA['leaders'],
+                        '6': {'name': {'full_names': {'key': 'Hask Endek'}}, 'country': 0, 'gender': 'male'},
+                        '7': {'name': {'full_names': {'key': 'Their Envoy'}}, 'country': 3, 'gender': 'female'},
+                        '8': {'name': {'full_names': {'key': 'Mira Sato'}}, 'country': 0, 'gender': 'female'}}}
+
+
+def _contact_scope(cid):
+    return {'type': 'first_contact', 'id': cid, 'from': {'type': 'first_contact', 'id': cid}}
+
+
+def test_first_contact_popup_names_our_envoy_and_the_contact(game, monkeypatch):
+    """Minister 2224 (first_contact.5010): the popup printed [This.Owner.GetLinguists], [This.ContactCountry.GetName],
+    [This.Leader.GetHerHis], [This.Owner.GetEnvoyCap] and [This.Leader.GetName] as written. A first contact of ours
+    links to our country, to our envoy and to the contact - which, before we have met, has only the name the First
+    Contact panel lists it under."""
+    monkeypatch.setattr(config, 'LANGUAGE', 'english')
+    raw = ('our [This.Owner.GetResearchers] / [This.ContactCountry.GetName] / [This.Leader.GetHerHis] report / '
+           '[This.Leader.GetName] / [This.Leader.GetSheHeCap] / [This.ContactCountry.GetAdj]')
+    ts = events_db.TextScope(_ContactSnap(), _contact_scope(5), _snap_facts(), 'first_contact_event')
+    assert ts.text(raw) == ('our researchers / Lambda Aliens / his report / Hask Endek / He / '
+                            '[This.ContactCountry.GetAdj]')
+    assert ts.notes == {'This.ContactCountry': 'first contact Lambda Aliens'}
+    met = events_db.TextScope(_ContactSnap(), _contact_scope(7), _snap_facts(), 'first_contact_event')
+    assert met.text(raw) == 'our researchers / Blorg Commonality / her report / Mira Sato / She / Blorg'
+    # another country's first contact (their study of us) tells us nothing; no envoy assigned = no leader
+    assert events_db.TextScope(_ContactSnap(), _contact_scope(6), _snap_facts(), 'first_contact_event').text(raw) == raw
+    none = events_db.TextScope(_ContactSnap(), _contact_scope(8), _snap_facts(), 'first_contact_event')
+    assert none.text('[This.Leader.GetName] [This.Leader.GetHerHis]') == '[This.Leader.GetName] [This.Leader.GetHerHis]'
+    # the words are English: another game language leaves the pronoun as written; so does a gender we have no word for
+    monkeypatch.setattr(config, 'LANGUAGE', 'german')
+    assert ts.text('[This.Leader.GetHerHis]') == '[This.Leader.GetHerHis]'
+    monkeypatch.setattr(config, 'LANGUAGE', 'english')
+    ruler = events_db.TextScope(_ContactSnap(), {'type': 'country', 'id': 0}, _snap_facts(), 'country_event')
+    assert ruler.text('[This.Ruler.GetName] [This.Ruler.GetHisHer]') == 'Anna Ruiz [This.Ruler.GetHisHer]'   # no gender read

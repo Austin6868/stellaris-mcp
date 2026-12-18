@@ -388,8 +388,8 @@ def _governance_alerts(ctx, s, add) -> None:
         pass
     su, sc = _f_float(c.get('starbase_capacity_used')), _f_float(c.get('starbase_capacity'))
     if sc and su > sc:
-        add('over_capacity', f'starbase capacity {su:.0f} / {sc:.0f}: every starbase over the cap costs influence upkeep - '
-            'downgrade spare starbases to outposts or raise the cap', {'kind': 'starbase'}, title='Over starbase capacity', priority='HIGH')
+        add('over_capacity', f'starbase capacity {su:.0f} / {sc:.0f}: {actions_fleets.OVER_CAPACITY_NOTE} - '
+            'downgrade spare starbases to outposts, cancel a queued upgrade (starbase_queue_cancel) or raise the cap', {'kind': 'starbase'}, title='Over starbase capacity', priority='HIGH')
     # 2) Galactic Community: a resolution is up for vote and we have not voted
     gc = s._section('galactic_community') or {}
     if me in [str(m) for m in _as_list_any(gc.get('members'))]:

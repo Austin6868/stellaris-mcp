@@ -376,13 +376,21 @@ def _slots(entry: dict, key: str, n: int) -> tuple[dict, list[int]]:
     return used, [i for i in range(n) if i not in used]
 
 
+# Game file common/static_modifiers/00_static_modifiers.txt (4.6.2): over_starbase_capacity = { starbases_upkeep_mult = 0.25 }.
+# It is starbase upkeep (energy), not influence as older texts here said. How the engine scales it with the number of
+# starbases over the limit is not in the script files: TODO(RE), unverified.
+OVER_CAPACITY_NOTE = ('game modifier over_starbase_capacity = starbase upkeep +25% (energy, not influence); the files do not '
+                      'say whether that is once or per starbase over the limit - unverified')
+
+
 def starbase_queue(s, mine: dict) -> dict:
-    """Starbase construction in progress, from the save: {starbase_id: [{kind, type, slot?, progress, days_left}]}.
+    """Starbase construction in progress, from the save: {starbase_id: [{item_id, kind, type, slot?, progress, days_left,
+    cost?}]}. item_id = the construction.item_mgr key = the id the queue commands take (starbase_queue_cancel).
     construction.item_mgr.items.*.buildable_starbase_module / _building {starbase_<kind>, slot, starbase} and
     buildable_starbase_upgrade {starbase_upgrade, starbase}. The game refuses another order on a slot that has one
     ("Slot has already a queued construction"), so such a slot is not free."""
     out: dict = {}
-    for it in (((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}).values():
+    for iid, it in (((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}).items():
         if not isinstance(it, dict):
             continue
         for kind in ('module', 'building', 'upgrade'):
@@ -390,8 +398,11 @@ def starbase_queue(s, mine: dict) -> dict:
             if not isinstance(b, dict) or str(b.get('starbase')) not in mine:
                 continue
             done, need = _f_float(it.get('progress')), _f_float(it.get('progress_needed'))
-            row = {'kind': kind, 'type': b.get('starbase_' + kind), 'progress': f'{done:g}/{need:g}',
+            row = {'item_id': str(iid), 'kind': kind, 'type': b.get('starbase_' + kind), 'progress': f'{done:g}/{need:g}',
                    'days_left': max(0, round(need - done))}
+            res = it.get('resources')
+            if isinstance(res, dict) and res:
+                row['cost'] = {k: _f_float(v) for k, v in res.items()}
             if kind != 'upgrade':
                 row['slot'] = int(b.get('slot') or 0)
             out.setdefault(str(b.get('starbase')), []).append(row)
@@ -458,20 +469,26 @@ def _list_starbase_options(ctx, starbase_id=None, include_unaffordable: bool = F
             v = (r.get('results') or {}).get(ld['next']) or {}
             row['upgrade'] = {'to': ld['next'], 'ok_now': bool(v.get('ok')), 'msg': v.get('msg')}
         out.append(row)
-    return {'snapshot_date': s.date, 'starbases': out,
-            'note': 'Order: run_action starbase_build {starbase_id, kind: module|building|upgrade, type?, slot?}. Slots count '
+    cap = starbase_capacity(s)
+    cap['free'] = cap['limit'] - cap['used'] - cap['queued_from_outpost']
+    return {'snapshot_date': s.date, 'starbase_capacity': cap, 'starbases': out,
+            'note': 'starbase_capacity: only starbases above outpost count; free = limit - used - queued outpost upgrades, and '
+                    'starbase_build refuses an outpost upgrade past the limit unless allow_over_capacity=true. '
+                    'Order: run_action starbase_build {starbase_id, kind: module|building|upgrade, type?, slot?}. Slots count '
                     'from 0; only empty slots by default, replacing needs replace=true. under_construction = already ordered '
-                    '(save snapshot): that slot is not free and the game refuses a second order on it. *_unaffordable_count = '
-                    'options blocked by resources alone'}
+                    '(save snapshot): that slot is not free and the game refuses a second order on it; take one back with '
+                    'starbase_queue_cancel {starbase_id, item_id}. *_unaffordable_count = options blocked by resources alone'}
 
 
 @action('starbase_build', '【会改动游戏】恒星基地建造——和恒星基地界面点按钮一样（游戏校验、扣资源、进恒星基地建造队列）。'
         'kind=module / building：type 为模块 / 建筑键，slot 默认第一个空槽，占用的槽须 replace=true；kind=upgrade：升到下一级（type 可省略）',
         params={'starbase_id': '我方恒星基地 ID（list_starbase_options 里的）', 'kind': 'module | building | upgrade',
                 'type': '模块 / 建筑键，如 anchorage、crew_quarters', 'slot': '槽位（0 起），默认第一个空槽',
-                'replace': '允许替换已占用的槽，默认 false', 'dry_run': '只校验，默认 false'})
+                'replace': '允许替换已占用的槽，默认 false', 'dry_run': '只校验，默认 false',
+                'allow_over_capacity': 'upgrade an outpost although that puts the empire over its starbase capacity '
+                                       '(refused by default), default false'})
 def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=None, replace: bool = False,  # noqa: A002
-                    dry_run: bool = False) -> dict:
+                    dry_run: bool = False, allow_over_capacity: bool = False) -> dict:
     s = ctx.snapshot(300)
     defs = _starbase_defs()
     mine = _our_starbases(s)
@@ -487,6 +504,17 @@ def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=N
         if type and type != nxt:
             raise ValueError(f'只能升到下一级 {nxt}，不能跳级到 {type}')
         type, slot = nxt, 0  # noqa: A001
+        if e.get('level') == 'starbase_level_outpost':
+            # Minister 2220 (6/4) and 2226 (5/4): the game takes the order over capacity like the UI does, so the check
+            # is here and runs before anything is sent. Only an outpost upgrade adds a starbase to the count.
+            cap_now = starbase_capacity(s)
+            cap_after = cap_now['used'] + cap_now['queued_from_outpost'] + 1
+            if cap_after > cap_now['limit'] and not allow_over_capacity:
+                raise ValueError(
+                    f"refused: starbase capacity would be {cap_after:g}/{cap_now['limit']:g} (used {cap_now['used']:g} + "
+                    f"{cap_now['queued_from_outpost']} queued outpost upgrades + this one). Nothing was sent. Over capacity "
+                    f"costs upkeep for every starbase ({OVER_CAPACITY_NOTE}). Raise the limit first, or pass "
+                    'allow_over_capacity=true if it is worth the price')
     elif kind in ('module', 'building'):
         if not type:
             raise ValueError('需要 type（模块 / 建筑键）')
@@ -514,15 +542,36 @@ def _starbase_build(ctx, starbase_id, kind: str, type: str | None = None, slot=N
         from . import actions_advisor
         actions_advisor.invalidate_upgrade_cache()
     if kind == 'upgrade' and e.get('level') == 'starbase_level_outpost':
-        cap = starbase_capacity(s)
-        after = cap['used'] + cap['queued_from_outpost'] + 1
-        out['starbase_capacity'] = dict(cap, after_this=after)
-        if after > cap['limit']:
-            # Minister 2220: upgraded outposts until capacity was 6/4; every starbase over the limit costs influence upkeep.
-            out['warning'] = (f"starbase capacity would be {after:g}/{cap['limit']:g} (used {cap['used']:g} + "
-                              f"{cap['queued_from_outpost']} queued outpost upgrades + this one); each starbase over the limit "
-                              "raises influence upkeep. downgrade_starbase undoes it")
+        out['starbase_capacity'] = dict(cap_now, after_this=cap_after)
+        if cap_after > cap_now['limit']:
+            out['warning'] = (f"starbase capacity {'would be' if dry_run else 'will be'} {cap_after:g}/{cap_now['limit']:g} "
+                              f"(allow_over_capacity): {OVER_CAPACITY_NOTE}. starbase_queue_cancel takes the order back "
+                              'while it is in the queue, downgrade_starbase after it is built')
     return out
+
+
+@action('starbase_queue_cancel', '【会改动游戏】Cancel one item of a starbase build queue (module, building or level upgrade) - the '
+        'same as the X on the queue row in the starbase view (the game validates). What the game gives back shows as the '
+        'stockpile lines in `changes` (paused game only); progress on the item is lost. Item ids: list_starbase_options '
+        'under_construction rows',
+        params={'starbase_id': 'our starbase', 'item_id': 'queue item id (under_construction[].item_id)',
+                'dry_run': 'validate only, default false'})
+def _starbase_queue_cancel(ctx, starbase_id, item_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(30)
+    mine = _our_starbases(s)
+    sid = str(int(starbase_id))
+    if sid not in mine:
+        raise ValueError(f'starbase {sid} is not ours (ours: {sorted(mine, key=int)})')
+    rows = starbase_queue(s, mine).get(sid) or []
+    row = next((r for r in rows if r['item_id'] == str(item_id)), None)
+    if row is None:
+        raise ValueError(f"item {item_id} is not in the build queue of starbase {sid} (queue: "
+                         f"{[(r['item_id'], r['type']) for r in rows]})")
+    r = ctx.pipe().request('queue_item', item_id=int(item_id), move='remove', dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'starbase_id': int(sid),
+            'item_id': str(item_id), 'cancelled': {k: row.get(k) for k in ('kind', 'type', 'slot', 'progress', 'cost')},
+            'note': '`cost` is what was paid when the item was queued; the refund is the stockpile change in `changes` '
+                    '(only measured while the game is paused)'}
 
 
 def starbase_capacity(s) -> dict:
@@ -540,7 +589,7 @@ def starbase_capacity(s) -> dict:
 
 
 @action('downgrade_starbase', '【会改动游戏】降级恒星基地——和恒星基地界面的降级按钮一样（游戏校验：我方、不在战斗中、不是最低级）。'
-        '超出恒星基地容量时用来减影响力维护费；降级会拆掉超出新等级槽位的模块 / 建筑',
+        '超出恒星基地容量时用来去掉恒星基地维护费加成（+25% 能量维护，不是影响力）；降级会拆掉超出新等级槽位的模块 / 建筑',
         params={'starbase_id': '我方恒星基地 ID', 'dry_run': '只校验，默认 false'})
 def _downgrade_starbase(ctx, starbase_id, dry_run: bool = False) -> dict:
     s = ctx.snapshot(60)

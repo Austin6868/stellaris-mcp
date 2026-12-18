@@ -2054,3 +2054,21 @@ Verified live (passive checks, nothing activated, minister's game untouched) unl
 - Same day: a localisation text can be a bare reference to another line
   (`NAME_Lone_Defender_country:0 "$NAME_Lone_Defender_planet$"`). `render` now follows `$KEY$` that is not one of the
   name's variables, at most `_MAX_DEPTH` passes (a cycle ends with the reference left in).
+
+## 2026-12-17: starbase queue cancel, capacity refusal, what over-capacity really costs
+Minister 2226: `starbase_build kind=upgrade` on outpost 252 went through at 5/4 capacity (the warning came after the order)
+and nothing could take it back.
+- `starbase_queue_cancel {starbase_id, item_id, dry_run}`: Python only. The native `queue_item` op takes any
+  construction item id (save `construction.item_mgr.items` key), so the planet-queue remove command serves the starbase
+  queue too (same row widget, see "Planet queues only" above). Python checks that the item is a
+  `buildable_starbase_module / _building / _upgrade` of one of OUR starbases and of the named one.
+  `list_starbase_options` `under_construction` rows now carry `item_id` and `cost`.
+- `starbase_build` upgrade of an outpost is refused in Python BEFORE the pipe request when used + queued outpost
+  upgrades + 1 > limit (dry run too); `allow_over_capacity=true` sends it and keeps the warning. An upgrade of a
+  starport or higher does not change the count and is not checked. `list_starbase_options` returns
+  `starbase_capacity {used, limit, queued_from_outpost, free}` at the top.
+- Penalty, from the game files (4.6.2 `common/static_modifiers/00_static_modifiers.txt`):
+  `over_starbase_capacity = { starbases_upkeep_mult = 0.25 }` = starbase upkeep (energy), NOT influence as our alert and
+  warning texts said. How the engine scales it per starbase over the limit is not in the script files: TODO(RE),
+  unverified. Text lives in `actions_fleets.OVER_CAPACITY_NOTE`.
+- Verified: unit tests `tests/unit/test_starbase_queue.py` (7 new). Live: see the dry run recorded below / in git log.

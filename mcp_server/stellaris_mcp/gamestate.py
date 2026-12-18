@@ -77,6 +77,17 @@ _REQUIRED_SECTIONS = ('date', 'player', 'country')
 _LOAD_TRIES = 8
 
 
+def _days_until(now, then) -> int | None:
+    """Game days from `now` to `then` ('Y.M.D', 12 months of 30 days); None when either is not a date."""
+    try:
+        a, b = ([int(x) for x in str(d).split('.')] for d in (now, then))
+        if len(a) != 3 or len(b) != 3:
+            return None
+        return (b[0] - a[0]) * 360 + (b[1] - a[1]) * 30 + (b[2] - a[2])
+    except (TypeError, ValueError):
+        return None
+
+
 class Snapshot:
     def __init__(self, path: str | Path, fog: bool = True):
         # A dump read while the game is rewriting it lacks its first sections (minister 2284.03: no 'player', date None ->
@@ -499,6 +510,19 @@ class Snapshot:
                         # 【已验证】自动化 = automate_fleet_order，修前哨 = build_orbital_station_order；None = 无指令
                         'order': order_name, 'sub_order': sub,
                         'heading_to': self._system_name(dest) if dest not in (None, '4294967295') else None})
+            # Under way (saves 2238.07 - 2240.08, colony ship 1924): movement_manager.state is not move_idle and
+            # path.date is the expected arrival at the end of the whole route (it held 2240.11.01 for 19 months). An idle
+            # fleet keeps the date of an old path, so the date counts only while the fleet moves and lies ahead.
+            mstate = mm.get('state')
+            if mstate and mstate != 'move_idle':
+                if mstate == 'move_wind_up' and mm.get('ftl_total_windup'):
+                    out[-1]['movement'] = f"charging hyperlane jump ({mm.get('ftl_windup')}/{mm.get('ftl_total_windup')})"
+                else:
+                    out[-1]['movement'] = {'move_system': 'flying'}.get(mstate, mstate)
+                left = _days_until(self.date, (mm.get('path') or {}).get('date'))
+                if left is not None and left > 0:
+                    out[-1]['arrives'] = mm['path']['date']
+                    out[-1]['arrives_in_days'] = left
             # Missing in action (save 2228.03.04, science ship after emergency FTL): in no system (origin 4294967295) with
             # mia_type; expected return = movement_manager.path.date, the system it returns to = movement_manager.target.
             # mia_type alone proves nothing: it stays in the save after the fleet is back.

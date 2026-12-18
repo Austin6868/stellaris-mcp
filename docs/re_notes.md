@@ -2341,3 +2341,19 @@ Minister gap: a colony could not remove a district level through the tools.
   District levels identical before and after the dry runs. NOT verified: a real demolish (the campaign is the
   minister's; first real use should report `level_before` / `level_after`), and the native not-ours refusal on a
   foreign colony.
+
+## 2026-12-18: "stalled" colony ship was a slow one; fleet rows carry the arrival date
+- Minister 2240.08.03: colony ship 1924 "did not move for a quarter" in Iswyria (77) with `colonize_planet_order` /
+  `orbit_planet_order` for Zoldiore II (4246), and earlier "sat ~2 years in Iram". [verified from the campaign's five
+  autosaves + `minister_c9`, read-only] It was never stuck: system 294 (2238.07) -> 352 (2239.01) -> 184 (2239.07) -> 53
+  (2240.01) -> 77 (2240.07), and inside 77 from (10.9, -90.6) on 07.01 to the exit lane at (17.4, -155.8) on 08.03 with
+  `state = move_wind_up`, `ftl_windup = 138` of `ftl_total_windup = 150`. Sublight speed works out at ~3.4 units / day
+  (a system is ~450 units across), so one system takes a quarter or more.
+- `movement_manager.path.date` of a MOVING fleet = expected arrival at the end of the whole route: 2240.11.02 in the
+  2238.07 save, 2240.11.01 in every save since 2239.01. An idle fleet keeps the date and nodes of an old path
+  (constructor 409: `move_idle`, path.date 2243.04.28, 25 nodes), so the date counts only while `state != move_idle`.
+  Other fields: `time_since_last_path_update` is NOT days since it last moved (874 on a ship that moved the same month);
+  `ftl_windup` counts up to `ftl_total_windup` (150 for a hyperlane jump; unit not measured, TODO(RE)).
+- `Snapshot.fleets_of` rows (list_fleets, fleet_orders) now carry `movement` ("flying", "charging hyperlane jump
+  (138/150)", or the raw state name for states not seen yet) and, when the date lies ahead, `arrives` +
+  `arrives_in_days` (12 x 30-day calendar). Test: tests/unit/test_fleet_arrival.py.

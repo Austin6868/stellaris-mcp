@@ -199,15 +199,62 @@ function filterSessions(chat) {
   })()`).catch((err) => console.error('session filter:', err.message))
 }
 
-/** Development: run a script file in the chat page and write what it returns beside it (to learn the page). */
+/**
+ * Quieter sidebar in the chat page: no navigation entries or section headings around the session rows, bigger rows,
+ * an accent bar on the open one. The page is not ours and may change: every selector is by href / aria-label / data
+ * attribute (never a generated class), and a selector that matches nothing leaves the page as it was. Nothing that
+ * operates a session is hidden (composer, model picker, prompts, stop button, the sidebar toggle). CSS only.
+ */
+function styleChat(chat) {
+  const css = `
+/* hide navigation clutter: fail open, selectors by href / aria-label; the page is not ours */
+aside[aria-label="Sidebar"] li:has(> a[href="/code"]),
+aside[aria-label="Sidebar"] li:has(> button > span kbd),
+aside[aria-label="Sidebar"] li:has(> a[href^="/code/projects"]),
+aside[aria-label="Sidebar"] li:has(> a[href^="/code/sessions?"]),
+aside[aria-label="Sidebar"] li:has(> a[href="/plugins"]),
+aside[aria-label="Sidebar"] button[aria-label="More navigation items"],
+aside[aria-label="Sidebar"] [data-sidebar-group-label]:has(button[aria-expanded="true"]) { display: none !important; }
+aside[aria-label="Sidebar"] [data-testid="sidebar-recents"]:not(:has(li:not([data-shell-hidden="true"]) a[href^="/code/session_"])) { display: none !important; }
+/* the two session rows */
+aside[aria-label="Sidebar"] li:has(> a[href^="/code/session_"]):not([data-shell-hidden="true"]) {
+  min-height: 46px; border-radius: 8px; margin: 2px 0; font-size: 15px; font-weight: 500;
+  box-shadow: inset 3px 0 0 transparent; transition: background-color .12s, box-shadow .12s;
+}
+aside[aria-label="Sidebar"] li:has(> a[href^="/code/session_"]):not([data-shell-hidden="true"]) > a { min-height: 46px; align-items: center; }
+aside[aria-label="Sidebar"] li:has(> a[href^="/code/session_"][aria-current="page"]) {
+  box-shadow: inset 3px 0 0 #6aa3ff; background-color: rgba(106, 163, 255, 0.10);
+}
+`
+  chat.insertCSS(css).catch((err) => console.error('chat style:', err.message))
+}
+
+/** Run a script file in the chat page and write what it returns beside it. */
+function runProbe(chat, file) {
+  let code
+  try { code = fs.readFileSync(file, 'utf8') } catch { return }
+  chat.executeJavaScript(code)
+    .then((result) => fs.writeFileSync(file + '.out.json', JSON.stringify(result === undefined ? null : result, null, 1)))
+    .catch((err) => fs.writeFileSync(file + '.out.json', JSON.stringify({ error: err.message })))
+}
+
+/**
+ * Development only (nothing here runs unless one of the two variables is set).
+ * STELLARIS_SHELL_PROBE = a script file: run once in the chat page after it loaded (to learn the page).
+ * STELLARIS_SHELL_DEV = a folder: probe.js in it is run in the chat page every time it is saved, and saving a file
+ * named "reload" there reloads the strip and the lock overlay, so styles can be tried without restarting the app.
+ */
 function probe(chat) {
   const file = process.env.STELLARIS_SHELL_PROBE
-  if (!file) return
-  setTimeout(() => {
-    chat.executeJavaScript(fs.readFileSync(file, 'utf8'))
-      .then((result) => fs.writeFileSync(file + '.out.json', JSON.stringify(result, null, 1)))
-      .catch((err) => fs.writeFileSync(file + '.out.json', JSON.stringify({ error: err.message })))
-  }, Number(process.env.STELLARIS_SHELL_PROBE_DELAY || 9000))
+  if (file) setTimeout(() => runProbe(chat, file), Number(process.env.STELLARIS_SHELL_PROBE_DELAY || 9000))
+  const dev = process.env.STELLARIS_SHELL_DEV
+  if (!dev) return
+  fs.watchFile(path.join(dev, 'probe.js'), { interval: 400 }, (now) => now.mtimeMs && runProbe(chat, path.join(dev, 'probe.js')))
+  fs.watchFile(path.join(dev, 'reload'), { interval: 400 }, (now) => {
+    if (!now.mtimeMs) return
+    if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache()
+    if (overlay && !overlay.isDestroyed()) overlay.webContents.reloadIgnoringCache()
+  })
 }
 
 function pollGame() {
@@ -256,7 +303,9 @@ function createWindow() {
   chat.on('did-fail-load', (_event, code, text, url, isMainFrame) => isMainFrame && console.log('chat failed:', code, text))
   chat.on('did-navigate-in-page', (_event, url, isMainFrame) => isMainFrame && rememberUrl(url))
   chat.on('dom-ready', () => {
-    if (host(chat.getURL()) === 'claude.ai') filterSessions(chat)
+    if (host(chat.getURL()) !== 'claude.ai') return
+    filterSessions(chat)
+    styleChat(chat)
   })
   chat.once('did-finish-load', () => probe(chat))
   chat.loadURL(readState().url || CHAT_URL)

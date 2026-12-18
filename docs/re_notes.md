@@ -2421,3 +2421,41 @@ we have not started one live yet.
   (observed parent chain python.exe <- bash.exe <- claude.exe); under cmd / PowerShell the same strings fail.
   `.mcp.json` uses `${USERPROFILE}`, expanded by Claude Code in `command` and `env` (`claude mcp list` on a probe file).
 - `.githooks/*` is `eol=lf` in `.gitattributes`: with `core.autocrlf=true` a CRLF hook fails under Git for Windows sh.
+
+## 2026-12-18: the galaxy map also slides to the corner while the game is the foreground window and the cursor is off it
+
+- **Measured twice (campaign 9, cursor resting over the chat, 780 px right of the game):** with the game as the
+  foreground window `camera_frame` read (-1000, 1000) for 6 s, and a re-frame to (-240, 616) only reached about
+  (-827, 965) and stayed there (the glide and the edge scroll in balance). One minute later, same cursor position, another
+  program's dialog in the foreground: the same re-frame held (-240, 616) over 5, 5 and 8 s, also after a posted
+  `WM_MOUSELEAVE` and a posted `WM_MOUSEMOVE`. So `park_mouse` (previous entry) covers the background case only.
+- **How the game got the foreground with nobody clicking it:** a window that had the foreground closed (a test window of
+  ours) and Windows activated the next window in z-order, the game. Nothing in the repository activates the game.
+- **Cause, inferred, not read from the binary:** while it is active the game (or SDL's mouse capture path) reads the real
+  cursor position, which no window message of ours replaces.
+- **Not built.** Two ways: the `GetCursorPos` hook (open offer, needs the user's yes), or the core handing the foreground
+  to the chat window when the game is activated without a click while the lock is on (the game process is the one
+  Windows allows to give the foreground away). Until then: tools of ours never open a visible window, and a recording
+  is worthless while the game is the foreground window with the cursor away.
+
+## 2026-12-18: timelapse recorder (`tools/timelapse.py`, `app/timelapse_render.js`)
+- **Capture** = `PrintWindow(hwnd, dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT)` into a memory bitmap, `StretchBlt` HALFTONE
+  down to `--width`, own PNG writer. Works while the game window is covered or not the foreground window; posts nothing,
+  activates nothing (static check `test_timelapse_never_activates_moves_or_shows_a_window`). Verified live: foreground
+  window unchanged across a recording.
+- **Trigger**: by game date (`--every-days`, date from one `effect log` receipt, ~0.3 s of main thread, at most every
+  15 s) or by wall clock (`--every-seconds`). In both modes a paused game gets no frames; the pause flag is read with
+  the `lifecycle_status` pipe op (one memory read).
+- **Pitfall (cost a campaign month)**: the console line `game_paused` with no argument is not a read, it TOGGLES the
+  pause. Read the flag with `lifecycle_status`; `test_a_paused_game_gets_no_frames_in_seconds_mode` covers the recorder.
+- **Render** = a hidden Electron window (`show: false`) draws the PNGs on a canvas and encodes with `MediaRecorder`
+  (mp4 avc1 or webm vp9, whichever the extension asks for); the GIF comes from an own encoder (median-cut palette, LZW)
+  in `app/timelapse_page.js`. No ffmpeg, no new download. A worktree has no `app/node_modules`: point
+  `STELLARIS_ELECTRON` at the main checkout's `electron.exe`.
+- **Pitfall**: `canvas.captureStream()` + `requestFrame()` loses about one frame a second in a hidden window (37 of 40
+  frames reached the file at 12 fps, 34 of 40 at 6 fps, mp4 and webm alike). Frames go in through a
+  `MediaStreamTrackGenerator` as `VideoFrame`s with their own timestamps instead: 41 samples for 40 pictures (the
+  last one is the closing repeat). The render checks itself: frame count read from the container (`stsz` / webm
+  blocks), duration, size, and three frames compared in brightness with the pictures they were made from.
+- A recording is only as good as the camera: see the entry above (the map slides while the game is the foreground
+  window with the cursor off it). `tools/camera_home.py --watch` keeps the territory framed otherwise.

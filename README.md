@@ -54,6 +54,23 @@ Ask Claude to use the `stellaris-minister` skill, or call the tools yourself. A 
 (`get_empire_summary`, `list_fleets`, `set_research`, ...); everything else is reached through `list_actions` and
 `run_action`, so new abilities appear without reconnecting.
 
+## Timelapse
+
+![About one game year of campaign play, one frame every two seconds of running clock](docs/media/timelapse.gif)
+
+`tools/timelapse.py` records the game window while Claude plays and turns the frames into a clip
+([docs/media/timelapse.mp4](docs/media/timelapse.mp4) is the one above as a video):
+
+```
+.venv\Scripts\python tools\timelapse.py record --every-days 30
+.venv\Scripts\python tools\timelapse.py stop
+.venv\Scripts\python tools\timelapse.py render --frames <frames dir> --out clip.mp4 --gif clip.gif
+```
+
+Recording only copies the window's picture: it posts nothing to the game, takes no focus and writes nothing while the
+game is paused. `--every-seconds S` records by wall clock instead of game date. Rendering uses the Electron that the
+shell app in `app/` already installs (`npm install` there once); each frame is captioned with its game date.
+
 ## Development
 
 ```
@@ -79,9 +96,10 @@ Ask Claude to use the `stellaris-minister` skill, or call the tools yourself. A 
 - **Not affiliated.** This project is not made, endorsed or supported by Paradox Interactive or by Anthropic.
   Stellaris and Paradox are trademarks of Paradox Interactive AB. Do not send them bug reports about a game that
   has this bridge loaded.
-- **No game content, no binaries.** The repository holds source code and notes only. It contains no game files and
-  no built DLLs: you need your own copy of the game, and you build the bridge yourself. Please do not publish
-  builds of it.
+- **No game files, no binaries.** The repository holds source code and notes. It contains no game files and no
+  built DLLs: you need your own copy of the game, and you build the bridge yourself. Please do not publish builds
+  of it. The demo clip in `docs/media` is a screen recording of the game; what it shows belongs to Paradox
+  Interactive.
 - **It modifies a running game.** The bridge loads into the game process and calls the game's internal functions,
   which were located by reverse engineering for the sole purpose of driving a single-player game on your own
   machine. That may not be allowed by the game's terms of use. Check them; using this is your decision and your

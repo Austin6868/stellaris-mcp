@@ -319,3 +319,10 @@ Last updated: 2026-12-18 (history scrubbed for the public repository; see the la
 2. Timelapse recording for demos (capture the game window without taking focus, assemble a video / GIF).
 3. Record one timelapse (any period) and add it to the repository (keep it small; it is game footage, so the README
    disclaimer line about "no game content" needs a matching word).
+
+- 2026-12-18 timelapse + side panel restyle (merged, see git log "timelapse"): `tools/timelapse.py record|stop|status|render`
+  (PrintWindow capture, no focus; render = hidden Electron, MediaStreamTrackGenerator + own GIF encoder, self-checked).
+  Demo clip in `docs/media/` (43 frames, 2243.12 -> 2244.11). Worktree render needs `STELLARIS_ELECTRON` = main's
+  electron.exe. Side panel restyle (`styleChat` in `app/main.js`) is NOT yet seen live: needs a shell restart from main.
+  Open minister gaps: outpost order progress / "building since"; `check_outpost` without `fleet_id`; watcher popup line
+  cut before the options.

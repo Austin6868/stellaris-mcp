@@ -489,6 +489,26 @@ def test_nothing_takes_the_focus_from_the_user():
     assert not bad, '\n'.join(bad)
 
 
+def test_timelapse_never_activates_moves_or_shows_a_window():
+    """The timelapse recorder captures the game window with PrintWindow and the renderer runs in a hidden Electron
+    window: neither may take the focus, move, resize or show anything (a closing window hands the foreground to the
+    game, whose edge scrolling then moves the map)."""
+    py = (ROOT / 'tools' / 'timelapse.py').read_text(encoding='utf-8')
+    forbidden = ('SetWindowPos', 'MoveWindow', 'ShowWindow', 'SetForegroundWindow', 'SetActiveWindow', 'SetFocus',
+                 'BringWindowToTop', 'AttachThreadInput', 'keybd_event', 'SendInput', 'PostMessage', 'SendMessage')
+    assert [t for t in forbidden if t in py] == []
+    js_files = sorted((ROOT / 'app').glob('timelapse_*.js'))
+    assert [p.name for p in js_files] == ['timelapse_page.js', 'timelapse_render.js']
+    for p in js_files:
+        src = p.read_text(encoding='utf-8')
+        assert not re.search(r'\.(show|focus|showInactive|moveTop|restore|maximize)\(', src), p.name
+        assert not re.search(r'\bfocus\s*:\s*true', src), p.name
+    main = (ROOT / 'app' / 'timelapse_render.js').read_text(encoding='utf-8')
+    assert len(re.findall(r'new BrowserWindow\(', main)) == 1
+    assert re.search(r'new BrowserWindow\(\{[^}]*show:\s*false', main, re.S)
+    assert 'dialog.showErrorBox = ' in main and "'uncaughtException'" in main
+
+
 def test_detached_launch_does_not_open_a_console():
     """User 2026-12-14: "focus is stolen a lot". The out-of-job launch wrote a .bat and had explorer open it: measured,
     a Windows Terminal window took the foreground for 0.3 s on every load_game / layout restore. The launch goes

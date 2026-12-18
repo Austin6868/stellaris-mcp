@@ -9,11 +9,18 @@ body { background: rgba(10, 14, 22, 0.04); cursor: not-allowed; }
 #pill {
   position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
   display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 14px;
-  font: 12px/1 "Segoe UI", system-ui, sans-serif; color: #dfe6f3; white-space: nowrap;
-  background: rgba(16, 20, 28, 0.86); border: 1px solid rgba(106, 163, 255, 0.6); border-radius: 16px;
+  font: 12px/1 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; color: #dfe6f3; white-space: nowrap;
+  background: rgba(16, 20, 28, 0.88); border: 1px solid rgba(106, 163, 255, 0.6); border-radius: 16px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+}
+#who::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%;
+  background: #6aa3ff; box-shadow: 0 0 6px rgba(106, 163, 255, 0.8); vertical-align: 0;
 }
 button {
   font: inherit; color: #0d1420; background: #8fb8ff; border: 0; border-radius: 11px;
-  height: 22px; padding: 0 12px; cursor: pointer;
+  height: 22px; padding: 0 12px; cursor: pointer; font-weight: 600; transition: background-color .12s;
 }
 button:hover { background: #b4d0ff; }
+button:active { background: #7aa8f5; }
+button:focus-visible { outline: 2px solid #dfe6f3; outline-offset: 1px; }

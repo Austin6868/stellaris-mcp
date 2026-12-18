@@ -126,10 +126,13 @@ def test_always_is_decided_at_any_scope(game):
     assert [events_db.option_state(d, i, _facts(*MAT))['shown'] for i in range(2)] == [False, True]
 
 
-def test_exclusive_trigger_leaves_the_whole_event_undecided(game):
-    """How an exclusive_trigger hides the other options was not checked against the game: nothing is decided."""
+def test_exclusive_trigger_decides_its_own_option_only(game):
+    """2026-12-18: an exclusive option is shown when its exclusive_trigger and its trigger hold. How a holding exclusive
+    option hides the others was not checked against the game (TODO(RE)): a plain option stays undecided then."""
     d = events_db.get('fb.20')
-    assert [events_db.option_state(d, i, _facts(*MAT))['shown'] for i in range(2)] == [None, None]
+    assert [events_db.option_state(d, i, _facts(*MAT))['shown'] for i in range(2)] == [False, False]
+    assert [events_db.option_state(d, i, _facts('ethic_xenophobe'))['shown'] for i in range(2)] == [None, True]
+    assert events_db.option_state(d, 0, _facts('ethic_materialist'))['shown'] is True
 
 
 def test_option_rows_carry_the_condition_as_text_and_stay_json(game):

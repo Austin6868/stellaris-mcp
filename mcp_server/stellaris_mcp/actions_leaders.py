@@ -499,6 +499,10 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
                 raise ValueError(f'首次接触 {fc["first_contact_id"]} 状态是 {fc["status"]}，不是进行中')
             ty, task, target = 8, 5, fc['first_contact_id']
             r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
+            if r.get('game_ok') and not dry_run:
+                # 2026-12-18: the pre-order row says envoy_id None and read as a failed order; the save shows it next read
+                fc = dict(fc, envoy_id=int(lid), envoy_assigned_by_this_order=True,
+                          state='as ordered; the save shows it from the next read')
             return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'first_contact': fc}
         if mission == 'spy_network':
             # 间谍网对每对国家都预先存在（存档 spy_networks.<ID> = {owner, target, leader?, power?}），派使节 = 岗位 {7, 任务 8, 间谍网 ID}

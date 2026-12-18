@@ -144,7 +144,13 @@ def _descriptions(desc, keys: bool = False) -> list[dict]:
         key = v if isinstance(v, str) else (v.get('text') if isinstance(v, dict) else None)
         if isinstance(key, str) and key:
             trig = v.get('trigger') if isinstance(v, dict) else None
-            out.append({**({'key': key} if keys else {}), 'text': _loc(key), 'conditional': trig is not None})
+            # 2026-12-18 (preftl.180): `exclusive_trigger` is the variant's condition too; the game shows the first
+            # exclusive variant that holds and only otherwise one of the plain ones
+            excl = isinstance(v, dict) and 'exclusive_trigger' in v and trig is None
+            if excl:
+                trig = v['exclusive_trigger']
+            out.append({**({'key': key} if keys else {}), 'text': _loc(key), 'conditional': trig is not None,
+                        **({'exclusive': True} if excl else {})})
             if trig is not None:
                 out[-1]['when'] = _script(trig) if isinstance(trig, dict) else str(trig)
                 out[-1]['_trigger'] = trig
@@ -167,6 +173,7 @@ _KIND_TRIGGERS = {'is_regular_empire': {'regular'}, 'is_hive_empire': {'hive'}, 
 _LOGIC = frozenset(('AND', 'OR', 'NOR', 'NOT', 'NAND'))
 _SYSTEM_LINKS = frozenset(('solar_system', 'system'))    # two spellings of the same scope link in the game's texts
 _NULL_ID = '4294967295'
+_CAPITAL_LINKS = frozenset(('capital', 'capital_scope'))
 _TO_OUR_COUNTRY = frozenset(('owner',))   # the popup is ours: the owner of its situation / planet / fleet / pop is us
 # `controller = { }` is our country only where the root is a ship or a fleet of ours (country.1150 is a ship_event);
 # the controller of a planet or a starbase can be an occupier.
@@ -442,8 +449,17 @@ def _pick_variant(d: dict | None, variants, trigs, facts: dict | str | None) -> 
     if not d or not variants or not isinstance(facts, dict) or len(trigs) != len(variants):
         return None
     root_is_country = d.get('type') == 'country_event'
+    for v, t in zip(variants, trigs):       # exclusive variants first, in file order: the first one that holds wins
+        if v.get('exclusive'):
+            h = trigger_holds(t, facts, root_is_country, d.get('type'))
+            if h is None:
+                return None                 # an earlier undecided one could be the winner
+            if h:
+                return v
     held = []
     for v, t in zip(variants, trigs):
+        if v.get('exclusive'):
+            continue
         h = True if not v.get('conditional') else trigger_holds(t, facts, root_is_country, d.get('type'))
         if h is None:
             return None
@@ -630,14 +646,22 @@ class TextScope:
     game. No recursion.
     `notes` collects, for a command that stays as written, what its scope is when that can be named."""
 
-    def __init__(self, snap, scope: dict | None, facts: dict | None = None, event_type: str | None = None):
+    def __init__(self, snap, scope: dict | None, facts: dict | None = None, event_type: str | None = None,
+                 location: str | None = None):
         self.snap, self.scope = snap, scope if isinstance(scope, dict) else {}
+        self.location = location.lower().split('.') if isinstance(location, str) else []
         self.facts, self.event_type = facts if isinstance(facts, dict) else None, event_type
         self.me = str(snap.player_country_id())
         self.this = self._obj(self.scope) or ('', '')     # ('', '') = a scope whose kind we do not know
         self.notes: dict[str, str] = {}
         self._fleets: set[str] | None = None
         self._known: set[str] | None = None
+        # 2026-12-18: the countries of the popup's own `from` chain are shown by the window itself (preftl.180 title
+        # "[From.GetName]"), met or not
+        self._from_countries: set[str] = set()
+        o = self._obj(self.scope.get('from'))      # only the first `from`: deeper ones are not what the window shows
+        if o and o[0] == 'country':
+            self._from_countries.add(o[1])
         self.targets: dict[str, tuple[str, str]] = {}
         node, depth = self.scope, 0
         while isinstance(node, dict) and depth < 8:       # the top level first: it is the innermost scope
@@ -663,7 +687,18 @@ class TextScope:
     def _met(self, cid: str) -> bool:
         if self._known is None:
             self._known = {str(x) for x in self.snap.known_country_ids()}
-        return cid == self.me or cid in self._known
+        return cid == self.me or cid in self._known or cid in self._from_countries
+
+    def _points_at_capital_of(self, cid: str) -> bool:
+        """Does the event's `location = from.capital_scope[.solar_system]` name the capital of this country? Then the
+        window shows that planet / system, so naming it is fair; any other foreign capital is not ours to know."""
+        loc = self.location
+        if len(loc) < 2 or not _FROMS.match(loc[0]) or loc[1] not in ('capital', 'capital_scope'):
+            return False
+        node = self.scope
+        for _ in range(len(loc[0]) // 4):
+            node = node.get('from') if isinstance(node, dict) else None
+        return self._obj(node) == ('country', cid)
 
     def _contact(self, fc_id: str) -> dict | None:
         fc = (self.snap._section('first_contacts').get('contacts') or {}).get(fc_id)
@@ -712,10 +747,14 @@ class TextScope:
             f = self.snap._section('fleet').get(i)
             origin = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin') if isinstance(f, dict) else None
             return ('galactic_object', str(origin)) if origin is not None else None
+        if link in _SYSTEM_LINKS and t == _PLANET:      # only reached through a capital we may name
+            pl = (self.snap._section('planets').get('planet') or {}).get(i)
+            origin = (pl.get('coordinate') or {}).get('origin') if isinstance(pl, dict) else None
+            return ('galactic_object', str(origin)) if origin is not None else None
         if link == 'ruler' and t == 'country' and self._met(i):
             c = self.snap.countries().get(i)
             return (_LEADER, str(c['ruler'])) if isinstance(c, dict) and c.get('ruler') is not None else None
-        if link == 'capital' and obj == us:
+        if link in _CAPITAL_LINKS and t == 'country' and (obj == us or self._points_at_capital_of(i)):
             # country.capital is the capital's colony id, not its planet id (docs/re_notes.md 2026-12-14)
             c = self.snap.countries().get(i)
             pid = self.snap._colony_to_planet().get(str(c['capital'])) if isinstance(c, dict) and c.get('capital') is not None else None
@@ -793,9 +832,9 @@ class TextScope:
         out = None
         if func == 'getname':
             out = self._name(obj)
-        elif func == 'getstarname' and t in ('planet', 'colony'):
-            op = self._our_planet(obj)
-            origin = (op[1].get('coordinate') or {}).get('origin') if op else None
+        elif func == 'getstarname' and t in ('planet', 'colony', _PLANET):
+            op = self._our_planet(obj) if t != _PLANET else (i, self.snap._section('planets').get('planet', {}).get(i))
+            origin = (op[1].get('coordinate') or {}).get('origin') if op and isinstance(op[1], dict) else None
             out = (self.snap._system_name(origin) or None) if origin is not None else None
         elif t == _LEADER:
             cap = func.endswith('cap') and func[:-3] in _PRONOUNS
@@ -849,7 +888,7 @@ def text_scope(snap, player_event_id, d: dict | None, facts: dict | None) -> Tex
         return None
     try:
         scope = popup_scope(snap, player_event_id, d.get('event'))
-        return None if scope is None else TextScope(snap, scope, facts, d.get('type'))
+        return None if scope is None else TextScope(snap, scope, facts, d.get('type'), d.get('location'))
     except Exception:  # noqa: BLE001
         return None
 
@@ -933,7 +972,18 @@ def option_state(d: dict | None, index: int, facts) -> dict:
             return True
         return trigger_holds(block, facts, root_is_country, root_type) if isinstance(facts, dict) else None
 
-    shown = None if any(x.get('_exclusive') for x in d['options']) else decide(o.get('_trigger'))
+    # 2026-12-18: an option with an exclusive_trigger is shown when that holds (and its own trigger); a plain option is
+    # decided only while no exclusive option holds or is undecided (how a holding one hides the others was not checked
+    # against the game). TODO(RE): that rule.
+    excl = [decide(x.get('_exclusive_trigger')) for x in d['options'] if x.get('_exclusive')]
+    if o.get('_exclusive'):
+        e = decide(o['_exclusive_trigger']) if '_exclusive_trigger' in o else None
+        t = decide(o.get('_trigger'))
+        shown = False if e is False or t is False else None if e is None or t is None else True
+    elif any(e is not False for e in excl):
+        shown = None
+    else:
+        shown = decide(o.get('_trigger'))
     return {'shown': shown, 'enabled': decide(o.get('_allow'))}
 
 
@@ -996,6 +1046,8 @@ def get(event_id: str) -> dict | None:
                 options[-1][part] = _script(o[part], keep_tooltips=True)
         if 'exclusive_trigger' in o:
             options[-1]['_exclusive'] = True
+            if isinstance(o['exclusive_trigger'], dict):
+                options[-1]['_exclusive_trigger'] = o['exclusive_trigger']
         if len(names) > 1:
             options[-1]['name_variants'] = [{k: v for k, v in x.items() if k != '_trigger'} for x in names]
             options[-1]['_name_triggers'] = [x.get('_trigger') for x in names]   # parsed, for pick_option_name
@@ -1009,6 +1061,8 @@ def get(event_id: str) -> dict | None:
            # the open popup (TextScope, applied by the popup listing).
            'desc': descs[0]['text'] if len(descs) == 1 else None,
            'kind': kind, 'kind_reason': why, 'options': options, 'file': path.name}
+    if isinstance(d.get('location'), str):
+        out['location'] = d['location']      # `location = FROM.capital_scope`: what the window points at (TextScope)
     if len(descs) > 1:
         out['desc_variants'] = [{k: v for k, v in x.items() if k != '_trigger'} for x in descs]
         out['_desc_triggers'] = [x.get('_trigger') for x in descs]   # parsed, for pick_desc; never shown

@@ -2520,3 +2520,19 @@ checked read-only against the live dump of 2250.01 / 2250.04. Nothing native cha
   itself is unit-tested only (`test_wait_month_stall.py`); running the script would advance the minister's game.
 - The minister's `confirmed: false` on `assign_council` / `answer_event` at 2250.04.03: the bridge log's last
   `answer_event` is 14:08:25, the fix (d3a7700) was merged at 14:11:37, so those calls ran on the old code.
+
+## 2026-12-18: pre-FTL popups, exclusive options, and a dump that is too fresh after a write
+- `[From.GetName]` / `[From.Capital...]` in preftl popups: the window itself shows the `from` country, so its name is
+  fair to read. A foreign capital (and its star) resolves only when the event's `location` points at it, e.g.
+  `location = from.capital_scope.solar_system`; otherwise the text stays in `unresolved`.
+- `exclusive_trigger` on descriptions and options is now read as a condition. TODO(RE), our rule, not proven: an
+  exclusive entry that holds wins; plain ones are decided only when every exclusive one is False.
+- A write made while the game runs has no before/after export, so readers reused a dump under 30 s old and showed an
+  envoy idle right after `assign_envoy`. `_mark_write` now sets the dump's mtime an hour back, so every process
+  exports again (the paused path exports by itself). `_wait_dump_written` ignores such a backwards step at the same
+  size; before, a process waiting for its own export could have taken it for the finished file.
+- An accepted first-contact `assign_envoy` returns `first_contact` with the ordered envoy, not the pre-order row.
+- Verified on the real event files and the 2252.01.03 dump with a made-up popup row (nothing sent to the game):
+  preftl.180 gets its title and nested keys, preftl.1100 its planet, nothing unresolved; of the seven preftl.180
+  options two are shown, four hidden, one undecided. Unit-tested only: a real popup on screen, `assign_envoy` and a
+  write on a running game.

@@ -344,3 +344,6 @@ Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
   Still noted, not built: `list_special_projects` description; constructor automation stall with mineral stations in
   range; outpost target lists without build progress. Awaiting from the minister: the exact `wait_month` stop line
   when a popup lands mid-wait; whether a planet-naming popup shows the name.
+- Pre-FTL popups / exclusive options / dump ageing after a write / first-contact row (merged, see git log "Five more
+  minister gaps" and the last docs/re_notes.md entry). Unit-tested only: `assign_envoy` and any write on a running game,
+  and a real preftl popup on screen: watch the minister's first use. The older "not built" list above still stands.

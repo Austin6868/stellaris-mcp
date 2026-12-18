@@ -332,10 +332,29 @@ def _write_marker():
     return config.SAVE_DIR / 'mcp_last_write.marker'
 
 
-def _mark_write() -> None:
+def _mark_write(age_dump: bool = True) -> None:
+    """Record that a write was made. `age_dump` (2026-12-18): also set the state dump's mtime an hour back. A write made while
+    the game runs skips the before/after comparison, so nothing re-exports, and server._snapshot(max_age) would keep
+    serving the pre-order dump for up to 30 s - to this process and to any other (tick.py runs its own MCP server) - and
+    a tick called an envoy idle right after assign_envoy. An old mtime makes every reader export again. The paused path
+    passes False: it exports a fresh dump itself right after the write. _before_snapshot reuses a dump only when the
+    marker is older than it (wm < dm), which an aged dump never satisfies."""
     try:
         p = _write_marker()
         p.write_text('', encoding='utf-8')
+    except OSError:
+        pass
+    if age_dump:
+        _age_dump()
+
+
+def _age_dump() -> None:
+    import os
+    import time
+    try:
+        from . import config
+        t = time.time() - 3600
+        os.utime(config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt', (t, t))
     except OSError:
         pass
 
@@ -418,7 +437,7 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             # A running game changes fleets / stockpiles on its own: the comparison is noise (a no-op stance change came back
             # "confirmed", 2465) and costs two exports. Skip it and say so.
             res = fn(ctx, *args, **kwargs)
-            _mark_write()
+            _mark_write()  # ages the dump: see there
             if isinstance(res, dict):
                 read_back = res.pop('read_back_confirmed', None)
                 if read_back:
@@ -430,9 +449,10 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             before = _facts(bsnap, groups) if bsnap is not None else None
         except Exception:  # noqa: BLE001
             before = None
-        _mark_write()
+        _mark_write(age_dump=False)    # the result below is compared with a fresh export
         res = fn(ctx, *args, **kwargs)
         if not isinstance(res, dict) or before is None:
+            _age_dump()          # no comparison export follows: the next read must not reuse the pre-order dump
             return res
         if res.get('refused_by_tool'):
             # The tool refused before sending any command (2423.07: outpost next to a fallen empire); comparing saves of a

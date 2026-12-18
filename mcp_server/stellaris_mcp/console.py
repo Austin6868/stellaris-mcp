@@ -297,7 +297,8 @@ def _wait_dump_written(before: tuple[int, int] | None, timeout: float) -> None:
     t0, last = time.time(), None
     while time.time() - t0 < timeout:
         cur = _stat(out)
-        if cur is not None and cur != before and cur[1] > 0:
+        # _mark_write (any process) sets the mtime an hour back: a step backwards at the same size is not an export
+        if cur is not None and cur[1] > 0 and (before is None or cur[0] > before[0] or cur[1] != before[1]):
             if cur == last:
                 return
             last = cur

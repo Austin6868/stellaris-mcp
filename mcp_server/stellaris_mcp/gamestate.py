@@ -669,6 +669,15 @@ class Snapshot:
         The authoritative answer is the game's survey check (actions_expansion._game_survey_status)."""
         return bool(_as_list(p.get('surveyed_by'))) or str(p.get('owner')) == self.player_country_id()
 
+    def planet_first_surveyed_by_other(self, p: dict) -> bool:
+        """True when the save names a surveyor and it is not us (and the planet is not ours). The save holds only the FIRST
+        surveyor, so for such a planet the save cannot say whether WE surveyed it too: planet_surveyed_hint counts it as
+        surveyed, the game may still want our survey (Uzun, 2229.11: 17 bodies first surveyed by another empire, the game
+        refused an outpost "not fully surveyed" and accepted a survey order)."""
+        by = [str(x) for x in _as_list(p.get('surveyed_by'))]
+        me = self.player_country_id()
+        return bool(by) and me not in by and str(p.get('owner')) != me
+
     def survey_progress(self, system_id: str) -> tuple[int, int]:
         """Planets that count as surveyed (planet_surveyed_hint) / planets in the system."""
         planets = self._section('planets').get('planet') or {}

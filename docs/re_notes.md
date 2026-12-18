@@ -2141,3 +2141,23 @@ and nothing could take it back.
   after a hot reload and over 10 s after a posted move, cursor right of the game the whole time. Health check 42 pass.
   Not verified: the path after a real posted click (`game_ui.click`), not run because it would touch the campaign.
 - Static check: `test_mouse_is_parked_off_the_window_edge_when_it_leaves`.
+
+## 2026-12-18: shipyard queue layout, first-surveyor-only `surveyed_by`, duplicate build orders
+
+- **Shipyard queue (verified on a 2230.02 dump, structure only).** `starbase_mgr.starbases.<id>.shipyard_build_queue` = queue id
+  (4294967295 = no shipyard). `construction.queue_mgr.queues.<qid>` = `{type=ships, items={ids in queue order}}`; the `items`
+  key is absent when the queue is empty. `construction.item_mgr.items.<id>` = `none` or `{progress, progress_needed, resources,
+  buildable_ship {ship_design_implementation {design}, orbitable {starbase}}}`. Action `shipyard_queue` (read-only). Live: Sol
+  (starbase 0) empty queue, a starbase without a shipyard says so, a foreign starbase is refused. Row parsing ran on two real
+  non-empty ship queues from the dump (keys / progress only). Not seen: one of OUR yards with something queued; any
+  `buildable_ship_*` kind other than `buildable_ship` (none in the dump; such an item is listed with its kind only).
+- **`surveyed_by` holds only the FIRST surveyor (verified live, 2230.02).** Uzun (167): all 17 bodies name another empire,
+  Yeelon (153): 11; for both the game refuses the outpost ("not fully surveyed") and would accept a survey order. So a body
+  first surveyed by someone else can still be unsurveyed for us, and the save cannot tell which. `rank_outpost_targets` now
+  takes the game's per-system answer as the decider: `survey_complete_per_game`, `first_surveyed_by_other_empire`, and when
+  the game says "not complete" while the save shows 0 open bodies, `unsurveyed_planets: 1` with `unsurveyed_is_minimum: true`.
+  This narrows the older note that planets another empire surveyed first read "Already surveyed!": true for some, not all.
+- **Two ships holding the same build target: the survivor is unknown (TODO(RE)).** The old text named the ship earlier in
+  `owned_fleets` as the one that keeps the order; in campaign 9 the game kept the other. `stale_build_orders` now names both
+  ships (`other_fleet_id`, `other_state` = building / queued) and predicts nothing unless one of them is already building.
+  Unit-tested only; no live duplicate existed to check against.

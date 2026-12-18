@@ -743,6 +743,27 @@ def _deposit_defs() -> dict:
     return _DEPOSIT_DEFS
 
 
+def _survey_counts(s, planet_ids, game_surveyed: bool | None) -> dict:
+    """How many bodies are still unsurveyed for us. unsurveyed_planets = bodies with no surveyor in the save. The save keeps
+    only the FIRST surveyor, so a body first surveyed by another empire is neither surveyed nor unsurveyed for us as far as the
+    save can tell (first_surveyed_by_other_empire). The game's per-system answer settles the rest: game_surveyed False = the
+    game would still accept a survey order = at least one body is open, so a count of 0 is raised to 1 and flagged as a
+    minimum (rank_outpost_targets showed 0 for Uzun while the game refused its outpost as not fully surveyed)."""
+    if game_surveyed is True:
+        return {'unsurveyed_planets': 0, 'first_surveyed_by_other_empire': 0, 'unsurveyed_is_minimum': False}
+    pl = s._section('planets').get('planet') or {}
+    n_open = n_other = 0
+    for pid in planet_ids:
+        p = pl.get(str(pid)) or {}
+        if not s.planet_surveyed_hint(p):
+            n_open += 1
+        elif s.planet_first_surveyed_by_other(p):
+            n_other += 1
+    minimum = game_surveyed is False and n_open == 0
+    return {'unsurveyed_planets': 1 if minimum else n_open, 'first_surveyed_by_other_empire': n_other,
+            'unsurveyed_is_minimum': minimum}
+
+
 def _system_intel(s, sid: str, species: dict | None = None, game_surveyed: bool | None = None) -> dict:
     """单个星系的勘测情报（只含我方已勘测的星球）。species = 用来估宜居度的物种（默认建国物种）。
     game_surveyed = _game_survey_status for this system: True -> every planet counts as surveyed (the game says so);
@@ -804,6 +825,7 @@ def _system_intel(s, sid: str, species: dict | None = None, game_surveyed: bool 
             'owner': ('us' if o == me else names.get(o)) if o else 'unclaimed', 'star_class': g.get('star_class'),
             'hyperlanes': len(nbr), 'neighbours': nbr, 'planets': planets,
             'surveyed_per_game': game_surveyed,
+            'survey_counts': _survey_counts(s, [str(x) for x in _as_list_any(g.get('planet'))], game_surveyed),
             'station_yield_per_month': {k: round(v, 2) for k, v in yields.items()}, 'value_score': round(score, 1)}
 
 
@@ -841,11 +863,14 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
         sv = _system_intel(s, str(t['system_id']), sp, gs.get(str(t['system_id'])))
         if not sv.get('discovered'):
             continue
-        unsurveyed = sum(1 for p in sv['planets'] if p.get('surveyed') is False)
+        sc = sv['survey_counts']
+        unsurveyed = sc['unsurveyed_planets']
         colonizable = [p['name'] for p in sv['planets'] if str(p.get('habitability_guess', '')).startswith(('理想', '盖亚', '同气候'))]
         rows.append({'system_id': sv['system_id'], 'system': sv['system'], 'jumps': t['jumps'], 'value_score': sv['value_score'],
                      'station_yield_per_month': sv['station_yield_per_month'], 'colonizable_guess': colonizable,
-                     'unsurveyed_planets': unsurveyed, 'hyperlanes': sv['hyperlanes'],
+                     'unsurveyed_planets': unsurveyed, 'unsurveyed_is_minimum': sc['unsurveyed_is_minimum'],
+                     'first_surveyed_by_other_empire': sc['first_surveyed_by_other_empire'],
+                     'survey_complete_per_game': sv['surveyed_per_game'], 'hyperlanes': sv['hyperlanes'],
                      'survey_in_progress': activity.get(str(sv['system_id'])) or [],
                      'bordering': sorted({n['owner'] for n in sv['neighbours'] if n['owner'] not in ('us', 'unclaimed', 'unknown (unexplored)')})})
     rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
@@ -864,6 +889,10 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
         r['reachable'] = 'no route' not in str(g.get('output', '')).lower()
     return {'snapshot_date': s.date, 'targets': rows, 'survey_note': _SURVEY_NOTE,
             'note': '价值分见 system_survey 说明；unsurveyed_planets > 0 的分数偏低（没勘测的不计）。'
+                    'The save keeps only the FIRST surveyor of a body: bodies first surveyed by another empire '
+                    '(first_surveyed_by_other_empire) may still be unsurveyed for us. survey_complete_per_game=false means the game '
+                    'would accept a survey order there, i.e. the outpost is refused as not fully surveyed; then unsurveyed_planets '
+                    'is at least 1 (unsurveyed_is_minimum=true) - send a science ship (survey_system) first. '
                     'game_check = 用 checked_with_fleet（默认离该星系最近的建造船，constructor_jumps 跳）让游戏 dry-run 的结果'
                     '（"This Ship is already performing this order" = 这艘船正在修）'}
 

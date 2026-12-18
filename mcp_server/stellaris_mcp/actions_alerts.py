@@ -1412,22 +1412,26 @@ def queued_build_costs(s) -> dict:
         if isinstance(b.get('resources'), dict) and b.get('in_progress') != 'yes':
             price.setdefault(b.get('class'), {r: _f_float(v) for r, v in b['resources'].items()})
         if key == 'current_order':
-            taken.setdefault(target(b)[2], fleet_name(fid, f))
+            taken.setdefault(target(b)[2], (fleet_name(fid, f), 'building', fid))
     for fid, f, key, b in rows:
         if key != 'order':
             continue
         pid, cls, slot = target(b)
         p = P.get(pid) or {}
         reason = other = None
+        other_row = None
         if cls in _STATION_CLASSES and p.get('shipclass_orbital_station') is not None:
             reason = 'station_exists'
         elif slot in taken:
-            reason, other = 'duplicate', taken[slot]
+            other_row = taken[slot]
+            reason, other = 'duplicate', other_row[0]
         if reason:
             stale.append({'fleet_id': fid, 'fleet': fleet_name(fid, f), 'planet_id': pid, 'planet': render(p.get('name')) or pid,
-                          'class': cls, 'order_id': b.get('order_id'), 'reason': reason, 'other_fleet': other})
+                          'class': cls, 'order_id': b.get('order_id'), 'reason': reason, 'other_fleet': other,
+                          'other_fleet_id': other_row[2] if other_row else None,
+                          'other_state': other_row[1] if other_row else None})
             continue
-        taken[slot] = fleet_name(fid, f)
+        taken[slot] = (fleet_name(fid, f), 'queued', fid)
         pending.append(cls)
     estimated = {}
     seen = _civ_state(s).get('_price') or {}
@@ -1458,8 +1462,15 @@ def stale_build_orders(s) -> list:
     out = []
     for d in queued_build_costs(s)['stale']:
         kind = str(d['class']).replace('shipclass_', '').replace('_', ' ')
-        why = ('the planet already has a station' if d['reason'] == 'station_exists'
-               else f"{d['other_fleet']} is building or has queued the same target earlier")
+        if d['reason'] == 'station_exists':
+            why = 'the planet already has a station'
+        elif d.get('other_state') == 'building':
+            why = f"{d['other_fleet']} (fleet {d['other_fleet_id']}) is building the same target now"
+        else:
+            # Two ships merely hold the same target: which one the game keeps is not established (campaign 9: the text
+            # named the earlier one, the game kept the other), so no survivor is predicted.
+            why = (f"{d['other_fleet']} (fleet {d['other_fleet_id']}) holds the same target too; only one of the two will "
+                   'build it and which one is not known - re-check with list_fleets')
         out.append(dict(d, text=(
             f"{d['fleet']} (fleet {d['fleet_id']}) has a queued {kind} order for {d['planet']} (planet {d['planet_id']}) that "
             f"cannot be built: {why}. It is left out of the queued cost. A build order the game cannot carry out has been "

@@ -368,7 +368,7 @@ def test_surveyed_by_read_only_in_hint():
     bad = []
     for f in _py_sources():
         for i, line in enumerate(f.read_text(encoding='utf-8').splitlines(), 1):
-            if "get('surveyed_by')" in line and not (f.name == 'gamestate.py' and 'return bool(_as_list(' in line):
+            if "get('surveyed_by')" in line and not (f.name == 'gamestate.py' and ('return bool(_as_list(' in line or 'by = [str(x) for x in _as_list(' in line)):
                 bad.append(f'{f.relative_to(ROOT).as_posix()}:{i}')
     assert not bad, f'read surveyed_by via Snapshot.planet_surveyed_hint: {bad}'
 

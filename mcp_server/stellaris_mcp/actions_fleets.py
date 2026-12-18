@@ -579,6 +579,81 @@ def _starbase_queue_cancel(ctx, starbase_id, item_id, dry_run: bool = False) -> 
                     '(only measured while the game is paused)'}
 
 
+def shipyard_queue_rows(s, queue_id) -> list[dict]:
+    """What one shipyard queue holds, in queue order. Save: construction.queue_mgr.queues.<qid>.items = item ids in order
+    (no items key when empty); construction.item_mgr.items.<id> = 'none' (placeholder) or {progress, progress_needed,
+    resources, buildable_ship {ship_design_implementation {design}, orbitable {starbase}}}. Other buildable_ship_* kinds
+    (reinforcement) are listed with their kind only: their fields have not been seen in a dump."""
+    from .localisation import render
+    cons = s._section('construction') or {}
+    q = ((cons.get('queue_mgr') or {}).get('queues') or {}).get(str(queue_id)) or {}
+    items = (cons.get('item_mgr') or {}).get('items') or {}
+    designs = s._section('ship_design') or {}
+    rows = []
+    for iid in _as_list_any(q.get('items')):
+        it = items.get(str(iid))
+        if not isinstance(it, dict):
+            continue
+        kind = next((k for k in it if k.startswith('buildable_ship')), None)
+        done, need = _f_float(it.get('progress')), _f_float(it.get('progress_needed'))
+        row = {'position': len(rows) + 1, 'item_id': str(iid), 'kind': (kind or 'unknown')[len('buildable_'):],
+               'progress': f'{done:g}/{need:g}'}
+        b = it.get(kind) if kind else None
+        did = ((b or {}).get('ship_design_implementation') or {}).get('design') if isinstance(b, dict) else None
+        if did is not None:
+            d = designs.get(str(did)) or {}
+            st = _as_list_any(d.get('growth_stages'))
+            row.update(design_id=str(did), design=render(d.get('name')) if d.get('name') is not None else None,
+                       ship_size=(st[0] if st and isinstance(st[0], dict) else d).get('ship_size'))
+        res = it.get('resources')
+        if isinstance(res, dict) and res:
+            row['cost'] = {k: _f_float(v) for k, v in res.items()}
+        rows.append(row)
+    return rows
+
+
+@action('shipyard_queue', 'Starbase shipyards (read-only, save snapshot): what each of OUR shipyards is building - ship design, '
+        'progress, cost and position in the queue. No starbase_id: every own shipyard with a non-empty queue (empty ones are '
+        'listed by id in empty_shipyards). An empty queue is shown as queue: [].',
+        params={'starbase_id': 'our starbase (list_starbase_options); default all own shipyards with something queued',
+                'max_age_s': 'max snapshot age in seconds, default 60'})
+def _shipyard_queue_action(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    mine = _our_starbases(s)
+    if starbase_id is not None:
+        sid = str(int(starbase_id))
+        if sid not in mine:
+            raise ValueError(f'starbase {starbase_id} is not ours (ours: {sorted(mine, key=int)})')
+        ids = [sid]
+    else:
+        ids = sorted(mine, key=int)
+    out, empty = [], []
+    for sid in ids:
+        info = mine[sid]
+        e = info['entry'] or {}
+        row = {'starbase_id': int(sid), 'system_id': info['system_id'], 'system': s._system_name(info['system_id']),
+               'level': e.get('level')}
+        if not actions_war.has_shipyard(e):
+            if starbase_id is None:
+                continue
+            row.update(shipyard=False, queue=[], note='this starbase has no shipyard module')
+        else:
+            rows = shipyard_queue_rows(s, e['shipyard_build_queue'])
+            if not rows and starbase_id is None:
+                empty.append(int(sid))
+                continue
+            row.update(queue=rows, queue_length=len(rows))
+        out.append(row)
+    res = {'snapshot_date': s.date, 'starbases': out,
+           'note': 'queue = items in the order the save lists them (position 1 first); an empty queue is queue: [] (nothing is being built there). Data is the save '
+                   'snapshot, so an order placed in the last seconds may not show yet.'}
+    if starbase_id is None:
+        res['empty_shipyards'] = empty
+        if not out:
+            res['note'] = 'all own shipyards have an empty queue (see empty_shipyards). ' + res['note']
+    return res
+
+
 def starbase_capacity(s) -> dict:
     """Starbase capacity from the save (country starbase_capacity_used / starbase_capacity; only starbases above outpost count)
     plus our queued outpost -> starport upgrades (construction item buildable_starbase_upgrade on one of our starbases)."""

@@ -1066,6 +1066,17 @@ std::string handle(const std::string& line) {
             [fid, pid, dry](std::string& out) { return fleet::research_project(fid, pid, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "start_special_project") {
+        // {project_id, dry_run}
+        auto pr = req.find("project_id");
+        if (pr == req.end() || pr->second.kind != json::Value::Number) return error_response(id, "start_special_project needs project_id");
+        uint32_t pid = static_cast<uint32_t>(pr->second.num);
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [pid, dry](std::string& out) { return fleet::start_special_project(pid, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "fleet_emergency_ftl") {
         // {fleet_id, dry_run}
         auto f = req.find("fleet_id");

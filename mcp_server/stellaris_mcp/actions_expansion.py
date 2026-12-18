@@ -1170,18 +1170,64 @@ def _build_megastructure(ctx, fleet_id, planet_id, type, dry_run: bool = False) 
 
 
 # ---------------- Special projects (debris research etc.; recorded 2443.12 from the Situation Log) ----------------
+_PROJECT_DEFS: dict = {}
+
+
+def _project_defs() -> dict:
+    """common/special_projects: {key: {cost, department, days_to_research, needs_ship, requirements}}. needs_ship = the
+    definition has a non-empty `requirements` block (science ship / leader / transport / military fleet / handled by an event);
+    the game's start command does not check it, the situation log does (393 of 733 definitions on 4.6.2)."""
+    if _PROJECT_DEFS:
+        return _PROJECT_DEFS
+    import re
+    from . import config
+    from .clausewitz import parse_script
+    gd = config.GAME_DIR / 'common'
+    num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    gvars = {}
+    for f in sorted((gd / 'scripted_variables').glob('*.txt')):
+        gvars.update(dict(num.findall(f.read_bytes().decode('utf-8-sig', errors='ignore'))))
+
+    def _num(v, local):
+        if isinstance(v, dict):
+            v = v.get('base')
+        try:
+            return float(local.get(v, v)) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    for f in sorted((gd / 'special_projects').glob('*.txt')):
+        raw = f.read_bytes()
+        local = {**gvars, **dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))}
+        try:
+            d = parse_script(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        for v in _as_list_any(d.get('special_project') if isinstance(d, dict) else None):
+            if not isinstance(v, dict) or not v.get('key'):
+                continue
+            req = v.get('requirements')
+            keys = list(req.keys()) if isinstance(req, dict) else ([str(req)] if req not in (None, '', [], {}) else [])
+            _PROJECT_DEFS[str(v['key'])] = {
+                'cost': _num(v.get('cost'), local), 'department': v.get('tech_department'),
+                'days_to_research': _num(v.get('days_to_research'), local), 'needs_ship': bool(keys), 'requirements': keys}
+    return _PROJECT_DEFS
+
+
 def _special_projects(s) -> list:
-    """Our open special projects (country events.special_project): id, what, system, days_left (timed ones)."""
+    """Our open special projects (country events.special_project): id, what, system, days_left (timed ones), needs_ship
+    (None = definition not found). Finished ones stay in the save with status=completed and are left out."""
     from .localisation import render
     _, c = s.country(None)
     D = s._section('debris') or {}
     P = (s._section('planets') or {}).get('planet') or {}
     out = []
     for sp in _as_list_any((c.get('events') or {}).get('special_project')):
-        if not isinstance(sp, dict):
+        if not isinstance(sp, dict) or str(sp.get('status')) == 'completed':
             continue
         coord = sp.get('coordinate') or {}
         sysid = None
+        df = None
         if sp.get('debris') is not None:
             d = D.get(str(sp['debris'])) or {}
             sysid = str((d.get('coordinate') or {}).get('origin'))
@@ -1191,8 +1237,15 @@ def _special_projects(s) -> list:
             what = sp.get('special_project')
             if str(coord.get('type')) == '2':
                 sysid = str(((P.get(str(coord.get('id'))) or {}).get('coordinate') or {}).get('origin'))
-        out.append({'project_id': int(sp['id']), 'what': what, 'system_id': int(sysid) if sysid and sysid.isdigit() else None,
-                    'system': s._system_name(sysid) if sysid else None, 'days_left': _f_int(sp.get('days_left')) if sp.get('days_left') else None})
+            df = _project_defs().get(str(what))
+        row = {'project_id': int(sp['id']), 'what': what, 'system_id': int(sysid) if sysid and sysid.isdigit() else None,
+               'system': s._system_name(sysid) if sysid else None, 'days_left': _f_int(sp.get('days_left')) if sp.get('days_left') else None,
+               'needs_ship': True if sp.get('debris') is not None else (df['needs_ship'] if df else None)}
+        if df:
+            if df['requirements']:
+                row['requirements'] = df['requirements']
+            row.update({k: df[k] for k in ('cost', 'department', 'days_to_research') if df.get(k) is not None})
+        out.append(row)
     return out
 
 
@@ -1230,7 +1283,8 @@ def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
     rows.sort(key=lambda r: (r['days_left'] is None, r['days_left'] or 0))
     return {'snapshot_date': s.date, 'projects': rows,
             'note': 'order: run_action research_project {fleet_id, project_id} (the ship flies there and researches; debris give tech '
-                    'progress on the components seen). A ship must be able to reach it (access / borders)'}
+                    'progress on the components seen). A ship must be able to reach it (access / borders). needs_ship=false: no '
+                    'ship can take it; start it with run_action start_special_project {project_id} (research points of `department`)'}
 
 
 @action('research_project', '【会改动游戏】派科学船研究一个特殊项目（含战斗残骸）——和局势日志 / 右键残骸点 "Research Project" 一样（游戏校验，带原因）。'
@@ -1239,3 +1293,30 @@ def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
 def _research_project(ctx, fleet_id, project_id, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('fleet_research_project', fleet_id=int(fleet_id), project_id=int(project_id), dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+
+
+@action('start_special_project', '【会改动游戏】开始研究一个不需要舰船的特殊项目——和局势日志里点 "Research" 一样（消耗对应学科的研究点数）。'
+        '需要科学船 / 舰队的项目（含战斗残骸）会被拒绝，改用 research_project',
+        params={'project_id': '特殊项目 ID（list_special_projects，needs_ship=false 的）', 'dry_run': '只校验，默认 false'})
+def _start_special_project(ctx, project_id, dry_run: bool = False) -> dict:
+    pid = int(project_id)
+    rows = _special_projects(ctx.snapshot(120))
+    row = next((r for r in rows if r['project_id'] == pid), None)
+    if row is None:
+        return {'ok': False, 'refused_by_tool': True,
+                'output': f'{pid} is not an open special project of ours; open: {[(r["project_id"], r["what"]) for r in rows]}'}
+    if row['needs_ship'] is None:
+        return {'ok': False, 'refused_by_tool': True,
+                'output': f'no definition found for {row["what"]}: cannot tell whether it needs a ship, so it is not started blind'}
+    if row['needs_ship']:
+        return {'ok': False, 'refused_by_tool': True,
+                'output': f'{row["what"]} needs a ship or fleet on site ({row.get("requirements") or "debris: science ship"}): '
+                          'use research_project {fleet_id, project_id}'}
+    r = ctx.pipe().request('start_special_project', project_id=pid, dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'project': row['what'],
+           'cost': row.get('cost'), 'department': row.get('department')}
+    txt = str(r.get('output', ''))
+    if not out['ok'] and txt.startswith('game rejected') and ':' not in txt:
+        out['hint'] = ('the game gives no reason for this refusal; from reading its check (not yet seen live) it fails when the '
+                       'project is already being researched or is no longer open - look at the situation log')
+    return out

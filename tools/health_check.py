@@ -178,6 +178,9 @@ class Checker:
             r = self.c.request('fleet_merge', fleet_ids=f'{NO_SUCH_ID},{NO_SUCH_ID - 1}', dry_run=True)
             self.record('fleet_merge: bogus fleets rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.request('start_special_project', project_id=NO_SUCH_ID, dry_run=True)
+            self.record('start_special_project: bogus project rejected', r.get('ok') and r.get('game_ok') is False
+                        and str(r.get('output')).startswith('game rejected'), repr(r.get('output')))
         else:
             for n in ('research: unknown tech rejected', 'build_outpost: bogus fleet rejected',
                       'adopt_tradition: unknown tradition rejected', 'tradition_cost returns unity cost/have',
@@ -185,7 +188,8 @@ class Checker:
                       'build_dry_batch answers per key', 'market: unknown resource rejected',
                       'answer_event: bogus popup rejected', 'list_popups returns well-formed list',
                       'automate_fleet: bogus fleet rejected', 'fleet_move: bogus fleet rejected',
-                      'fleet_merge: bogus fleets rejected', 'starbase_build: bogus starbase rejected',
+                      'fleet_merge: bogus fleets rejected', 'start_special_project: bogus project rejected',
+                      'starbase_build: bogus starbase rejected',
                       'pick_perk: unknown perk rejected', 'edict: unknown edict rejected',
                       'recruit_leader: bogus leader rejected', 'assign_leader: bogus leader rejected',
                       'set_designation: bogus planet rejected', 'fleet_target_order: bogus fleet rejected',

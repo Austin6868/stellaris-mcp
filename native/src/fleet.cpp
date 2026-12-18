@@ -45,6 +45,7 @@ struct {
     const void* split_vtbl = nullptr;
     const void* emergency_vtbl = nullptr;
     const void* project_vtbl = nullptr;
+    const void* project_start_vtbl = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -288,6 +289,34 @@ int stance_raw(uint32_t fid, int stance, uint32_t player, bool dry, char* msg, s
     }
 }
 
+// Situation Log "Research" on a project that needs no ship (signatures.h kSpecialProjectStartCmd). The validator takes the
+// command only and writes no reason; the extra argument validate_with_reason passes is ignored by it.
+int project_start_raw(uint32_t project_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.project_start_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = project_id;
+        *reinterpret_cast<int32_t*>(c + 0x28) = 1;  // as the game's own builder sends
+        c[0x2c] = 0;                                // 0 = start only, no fleet gets a research order
+        char why[300];
+        if (!validate_with_reason(c, why, sizeof why)) {
+            snprintf(msg, cap, "game rejected starting special project %u%s%s", project_id, why[0] ? ": " : "", why);
+            return 0;
+        }
+        if (dry) { snprintf(msg, cap, "game accepts starting special project %u", project_id); return 1; }
+        void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
+        if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
+        G.post(heap, 0);
+        snprintf(msg, cap, "special project %u started", project_id);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the special project start command");
+        return -1;
+    }
+}
+
 int project_raw(uint32_t fid, uint32_t project_id, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         if (!check_fleet(fid, player, msg, cap)) return 0;
@@ -516,6 +545,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* fs = find_first("FleetStanceCmd", kFleetStanceCmd)) G.stance_vtbl = scan::rel32(fs + kFleetStanceVtbl);
     if (uint8_t* sp = find_first("FleetSplitCmd", kFleetSplitCmd)) G.split_vtbl = scan::rel32(sp + kFsVtbl);
     if (uint8_t* ef = find_first("EmergencyFtlCmd", kEmergencyFtlCmd)) G.emergency_vtbl = scan::rel32(ef + kEfVtbl);
+    if (uint8_t* ps = find_first("SpecialProjectStartCmd", kSpecialProjectStartCmd)) G.project_start_vtbl = scan::rel32(ps + kSpsVtbl);
     if (uint8_t* reach = find_first("SpecialProjectReach", kSpecialProjectReach)) {
         // several command classes share the clone template; keep the one whose validate (slot 0x40) calls the reach check
         scan::Range text = scan::main_text();
@@ -579,6 +609,17 @@ bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::str
     int rc = merge_raw(ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.merge_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet merge %zu fleets (first %u) rc=%d %s", ids.size(), ids[0], rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool start_special_project(uint32_t project_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.project_start_vtbl && G.post)) { out = "special project start not available (signature missing)"; return false; }
+    char msg[400];
+    uint64_t before = commands::enqueue_count();
+    int rc = project_start_raw(project_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.project_start_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("start special project %u rc=%d %s", project_id, rc, msg);
     out = msg;
     return rc == 1;
 }

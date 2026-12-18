@@ -2370,3 +2370,19 @@ Minister gap: a colony could not remove a district level through the tools.
 - tick_lib: fleet domain prints `UNDER WAY` (id, name, class, movement, destination, arrival; longest trip first, 8
   shown); `diff_facts` reports "has not moved since <date> although under way" only when the two snapshots are >= 30
   days apart and position + movement text are identical. Not seen live yet (no real stall exists to test against).
+
+## 2026-12-18: starting a special project that needs no ship (`start_special_project`)
+- Minister gap: project 6 `AMOEBAS_PACIFICATION_PROJECT` (3000 physics) could not be started; the fleet order answers
+  "We don't need a ship to research this project". The Situation Log "Research" button sends its own command.
+- Command (static, v4.6.2; layout in the `kSpecialProjectStartCmd` comment in signatures.h): 0x30 bytes, +0x20 country,
+  +0x24 project ID, +0x28 int 1, +0x2c bool 0 = exactly what the game's own builder sends (start only, no fleet gets
+  an order). Validate slot 0x40 takes no reason argument, so a refusal has no text.
+- The validator does not check that the project needs no ship. The action adds it from the definition files
+  (`common/special_projects/*.txt`: a non-empty `requirements` block = needs a ship / fleet / leader; 393 of 733) and
+  refuses those, unknown definitions and projects that are not open, before the game is asked.
+- Save: the country's `events.special_project` keeps finished projects with `status=completed`; `list_special_projects`
+  now skips them and carries `needs_ship`, `cost`, `department`.
+- Verified live (paused, 2242.05.03, dry runs only): signature 1 hit; "game accepts starting special project 6";
+  bogus ID "game rejected starting special project 4294967290"; health check 44 pass / 0 fail.
+- NOT verified: the real start (the minister's call), what the validator says when research is already running on it,
+  and whether a started shipless project shows `days_left` in the save.

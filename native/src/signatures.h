@@ -881,6 +881,21 @@ inline constexpr const char* kSpecialProjectReach =
     "4C 89 44 24 18 55 57 41 56 48 81 EC D0 00 00 00 48 8D 6C 24 20 48 89 9D D0 00 00 00 48 89 B5 D8 00 00 00 49 8B F0 48 8B FA "
     "4C 8B F1 8B 82 48 04 00 00 4C 8B 05 ?? ?? ?? ?? 4D 85 C0 74 ?? 8B C8";
 
+// Start a special project that needs no ship: the Situation Log "Research" button (2026-12-18, static, v4.6.2; minister:
+// AMOEBAS_PACIFICATION_PROJECT, cost 3000 physics, no requirements block, the fleet order above answers "We don't need a ship
+// to research this project"). Command vtable 0x25886b8, 0x30 bytes: header + +0x20 country ID, +0x24 special project ID,
+// +0x28 int queue mode for the fleet orders (sub_115b910: 0 / 1 / 2 from the modifier keys), +0x2c bool "also hand research
+// orders to candidate fleets". Validate slot 0x40 sub_78b100 takes the command only (no reason text): country valid, project
+// in the country's list, not already in research, kind (+0x1c8) not 2..5, a definition / cost check. It does NOT check that
+// the project needs no ship: the Python layer does (requirements block of the definition). Execute sub_78ae10: +0x2c != 0 ->
+// sub_78a860 gives 0x3030 research orders to fleets; then sub_8ffaf0 starts the project in the country. The match is the
+// game's own periodic builder (sub_ceae40), which sends +0x28 = 1, +0x2c = 0: start only, no fleet is touched. We send the
+// same. Unique match. Cancel command (not used): vtable 0x2588600, 0x28 bytes, +0x20 country, +0x24 project.
+inline constexpr const char* kSpecialProjectStartCmd =
+    "C7 43 08 FF FF FF FF 33 C0 89 43 0C C7 43 10 00 00 FF FF 66 89 43 14 88 43 16 89 43 18 48 8D 05 ?? ?? ?? ?? 48 89 03 89 4B 20 "
+    "8B 46 1C 89 43 24 C7 43 28 01 00 00 00 C6 43 2C 00 48 8B D3 48 8B CF";
+inline constexpr int kSpsVtbl = 0x20;
+
 // Fleet split / "new fleet from ships" (2026-12-02, static): command vtable 0x2560150, 0x78 bytes, built by the fleet view
 // sub_13a0040 (FLEET_IN_FTL / NOT_ALLOWED_TO_LEAVE_FLEET in its validator sub_b55370): +0x20 country; +0x28 CVector<u32> of
 // ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 DESTINATION fleet ID: -1 = a new fleet

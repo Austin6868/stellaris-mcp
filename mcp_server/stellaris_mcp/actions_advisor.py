@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import actions_economy, actions_fleets, actions_leaders, actions_planets, actions_reports, actions_war
+from . import actions_economy, actions_fleets, actions_leaders, actions_planets, actions_reports, actions_war, building_defs
 from .actions_core import _as_list_any, _f_float, _leader_pool, action
 from .actions_alerts import ROSTER, _days
 
@@ -136,14 +136,16 @@ def upgrade_summary(ctx, s) -> dict:
                          'tool': 'list_starbase_options / starbase_build'})
     except Exception as e:  # noqa: BLE001
         rows.append({'category': 'starbases', 'error': f'{type(e).__name__}: {e}'})
-    # empty zone slots (save only; slots whose unlock tech we lack are not counted)
+    # empty zone slots (save only; slots still locked by a tech or by the colony's capital level are not counted)
     try:
         techs = set(_as_list_any(((s.country(None)[1].get('tech_status') or {}).get('technology'))))
-        need = actions_reports._zone_slot_techs()
+        bdefs = building_defs._load(ctx.config.GAME_DIR)['defs']
         empty = []
-        for pid, p, _cid, _col in actions_economy._plan_colonies(s):
+        for pid, p, _cid, col in actions_economy._plan_colonies(s):
             _, layout = actions_planets._planet_zone_layout(s, pid)
-            n = sum(1 for d in layout for sl in d['slots'] if sl['zone_type'] is None and set(need.get(sl['slot_type']) or []) <= techs)
+            btypes = actions_reports._colony_building_types(s, col)
+            n = sum(1 for d in layout for sl in d['slots'] if sl['zone_type'] is None
+                    and not actions_reports._zone_slot_lock(sl['slot_type'], techs, btypes, bdefs))
             if n:
                 from .localisation import render
                 empty.append(f'{render(p.get("name"))} {n}')

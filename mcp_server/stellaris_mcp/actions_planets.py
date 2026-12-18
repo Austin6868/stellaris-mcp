@@ -3,6 +3,8 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
+from collections import Counter
+
 from . import actions_automation, actions_expansion, actions_fleets, actions_government, actions_reports, building_defs
 from .actions_core import _as_list_any, _designs_of, _f_float, _f_int, _game_keys, _planet_label, action
 
@@ -413,7 +415,7 @@ def _upgrade_building(ctx, planet_id, building_id, to: str, dry_run: bool = Fals
 
 
 @action('list_zone_slots', '某颗我方星球的区划和区域槽（只读）：每个区划有哪些槽、槽里建了什么区域（zone，界面叫"专精"），'
-        '空槽现在能建哪些区域（游戏逐个校验，带花费）。4.x 的工厂 / 铸造厂等建筑要建在对应区域里：先 build_zone，再在那个区划 build 建筑',
+        '空槽现在能建哪些区域（游戏逐个校验，带花费）；一个都不能建时 why_empty = 游戏给的拒绝原因。4.x 的工厂 / 铸造厂等建筑要建在对应区域里：先 build_zone，再在那个区划 build 建筑',
         params={'planet_id': '我方星球 ID'})
 def _list_zone_slots(ctx, planet_id) -> dict:
     from .localisation import table
@@ -425,7 +427,7 @@ def _list_zone_slots(ctx, planet_id) -> dict:
     for d in layout:
         for sl in d['slots']:
             if sl['zone_type'] is None:
-                opts = []
+                opts, refused = [], Counter()
                 for k in keys:
                     r = pipe.request('build_zone', planet_id=int(planet_id), district_id=d['district_id'], slot_id=sl['slot_id'],
                                      type=k, dry_run=True)
@@ -434,7 +436,11 @@ def _list_zone_slots(ctx, planet_id) -> dict:
                     elif 'already has a queued construction' in (r.get('output') or ''):
                         sl['queued'] = True
                         break
+                    else:
+                        refused[(r.get('output') or '').removeprefix('game rejected the zone: ').strip() or 'no reason given'] += 1
                 sl['can_build'] = opts
+                if not opts and not sl.get('queued'):  # minister 2253: a bare [] hid "Requires: Planetary Capital Upgrade"
+                    sl['why_empty'] = [{'reason': k, 'zones': n} for k, n in refused.most_common()]
     return {'planet_id': int(planet_id), 'districts': layout,
             'note': 'zone_factory（Civilian Industry）= 工匠岗位，矿物→消费品；zone_foundry（Heavy Industry）= 合金；zone_industrial（Mixed）= 两者。'
                     '建：run_action build_zone {planet_id, district_id, slot_id, zone}'}

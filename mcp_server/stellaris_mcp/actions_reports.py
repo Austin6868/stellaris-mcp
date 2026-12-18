@@ -3,7 +3,7 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
-from . import actions_economy, actions_fleets, actions_government, actions_leaders, actions_planets
+from . import actions_economy, actions_fleets, actions_government, actions_leaders, actions_planets, building_defs
 from .actions_core import _as_list_any, _f_float, _f_int, _system_owners, action
 
 
@@ -59,6 +59,7 @@ def _zone_max_buildings() -> dict:
 
 
 _ZONE_SLOT_TECHS: dict = {}
+_ZONE_SLOT_CAPITAL: set = set()  # slot types whose unlock asks for has_upgraded_capital (filled with the techs)
 
 
 def _zone_slot_techs() -> dict:
@@ -74,7 +75,28 @@ def _zone_slot_techs() -> dict:
             body = txt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(txt)]
             um = re.search(r'unlock\s*=\s*\{(.*)', body, re.S)
             _ZONE_SLOT_TECHS[m.group(1)] = re.findall(r'(?:TECH|has_technology)\s*=\s*(tech_\w+)', um.group(1)) if um else []
+            if um and re.search(r'has_upgraded_capital\s*=\s*yes', um.group(1)):
+                _ZONE_SLOT_CAPITAL.add(m.group(1))
     return _ZONE_SLOT_TECHS
+
+
+def _zone_slot_lock(slot_type, techs, building_types, defs) -> str | None:
+    """Why an empty slot cannot take a zone yet: the missing tech, 'capital_upgrade' (has_upgraded_capital = the colony's capital
+    building has capital_tier >= 2; a fresh colony's shelter is tier 1), or None. An unknown capital is not called locked."""
+    need = [t for t in _zone_slot_techs().get(str(slot_type), []) if t not in techs]
+    if need:
+        return need[0]
+    if str(slot_type) in _ZONE_SLOT_CAPITAL:
+        tiers = [_f_int((defs.get(t) or ({},))[0].get('capital_tier')) for t in building_types]
+        tiers = [t for t in tiers if t is not None]
+        if tiers and max(tiers) < 2:
+            return 'capital_upgrade'
+    return None
+
+
+def _colony_building_types(s, col) -> list:
+    B = s._section('buildings') or {}
+    return [str((B.get(str(b)) or {}).get('type')) for b in _as_list_any(col.get('buildings_cache'))]
 
 
 @action('growth_report','发展体检（只读）：每颗殖民地人口、上月增长按原因拆（增长 / 移民出入 / 晋升…）、住房 / 宜居、稳定度、平民（无业）人口、'
@@ -94,6 +116,7 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
     Z = s._section('zones') or {}
     D = s._section('districts') or {}
     zmax = _zone_max_buildings()
+    bdefs = building_defs._load(ctx.config.GAME_DIR)['defs']
     techs = actions_government._CountryTriggers(s).techs
     planets, issues = [], []
     for pid, p in P.items():
@@ -110,16 +133,18 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
             for k, v in zip(ks, vs):
                 growth[str(k).replace('GROWTH_CAT_', '').lower()] += _f(v, 0)
         empty_zone_slots, free_building_slots = 0, 0
-        locked = Counter()
+        locked, locked_by_capital, btypes = Counter(), 0, _colony_building_types(s, col)
         for did in _as_list_any(col.get('districts')):
             for slot in _as_list_any((D.get(str(did)) or {}).get('zone_slots')):
                 zid = (ZS.get(str(slot)) or {}).get('zone')
                 if zid is None:
                     # 【2026-12-02 大臣报误报】资源区划的槽（slot_energy / minerals / food）要科技解锁（zone_slots 文件 unlock 里的 TECH），
                     # 没科技时界面 can_build 为空——单列"缺科技"，不算待办
-                    need = [t for t in _zone_slot_techs().get(str((ZS.get(str(slot)) or {}).get('zone_slot')), []) if t not in techs]
-                    if need:
-                        locked[need[0]] += 1
+                    lock = _zone_slot_lock((ZS.get(str(slot)) or {}).get('zone_slot'), techs, btypes, bdefs)
+                    if lock == 'capital_upgrade':
+                        locked_by_capital += 1
+                    elif lock:
+                        locked[lock] += 1
                     else:
                         empty_zone_slots += 1
                     continue
@@ -134,6 +159,7 @@ def _growth_report(ctx, max_age_s: float = 60) -> dict:
                'net_growth': round(sum(growth.values()), 1), 'free_housing': _f(col.get('free_housing')),
                'free_amenities': _f(col.get('free_amenities')), 'stability': _f(col.get('stability')), 'civilians': civ,
                'empty_zone_slots': empty_zone_slots, 'zone_slots_locked_by_tech': dict(locked) or None,
+               'zone_slots_locked_by_capital_upgrade': locked_by_capital or None,
                'free_building_slots_approx': free_building_slots}
         planets.append(row)
         if growth.get('emigration', 0) < 0 and row['net_growth'] <= 0:

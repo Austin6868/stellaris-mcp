@@ -2555,3 +2555,12 @@ checked read-only against the live dump of 2250.01 / 2250.04. Nothing native cha
 - Outpost target lists carry `outpost_ordered` (ship, under way / queued, building, progress).
 - Verified live, read-only (2252.10.04): project texts, 14 and 15 as alternatives, four queued outposts, the queueing loop
   with dry-run requests (existing orders ignored, so that something was free). No real `queue_stations` order sent yet.
+
+### Zone slots that take nothing yet (2026-12-18, verified on the campaign 9 save and by dry runs)
+- `slot_city_02` (also `slot_city_04`, `slot_city_05`, `slot_resort_02`) unlocks with `has_upgraded_capital` = the colony's capital
+  building has `capital_tier` >= 2. A fresh colony is tier 1, and every `build_zone` dry run answers
+  "Requires: Planetary Capital Upgrade". Remedy: `list_building_upgrades {planet_id}` -> `upgrade_building`.
+- `list_zone_slots` gives `why_empty` (the game's refusals, counted) when `can_build` is empty; `growth_report` has
+  `zone_slots_locked_by_capital_upgrade` and, like `upgrade_report`, no longer counts those slots as fillable.
+- A construction ship with the same station order in saves months apart may simply be travelling: three ships were on 8-12 jump
+  trips. Compare `movement_manager.coordinate.origin` across the saves before calling an order stuck.

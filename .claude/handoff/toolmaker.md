@@ -351,3 +351,6 @@ Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
   "Three minister gaps" and the last docs/re_notes.md entry). Closes the older "not built" list except the cause of the
   constructor automation stall (TODO(RE) in the notes). A real `queue_stations` order is unit-tested only: watch the
   minister's first use.
+
+- 2026-12-18: zone slots say why nothing can be built (`why_empty`), and slots behind the colony's capital upgrade no longer count
+  as empty ones to fill in `growth_report` / `upgrade_report` (docs/re_notes.md, "Zone slots that take nothing yet"). Nothing in flight.

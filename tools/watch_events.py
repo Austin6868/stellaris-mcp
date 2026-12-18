@@ -122,8 +122,55 @@ def save_cursor(boot, seq: int) -> None:
         pass
 
 
+LINE_MAX = 1500       # one popup line, in characters: what a reader is sure to see before anything is cut off
+_CUT = ' ... (run_action list_popups has the rest)'
+_HEAVY = ('trigger', 'allow', 'tooltip', 'effects_shown')   # option fields list_popups carries anyway
+
+
+def _size(o: dict) -> int:
+    return len(json.dumps(o, ensure_ascii=False))
+
+
+def fit_popup_line(obj: dict) -> dict:
+    """The popup line with its options (index + short text) in front of the body text and the whole line within LINE_MAX,
+    so a cut at the end can only hit the body. Shortening order: body text (down to 200 characters), the option fields that
+    list_popups has anyway (trigger / allow / tooltip / effects), each option text (to 100, then 60 characters), the rest of
+    the body. Every option stays listed. Other line types pass through unchanged."""
+    if obj.get('type') != 'event_popup':
+        return obj
+    head = ('type', 'player_event_id', 'event', 'title', 'kind', 'shown_known', 'shown_source', 'options')
+    out = {k: obj[k] for k in head if k in obj}
+    out.update({k: v for k, v in obj.items() if k not in out and k != 'desc'})
+    out['options'] = [dict(o) for o in out.get('options', [])]
+    if 'desc' in obj:
+        out['desc'] = obj['desc']   # last key: the part that may be cut
+
+    def cut_desc(limit: int) -> None:
+        d = out.get('desc')
+        if d and len(d) > limit:
+            out['desc'] = d[:max(limit, 0)].rstrip() + _CUT
+
+    def over() -> int:
+        return _size(out) - LINE_MAX
+
+    if over() > 0:
+        cut_desc(max(200, len(out.get('desc', '')) - over() - len(_CUT)))
+    if over() > 0:
+        for o in out['options']:
+            for k in _HEAVY:
+                o.pop(k, None)
+    for limit in (100, 60):
+        if over() > 0:
+            for o in out['options']:
+                if isinstance(o.get('text'), str) and len(o['text']) > limit:
+                    o['text'] = o['text'][:limit].rstrip() + '...'
+    if over() > 0 and out.get('desc'):
+        cut_desc(len(out['desc']) - over() - len(_CUT))
+    return out
+
+
 def emit(obj: dict) -> None:
-    print(json.dumps(obj, ensure_ascii=False), flush=True)
+    print(json.dumps(fit_popup_line(obj), ensure_ascii=False), flush=True)
 
 
 def main() -> int:

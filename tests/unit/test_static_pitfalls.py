@@ -584,7 +584,7 @@ def test_fleet_listing_shows_the_queued_orders_in_order():
                                                        'class': 'shipclass_starbase'}}}
     q = Snap()._queued_orders(fleet)
     assert [r['order'] for r in q] == ['survey_planet_order', 'build_orbital_station_order', 'survey_planet_order']
-    assert q[1] == {'order': 'build_orbital_station_order', 'class': 'shipclass_starbase', 'planet_id': 316,
+    assert q[1] == {'order': 'build_orbital_station_order', 'class': 'shipclass_starbase', 'planet_id': 316, 'building': False,
                     'planet': 'Sirius A', 'system': 'Sirius'}
     assert Snap()._queued_orders({}) == []
     # the target of a current order can sit on a nested sub_order

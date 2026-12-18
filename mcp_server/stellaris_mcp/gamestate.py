@@ -466,6 +466,21 @@ class Snapshot:
         row = {'order': name}
         if isinstance(node, dict) and node.get('class'):
             row['class'] = node['class']  # build_orbital_station_order: shipclass_starbase / _mining_station / ...
+        if name == 'build_orbital_station_order' and isinstance(node, dict):
+            # Save fields of a build order (campaign 9 dumps, 2247): in_progress yes|no, progress, cost, resources = what
+            # was paid, can_reach. The save has NO start date and no days left. Observed: orders at progress 9 -> 13, 28
+            # and 29 all still had in_progress=no and cost=0 (in_progress=yes was never seen), so in_progress alone would
+            # call a build that is under way "not started": building = progress > 0 or in_progress. The unit of
+            # progress is not established (probably days), so it is passed on raw, never converted.
+            row['building'] = node.get('in_progress') == 'yes' or (_f(node.get('progress')) or 0) > 0
+            if node.get('can_reach') in ('yes', 'no'):
+                row['can_reach'] = node['can_reach'] == 'yes'
+            if node.get('progress') not in (None, '0', 0) and _f(node.get('progress')):
+                row['progress'] = _f(node['progress'])
+            if node.get('cost') not in (None, '0', 0) and _f(node.get('cost')):
+                row['cost'] = _f(node['cost'])
+            if isinstance(node.get('resources'), dict) and node['resources']:
+                row['paid'] = {k: _f(v) for k, v in node['resources'].items()}
         planet_id = system_id = None
         for _ in range(6):
             if not isinstance(node, dict):
@@ -746,13 +761,15 @@ class Snapshot:
         done = sum(1 for p in ids if self.planet_surveyed_hint(planets.get(str(p)) or {}))
         return done, len(ids)
 
-    def outpost_precheck(self, fleet_id: str, system_id: str) -> dict:
+    def outpost_precheck(self, fleet_id: str | None, system_id: str) -> dict:
         """修前哨前的预检。blockers = 基本确定会被游戏拒绝的原因；warnings = 可能有问题。最终以游戏检查为准。"""
         pid = self.player_country_id()
         blockers, warnings = [], []
-        mine = {f['fleet_id']: f for f in self.fleets_of(pid, include_stations=True, _skip_fog=True)}
+        mine = {f['fleet_id']: f for f in self.fleets_of(pid, include_stations=True, _skip_fog=True)} if fleet_id is not None else {}
         f = mine.get(str(fleet_id))
-        if not f:
+        if fleet_id is None:
+            pass  # system-level question only: no fleet checks
+        elif not f:
             blockers.append(f'舰队 {fleet_id} 不是我方舰队')
         elif f['class'] != 'shipclass_constructor':
             blockers.append(f"舰队 {fleet_id} 是 {f['class']}，只有建造船能修前哨")
@@ -778,8 +795,13 @@ class Snapshot:
             warnings.append(f"合金 {stock.get('alloys')}，修前哨通常要约 90（实际按距离等浮动）")
         if stock.get('influence', 0) < 75:
             warnings.append(f"影响力 {stock.get('influence')}，修前哨通常要约 75（实际按距离等浮动）")
-        return {'fleet_id': str(fleet_id), 'system_id': str(system_id), 'snapshot_date': self.date,
-                'likely_ok': not blockers, 'blockers': blockers, 'warnings': warnings}
+        out = {'fleet_id': None if fleet_id is None else str(fleet_id), 'system_id': str(system_id), 'snapshot_date': self.date,
+               'likely_ok': not blockers, 'blockers': blockers, 'warnings': warnings}
+        if fleet_id is None:
+            out['needs_construction_ship'] = ('no fleet_id given: only the system was checked. Whether a construction ship can '
+                                              'be sent (it is ours and a constructor, a route exists, nothing else is already '
+                                              'ordered) needs fleet_id; the game dry run is skipped')
+        return out
 
     # ---------------- 科研 ----------------
     def research(self) -> dict:

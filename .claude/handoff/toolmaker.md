@@ -324,5 +324,14 @@ Last updated: 2026-12-18 (history scrubbed for the public repository; see the la
   (PrintWindow capture, no focus; render = hidden Electron, MediaStreamTrackGenerator + own GIF encoder, self-checked).
   Demo clip in `docs/media/` (43 frames, 2243.12 -> 2244.11). Worktree render needs `STELLARIS_ELECTRON` = main's
   electron.exe. Side panel restyle (`styleChat` in `app/main.js`) is NOT yet seen live: needs a shell restart from main.
-  Open minister gaps: outpost order progress / "building since"; `check_outpost` without `fleet_id`; watcher popup line
-  cut before the options.
+
+- 2026-12-18 five minister gaps (merged, see git log "minister gaps"): fleet order rows carry `building` / `progress`
+  (raw) / `cost` / `paid` / `can_reach`; `check_outpost` works without `fleet_id`; `has_menace_perk` decided (unknown
+  once a crisis-path perk is taken: save storage of `menp_` never observed); popup rows list `unresolved` commands and
+  name our own planets; watcher line keeps the options; `wait_month.py` stops on the pause flag (3 s), frozen only
+  after 90 s. Popup text and watcher line are unit-tested only.
+  Noted, not built: `list_special_projects` has no description; constructor automation stalled with mineral stations
+  in range; `list_outpost_targets` / `rank_outpost_targets` without build progress; `answer_event` leaves the game
+  paused after a popup (idea: report `paused_after`, optional `resume=true`).
+  Unanswered by the user (no action without a yes): bridge hand-back of the foreground when Windows activates the
+  game without a click.

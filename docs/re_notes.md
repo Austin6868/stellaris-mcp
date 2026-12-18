@@ -2459,3 +2459,27 @@ we have not started one live yet.
   blocks), duration, size, and three frames compared in brightness with the pictures they were made from.
 - A recording is only as good as the camera: see the entry above (the map slides while the game is the foreground
   window with the cursor off it). `tools/camera_home.py --watch` keeps the territory framed otherwise.
+
+## 2026-12-18: five minister gaps (popups, outposts, month wait)
+- **Build orders in the save** (`build_orbital_station_order`, campaign 9, 2247): `in_progress`, `progress`, `cost`,
+  `resources`, `can_reach`. No start date, no days left. Observed in live dumps: orders at progress 9 -> 13, 28 and 29
+  all with `in_progress=no` and `cost=0`; `in_progress=yes` was never seen. So `building` in a fleet order row =
+  `progress > 0 or in_progress`, and `progress` is passed on raw (unit not established, probably days). Verified
+  live on the read side only (rows of the player's constructors); nothing was ordered to test it.
+- **`check_outpost` without `fleet_id`**: system checks + `cost`, no game dry run (the dry run needs a ship), and a
+  `needs_construction_ship` note. Verified live on system 0 (influence 60, alloys 90).
+- **`has_menace_perk`** (inside `is_homicidal` / `values_others`, which gate first-contact options): menace perks come
+  from crisis levels (`common/crisis_levels`) of a crisis path, and only six ascension perks open one
+  (`activate_crisis_progression`: become_the_crisis, behemoths, cosmogenesis, defender_of_the_galaxy_nomads,
+  force_of_will, galactic_hyperthermia; nothing else in common/ or events/ uses the effect). **How a save stores a
+  perk was never observed** (no dump holds a `menp_` string). Rule: a `menp_` id anywhere in the country block =
+  that perk; none found and no crisis-path ascension perk = no perks; none found but such a perk = unknown, the
+  option stays undecided. Verified live: `action.1` options [True, True, True] for our country.
+- **Popup text**: planet / colony `GetName` and `GetStarName` resolve only for our own planets (fog); what stays
+  unresolved is listed in the row's `unresolved`. Unit-tested only: no popup was open to read.
+- **Watcher popup line** (`tools/watch_events.py`): options come before the body, the line is cut at 1500 characters
+  with the options kept whole. Unit-tested only.
+- **`wait_month.py` false stall**: not reproduced (20 live probes). The doubled `game_paused false` / `true` lines in
+  the bridge log are the `unpause` / `pause` tool followed by the script's own call, not two scripts. The script now
+  stops on the game's pause flag (`lifecycle_status`) after 3 s; a date that does not move while the flag says running
+  is called frozen only after 90 s (the date read is an `effect log` receipt and can lag behind a busy main thread).

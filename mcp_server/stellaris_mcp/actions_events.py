@@ -130,6 +130,11 @@ def _popup_view(p: dict, facts: dict | str | None = None, snap=None, keep_hidden
         out['options'] = opts
         if ts.notes:        # a command left as written whose scope can still be named
             out['scopes'] = dict(ts.notes)
+    left = events_db.unresolved_commands(
+        out.get('title'), out.get('desc'), [v.get('text') for v in out.get('desc_variants') or []],
+        [[o.get('text'), o.get('tooltip'), [v.get('text') for v in o.get('name_variants') or []]] for o in out['options']])
+    if left:     # not put into the text: unknown scope, not ours to know, or no snapshot of the popup
+        out['unresolved'] = left
     return out
 
 
@@ -200,7 +205,8 @@ def auto_answer_notification(ctx, popup: dict) -> dict:
         'its tooltip texts, effects_shown = the script of its visible effects (what the window summarises; hidden effects '
         'left out). [Scope.GetName]-style commands of the text are resolved in the popup\'s own scope (names of our objects, '
         'of systems, of countries we have met; scripted loc for our country); one that cannot be resolved stays as '
-        'written, `scopes` then names what it talks about when that is known. Needs a snapshot that holds the popup: one '
+        'written, `scopes` then names what it talks about when that is known, and `unresolved` lists every command still raw '
+        '(a planet that is not ours is never named). Needs a snapshot that holds the popup: one '
         'export when the snapshot at hand predates a popup whose text has such commands. '
         'Options: the game reports which ones its window shows (shown_source "game"). Without that list (first-contact '
         'windows) they come from the event script\'s own trigger / allow for our country (shown_source "script"): hidden '

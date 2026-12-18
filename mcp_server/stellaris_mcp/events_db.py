@@ -180,6 +180,75 @@ def empire_kind(authority: str | None) -> str | None:
     return {'auth_hive_mind': 'hive', 'auth_machine_intelligence': 'machine'}.get(authority, 'regular')
 
 
+@lru_cache(maxsize=1)
+def _crisis_path_perks() -> frozenset:
+    """Ascension perks whose script opens a crisis path (`activate_crisis_progression = ..._path`; 4.6.2: six perks, and
+    nothing else in common/ or events/ uses that effect). Menace perks are granted by the crisis levels of such a path."""
+    out: set[str] = set()
+    for p in sorted((config.GAME_DIR / 'common' / 'ascension_perks').glob('*.txt')):
+        try:
+            d = parse_script(p.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(d, dict):
+            continue
+        for k, v in d.items():
+            if k != '_values' and 'activate_crisis_progression' in _dump(v).split():
+                out.add(k)
+    return frozenset(out)
+
+
+def _dump(x) -> str:
+    """Every key and string of a parsed block, flat (explicit stack, bounded): enough to ask "does this block use effect X"."""
+    parts: list[str] = []
+    stack: list = [x]
+    n = 0
+    while stack and n < 20000:
+        y = stack.pop()
+        n += 1
+        if isinstance(y, str):
+            parts.append(y)
+        elif isinstance(y, dict):
+            stack.extend(y.keys())
+            stack.extend(y.values())
+        elif isinstance(y, (list, tuple)):
+            stack.extend(y)
+    return ' '.join(parts)
+
+
+def _menace_perks(country) -> frozenset | None:
+    """Every `menp_...` id written anywhere in the country block (explicit stack, bounded); None = unknown.
+    How a save stores a menace perk has NOT been observed (no campaign dump holds a `menp_` string, nobody has one), so an
+    empty scan is trusted only when the country cannot have one: none of its ascension perks opens a crisis path
+    (`_crisis_path_perks`; a country block without `ascension_perks` has picked none). With such a perk and no `menp_` id
+    found the answer is unknown, and a trigger asking for a perk stays undecided."""
+    if not isinstance(country, dict):
+        return None
+    found: set[str] = set()
+    stack: list = [country]
+    n = 0
+    while stack and n < 200000:
+        x = stack.pop()
+        n += 1
+        if isinstance(x, str):
+            if x.startswith('menp_'):
+                found.add(x)
+        elif isinstance(x, dict):
+            stack.extend(x.keys())
+            stack.extend(x.values())
+        elif isinstance(x, (list, tuple)):
+            stack.extend(x)
+    if found:
+        return frozenset(found)
+    aps = country.get('ascension_perks')
+    if isinstance(aps, dict):
+        aps = aps.get('_values')
+    aps = [aps] if isinstance(aps, str) else (aps or [])
+    if not isinstance(aps, list) or any(a in _crisis_path_perks() for a in aps if isinstance(a, str)):
+        return None
+    return frozenset()
+
+
 def country_facts(country: dict | None, species_db: dict | None = None) -> dict:
     """What a description trigger may ask about our own country, from its save block (+ the species table for the
     founder's portrait): {'kind', 'authority', 'flags', 'portrait', 'ethics', 'origin', 'civics'}; a value that could not be
@@ -206,7 +275,8 @@ def country_facts(country: dict | None, species_db: dict | None = None) -> dict:
             'portrait': portrait if isinstance(portrait, str) and portrait else None,
             'ethics': frozenset(e for e in eth if isinstance(e, str)) if isinstance(eth, list) and eth else None,
             'origin': origin if isinstance(origin, str) and origin else None,
-            'civics': frozenset(x for x in civ if isinstance(x, str)) if isinstance(civ, list) else None}
+            'civics': frozenset(x for x in civ if isinstance(x, str)) if isinstance(civ, list) else None,
+            'menace_perks': _menace_perks(country)}
 
 
 @lru_cache(maxsize=1)
@@ -267,6 +337,8 @@ def _leaf(k: str, v, facts: dict) -> bool | None:
         return None if not facts.get('origin') else v == facts['origin']
     if k == 'has_civic':
         return None if facts.get('civics') is None else v in facts['civics']
+    if k == 'has_menace_perk':
+        return None if facts.get('menace_perks') is None else (v in facts['menace_perks'])
     if k == 'has_valid_civic':    # a civic we do not have is not valid; one we have can still be invalid (its own
         return None if facts.get('civics') is None or v in facts['civics'] else False   # conditions are not read here)
     return None
@@ -418,7 +490,7 @@ _PLANET = '#planet'       # the same for a planet reached through `capital` (the
 _CONTACT = '#contact'     # the other side of a first contact of ours before we have met: it has only the contact's name
 _FIRST_CONTACT = 'first_contact'   # scope type seen in the save of 2224 (first_contact.5010: { type=first_contact id=5 })
 _KIND_OF = {'country': 'country', 'ship': 'ship', 'fleet': 'fleet', 'galactic_object': 'system', _LEADER: 'leader',
-            _PLANET: 'planet', _CONTACT: 'first contact'}
+            _PLANET: 'planet', _CONTACT: 'first contact', 'planet': 'planet', 'colony': 'planet'}
 # gendered words of a leader, (male, female), English only; the game's word for any other gender: not known, not guessed
 _PRONOUNS = {'gethisher': ('his', 'her'), 'getherhis': ('his', 'her'), 'getshehe': ('he', 'she'),
              'gethimher': ('him', 'her'), 'getherhim': ('him', 'her'),
@@ -661,8 +733,22 @@ class TextScope:
             obj = self._link(obj, link)
         return obj
 
+    def _our_planet(self, obj: tuple[str, str]) -> tuple[str, dict] | None:
+        """(planet id, block) of a saved `planet` / `colony` target when the planet is ours; any other planet is not
+        ours to name (a saved target says nothing about whether we know it)."""
+        t, i = obj
+        if t == 'colony':
+            i = self.snap._colony_to_planet().get(i)
+        elif t != 'planet':
+            return None
+        pl = (self.snap._section('planets').get('planet') or {}).get(str(i)) if i is not None else None
+        return (str(i), pl) if isinstance(pl, dict) and str(pl.get('owner')) == self.me else None
+
     def _name(self, obj: tuple[str, str]) -> str | None:
         t, i = obj
+        if t in ('planet', 'colony'):
+            op = self._our_planet(obj)
+            return (render(op[1].get('name')) or None) if op else None
         if t == 'country':
             c = self.snap.countries().get(i) if self._met(i) else None
             return (render(c.get('name')) or None) if isinstance(c, dict) else None
@@ -695,6 +781,10 @@ class TextScope:
         out = None
         if func == 'getname':
             out = self._name(obj)
+        elif func == 'getstarname' and t in ('planet', 'colony'):
+            op = self._our_planet(obj)
+            origin = (op[1].get('coordinate') or {}).get('origin') if op else None
+            out = (self.snap._system_name(origin) or None) if origin is not None else None
         elif t == _LEADER:
             cap = func.endswith('cap') and func[:-3] in _PRONOUNS
             words = _PRONOUNS.get(func[:-3] if cap else func)
@@ -833,6 +923,19 @@ def option_state(d: dict | None, index: int, facts) -> dict:
 
     shown = None if any(x.get('_exclusive') for x in d['options']) else decide(o.get('_trigger'))
     return {'shown': shown, 'enabled': decide(o.get('_allow'))}
+
+
+def unresolved_commands(*texts) -> list[str]:
+    """The bracket commands still written out in these texts (strings, or lists of strings), each once, sorted."""
+    found: set[str] = set()
+    stack = list(texts)
+    while stack:
+        x = stack.pop()
+        if isinstance(x, str):
+            found.update('[' + m + ']' for m in _TOKEN.findall(x))
+        elif isinstance(x, (list, tuple)):
+            stack.extend(x)
+    return sorted(found)
 
 
 def option_extras(o: dict) -> dict:

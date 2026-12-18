@@ -16,8 +16,11 @@ UNPAUSES the game, lets it run, then PAUSES it again and prints 'paused <start d
   Nd             wait N game days, e.g. 10d (close combat); N must be at least 1
   -h, --help     print this text and exit without connecting to the game
 
-Gives up after 600 s of real time, and stops early (still pausing) when the date stays frozen for 15 s,
-usually an event popup: check list_popups. A bad argument exits with status 2 without touching the game."""
+Gives up after 600 s of real time. Stops early when the game pauses itself (its own pause flag, read a few seconds
+after the date stops moving; usually an event popup: check list_popups). A date probe that comes back empty is not
+a frozen date: while the game reports running the wait goes on, and only after 90 s without progress does it stop
+with 'STALLED' (date read but frozen) or 'NO DATE' (nothing readable). It always ends paused.
+A bad argument exits with status 2 without touching the game."""
 
 
 def parse_args(argv):
@@ -73,13 +76,64 @@ def nap(prev, cur, target):
     left = (target if DAYS else (target - 1) * 30 + 1) - cur[1]
     return min(5.0, max(1.0, (left - 3) / rate * 0.5))
 
-async def console(s, line):
-    r = await s.call_tool('exec_console', {'lines': [line]})
+STOP_NOTES = {
+    'paused': '(STOPPED: the game paused itself, usually an event popup - check list_popups)',
+    'frozen': '(STALLED: the date was read but did not move for %d s although the game reports running)',
+    'no_date': '(NO DATE: no date could be read for %d s; the game may have advanced - read the date before acting)',
+}
+
+
+class StallWatch:
+    """Decides when a wait should give up. Pure: fed the probe results and the game's pause flag, no game access.
+    Only a date that was actually read back counts as frozen; a probe without a date says nothing about the game."""
+
+    def __init__(self, date, now):
+        self.last, self.changed_at, self.read_at = date, now, now
+
+    def observe(self, date, now):
+        if not date:
+            return
+        if date != self.last:
+            self.last, self.changed_at = date, now
+        self.read_at = now
+
+    @property
+    def frozen_s(self):
+        """Seconds the date is known to have stood still (between the last change and the last successful read)."""
+        return self.read_at - self.changed_at
+
+    def verdict(self, now, paused):
+        """None = keep waiting, else a STOP_NOTES key. paused = the game's own flag (None when it cannot be read)."""
+        if paused is True:                      # nothing will move again; 3 s so a flag caught mid-tick is not trusted
+            return 'paused' if now - self.changed_at >= 3 else None
+        unread_s = now - self.read_at
+        if paused is None:                      # core without the flag: the old date-only rule, but only on real reads
+            return 'frozen' if self.frozen_s > 15 else ('no_date' if unread_s > 90 else None)
+        if self.frozen_s > 90:
+            return 'frozen'
+        return 'no_date' if unread_s > 90 else None
+
+
+async def _json_tool(s, name, args):
+    r = await s.call_tool(name, args)
     t = '\n'.join(getattr(c, 'text', '') for c in r.content)
     try:
-        return json.loads(t)
+        j = json.loads(t)
+        return j if isinstance(j, dict) else {}
     except Exception:
         return {}
+
+
+async def console(s, line):
+    return await _json_tool(s, 'exec_console', {'lines': [line]})
+
+
+async def paused_flag(s):
+    """The game's own pause flag (True / False), None when it cannot be read. A read: ~1 ms on the main thread."""
+    j = await _json_tool(s, 'run_action', {'name': 'lifecycle_status'})
+    v = j.get('paused', (j.get('result') or {}).get('paused') if isinstance(j.get('result'), dict) else None)
+    return v if isinstance(v, bool) else None
+
 
 async def main():
     p = StdioServerParameters(command=str(ROOT / '.venv' / 'Scripts' / 'python.exe'), args=['-m', 'stellaris_mcp.server'],
@@ -87,26 +141,45 @@ async def main():
     async with stdio_client(p) as (r, w):
         async with ClientSession(r, w) as s:
             await s.initialize()
-            start = (await console(s, 'game_paused false')).get('game_date', '0.0.0')
+            start = (await console(s, 'game_paused false')).get('game_date')
+            for _ in range(5):                  # the unpause reply can lack the date (game.log not flushed yet)
+                if start:
+                    break
+                await asyncio.sleep(0.5)
+                start = (await console(s, 'effect log = "mcp_month_probe"')).get('game_date')
+            if not start:
+                end = (await console(s, 'game_paused true')).get('game_date')
+                print('paused ? ->', end, '(NO DATE: the start date could not be read, nothing was waited for)')
+                return
             target = ym(start) + (DAYS or MONTHS)
             t0 = time.time()
-            last, last_change, stalled = start, time.time(), False
+            watch, why = StallWatch(start, t0), None
             prev = cur = None
             while time.time() - t0 < 600:
                 await asyncio.sleep(nap(prev, cur, target))
                 d = (await console(s, 'effect log = "mcp_month_probe"')).get('game_date')
+                now = time.time()
+                moved = bool(d) and d != watch.last
+                watch.observe(d, now)
                 if d:
-                    prev, cur = cur, (time.time(), dn(d))
+                    prev, cur = cur, (now, dn(d))
                 if d and ym(d) >= target:
                     break
-                if d and d != last:
-                    last, last_change = d, time.time()
-                elif time.time() - last_change > 15:
-                    # Date frozen: an event popup (or something else) paused the game. Stop and report.
-                    stalled = True
-                    break
+                if not moved:
+                    why = watch.verdict(now, await paused_flag(s))
+                    if why:
+                        break
+            else:
+                why = 'timeout'
             end = (await console(s, 'game_paused true')).get('game_date')
-            print('paused', start, '->', end, '(STALLED: date frozen 15 s, check list_popups)' if stalled else '')
+            note = ''
+            if why == 'timeout':
+                note = '(TIMEOUT: 600 s of real time without reaching the target date)'
+            elif why:
+                note = STOP_NOTES[why]
+                if '%d' in note:
+                    note %= int(time.time() - (watch.changed_at if why == 'frozen' else watch.read_at))
+            print('paused', start, '->', end or watch.last, note)
 
 if __name__ == '__main__':
     cli(sys.argv[1:])

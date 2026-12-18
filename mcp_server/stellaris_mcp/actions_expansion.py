@@ -10,9 +10,20 @@ from .actions_core import _as_list_any, _dlc_requirements, _f_int, _planet_label
 
 
 @action('check_outpost', '修前哨前的预检：为什么能 / 不能修（船型、归属、勘测、已有基地、资源）',
-        params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID'})
-def _check_outpost(ctx, fleet_id: str, system_id: str) -> dict:
-    out = ctx.snapshot().outpost_precheck(str(fleet_id), str(system_id))
+        params={'fleet_id': '建造船舰队 ID（可省略：省略时只答星系层面的问题 + 价格，并说明哪些要建造船才能查）', 'system_id': '目标星系 ID'})
+def _check_outpost(ctx, fleet_id: str | None = None, system_id: str | None = None) -> dict:
+    if system_id is None:
+        raise ValueError('system_id is required')
+    s = ctx.snapshot()
+    out = s.outpost_precheck(None if fleet_id is None else str(fleet_id), str(system_id))
+    if fleet_id is None:
+        try:
+            from . import actions_alerts
+            price, source = actions_alerts.outpost_price(s)
+            out['cost'] = {'price': price, 'source': source}
+        except Exception as e:  # price is a courtesy here
+            out['cost'] = {'unavailable': str(e)[:120]}
+        return out
     # 存档推断之外再让游戏自己校验一次（dry_run，不下令）：能查出"没有路线"（关闭的边境等）、"已经在执行"之类存档看不出的情况
     r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=True)
     out['game_check'] = {'ok': bool(r.get('game_ok')), 'output': r.get('output')}

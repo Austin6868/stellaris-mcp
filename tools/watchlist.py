@@ -6,6 +6,7 @@
 只读存档快照（不导出、不碰游戏）。"""
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -25,10 +26,18 @@ def _snapshot():
 STALE_OK_S = 600  # a hook may show the previous text while a background refresh runs (speed, 2466)
 
 
+def cache_file(root: Path = ROOT, tmpdir=None, kind: str = 'cache.json') -> Path:
+    """Per-checkout temp file. One shared file let a worktree run (other watchlist.json) feed its text to the minister."""
+    import hashlib
+    ident = os.path.normcase(os.path.normpath(str(root))).replace('\\', '/').rstrip('/')
+    tag = hashlib.sha1(ident.encode('utf-8')).hexdigest()[:10]
+    return Path(tmpdir or tempfile.gettempdir()) / f'stellaris_watchlist_{tag}_{kind}'
+
+
 def _refresh_in_background() -> None:
     """Recompute the hook text in a detached process (the hook must not block the minister's turn for ~6 s)."""
     import subprocess
-    lock = Path(tempfile.gettempdir()) / 'stellaris_watchlist_refresh.lock'
+    lock = cache_file(kind='refresh.lock')
     try:
         import time
         if lock.exists() and time.time() - lock.stat().st_mtime < 60:
@@ -49,7 +58,7 @@ def _check_text(allow_stale: bool = False) -> str:
     from stellaris_mcp import actions_plans
     stamp = [p.stat().st_mtime_ns if p.exists() else 0 for p in (dump, watchlist.STORE, actions_plans.STORE)]
     key = '-'.join(map(str, stamp))
-    cache = Path(tempfile.gettempdir()) / 'stellaris_watchlist_cache.json'
+    cache = cache_file()
     try:
         c = json.loads(cache.read_text(encoding='utf-8'))
         if c.get('key') == key:
@@ -124,25 +133,194 @@ def stale_notice(dump: Path, now: float):
             '- run_action watchlist_check to read the list')
 
 
-def dedupe_text(text: str, session_id, tmpdir: Path) -> str:
-    """Return text, or a one-line 'unchanged' note when this session already got identical text."""
-    import hashlib
+# ---- per-session reminder diff (what the minister already saw is not injected again) ----
+# Block format (see watchlist.render, actions_plans.render, actions_alerts.*_text, actions_advisor.hook_text): a header line
+# without indentation, then its item lines indented; a plan item has deeper-indented step lines that belong to it.
+# Section kinds are recognised by the header prefix up to the closing bracket.
+_KINDS = (  # (header prefix, singular, plural)
+    ('【盯办清单】', 'watch item', 'watch items'),
+    ('【作战 / 施政计划】', 'plan', 'plans'),
+    ('【舰队停滞】', 'stalled fleet', 'stalled fleets'),
+    ('【战时舰队】', 'war fleet line', 'war fleet lines'),
+    ('【散落舰队', 'scattered fleet group', 'scattered fleet groups'),
+    ('[Construction orders]', 'construction alert', 'construction alerts'),
+    ('【资源满仓', 'capped resource', 'capped resources'),
+    ('【可以升级的', 'upgrade reminder', 'upgrade reminders'),
+    ('【领袖空缺', 'leader vacancy line', 'leader vacancy lines'),
+    ('【稳定度', 'stability line', 'stability lines'),
+)
+_STALE_PREFIX = '（以下是上一份快照的提醒'  # transient first line from _check_text while a refresh runs: never news
+_DATE_RE = re.compile(r'(快照|snapshot)\s+\d{4}\.\d{1,2}\.\d{1,2}')  # volatile: snapshot date in headers / items
+_DAYS_RE = re.compile(r'（\d+ 天）')  # volatile: stalled-fleet age counter grows every tick
+_ID_RE = re.compile(r'^[⚠•!▶·]?\s*(#?\d+)\b')
+
+
+def _kind_of(header: str):
+    for prefix, one, many in _KINDS:
+        if header.startswith(prefix):
+            return prefix, one, many
+    return None
+
+
+def _volatile(text: str) -> str:
+    return _DAYS_RE.sub('（N 天）', _DATE_RE.sub(r'\1 *', text))
+
+
+def _ident(line: str) -> str:
+    """Stable identity of an item line (watch / plan id, fleet id, or the label before the first colon)."""
+    t = line.strip()
+    m = _ID_RE.match(t)
+    if m:
+        return m.group(1)
+    head = re.split('[:：]', t, maxsplit=1)[0]
+    if head != t and len(head) <= 40:
+        return re.sub(r'\d+', '#', head)
+    return _volatile(t)
+
+
+def parse_reminder(text: str) -> list:
+    """[{'header': str|None, 'key': str, 'kind': (one, many)|None, 'items': [{'id','text','label','due'}]}] in order.
+    A header with no item lines is itself an item of a header-less section."""
+    sections = []
+    cur = None
+    base = None
+    for raw in text.split('\n'):
+        if not raw.strip():
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if indent == 0:
+            kind = _kind_of(raw)
+            key = raw[:raw.index('】') + 1] if '】' in raw else raw[:raw.index(']') + 1] if raw.startswith('[') and ']' in raw else raw
+            if raw.startswith(_STALE_PREFIX):
+                key = _STALE_PREFIX
+            cur = {'header': raw, 'key': key, 'kind': kind[1:] if kind else None, 'items': []}
+            sections.append(cur)
+            base = None
+            continue
+        if cur is None:
+            cur = {'header': None, 'key': '', 'kind': None, 'items': []}
+            sections.append(cur)
+        if base is None:
+            base = indent
+        if indent > base and cur['items']:
+            it = cur['items'][-1]
+            it['raw'] += '\n' + raw
+            continue
+        cur['items'].append({'raw': raw})
+    out = []
+    for sec in sections:
+        if sec['header'] is not None and sec['header'].startswith(_STALE_PREFIX):
+            continue
+        if not sec['items']:  # header alone: a single standalone item
+            sec = {'header': None, 'key': 'alone:' + sec['key'], 'kind': sec['kind'], 'items': [{'raw': sec['header']}]}
+        seen = {}
+        for it in sec['items']:
+            first = it['raw'].split('\n', 1)[0]
+            ident = _ident(first)
+            n = seen[ident] = seen.get(ident, 0) + 1
+            it['id'] = ident if n == 1 else f'{ident}~{n}'
+            it['text'] = _volatile(it['raw'])
+            it['label'] = first.strip()[:60]
+            is_watch = sec['kind'] is not None and sec['kind'][0] == 'watch item'
+            it['due'] = (is_watch and first.lstrip().startswith('⚠')) or \
+                (sec['kind'] is not None and sec['kind'][0] == 'plan' and '▶' in it['raw'])
+            it['counted'] = not first.lstrip().startswith('（另有')
+        out.append(sec)
+    return out
+
+
+def _flat(sections: list) -> dict:
+    flat = {}
+    for sec in sections:
+        for it in sec['items']:
+            flat[f"{sec['key']}|{it['id']}"] = {'text': it['text'], 'label': it['label']}
+    return flat
+
+
+def _summary(counts: dict) -> str:
+    parts = []
+    for (one, many), (n, due) in counts.items():
+        if n:
+            parts.append(f"{n} {one if n == 1 else many}" + (f' ({due} due)' if due else ''))
+    return ', '.join(parts)
+
+
+def diff_reminder(text: str, old_items: dict, event: str) -> str:
+    """The reminder reduced to what is new / changed / (on PostToolUse) due, plus count and cleared lines."""
+    sections = parse_reminder(text)
+    stale = text.split('\n', 1)[0] if text.startswith(_STALE_PREFIX) else ''
+    shown = []
+    counts = {}
+    current = set()
+    for sec in sections:
+        keep = []
+        for it in sec['items']:
+            k = f"{sec['key']}|{it['id']}"
+            current.add(k)
+            old = old_items.get(k)
+            changed = old is None or old.get('text') != it['text']
+            if changed or (it['due'] and event == 'PostToolUse'):
+                keep.append(it)
+            elif it['counted']:
+                c = counts.setdefault(sec['kind'] or ('line', 'lines'), [0, 0])
+                c[0] += 1
+                c[1] += 1 if it['due'] else 0
+        if keep:
+            if sec['header'] is not None:
+                shown.append(sec['header'])
+            for it in keep:
+                shown.append(it['raw'])
+    cleared = [v['label'] for k, v in old_items.items() if k not in current]
+    lines = ([stale] if stale and shown else []) + shown
+    summary = _summary({k: tuple(v) for k, v in counts.items()})
+    if not lines and not cleared:
+        return '[watchlist] unchanged since the last reminder in this session' + (': ' + summary if summary else '')
+    if summary:
+        lines.append('[watchlist] not repeated (unchanged since the last reminder in this session): ' + summary
+                     + ' - run_action watchlist_check for the full list')
+    if cleared:
+        extra = f' (+{len(cleared) - 5} more)' if len(cleared) > 5 else ''
+        lines.append('[watchlist] cleared since the last reminder: ' + '; '.join(c[:60] for c in cleared[:5]) + extra)
+    return '\n'.join(lines)
+
+
+def dedupe_key(payload: dict):
+    """Whose reminder history this is: the session, plus the subagent when the hook fired inside one (agent_id is a documented
+    common input field; whether a subagent shares the parent's session_id is not documented, so both go into the key)."""
+    sid = str(payload.get('session_id') or '')
+    if not sid:
+        return None
+    aid = str(payload.get('agent_id') or '')
+    return f'{sid}--agent-{aid}' if aid else sid
+
+
+def dedupe_text(text: str, session_id, tmpdir: Path, event: str = 'UserPromptSubmit') -> str:
+    """Full text on the first reminder of a session; afterwards only new / changed items (see diff_reminder).
+    Any failure falls back to the full text."""
     if not session_id:
         return text
-    safe = ''.join(c for c in str(session_id) if c.isalnum() or c in '-_')
-    f = Path(tmpdir) / f'stellaris_watchlist_last_{safe}.txt'
-    digest = hashlib.sha1(text.encode('utf-8')).hexdigest()
     try:
-        if f.read_text(encoding='utf-8').strip() == digest:
-            head = text.strip().split(chr(10), 1)[0][:80]
-            return f'[watchlist] unchanged since the last reminder in this session (snapshot {head})'
-    except OSError:
-        pass
-    try:
-        f.write_text(digest, encoding='utf-8')
-    except OSError:
-        pass
-    return text
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import compact_hooks
+        f = compact_hooks.dedupe_state_path(session_id, tmpdir)
+        if f is None:
+            return text
+        items = _flat(parse_reminder(text))
+        old = None
+        try:
+            data = json.loads(f.read_text(encoding='utf-8'))
+            if isinstance(data, dict) and data.get('v') == 2 and isinstance(data.get('items'), dict):
+                old = data['items']
+        except (OSError, ValueError):
+            old = None
+        out = text if old is None else diff_reminder(text, old, event)
+        try:
+            f.write_text(json.dumps({'v': 2, 'items': items}, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
+        return out
+    except Exception:  # noqa: BLE001 - hooks must never fail the session
+        return text
 
 
 def main(argv):
@@ -163,7 +341,7 @@ def main(argv):
             _check_text()
         finally:
             try:
-                (Path(tempfile.gettempdir()) / 'stellaris_watchlist_refresh.lock').unlink()
+                (cache_file(kind='refresh.lock')).unlink()
             except OSError:
                 pass
     elif cmd == 'check':
@@ -190,7 +368,7 @@ def main(argv):
                 except Exception as e:  # noqa: BLE001
                     text = f'【盯办清单】检查失败：{type(e).__name__}: {e}'
                 if text:
-                    text = dedupe_text(text, payload.get('session_id'), Path(tempfile.gettempdir()))
+                    text = dedupe_text(text, dedupe_key(payload), Path(tempfile.gettempdir()), event)
             if text:
                 print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}, ensure_ascii=False))
         else:

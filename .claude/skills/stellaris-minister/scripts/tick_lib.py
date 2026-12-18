@@ -1,0 +1,682 @@
+"""Quarter tick, one collection path and pure renderers.
+
+collect() asks the MCP server for the data of the requested domains (one server for the whole tick); render_domain /
+alerts / render_brief / facts / diff_facts are pure functions over the collected dict (no I/O, unit-tested with plain
+dicts). tick.py is the CLI, econsum.py a thin wrapper. State helpers (floors, per-reader last-seen pointer, history) sit
+at the bottom: they only read / write the state file they are given.
+
+Call -> domain map (every call the old econsum.main() / tick.extra() made is here, none dropped):
+  header       get_empire_summary, lifecycle_status, empire_stats
+  economy      list_monthly_trades, growth_report
+  science      get_research, get_traditions, fleet_orders, idle_report
+  constructors fleet_orders, list_outpost_targets, list_station_targets, idle_report
+  colonies     idle_report, list_colony_targets, growth_report
+  fleet        fleet_orders
+  diplomacy    list_countries, victory_status, list_diplomatic_proposals, galactic_community
+  events       list_popups
+A call shared by several domains is made once.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]  # repo root
+STATE_FILE = Path(__file__).resolve().parents[1] / 'tick_state.json'  # skill dir of this checkout
+DOMAINS = ['economy', 'science', 'constructors', 'colonies', 'fleet', 'diplomacy', 'events']
+RESEARCH_KEYS = ('physics_research', 'society_research', 'engineering_research')
+HISTORY_CAP = 16
+RUNWAY_MONTHS = 24
+UNEMPLOYED_LIMIT = 200
+
+# name -> (tool, args)
+CALLS = {
+    'summary': ('get_empire_summary', {'max_age_s': 0}),
+    'lifecycle': ('run_action', {'name': 'lifecycle_status', 'params': {}}),
+    'stats': ('run_action', {'name': 'empire_stats', 'params': {}}),
+    'trades': ('run_action', {'name': 'list_monthly_trades', 'params': {'max_age_s': 60}}),
+    'growth': ('run_action', {'name': 'growth_report', 'params': {}}),
+    'research': ('get_research', {'max_age_s': 60}),
+    'traditions': ('run_action', {'name': 'get_traditions', 'params': {'max_age_s': 60}}),
+    'fleet_orders': ('run_action', {'name': 'fleet_orders', 'params': {}}),
+    'idle_report': ('run_action', {'name': 'idle_report', 'params': {}}),
+    'outposts': ('list_outpost_targets', {'max_age_s': 60}),
+    'stations': ('run_action', {'name': 'list_station_targets', 'params': {'max_age_s': 60}}),
+    'colony_targets': ('run_action', {'name': 'list_colony_targets', 'params': {}}),
+    'countries': ('list_countries', {'max_age_s': 60}),
+    'victory': ('run_action', {'name': 'victory_status', 'params': {}}),
+    'proposals': ('run_action', {'name': 'list_diplomatic_proposals', 'params': {}}),
+    'galcom': ('run_action', {'name': 'galactic_community', 'params': {}}),
+    'popups': ('run_action', {'name': 'list_popups', 'params': {}}),
+}
+DOMAIN_CALLS = {
+    'header': ['summary', 'lifecycle', 'stats'],
+    'economy': ['trades', 'growth'],
+    'science': ['research', 'traditions', 'fleet_orders', 'idle_report'],
+    'constructors': ['fleet_orders', 'outposts', 'stations', 'idle_report'],
+    'colonies': ['idle_report', 'colony_targets', 'growth'],
+    'fleet': ['fleet_orders'],
+    'diplomacy': ['countries', 'victory', 'proposals', 'galcom'],
+    'events': ['popups'],
+}
+# idle_report `what` kinds by domain (a kind we do not know is shown with the colonies)
+IDLE_KIND_DOMAIN = {
+    'research_idle': 'science', 'tradition_adoptable': 'science', 'perk_pickable': 'science', 'science_ship_no_scientist': 'science',
+    'idle_ship': 'constructors', 'automation_stalled': 'constructors', 'construction_order_dropped': 'constructors',
+    'colony_build_queue_empty': 'colonies', 'queued_build_cannot_be_built': 'colonies', 'queued_builds_exceed_stock': 'colonies',
+    'leader_idle_paying_upkeep': 'colonies', 'council_vacant': 'colonies', 'envoy_idle': 'colonies',
+    'popups_pending': 'events',
+}
+# `what` kinds the alerts already cover through their own rule (popups, research, tradition, idle ships, council)
+IDLE_COVERED = {'popups_pending', 'research_idle', 'tradition_adoptable', 'idle_ship', 'council_vacant'}
+IDLE_DRILL = {
+    'colony_build_queue_empty': 'run_action growth_report', 'leader_idle_paying_upkeep': 'run_action list_leaders',
+    'envoy_idle': 'run_action list_leaders', 'perk_pickable': 'run_action pick_ascension_perk',
+    'science_ship_no_scientist': 'run_action fleet_orders', 'automation_stalled': 'run_action fleet_orders',
+}
+CIVIL = ('shipclass_constructor', 'shipclass_science_ship')
+
+
+async def call(s, name, args):
+    r = await s.call_tool(name, args)
+    t = '\n'.join(getattr(c, 'text', '') for c in r.content)
+    try:
+        return json.loads(t)
+    except Exception:
+        return {'_raw': t[:300]}
+
+
+def server_params():
+    from mcp import StdioServerParameters
+    return StdioServerParameters(command=sys.executable, args=['-m', 'stellaris_mcp.server'], cwd=str(ROOT / 'mcp_server'),
+                                 env={'PYTHONPATH': str(ROOT / 'mcp_server'), 'PYTHONIOENCODING': 'utf-8'})
+
+
+def calls_for(domains=None) -> list[str]:
+    """Names of the calls needed for these domains (header always), each once, in a stable order."""
+    want = ['header'] + [d for d in DOMAINS if domains is None or d in domains]
+    out: list[str] = []
+    for d in want:
+        for c in DOMAIN_CALLS[d]:
+            if c not in out:
+                out.append(c)
+    return out
+
+
+async def collect(s, domains=None, call_fn=None) -> dict:
+    """data = {call name: result}. Only the calls of the requested domains (None = all); a failing call is stored as
+    {'_error': text} so one broken read does not hide the rest."""
+    fn = call_fn or call
+    data: dict = {}
+    for c in calls_for(domains):
+        tool, args = CALLS[c]
+        try:
+            data[c] = await fn(s, tool, args)
+        except Exception as e:  # noqa: BLE001 - keep the tick going
+            data[c] = {'_error': f'{type(e).__name__}: {e}'[:200]}
+    return data
+
+
+# ---------------------------------------------------------------- helpers over the collected dict
+def _g(data, key) -> dict:
+    v = data.get(key)
+    return v if isinstance(v, dict) else {}
+
+
+def _fleets(data) -> list[dict]:
+    return [f for f in _g(data, 'fleet_orders').get('fleets', []) if isinstance(f, dict)]
+
+
+def _idle_items(data, domain) -> list[dict]:
+    return [t for t in _g(data, 'idle_report').get('todo', []) if IDLE_KIND_DOMAIN.get(t.get('what'), 'colonies') == domain]
+
+
+def _net(e) -> dict:
+    # monthly_net = the budget's balance + the monthly market orders (the balance alone leaves the orders out:
+    # 2207.08 energy printed +47.9 while the stock fell 16 a month).
+    return e.get('monthly_net') or e.get('monthly_balance') or {}
+
+
+def runway(summary) -> list[tuple[str, float, float, float]]:
+    """(resource, stock, monthly net, months) for every stockpiled resource with a negative net and under RUNWAY_MONTHS."""
+    st, mb = summary.get('stockpile', {}) or {}, _net(summary)
+    out = []
+    for k in sorted(set(st) | set(mb)):
+        bal = mb.get(k, 0) or 0
+        if bal < 0 and k not in RESEARCH_KEYS:
+            months = (st.get(k, 0) or 0) / -bal
+            if months < RUNWAY_MONTHS:
+                out.append((k, st.get(k, 0) or 0, bal, months))
+    return out
+
+
+def _idle_civil(data, cls) -> list[dict]:
+    return [f for f in _fleets(data) if not f.get('order') and f.get('class') == cls]
+
+
+def _stuck(data, cls) -> list[str]:
+    # Automated ships that lost their target (automate_fleet_order with no sub-order) are stalled. A MANUAL
+    # survey_planet_order has no sub-order while the ship works on the body (campaign 9, fleet 372): never flag it.
+    return [f['fleet_id'] for f in _fleets(data) if f.get('class') == cls
+            and f.get('order') == 'automate_fleet_order' and not f.get('sub_order') and not f.get('mia')]
+
+
+def _mia(data) -> list[dict]:
+    return [f for f in _fleets(data) if f.get('mia')]
+
+
+def _warned(data) -> list[dict]:
+    return [f for f in _fleets(data) if f.get('warning') and not f.get('mia')]
+
+
+def _ready_outposts(data) -> list[dict]:
+    return [x for x in _g(data, 'outposts').get('targets', []) if x.get('fully_surveyed')]
+
+
+def _next_cost(tr) -> float | None:
+    c = tr.get('next_tradition_cost')
+    if isinstance(c, dict):
+        c = c.get('unity')
+    return float(c) if isinstance(c, (int, float)) else None
+
+
+def _awaiting(data) -> list[dict]:
+    return [x for x in (_g(data, 'proposals').get('pending') or []) if x.get('awaiting_us')]
+
+
+def _unvoted(data) -> list[dict]:
+    return [v for v in (_g(data, 'galcom').get('voting') or []) if not v.get('our_vote')]
+
+
+def _unemployed(data) -> list[tuple]:
+    gr = _g(data, 'growth')
+    return [(p.get('planet_id'), p.get('name'), int(p.get('civilians') or 0)) for p in gr.get('planets', [])
+            if int(p.get('civilians') or 0) > UNEMPLOYED_LIMIT]
+
+
+def _stock12(data) -> list[dict]:
+    return _g(data, 'growth').get('empire', {}).get('stockpile_over_12_months_income', []) or []
+
+
+def _wars(data):
+    return _g(data, 'stats').get('wars_in_progress')
+
+
+# ---------------------------------------------------------------- full renderers (the old tick's lines, by domain)
+def _economy(data) -> list[str]:
+    e, L = _g(data, 'summary'), []
+    L.append(f"DATE {e.get('date')} rank {e.get('victory_rank')} mil {round(e.get('military_power', 0) or 0)} tech {e.get('tech_power')} "
+             f"pops {e.get('pops_internal')} planets {e.get('num_planets')}")
+    st, own, mt = e.get('stockpile', {}) or {}, e.get('monthly_balance', {}) or {}, e.get('monthly_trades', {}) or {}
+    mb = _net(e)
+    for k in ['energy', 'minerals', 'food', 'consumer_goods', 'alloys', 'unity', 'influence', 'trade']:
+        split = f' = own {own.get(k, 0):+} and monthly trades {mt[k]:+}' if mt.get(k) else ''
+        L.append(f'  {k}: {round(st.get(k, 0))} ({mb.get(k, 0):+}/mo{split})')
+    L.append(f"  research/mo {mb.get('physics_research')} {mb.get('society_research')} {mb.get('engineering_research')}")
+    low = [f'{k} {round(stock)} ({bal:+}) ~{months:.0f} mo' for k, stock, bal, months in runway(e)]
+    L.append(f'LOW RUNWAY (<{RUNWAY_MONTHS} mo, monthly trades included): {low or "none"}')
+    lt = _g(data, 'trades')
+    L.append(f"MONTHLY ORDERS: {[(t['id'], t['side'], t['resource'], t['amount']) for t in lt.get('trades', [])]}")
+    for u in lt.get('unfilled', []):
+        L.append(f"  NOT FILLED: {u.get('text')}")
+    L.append(f"STOCKPILE >12mo income (spend it): {[(x['resource'], x['stock']) for x in _stock12(data)]}")
+    return L
+
+
+def _civil_line(data, cls) -> str:
+    return f"IDLE civil ships: {[(f['fleet_id'], f['class'][10:], f.get('warning', '')[:20]) for f in _idle_civil(data, cls)]}"
+
+
+def _idle_report_line(data, domain, always=False) -> list[str]:
+    items = _idle_items(data, domain)
+    if not items and not always:
+        return []
+    return [f"IDLE REPORT: {json.dumps({'count': len(items), 'todo': items}, ensure_ascii=False)[:600]}"]
+
+
+def _science(data) -> list[str]:
+    L = []
+    rs = _g(data, 'research')
+    idle = [k for k, v in (rs.get('current') or {}).items() if not v]
+    L.append(f'RESEARCH idle: {idle}')
+    for k in idle:
+        L.append(f"   {k} {[o['key'] for o in (rs.get('options') or {}).get(k, [])]}")
+    tr = _g(data, 'traditions')
+    L.append(f"TRADITION unity {round(tr.get('unity', 0))} next {tr.get('next_tradition_cost')} avail "
+             f"{[a['key'] for a in tr.get('available_now', [])][:12]}")
+    L.append(_civil_line(data, 'shipclass_science_ship'))
+    L.append(f"SCIENCE stuck (automated, no sub-order: re-automate): {_stuck(data, 'shipclass_science_ship')}")
+    return L + _idle_report_line(data, 'science')
+
+
+def _constructors(data) -> list[str]:
+    L = [_civil_line(data, 'shipclass_constructor')]
+    # Automated constructors also stall silently (campaign 6: Ganges idle 2215-2218 with 25 unbuilt
+    # station sites, likely because minerals were never in surplus). Give them manual orders.
+    L.append(f"CONSTRUCTOR automation stalled (give manual orders): {_stuck(data, 'shipclass_constructor')}")
+    L.append(f"OUTPOST ready: {[(x['system_id'], x['name'], x['jumps']) for x in _ready_outposts(data)][:8]}")
+    st = _g(data, 'stations')
+
+    # Rank unbuilt stations by deposit size (d_energy_4 -> 4); energy first. 100 minerals, 1 energy upkeep each.
+    def _dep(x):
+        d = (x.get('deposits') or [''])[0]
+        n = int(d.rsplit('_', 1)[-1]) if d[-1:].isdigit() else 0
+        return (0 if 'energy' in d else 1, -n)
+    # Targets a constructor is already building / has queued are not "unbuilt": the game accepts a duplicate order.
+    sts = sorted((x for x in st.get('targets', []) if not x.get('ordered')), key=_dep)
+    # The count comes from the constructors' orders: the game leaves most claimed planets out of `targets`.
+    so = st.get('stations_ordered') or {}
+    L.append(f"STATIONS unbuilt ({len(sts)}, best first; on order: {so.get('building', 0)} building + {so.get('queued', 0)} queued): "
+             f"{[(x['planet_id'], x['name'], (x.get('deposits') or ['?'])[0]) for x in sts][:10]}")
+    return L + _idle_report_line(data, 'constructors')
+
+
+def _fleet(data) -> list[str]:
+    # A ship that is missing in action (emergency FTL, retreat) takes no orders until it is back: nothing to do
+    mia = [(f['fleet_id'], f['name'], f['mia']['what'], 'back', f['mia']['back_on'], 'at', f['mia']['returns_to']) for f in _mia(data)]
+    st = _g(data, 'stats')
+    return [f'MISSING IN ACTION (wait, orders do nothing): {mia or "none"}',
+            f"WARN: {[(f['fleet_id'], f['warning'][:30]) for f in _warned(data)]}",
+            f"NAVAL {st.get('naval_capacity_used')} / {st.get('naval_capacity_max')} wars {st.get('wars_in_progress')}"]
+
+
+def _events(data) -> list[str]:
+    return [f"POPUPS {[(x['player_event_id'], x['event']) for x in _g(data, 'popups').get('popups', [])]}"]
+
+
+def _diplomacy(data) -> list[str]:
+    pend = _g(data, 'proposals').get('pending') or []
+    # only the ones waiting for OUR answer; anything else in our tables is shown apart and is not answerable
+    L = [f"PROPOSALS to answer {[(x.get('key'), x.get('action'), 'from', x.get('proposer_name') or x.get('proposer')) for x in pend if x.get('awaiting_us')]}"]
+    other = [(x.get('key'), x.get('action'), x.get('direction')) for x in pend if not x.get('awaiting_us')]
+    if other:
+        L.append(f'PROPOSALS not ours to answer {other}')
+    ct = _g(data, 'countries')
+    L.append(f"COUNTRIES: {[(c['country_id'], c['name'][:20], c.get('military_power_vs_us')) for c in ct.get('countries', []) if not c.get('is_player')]}")
+    vs = _g(data, 'victory')
+    L.append(f"VICTORY: {json.dumps({k: v for k, v in vs.items() if k not in ('note', 'formula')}, ensure_ascii=False)[:400]}")
+    gc = _g(data, 'galcom')
+    L.append(f"GALCOM voting: {[(v.get('resolution_id'), v.get('type'), 'our_vote', v.get('our_vote')) for v in (gc.get('voting') or [])]} "
+             f"passed: {gc.get('passed')} proposed: {[(p.get('resolution_id'), p.get('type'), p.get('our_stance')) for p in (gc.get('proposed') or [])][:6]}")
+    return L
+
+
+def _colonies(data) -> list[str]:
+    L = _idle_report_line(data, 'colonies', always=True)
+    L.append(f"COUNCIL VACANT (fill now, -25% each): {[(t.get('position_id'), t.get('type')) for t in _g(data, 'idle_report').get('todo', []) if t.get('what') == 'council_vacant']}")
+    ct = _g(data, 'colony_targets')
+    L.append(f"COLONY TARGETS: {[(t['planet_id'], t['name'], t['planet_class']) for t in ct.get('targets', [])]} need_outpost_first: {len(ct.get('need_outpost_first', []))}")
+    gr = _g(data, 'growth')
+    civ = [(p['name'], int(p.get('civilians') or 0), p.get('empty_zone_slots'), p.get('free_building_slots_approx')) for p in gr.get('planets', [])]
+    L.append(f'UNEMPLOYED (civilians total {sum(c[1] for c in civ)}; build jobs if >{UNEMPLOYED_LIMIT} on a planet): {[c for c in civ if c[1] > UNEMPLOYED_LIMIT]}')
+    return L
+
+
+_RENDER = {'economy': _economy, 'science': _science, 'constructors': _constructors, 'fleet': _fleet, 'events': _events,
+           'diplomacy': _diplomacy, 'colonies': _colonies}
+
+
+def render_domain(data: dict, domain: str) -> list[str]:
+    return _RENDER[domain](data)
+
+
+def render_full(data: dict, domains=None) -> list[str]:
+    out: list[str] = []
+    for d in DOMAINS:
+        if domains is None or d in domains:
+            out += render_domain(data, d)
+    return out
+
+
+# ---------------------------------------------------------------- alerts
+def _a(domain, key, text, drill):
+    return {'domain': domain, 'key': key, 'text': text, 'drill': drill}
+
+
+def alerts(data: dict, floors: dict | None = None, steward_line: str | None = None) -> list[dict]:
+    """One entry per actionable condition. Only the domains present in `data` are looked at."""
+    floors = floors or {}
+    out: list[dict] = []
+    e = _g(data, 'summary')
+    if 'summary' in data:
+        for k, stock, bal, months in runway(e):
+            out.append(_a('economy', f'runway:{k}', f'low runway: {k} {round(stock)} ({bal:+.1f}/mo) ~{months:.0f} months', 'get_empire_summary'))
+        st = e.get('stockpile', {}) or {}
+        for k, fl in sorted(floors.items()):
+            if fl is not None and k in st and (st.get(k) or 0) < fl:
+                out.append(_a('economy', f'floor:{k}', f'{k} {round(st[k])} under its floor {fl:g}', 'get_empire_summary'))
+    if 'trades' in data:
+        for u in _g(data, 'trades').get('unfilled', []):
+            out.append(_a('economy', f"order_unfilled:{u.get('resource') or u.get('text')}", f"monthly order not filled: {u.get('text')}",
+                          'run_action list_monthly_trades'))
+    if 'growth' in data:
+        s12 = _stock12(data)
+        if s12:
+            out.append(_a('economy', 'stockpile12', 'stockpile over 12 months of income: ' + ', '.join(f"{x['resource']} {x['stock']}" for x in s12),
+                          'run_action growth_report'))
+        for pid, name, civ in _unemployed(data):
+            out.append(_a('colonies', f'unemployed:{pid}', f'{name}: {civ} unemployed (build jobs)', 'run_action growth_report'))
+    if 'research' in data:
+        rs = _g(data, 'research')
+        for k, v in (rs.get('current') or {}).items():
+            if not v:
+                out.append(_a('science', f'research_idle:{k}', f'research slot {k} idle ({len((rs.get("options") or {}).get(k, []))} options)', 'get_research'))
+    if 'traditions' in data:
+        tr = _g(data, 'traditions')
+        cost = _next_cost(tr)
+        if cost is not None and (tr.get('unity') or 0) >= cost and tr.get('available_now'):
+            out.append(_a('science', 'tradition', f"tradition affordable: unity {round(tr['unity'])} >= {round(cost)}, "
+                          f"{len(tr['available_now'])} available", 'run_action adopt_tradition'))
+    if 'fleet_orders' in data:
+        for f in _idle_civil(data, 'shipclass_constructor'):
+            out.append(_a('constructors', f"idle_ship:{f['fleet_id']}", f"constructor {f['fleet_id']} idle", 'run_action fleet_orders'))
+        for f in _idle_civil(data, 'shipclass_science_ship'):
+            out.append(_a('science', f"idle_ship:{f['fleet_id']}", f"science ship {f['fleet_id']} idle", 'run_action fleet_orders'))
+        for i in _stuck(data, 'shipclass_science_ship'):
+            out.append(_a('science', f'science_stuck:{i}', f'science ship {i} automated but has no sub-order (re-automate)', 'run_action fleet_orders'))
+        for i in _stuck(data, 'shipclass_constructor'):
+            out.append(_a('constructors', f'constructor_stalled:{i}', f'constructor {i} automation stalled (give manual orders)', 'run_action fleet_orders'))
+        # a ship missing in action takes no orders until it is back: no alert
+        for f in _warned(data):
+            if '没有指挥官' in f['warning']:
+                continue  # "no commander (does not affect action)": a standing condition, not something to act on this quarter
+            out.append(_a('fleet', f"fleet_warn:{f['fleet_id']}", f"fleet {f['fleet_id']}: {f['warning'][:60]}", 'run_action fleet_orders'))
+    if 'outposts' in data:
+        ready = _ready_outposts(data)
+        if ready:
+            inf = (e.get('stockpile') or {}).get('influence')
+            out.append(_a('constructors', 'outposts_ready', f"{len(ready)} outpost targets ready"
+                          + (f', influence {round(inf)}' if inf is not None else ''), 'run_action rank_outpost_targets'))
+    if 'idle_report' in data:
+        kinds: dict[str, list] = {}
+        for t in _g(data, 'idle_report').get('todo', []):
+            if t.get('what') not in IDLE_COVERED:
+                kinds.setdefault(t.get('what'), []).append(t)
+        for what, items in kinds.items():
+            names = ', '.join(str(t.get('name') or t.get('planet') or t.get('leader_id') or t.get('fleet_id')) for t in items)
+            out.append(_a(IDLE_KIND_DOMAIN.get(what, 'colonies'), f'idle:{what}', f'{what} x{len(items)}: {names}'[:160],
+                          IDLE_DRILL.get(what, 'run_action idle_report')))
+        for t in _g(data, 'idle_report').get('todo', []):
+            if t.get('what') == 'council_vacant':
+                out.append(_a('colonies', f"council:{t.get('position_id')}", f"council seat {t.get('type')} vacant (-25%)", 'run_action assign_council'))
+    for x in (_g(data, 'popups').get('popups', []) if 'popups' in data else []):
+        out.append(_a('events', f"popup:{x.get('player_event_id')}", f"popup {x.get('player_event_id')} {x.get('event')}", 'run_action list_popups'))
+    for x in (_awaiting(data) if 'proposals' in data else []):
+        out.append(_a('diplomacy', f"proposal:{x.get('key')}", f"proposal {x.get('key')} {x.get('action')} from {x.get('proposer_name') or x.get('proposer')} awaits our answer",
+                      'run_action list_diplomatic_proposals'))
+    for v in (_unvoted(data) if 'galcom' in data else []):
+        out.append(_a('diplomacy', f"galcom_vote:{v.get('resolution_id')}", f"galactic community vote open: {v.get('type')}, we have not voted",
+                      'run_action galactic_community'))
+    if 'stats' in data:
+        st = _g(data, 'stats')
+        if (st.get('wars_in_progress') or 0) > 0:
+            out.append(_a('fleet', 'war', f"war in progress ({st.get('wars_in_progress')})", 'warsum.py'))
+        used, mx = st.get('naval_capacity_used'), st.get('naval_capacity_max')
+        if st.get('naval_over_cap') or (isinstance(used, (int, float)) and isinstance(mx, (int, float)) and used > mx):
+            out.append(_a('fleet', 'naval_over', f'naval capacity {used} over the cap {mx}', 'run_action empire_stats'))
+    if steward_line:
+        out.append(_a('steward', 'steward_unread', steward_line, 'steward_report.py show'))
+    return out
+
+
+def stocks_line(data: dict, floors: dict | None = None) -> str:
+    """Only resources that fall per month or sit under a floor; 'STOCKS ok' when none."""
+    floors = floors or {}
+    e = _g(data, 'summary')
+    st, mb = e.get('stockpile', {}) or {}, _net(e)
+    bits = []
+    for k in sorted(set(st) | set(mb)):
+        if k in RESEARCH_KEYS:
+            continue
+        bal, fl = mb.get(k, 0) or 0, floors.get(k)
+        under = fl is not None and (st.get(k, 0) or 0) < fl
+        if bal < 0 or under:
+            bits.append(f'{k} {round(st.get(k, 0) or 0)} ({bal:+.0f}/mo' + (f', floor {fl:g}' if fl is not None else '') + ')')
+    return 'STOCKS ' + (' | '.join(bits) if bits else 'ok')
+
+
+def header_line(data: dict) -> str:
+    e, st, lc = _g(data, 'summary'), _g(data, 'stats'), _g(data, 'lifecycle')
+    wars = st.get('wars_in_progress')
+    war = 'war' if (wars or 0) > 0 else ('peace' if wars is not None else 'war?')
+    state = lc.get('state')
+    # No read action reports pause: the only probe is the console toggle (a write), so it is not asked.
+    mode = 'pause=?' if state in (None, 'in_game') else str(state)
+    age = e.get('snapshot_age_s')
+    return f"TICK {e.get('date')} {mode} {war} rank {e.get('victory_rank')} (snapshot {age}s old)" if age is not None \
+        else f"TICK {e.get('date')} {mode} {war} rank {e.get('victory_rank')}"
+
+
+def render_brief(data: dict, alert_list: list[dict], floors: dict | None, changes_n: int, since_date: str | None,
+                 steward_line: str | None = None) -> list[str]:
+    shown = [a for a in alert_list if a['domain'] != 'steward']
+    L = [header_line(data) + ('' if shown else ' alerts 0'), stocks_line(data, floors)]
+    if shown:
+        L.append(f'ALERTS {len(shown)}:')
+        L += [f"- [{a['domain']}] {a['text']} -> {a['drill']}" for a in shown]
+    if steward_line:
+        L.append(steward_line)
+    if changes_n:
+        L.append(f'CHANGES since {since_date}: {changes_n} -> tick.py --since last')
+    return L
+
+
+# ---------------------------------------------------------------- facts and delta
+def facts(data: dict) -> dict:
+    """What the delta compares. Sections of a call that was not made are left out (and so never diffed)."""
+    f: dict = {}
+    e = _g(data, 'summary')
+    if 'summary' in data:
+        f['date'], f['rank'] = e.get('date'), e.get('victory_rank')
+    if 'stats' in data and 'wars_in_progress' in _g(data, 'stats'):
+        f['wars'] = _g(data, 'stats').get('wars_in_progress') or 0
+    if 'countries' in data:
+        cs = [c for c in _g(data, 'countries').get('countries', []) if not c.get('is_player')]
+        f['countries'] = {str(c['country_id']): c.get('name') for c in cs}
+        f['tiers'] = {str(c['country_id']): c.get('military_power_vs_us') for c in cs}
+    if 'popups' in data:
+        f['popups'] = {str(x.get('player_event_id')): x.get('event') for x in _g(data, 'popups').get('popups', [])}
+    if 'proposals' in data:
+        f['proposals'] = {str(x.get('key')): x.get('action') for x in _awaiting(data)}
+    if 'research' in data:
+        f['research'] = {k: ((v or [{}])[0].get('key') if isinstance(v, list) and v else None)
+                         for k, v in (_g(data, 'research').get('current') or {}).items()}
+    if 'traditions' in data:
+        f['traditions'] = sorted(a['key'] for t in _g(data, 'traditions').get('adopted_trees', []) for a in t.get('adopted', []))
+    if 'fleet_orders' in data:
+        f['civil'] = {str(x['fleet_id']): {'name': x.get('name'), 'class': x.get('class'), 'ordered': bool(x.get('order'))}
+                      for x in _fleets(data) if x.get('class') in CIVIL}
+    if 'growth' in data:
+        f['colonies'] = {str(p.get('planet_id')): p.get('name') for p in _g(data, 'growth').get('planets', [])}
+    if 'idle_report' in data:
+        f['council_vacant'] = sorted(f"{t.get('position_id')}:{t.get('type')}" for t in _g(data, 'idle_report').get('todo', [])
+                                     if t.get('what') == 'council_vacant')
+    if 'trades' in data:
+        f['trades'] = sorted(f"{t.get('side')} {t.get('resource')} {t.get('amount'):g}" if isinstance(t.get('amount'), (int, float))
+                             else f"{t.get('side')} {t.get('resource')} {t.get('amount')}" for t in _g(data, 'trades').get('trades', []))
+    if 'galcom' in data:
+        gc = _g(data, 'galcom')
+        f['galcom_voting'] = sorted(str(v.get('resolution_id')) for v in (gc.get('voting') or []))
+        passed = gc.get('passed') if isinstance(gc.get('passed'), list) else []
+        f['galcom_passed'] = sorted(p if isinstance(p, str) else json.dumps(p, ensure_ascii=False, sort_keys=True) for p in passed)
+    if 'stations' in data:
+        f['stations_ordered'] = (_g(data, 'stations').get('stations_ordered') or {}).get('total', 0)
+    return f
+
+
+def _tier_name(t):
+    return t if t else '?'
+
+
+def diff_facts(old: dict, new: dict) -> list[str]:
+    """Short change lines between two facts dicts; a section missing on either side is not compared."""
+    L: list[str] = []
+    both = lambda k: k in old and k in new  # noqa: E731
+    if both('rank') and old['rank'] != new['rank']:
+        L.append(f"rank {old['rank']} -> {new['rank']}")
+    if both('wars'):
+        if not old['wars'] and new['wars']:
+            L.append(f"war started ({new['wars']} in progress)")
+        elif old['wars'] and not new['wars']:
+            L.append('war ended')
+        elif old['wars'] != new['wars']:
+            L.append(f"wars {old['wars']} -> {new['wars']}")
+    if both('countries'):
+        for i, n in new['countries'].items():
+            if i not in old['countries']:
+                L.append(f'new country: {i} {n}')
+        for i, n in old['countries'].items():
+            if i not in new['countries']:
+                L.append(f'country gone: {i} {n}')
+    if both('tiers'):
+        for i, t in new['tiers'].items():
+            if i in old['tiers'] and old['tiers'][i] != t:
+                L.append(f"power vs us, country {i} {new.get('countries', {}).get(i, '')}: {_tier_name(old['tiers'][i])} -> {_tier_name(t)}".replace('  ', ' '))
+    for key, label, fmt in (('popups', 'popup', lambda i, v: f'{i} {v}'), ('proposals', 'proposal to answer', lambda i, v: f'{i} {v}')):
+        if both(key):
+            for i, v in new[key].items():
+                if i not in old[key]:
+                    L.append(f'new {label}: {fmt(i, v)}')
+    if both('research'):
+        for a, v in new['research'].items():
+            if a in old['research'] and old['research'][a] != v:
+                L.append(f"research {a}: {old['research'][a]} -> {v}")
+    if both('traditions'):
+        for t in sorted(set(new['traditions']) - set(old['traditions'])):
+            L.append(f'tradition adopted: {t}')
+    if both('civil'):
+        for i, s in new['civil'].items():
+            o = old['civil'].get(i)
+            if o is None:
+                L.append(f"new ship: {i} {s['name']} ({str(s['class'])[10:]})")
+            elif o['ordered'] and not s['ordered']:
+                L.append(f"civil ship order dropped: {i} {s['name']}")
+        for i, s in old['civil'].items():
+            if i not in new['civil']:
+                L.append(f"ship lost: {i} {s['name']}")
+    if both('colonies'):
+        for i, n in new['colonies'].items():
+            if i not in old['colonies']:
+                L.append(f'colony added: {i} {n}')
+        for i, n in old['colonies'].items():
+            if i not in new['colonies']:
+                L.append(f'colony lost: {i} {n}')
+    if both('council_vacant'):
+        for s in sorted(set(new['council_vacant']) - set(old['council_vacant'])):
+            L.append(f'council seat vacated: {s}')
+    if both('trades') and old['trades'] != new['trades']:
+        gone, added = sorted(set(old['trades']) - set(new['trades'])), sorted(set(new['trades']) - set(old['trades']))
+        L.append('monthly trades changed: ' + '; '.join([f'-{x}' for x in gone] + [f'+{x}' for x in added]))
+    if both('galcom_voting'):
+        for r in sorted(set(new['galcom_voting']) - set(old['galcom_voting'])):
+            L.append(f'galactic community: new vote {r}')
+    if both('galcom_passed'):
+        for r in sorted(set(new['galcom_passed']) - set(old['galcom_passed'])):
+            L.append(f'galactic community: resolution passed {r[:80]}')
+    if both('stations_ordered') and old['stations_ordered'] != new['stations_ordered']:
+        L.append(f"stations on order {old['stations_ordered']} -> {new['stations_ordered']}")
+    return L
+
+
+# ---------------------------------------------------------------- state file (floors, reader pointers, history)
+def empty_state() -> dict:
+    return {'floors': {}, 'readers': {}, 'seen': {}, 'history': []}
+
+
+def load_state(path: Path = STATE_FILE) -> tuple[dict, str | None]:
+    """(state, note). A missing file is a fresh start with no note; a corrupt one is a fresh start and a one-line note."""
+    path = Path(path)
+    if not path.exists():
+        return empty_state(), None
+    try:
+        st = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(st, dict):
+            raise ValueError('not an object')
+    except Exception as e:  # noqa: BLE001
+        return empty_state(), f'tick_state.json unreadable ({type(e).__name__}); started empty'
+    base = empty_state()
+    base.update({k: v for k, v in st.items() if k in base and isinstance(v, type(base[k]))})
+    return base, None
+
+
+def atomic_write_json(path: Path, obj) -> None:
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(obj, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_state(state: dict, path: Path = STATE_FILE) -> None:
+    atomic_write_json(path, state)
+
+
+def record_snapshot(state: dict, date: str, fcts: dict) -> None:
+    """Store the facts under their date: the same date replaces, history keeps the newest HISTORY_CAP."""
+    if not date:
+        return
+    h = [x for x in state['history'] if x.get('date') != date] + [{'date': date, 'facts': fcts}]
+    h.sort(key=lambda x: x['date'])
+    state['history'] = h[-HISTORY_CAP:]
+
+
+def snapshot_at(state: dict, date: str) -> dict | None:
+    """The stored snapshot at `date` or the nearest one before it."""
+    best = None
+    for x in state['history']:
+        if x['date'] <= date and (best is None or x['date'] > best['date']):
+            best = x
+    return best
+
+
+def baseline(state: dict, reader: str, since: str) -> tuple[str | None, dict | None, str | None]:
+    """(date, facts, why-not). since = 'last' (the reader's own last-seen facts) or a date."""
+    if since == 'last':
+        seen = state['seen'].get(reader)
+        if isinstance(seen, dict) and seen.get('facts') is not None:
+            return seen.get('date'), seen['facts'], None
+        d = state['readers'].get(reader)
+        snap = snapshot_at(state, d) if d else None
+        if snap:
+            return snap['date'], snap['facts'], None
+        return None, None, f'no stored snapshot for reader {reader!r} yet (this run stores one)'
+    snap = snapshot_at(state, since)
+    if snap:
+        return snap['date'], snap['facts'], None
+    return None, None, f'no stored snapshot at or before {since}'
+
+
+def mark_seen(state: dict, reader: str, date: str, fcts: dict) -> None:
+    """Move this reader's pointer to the snapshot it has just seen (the facts are kept per reader so a same-date
+    snapshot that is replaced later does not change what this reader has seen)."""
+    state['readers'][reader] = date
+    state['seen'][reader] = {'date': date, 'facts': fcts}
+
+
+def parse_floors(items) -> dict:
+    """['energy=1200', 'food=none'] -> {'energy': 1200.0, 'food': None}; ValueError on a malformed item."""
+    out = {}
+    for it in items or []:
+        k, sep, v = it.partition('=')
+        if not sep or not k.strip():
+            raise ValueError(f'bad floor {it!r} (use resource=number or resource=none)')
+        out[k.strip()] = None if v.strip().lower() == 'none' else float(v)
+    return out
+
+
+def apply_floors(state: dict, upd: dict) -> None:
+    for k, v in upd.items():
+        if v is None:
+            state['floors'].pop(k, None)
+        else:
+            state['floors'][k] = v

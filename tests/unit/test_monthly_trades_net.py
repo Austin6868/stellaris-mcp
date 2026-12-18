@@ -63,7 +63,7 @@ def test_new_order_is_not_called_unfilled(monkeypatch):
 
 def test_tick_and_watchlist_use_the_net():
     root = Path(__file__).resolve().parents[2]
-    econsum = (root / '.claude' / 'skills' / 'stellaris-minister' / 'scripts' / 'econsum.py').read_text(encoding='utf-8')
+    econsum = (root / '.claude' / 'skills' / 'stellaris-minister' / 'scripts' / 'tick_lib.py').read_text(encoding='utf-8')
     assert "e.get('monthly_net')" in econsum and 'list_monthly_trades' in econsum
     assert "e.get('monthly_net')" in (root / 'mcp_server' / 'stellaris_mcp' / 'watchlist.py').read_text(encoding='utf-8')
     assert "'monthly_net'" in (root / 'mcp_server' / 'stellaris_mcp' / 'gamestate.py').read_text(encoding='utf-8')

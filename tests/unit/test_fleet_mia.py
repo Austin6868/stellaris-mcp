@@ -69,7 +69,8 @@ def test_fleet_orders_carries_it_and_warns_that_orders_wait():
 
 
 def test_econsum_does_not_tell_the_minister_to_reautomate_a_missing_ship():
-    src = (ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'scripts' / 'econsum.py').read_text(encoding='utf-8')
-    stuck = [ln for ln in src.splitlines() if "'automate_fleet_order' and not f.get('sub_order')" in ln]
-    assert len(stuck) == 2 and all("not f.get('mia')" in ln for ln in stuck), stuck
-    assert "print('MISSING IN ACTION" in src
+    # the rule lives in tick_lib now (one helper for science ships and constructors; econsum / tick render through it)
+    src = (ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'scripts' / 'tick_lib.py').read_text(encoding='utf-8')
+    stuck = [ln for ln in src.splitlines() if "== 'automate_fleet_order' and not f.get('sub_order')" in ln]
+    assert len(stuck) == 1 and "not f.get('mia')" in stuck[0], stuck
+    assert 'MISSING IN ACTION' in src

@@ -78,7 +78,7 @@ def test_build_station_warns_about_a_duplicate_order():
 
 
 def test_tick_script_leaves_ordered_targets_out_of_the_unbuilt_line():
-    src = (Path(__file__).parents[2] / '.claude/skills/stellaris-minister/scripts/tick.py').read_text(encoding='utf-8')
+    src = (Path(__file__).parents[2] / '.claude/skills/stellaris-minister/scripts/tick_lib.py').read_text(encoding='utf-8')
     assert "x.get('ordered')" in src
 
 
@@ -105,5 +105,5 @@ def test_ordered_stations_are_counted_when_the_game_refuses_them():
 
 
 def test_tick_script_prints_the_ordered_station_count_from_the_orders():
-    src = (Path(__file__).parents[2] / '.claude/skills/stellaris-minister/scripts/tick.py').read_text(encoding='utf-8')
+    src = (Path(__file__).parents[2] / '.claude/skills/stellaris-minister/scripts/tick_lib.py').read_text(encoding='utf-8')
     assert 'stations_ordered' in src

@@ -27,6 +27,8 @@ native/build/
 .claude/skills/stellaris-minister/alerts_seen.json
 .claude/skills/stellaris-minister/score_history.json
 .claude/skills/stellaris-minister/upgrades_cache.json
+.claude/skills/stellaris-minister/tick_state.json
+.claude/skills/stellaris-minister/steward_report.json
 .claude/skills/stellaris-minister/stability_history.json
 .claude/skills/stellaris-minister/maps/
 .claude/skills/stellaris-minister/combat_seen.json

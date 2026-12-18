@@ -37,8 +37,9 @@ def test_dedupe(tmp_path):
     first = W.dedupe_text('line one\nline two', 's1', tmp_path)
     assert first == 'line one\nline two'
     second = W.dedupe_text('line one\nline two', 's1', tmp_path)
-    assert second.startswith('[watchlist] unchanged') and 'line one' in second
-    assert W.dedupe_text('changed', 's1', tmp_path) == 'changed'
+    assert second.startswith('[watchlist] unchanged') and '2 lines' in second
+    changed = W.dedupe_text('changed', 's1', tmp_path)  # new line shown, the two old lines named as cleared
+    assert changed.startswith('changed') and 'cleared' in changed
     assert W.dedupe_text('line one\nline two', None, tmp_path) == 'line one\nline two'
     assert W.dedupe_text('line one\nline two', None, tmp_path) == 'line one\nline two'
 
@@ -91,3 +92,34 @@ def test_registered_role_beats_the_cwd(tmp_path):
     assert CH.set_role('pm-1', 'clear', None, roles) == {}
     roles.write_text('not json', encoding='utf-8')
     assert CH.load_roles(roles) == {} and CH.role_of(pm, roles) == 'toolmaker'
+
+
+def test_hook_cache_is_per_checkout(tmp_path):
+    """2026-12-18: a hook run from a worktree (old campaign-6 watchlist.json) wrote its text into the one cache file every
+    checkout shared; the minister's next hook could serve it as 'the previous snapshot'. Cache and lock carry the checkout."""
+    a = W.cache_file(Path('C:/Repos/x'), tmp_path)
+    b = W.cache_file(Path('C:/Repos/x/.claude/worktrees/y'), tmp_path)
+    assert a != b and a.parent == tmp_path == b.parent
+    assert a == W.cache_file(Path('c:\\repos\\X\\'), tmp_path)  # same checkout, other spelling
+    assert W.cache_file(Path('C:/Repos/x'), tmp_path, 'refresh.lock') != W.cache_file(Path('C:/Repos/x/w'), tmp_path, 'refresh.lock')
+    src = (ROOT / 'tools' / 'watchlist.py').read_text(encoding='utf-8')
+    assert "'stellaris_watchlist_cache.json'" not in src and "'stellaris_watchlist_refresh.lock'" not in src
+
+
+def test_subagent_reminders_do_not_consume_the_parents(tmp_path):
+    """A tool call inside a subagent carries agent_id (Claude Code hooks reference, common input fields). Whether it also
+    carries the parent's session_id is not documented, so the dedupe state is keyed by both: a steward subagent's first
+    reminder is full, and it leaves the top level's diff untouched."""
+    assert W.dedupe_key({'session_id': 's1'}) == 's1'
+    assert W.dedupe_key({'session_id': 's1', 'agent_id': 'a9'}) != W.dedupe_key({'session_id': 's1'})
+    assert W.dedupe_key({'session_id': 's1', 'agent_id': 'a9'}) != W.dedupe_key({'session_id': 's1', 'agent_id': 'b2'})
+    assert W.dedupe_key({}) is None and W.dedupe_key({'agent_id': 'a9'}) is None
+    text = '【关注清单】\n  ⚠ [w1] 采矿站：到期 2232.03.01\n  · [w2] 研究协议：2240.01.01'
+    first = W.dedupe_text(text, W.dedupe_key({'session_id': 's1'}), tmp_path)
+    assert first == text
+    sub = W.dedupe_text(text, W.dedupe_key({'session_id': 's1', 'agent_id': 'a9'}), tmp_path)
+    assert sub == text  # the subagent's first reminder is the full one
+    again = W.dedupe_text(text, W.dedupe_key({'session_id': 's1'}), tmp_path)
+    assert again != text and 'w2' not in again  # the top level still gets only its diff
+    src = (ROOT / 'tools' / 'watchlist.py').read_text(encoding='utf-8')
+    assert "dedupe_text(text, payload.get('session_id')" not in src

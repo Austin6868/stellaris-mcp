@@ -2161,3 +2161,35 @@ and nothing could take it back.
   `owned_fleets` as the one that keeps the order; in campaign 9 the game kept the other. `stale_build_orders` now names both
   ships (`other_fleet_id`, `other_state` = building / queued) and predicts nothing unless one of them is already building.
   Unit-tested only; no live duplicate existed to check against.
+
+## 2026-12-18: layered status for the minister and its sub-ministers (tick layers, steward hand-back, reminder diff)
+Minister request: a full tick plus the full watchlist reminder on every prompt cost too many input tokens once Sonnet
+sub-ministers (steward, colony minister) each read them. Built by two Sonnet agents from a spec, reviewed and run live
+(read-only, campaign 9, 2233.02-2233.05) by the tool maker.
+- **`tick.py` layers** (`.claude/skills/stellaris-minister/scripts/`, logic in `tick_lib.py`, `econsum.py` is a wrapper that
+  still exports `call` / `ROOT` for the nine scripts importing them):
+  - no flag = the old full report, now in domain order. Same labels as before; `IDLE REPORT` is split per domain and
+    `IDLE civil ships` prints once under science and once under constructors.
+  - `--brief` = header, `STOCKS`, `ALERTS n`, a `CHANGES` count and the unread steward-report line.
+  - `--domain a,b` = only those sections (`DOMAIN_CALLS` decides which read actions run, so a narrow tick is also cheaper
+    on the pipe).
+  - `--since last|DATE` = change lines against a stored snapshot (`tick_state.json` in the skill dir, gitignored);
+    `--reader NAME` keeps a separate "last" per sub-minister. No snapshot at or before the date = said so, nothing guessed.
+  - `--set-floor RES=N|none`, `--floors` = stock floors; a stock under its floor is an alert and shows in `STOCKS`.
+- **`steward_report.py`** = the hand-back a sub-minister writes instead of a prose summary: `add order|escalation|note
+  "<text>" [--result accepted|refused] [--date] [--who]`, `show [--peek] [--all]`. `show` marks entries read; `--brief`
+  shows the unread count (`steward_report.json`, gitignored).
+- **Reminder hook** (`tools/watchlist.py`): after the first full reminder in a session only changed or newly due items
+  are injected, with one count line for the rest (`parse_reminder`, `diff_reminder`, `dedupe_text`); the state file is
+  deleted after a compaction (`compact_hooks.dedupe_state_path`) so the next prompt gets the full text again.
+  - The refresh cache and lock were one file in `%TEMP%` for every checkout: a run from a worktree (other
+    `watchlist.json`) could feed its text to the minister. Now per checkout (`cache_file`, sha1 of the root path).
+  - History key = session id + `agent_id` (`dedupe_key`). The hooks reference documents `agent_id` / `agent_type` on events
+    fired inside a subagent; it does NOT say whether a subagent shares the parent's `session_id` or whether
+    UserPromptSubmit fires for a subagent's prompt, so both ids go into the key and neither case can eat the other's diff.
+- **Known gaps (not built):** the header prints `pause=?` because no read action reports the pause state (the only probe,
+  `actions_events._is_paused`, toggles `game_paused` twice = a write); `--since` shows no leader changes; no outpost cost
+  in the brief; "no commander" warnings and missing-in-action fleets raise no alert.
+- Verified: unit tests (`test_tick_lib.py`, `test_steward_report.py`, `test_watchlist_dedupe_items.py`,
+  `test_hook_gating.py`), every flag above run against the live campaign. Not verified: the hook from a real subagent
+  prompt (only by test payloads).

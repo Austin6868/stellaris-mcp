@@ -94,14 +94,22 @@ def precompact_text(payload: dict, handoff_dir=None) -> str:
     )
 
 
+def dedupe_state_path(session_id, tmpdir=None):
+    """The watchlist hook's per-session 'what was shown last' file (shared with tools/watchlist.py); None without an id."""
+    sid = ''.join(c for c in str(session_id or '') if c.isalnum() or c in '-_')
+    if not sid:
+        return None
+    return Path(tempfile.gettempdir() if tmpdir is None else tmpdir) / f'stellaris_watchlist_last_{sid}.txt'
+
+
 def sessionstart_text(payload: dict, handoff_dir=None, tmpdir=None) -> str:
     if payload.get('source') != 'compact':
         return ''
     tmpdir = Path(tempfile.gettempdir() if tmpdir is None else tmpdir)
-    sid = ''.join(c for c in str(payload.get('session_id') or '') if c.isalnum() or c in '-_')
-    if sid:
+    state = dedupe_state_path(payload.get('session_id'), tmpdir)
+    if state is not None:  # the earlier reminders are gone with the compacted context: the next one must be full
         try:
-            (tmpdir / f'stellaris_watchlist_last_{sid}.txt').unlink()
+            state.unlink()
         except OSError:
             pass
     role = role_of(payload)

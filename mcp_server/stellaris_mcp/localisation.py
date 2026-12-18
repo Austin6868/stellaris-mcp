@@ -6,7 +6,9 @@ from functools import lru_cache
 
 from . import config
 
-_LINE = re.compile(r'^\s*([A-Za-z0-9_.\-]+):\d*\s*"(.*)"\s*$')
+# A trailing `# comment` after the closing quote is allowed (1261 English lines have one). The text runs to the
+# last quote that is followed by nothing or by a comment, so quotes and '#' inside the text survive.
+_LINE = re.compile(r'^\s*([^\s#":]+):\d*\s*"(.*)"\s*(?:#.*)?$')
 _VAR = re.compile(r'\$([A-Za-z0-9_|]+)\$')
 
 

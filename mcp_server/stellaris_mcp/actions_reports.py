@@ -15,8 +15,8 @@ from .actions_core import _as_list_any, _f_float, _f_int, _system_owners, action
         '{check: situation, situation_id|type, progress_above?, alert_when_gone?} / {check: war, war_id, side: ours|theirs, exhaustion_above} / '
         '{check: queued, build_kind: building|district|ship, planet_id?|starbase_id?, type?} / {check: peace, country_id, acceptance_above}'
         '（求和 AI 接受度，读实时游戏）；不给 check = 每轮都列出的纯提醒。只记在本地文件 watchlist.json，不改游戏',
-        params={'note': '这一条要盯什么（中文可）', 'check': '检查条件（dict，kind 见说明），可省略', 'until': '到这个游戏日期提醒（"2295.01.01"），可省略'})
-def _watchlist_add(ctx, note: str, check: dict | None = None, until: str | None = None) -> dict:
+        params={'note': '这一条要盯什么（中文可）', 'check': '检查条件（dict，kind 见说明），可省略; free text = plain reminder, not evaluated', 'until': '到这个游戏日期提醒（"2295.01.01"），可省略'})
+def _watchlist_add(ctx, note: str, check: dict | str | None = None, until: str | None = None) -> dict:
     from . import watchlist
     s = ctx.snapshot(None)
     item = watchlist.add(note, check, until, s.date)

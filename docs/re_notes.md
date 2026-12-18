@@ -2040,3 +2040,14 @@ Verified live (passive checks, nothing activated, minister's game untouched) unl
   row whose title is not "Prime Minister" or "Tooling" and leaves the nav rows alone (probe: 2 hidden, nav kept).
   A session only appears there with Remote Control on; "Tooling" is off, so only the minister shows today.
 - Not checked by eye: how the glow looks. Test runs use `STELLARIS_SHELL_INACTIVE=1` (window shown without activation).
+
+## 2026-12-17: localisation loader dropped lines with a trailing comment; watchlist_add free-text check
+- Verified against the 4.6.2 English files: 1261 of ~155k `key:N "text"` lines end with `# comment` after the closing
+  quote (` Society_Name:0 "Society" #Like a group of people, not the research`). `localisation._LINE` wanted end of
+  line right after the quote, so those keys never loaded and names built from them showed the raw key
+  ('Inari Society_Name' for a pre-FTL country). Another 60 keys contain an apostrophe (`NAME_Jackson's_Planet`).
+  Now: key = anything but whitespace, `#`, `"`, `:`; text runs to the last quote followed by nothing or a comment.
+  After the fix 0 key lines are dropped and no loaded text contains `" #` (no comment swallowed into a text).
+- `watchlist_add` with a free-text `check` crashed on `check['check']`. A string is now a plain reminder (folded into
+  the note, not evaluated); a dict without a known kind is refused with the list of kinds.
+- Tests: `tests/unit/test_localisation_lines.py`, `tests/unit/test_watchlist_add.py`.

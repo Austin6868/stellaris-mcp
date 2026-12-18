@@ -39,14 +39,28 @@ def save(items: list[dict]) -> None:
     STORE.write_text(json.dumps({'items': items}, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
-def add(note: str, check: dict | None = None, until: str | None = None, game_date: str | None = None) -> dict:
-    if check is not None:
-        if not isinstance(check, dict) or check.get('check') not in KINDS:
-            raise ValueError(f'check.check 只能是 {KINDS}（或不给 check = 纯提醒）')
+def add(note: str, check: dict | str | None = None, until: str | None = None, game_date: str | None = None) -> dict:
+    not_evaluated = None
+    if isinstance(check, str):          # free text: no condition a tool can test, so it is a reminder shown every round
+        text = check.strip()
+        note, check = (f'{note} [{text}]' if text else note), None
+        if text:
+            not_evaluated = ('free-text check is not evaluated: stored as a plain reminder listed every round. '
+                             f"For an automatic check pass a dict whose 'check' is one of {', '.join(KINDS)}.")
+    elif check is not None:
+        if not isinstance(check, dict) or 'check' not in check:
+            raise ValueError(f"check must be a dict with a 'check' key naming the kind ({', '.join(KINDS)}), "
+                             "e.g. {'check': 'stockpile', 'resource': 'alloys', 'below': 100}; "
+                             'omit check for a plain reminder')
+        if check['check'] not in KINDS:
+            raise ValueError(f"unknown check kind {check['check']!r}: use one of {', '.join(KINDS)}, "
+                             'or omit check for a plain reminder')
     items = load()
     nid = max([int(i['id']) for i in items] + [0]) + 1
     item = {'id': nid, 'note': str(note), 'check': check, 'added_date': game_date, 'added_at': time.strftime('%Y-%m-%d %H:%M'),
             'until': until}
+    if not_evaluated:
+        item['not_evaluated'] = not_evaluated
     items.append(item)
     save(items)
     return item

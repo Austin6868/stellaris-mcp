@@ -354,3 +354,8 @@ Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
 
 - 2026-12-18: zone slots say why nothing can be built (`why_empty`), and slots behind the colony's capital upgrade no longer count
   as empty ones to fill in `growth_report` / `upgrade_report` (docs/re_notes.md, "Zone slots that take nothing yet"). Nothing in flight.
+
+- 2026-12-18: abb811b, agenda reminder for peacetime (`agenda_ready` / `agenda_not_set` in `idle_report`, `idle_report_errors` in
+  `tick.py`). Live read on 2254.03.02 clean, with an agenda running; the two reminders themselves are unit-tested only: watch the next
+  finished agenda. Minister told. Still owed by the minister: first real `queue_stations` result, and what a constructor does at a
+  target that is already built. Standing duty (user, 2026-12-18): watch CI after every push, fix a red run first. Nothing in flight.

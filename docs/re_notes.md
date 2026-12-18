@@ -2051,3 +2051,6 @@ Verified live (passive checks, nothing activated, minister's game untouched) unl
 - `watchlist_add` with a free-text `check` crashed on `check['check']`. A string is now a plain reminder (folded into
   the note, not evaluated); a dict without a known kind is refused with the list of kinds.
 - Tests: `tests/unit/test_localisation_lines.py`, `tests/unit/test_watchlist_add.py`.
+- Same day: a localisation text can be a bare reference to another line
+  (`NAME_Lone_Defender_country:0 "$NAME_Lone_Defender_planet$"`). `render` now follows `$KEY$` that is not one of the
+  name's variables, at most `_MAX_DEPTH` passes (a cycle ends with the reference left in).

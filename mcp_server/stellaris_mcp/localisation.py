@@ -116,6 +116,11 @@ def _render_node(obj, depth, R) -> str:
         return m.group(0)
 
     text = _VAR.sub(sub, text)
+    for _ in range(_MAX_DEPTH):  # "$OTHER_KEY$" left over = a reference to another localisation line
+        followed = _VAR.sub(lambda m: _lookup(m.group(1).split('|')[0]) or m.group(0), text)
+        if followed == text:
+            break
+        text = followed
     if '1' in vs and '1' not in used:
         text = f"{text} {R(vs['1'], depth + 1)}"
     return text.strip()

@@ -31,3 +31,14 @@ def test_name_part_with_a_commented_line_renders(monkeypatch):
     name = {'key': '%ADJECTIVE%', 'variables': [{'key': 'adjective', 'value': {'key': 'Inari'}},
                                                 {'key': '1', 'value': {'key': 'Society_Name'}}]}
     assert L.render(name) == 'Inari Society'
+
+
+def test_text_that_points_at_another_key_is_followed(monkeypatch):
+    """NAME_Lone_Defender_country:0 "$NAME_Lone_Defender_planet$": the country showed the raw reference."""
+    tab = {'A_country': '$A_planet$', 'A_planet': 'Baloryz', 'loop_a': '$loop_b$', 'loop_b': '$loop_a$',
+           'with_var': '$who$ of $A_planet$'}
+    monkeypatch.setattr(L, 'table', lambda language=None: tab)
+    assert L.render({'key': 'A_country'}) == 'Baloryz'
+    assert L.render({'key': 'with_var', 'variables': [{'key': 'who', 'value': {'key': 'A_planet'}}]}) == 'Baloryz of Baloryz'
+    assert L.render({'key': 'missing', 'variables': []}) == 'missing'
+    assert '$' in L.render({'key': 'loop_a'})  # a reference cycle ends, it does not hang

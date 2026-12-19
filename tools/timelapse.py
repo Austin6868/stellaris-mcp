@@ -9,6 +9,9 @@ game writes nothing) or by wall clock (--every-seconds). The game date comes fro
 (console.py; the game's main thread is busy ~0.3 s per read, so the date is polled at most every 15 s). When the
 bridge cannot be reached the recorder falls back to a wall-clock frame every FALLBACK_S seconds with no date.
 
+View: a frame that is due waits until the galaxy map shows at least MIN_SHARE of our systems (camera_frame read plus
+the newest gamestate dump); the recorder only looks, tools/camera_home.py is what moves the camera.
+
 Usage (.venv\\Scripts\\python tools\\timelapse.py ...):
   record [--out DIR] [--every-days N] [--every-seconds S] [--width PX] [--max-frames N] [--poll S]
   stop                      end the running recorder
@@ -16,7 +19,7 @@ Usage (.venv\\Scripts\\python tools\\timelapse.py ...):
   render --frames DIR --out FILE.mp4|FILE.webm [--gif FILE.gif] [--fps 12] [--gif-width 480] [--gif-fps 8]
          [--no-caption]     turn the frames into a video (and a GIF) with app/timelapse_render.js (Electron)
 Frames go to %LOCALAPPDATA%\\stellaris_mcp\\timelapse\\<YYYYmmdd_HHMMSS>\\ by default: f_000001.png ... plus
-frames.jsonl, one line {"seq", "file", "wall", "date"} per frame.
+frames.jsonl, one line {"seq", "file", "wall", "date", "in_view"} per frame (in_view = share of our systems, or null).
 """
 import argparse
 import ctypes
@@ -33,6 +36,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'mcp_server'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import camera_home  # noqa: E402
 from stellaris_mcp import keyboard  # noqa: E402
 
 MUTEX_NAME = 'Local\\stellaris_mcp_timelapse'
@@ -48,6 +53,7 @@ SRCCOPY = 0x00CC0020
 CREATE_NO_WINDOW = 0x08000000
 MIN_DATE_POLL_S = 15.0       # one date read holds the game's main thread ~0.3 s
 FALLBACK_S = 60.0            # frame interval when the date cannot be read and --every-seconds is not given
+MIN_SHARE = 0.6              # a view with fewer of our systems than this is not a picture of the empire
 MIN_CLIENT = 200             # a smaller client area is a minimised or collapsed window
 DAYS_PER_MONTH, MONTHS_PER_YEAR = 30, 12
 _DATE_RE = re.compile(r'^(\d+)\.(\d{1,2})\.(\d{1,2})$')
@@ -168,8 +174,20 @@ def frame_name(seq: int) -> str:
     return f'f_{seq:06d}.png'
 
 
-def frame_line(seq: int, wall: float, date: str | None) -> str:
-    return json.dumps({'seq': seq, 'file': frame_name(seq), 'wall': round(wall, 3), 'date': date}) + '\n'
+def frame_line(seq: int, wall: float, date: str | None, in_view: float | None = None) -> str:
+    return json.dumps({'seq': seq, 'file': frame_name(seq), 'wall': round(wall, 3), 'date': date,
+                       'in_view': None if in_view is None else round(in_view, 2)}) + '\n'
+
+
+def view_problem(view: dict | None, share: float | None) -> str:
+    """Why this view is no picture of the empire ('' = record it). Unknown (no bridge, no dump yet) records."""
+    if not view:
+        return ''
+    if view.get('galaxy_map') is False:
+        return 'the game is inside a system view'
+    if share is not None and share < MIN_SHARE:
+        return 'the empire is out of view'
+    return ''
 
 
 def default_out_dir(now: float | None = None, env=None) -> Path:
@@ -268,6 +286,36 @@ def read_paused() -> bool | None:
         return None
 
 
+_systems: tuple[float, list[tuple[float, float]]] = (0.0, [])     # (dump mtime, our systems): reading takes ~0.5 s
+
+
+def our_systems() -> list[tuple[float, float]]:
+    global _systems
+    from stellaris_mcp import config
+    try:
+        mtime = (config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt').stat().st_mtime
+    except OSError:
+        return _systems[1]
+    if mtime != _systems[0]:
+        points = list(camera_home.owned_systems().values())
+        if points:                       # empty = the dump is being written: keep the last answer, read again later
+            _systems = (mtime, points)
+    return _systems[1]
+
+
+def check_view(hwnd: int) -> tuple[str, float | None]:
+    """(why the view is not worth a frame or '', share of our systems in it). One camera read; nothing is moved."""
+    try:
+        from stellaris_mcp import pipe
+        view = json.loads(pipe.PipeClient().camera_frame().get('output') or '{}')
+        rc = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rc))
+        share = camera_home.share_in_view(our_systems(), view['x'], view['y'], view['height'], rc.right, rc.bottom)
+    except Exception:  # bridge reloading, game loading, no game
+        return '', None
+    return view_problem(view, share), share
+
+
 # ---- recorder ----
 
 def stop_running() -> bool:
@@ -327,7 +375,7 @@ def record(args) -> int:
     by_date = args.every_seconds is None
     poll = max(args.poll, MIN_DATE_POLL_S) if by_date else args.poll
     last_date, last_wall, warned, skipped_why = None, 0.0, set(), ''
-    date_retry_at = 0.0
+    date_retry_at, bad_view = 0.0, ''
     print(f'recording to {out}', flush=True)
     try:
         while True:
@@ -359,6 +407,13 @@ def record(args) -> int:
                         date_retry_at = now + (MIN_DATE_POLL_S if date else 30.0)
                     if due and date is None:
                         date = last_date                 # the caption shows the date as last read
+                share = None
+                if due:
+                    why, share = check_view(keyboard.find_game_window() or 0)
+                    if why != bad_view:
+                        print(f'not recording at {date}: {why}' if why else f'recording again at {date}', flush=True)
+                    bad_view = why
+                    due = not why                        # last_date stays: the frame is taken when the view is back
                 if due:
                     t0 = time.time()
                     shot = grab_rgb(keyboard.find_game_window() or 0, args.width)
@@ -368,7 +423,7 @@ def record(args) -> int:
                         w, h, rgb = shot
                         seq += 1
                         (out / frame_name(seq)).write_bytes(png_encode(w, h, rgb))
-                        index.write(frame_line(seq, time.time(), date))
+                        index.write(frame_line(seq, time.time(), date, share))
                         index.flush()
                         if date:
                             last_date = date

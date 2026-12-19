@@ -1,4 +1,5 @@
 """tools/timelapse.py: the parts that need neither Windows nor a running game."""
+import argparse
 import json
 import struct
 import sys
@@ -92,7 +93,8 @@ def test_scaled_size():
 def test_frame_line_format():
     line = tl.frame_line(12, 1700000000.12345, '2243.04.06')
     assert line.endswith('\n')
-    assert json.loads(line) == {'seq': 12, 'file': 'f_000012.png', 'wall': 1700000000.123, 'date': '2243.04.06'}
+    assert json.loads(line) == {'seq': 12, 'file': 'f_000012.png', 'wall': 1700000000.123, 'date': '2243.04.06',
+                                'in_view': None}
     assert json.loads(tl.frame_line(1, 1.0, None))['date'] is None
 
 
@@ -111,3 +113,34 @@ def test_a_paused_game_gets_no_frames_in_seconds_mode():
     assert tl.seconds_due(100.0, 98.0, 3.0, False) is False
     src = (Path(tl.__file__)).read_text(encoding='utf-8')
     assert "exec_lines(['game_paused" not in src and "exec_console('game_paused" not in src
+
+
+def test_only_a_view_of_the_empire_is_recorded():
+    """2026-12-19: 357 of 400 frames showed empty space and nothing noticed."""
+    galaxy = {'galaxy_map': True, 'x': 0, 'y': 0, 'height': 900}
+    assert tl.view_problem(galaxy, 1.0) == ''
+    assert tl.view_problem(galaxy, tl.MIN_SHARE) == ''
+    assert 'empire' in tl.view_problem(galaxy, 0.0)
+    assert 'system' in tl.view_problem({**galaxy, 'galaxy_map': False}, 1.0)
+    assert tl.view_problem(None, None) == ''         # bridge not reachable: keep recording, as without a date
+    assert tl.view_problem(galaxy, None) == ''       # no dump of the empire yet
+
+
+def test_a_skipped_view_leaves_the_frame_due(tmp_path, monkeypatch):
+    """The recorder writes nothing while the view is empty and takes the frame as soon as the empire is back."""
+    views = iter([('the empire is out of view', 0.0), ('the empire is out of view', 0.0), ('', 0.9)])
+    monkeypatch.setattr(tl.keyboard, 'find_game_window', lambda: 1)
+    monkeypatch.setattr(tl, 'window_ready', lambda hwnd: (True, ''))
+    monkeypatch.setattr(tl, 'read_game_date', lambda: '2287.10.01')
+    monkeypatch.setattr(tl, 'check_view', lambda hwnd: next(views))
+    monkeypatch.setattr(tl, 'grab_rgb', lambda hwnd, width: (1, 1, b'\x01\x02\x03'))
+    monkeypatch.setattr(tl, 'current_file', lambda env=None: tmp_path / 'current.json')
+    monkeypatch.setattr(tl, 'MIN_DATE_POLL_S', 0.1)
+    monkeypatch.setattr(tl, 'MUTEX_NAME', 'Local\\stellaris_mcp_timelapse_test')
+    monkeypatch.setattr(tl, 'STOP_EVENT_NAME', 'Local\\stellaris_mcp_timelapse_test_stop')
+    args = argparse.Namespace(out=str(tmp_path / 'out'), every_days=30, every_seconds=None, width=1280, max_frames=1,
+                              poll=0.1)
+    assert tl.record(args) == 0
+    rows = [json.loads(ln) for ln in (tmp_path / 'out' / 'frames.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [(r['seq'], r['date'], r['in_view']) for r in rows] == [(1, '2287.10.01', 0.9)]
+    assert next(views, None) is None

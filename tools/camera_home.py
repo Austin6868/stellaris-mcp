@@ -112,6 +112,24 @@ def camera_for(points: list[tuple[float, float]], win_w: int, win_h: int) -> tup
     return ((cx + off_x / px_x) * CAMERA_PER_SAVE, (cy - off_y / px_y + NEAR_BIAS * bh) * CAMERA_PER_SAVE, height)
 
 
+def project(points: list[tuple[float, float]], x: float, y: float, height: float, win_w: int,
+            win_h: int) -> list[tuple[float, float]]:
+    """Window pixels of save-coordinate points for a camera at (x, y, height): the scale camera_for uses, without
+    the perspective (the near half is drawn somewhat larger), so good enough to say what is in view, not to click."""
+    k = win_h / height
+    return [(win_w / 2 + (x / CAMERA_PER_SAVE - px) * KX * k, win_h / 2 + (py - y / CAMERA_PER_SAVE) * KY * k)
+            for px, py in points]
+
+
+def share_in_view(points: list[tuple[float, float]], x: float, y: float, height: float, win_w: int,
+                  win_h: int) -> float | None:
+    """Share (0..1) of the points inside the window for a camera at (x, y, height); None when there is nothing to judge."""
+    if not points or height <= 0:
+        return None
+    inside = [0 <= sx <= win_w and 0 <= sy <= win_h for sx, sy in project(points, x, y, height, win_w, win_h)]
+    return sum(inside) / len(inside)
+
+
 def owned_systems(dump: Path | None = None) -> dict[str, tuple[float, float]]:
     """{system id: (x, y)} of the player's systems, read from the newest gamestate dump (the player's own territory:
     nothing fogged). Empty when there is no dump yet or it cannot be read."""

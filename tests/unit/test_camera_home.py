@@ -62,3 +62,13 @@ def test_camera_for_fits_the_border_into_the_free_part_of_the_window():
 def test_camera_for_one_system_still_gives_a_usable_height():
     _, _, height = camera_home.camera_for([(10.0, 10.0)], 2000, 1392)
     assert 50 < height < 200
+
+
+def test_share_in_view_tells_a_framed_empire_from_empty_space():
+    """2026-12-19: 357 of 400 timelapse frames showed empty space, because the map had slid off the empire."""
+    pts = [(-150.0, 280.0), (-230.0, 300.0), (-190.0, 340.0), (-180.0, 310.0)]
+    x, y, height = camera_home.camera_for(pts, 2000, 1392)
+    assert camera_home.share_in_view(pts, x, y, height, 2000, 1392) == 1.0
+    assert camera_home.share_in_view(pts, -1000.0, 1000.0, height, 2000, 1392) == 0.0     # the corner the map slides to
+    assert 0 < camera_home.share_in_view(pts, pts[0][0] * 2, pts[0][1] * 2, 100.0, 2000, 1392) < 0.6    # a close-up
+    assert camera_home.share_in_view([], x, y, height, 2000, 1392) is None

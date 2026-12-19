@@ -2791,3 +2791,12 @@ from our three other science ships. The same ship was told "There is no route" f
 - Rendering those 400 frames wrote the mp4 (2.9 MB) but failed the render's own check ("frame 100 has mean brightness 33.2, the
   picture it was made from has 6.0") and made no GIF. Not investigated; possibly the seek returned an early frame.
 - Size: about 0.36 MB a frame at 1280 px, so 12 frames a game year are about 4.4 MB.
+
+## 2026-12-19: the timelapse recorder skips views without the empire
+- `timelapse.py record` now reads the camera once per due frame (`camera_frame`, moves nothing) and projects the positions of our systems into the
+  window (`camera_home.project` / `share_in_view`). Less than 60 % in view (`MIN_SHARE`) = the frame waits and is taken once the empire is back;
+  each frame line carries `in_view`. No bridge or no dump = unknown, and the frame is still taken.
+- Verified live, read-only: 53 systems, share 1.0 at camera (-276, 616, height 1026). Drawn onto a picture of the game, the projected points sit on the
+  stars near the centre and drift up to a few dozen pixels toward the edges (perspective): good enough for a share, not for a click.
+- The skip itself was only tested in unit tests (camera at the corner (-1000, 1000)); the old frames have no camera data to replay.
+- The sliding of the map is not fixed: a long slide leaves a gap in the recording instead of empty pictures.

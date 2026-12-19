@@ -428,3 +428,7 @@ Last updated: 2026-12-19 (six minister gaps of 2265; see the last entry)
   D:/stellaris_mcp/timelapse/campaign9_from_2287`, appends when started again, end with `timelapse.py stop`. Copies of the older recordings
   are there too; the originals on C: (`%LOCALAPPDATA%\stellaris_mcp\timelapse`) were not deleted. The watcher's `diplo_proposal` line worked
   live. Open gap from the minister: `set_favorite_job` returns `confirmed: false` although `favorite_jobs_after` shows the change.
+
+- 2026-12-19, timelapse: the user chose to wait for a new clip. The recorder now skips views without the empire (`in_view` in frames;
+  docs/re_notes.md, last section). Next: once the recording in D:/stellaris_mcp/timelapse/campaign9_from_2287 has enough good frames, look at some,
+  render (the render's brightness check failed on the old clip, not investigated) and replace `docs/media/timelapse.*` + the README text.

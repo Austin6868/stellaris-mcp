@@ -88,6 +88,21 @@ def _days_until(now, then) -> int | None:
         return None
 
 
+def missing_in_action(f: dict) -> dict | None:
+    """{type, back_on} for a fleet that is off the map after a retreat, else None. The one place that decides this.
+
+    Neither sign is enough alone: mia_type stays in the save for good after the fleet is back, and a fleet between two
+    systems of an ordinary hyperlane jump (state move_galaxy) is in no system either (origin 4294967295). In 92 saves all
+    34 such jumps had no return_date and all 412 missing fleets had one. return_date is the day it comes back;
+    movement_manager.path.date is the plan of the journey before, up to three years earlier (live dump 2255.01.01)."""
+    mm = f.get('movement_manager') or {}
+    if not f.get('mia_type') or str((mm.get('coordinate') or {}).get('origin')) not in ('4294967295', 'None'):
+        return None
+    if mm.get('state') == 'move_galaxy' and not f.get('return_date'):
+        return None
+    return {'type': f['mia_type'], 'back_on': f.get('return_date')}
+
+
 def research_queue(c: dict) -> dict:
     """What each research field of a country is working on, front first; None = nothing chosen (the key is absent then).
     tech_status.<area>_queue items are { technology="tech_x" progress= date= } (verified 2026-11-29) or
@@ -581,15 +596,13 @@ class Snapshot:
                 if left is not None and left > 0:
                     out[-1]['arrives'] = mm['path']['date']
                     out[-1]['arrives_in_days'] = left
-            # Missing in action (save 2228.03.04, science ship after emergency FTL): in no system (origin 4294967295) with
-            # mia_type; expected return = movement_manager.path.date, the system it returns to = movement_manager.target.
-            # mia_type alone proves nothing: it stays in the save after the fleet is back.
-            if f.get('mia_type') and str(loc) in ('4294967295', 'None'):
-                out[-1]['mia'] = {'type': f['mia_type'], 'what': self._MIA_WHAT.get(f['mia_type'], f['mia_type']),
-                                  'back_on': (mm.get('path') or {}).get('date'), 'returns_to': out[-1]['heading_to']}
-                # path.date is not refreshed while the fleet sits there (live save 2249.03.01: 2247.11.25, with
-                # time_since_last_path_update 232): a date in the past is a stale record, not an expected return
-                late = _days_until(self.date, out[-1]['mia']['back_on'])
+            # Missing in action: the system it returns to = movement_manager.target
+            gone = missing_in_action(f)
+            if gone:
+                out[-1]['mia'] = {'type': gone['type'], 'what': self._MIA_WHAT.get(gone['type'], gone['type']),
+                                  'back_on': gone['back_on'], 'returns_to': out[-1]['heading_to']}
+                # a date in the past is not an expected return (saves of 2498: due 2495.11.19, still off the map)
+                late = _days_until(self.date, gone['back_on'])
                 if late is not None and late < 0:
                     out[-1]['mia']['overdue'] = True
             if order_name:

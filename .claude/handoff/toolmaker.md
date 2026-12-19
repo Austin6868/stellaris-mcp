@@ -1,6 +1,6 @@
 # Tool maker handoff (update at every milestone)
 
-Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
+Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 
 ## Standing instructions from the user (2026-12-14)
 - Goal: win Stellaris. I am the tool maker; the prime-minister session plays (campaign 9, started with `new_game`).
@@ -372,3 +372,7 @@ Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
 - 2026-12-18, outpost price by distance (merged, Python only): quotes, target lists, queue cost and `tick.py` price each outpost for its
   jumps from our border (75 per jump x modifier); a queued outpost in a system already ours is reported as stale. Live read on
   2254.11.12: Amanyea 180, as charged. Owed by observation: the next outpost paid at 2+ jumps against its estimate.
+
+- 2026-12-18, missing ships (merged, Python only): a normal jump of a ship with an old `mia_type` is no longer called missing, and the
+  return date shown is now `return_date` (it was an old travel date). One helper, `gamestate.missing_in_action`. docs/re_notes.md,
+  "missing or only jumping". Nothing in flight.

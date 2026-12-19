@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import actions_economy, actions_events, actions_fleets, actions_reports, actions_war
 from .actions_core import _as_list_any, _f_float, action
+from .gamestate import missing_in_action
 
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
@@ -1209,7 +1210,7 @@ def track_positions(s) -> dict:
         mstate = (f.get('movement_manager') or {}).get('state')
         if moving or (mstate not in (None, 'move_idle')) or _working_order(f.get('current_order')):
             now[fid] = {'system': sysid, 'since': s.date}
-            if moving and f.get('mia_type'):  # first date seen MIA (stalled_fleets alarms only after STALL_DAYS of it)
+            if missing_in_action(f):  # first date seen MIA (stalled_fleets alarms only after STALL_DAYS of it)
                 now[fid]['mia_since'] = prev.get('mia_since') or s.date
             continue
         now[fid] = {'system': sysid, 'since': prev['since'] if prev.get('system') == sysid else s.date}
@@ -1777,23 +1778,20 @@ def stalled_fleets(s) -> list:
             reasons.append(f'escort {esc} is at {s._system_name(esc_sys)}')
         if fid in merging:
             reasons.append('pending merge-move')
-        mia = f.get('mia_type')
-        # mia_type stays in the save after the fleet is back (2444.04: 3rd Fleet orbiting Deneb, mia_emergency_ftl from
-        # 2442.05): only a fleet that is not in any system is really missing
-        in_system = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')) not in ('4294967295', 'None')
-        if mia in MIA_ALARM and not in_system:
+        gone = missing_in_action(f)
+        if gone and gone['type'] in MIA_ALARM:
             # MIA is the normal state while a retreating ship travels home: alarm only after STALL_DAYS of it (minister
             # 2261 / 2264: Armstrong and Sagan reported 'stuck at MIA (0 days)' the moment they retreated)
             mia_since = p.get('mia_since') or p['since']
             mia_days = _days(s.date) - _days(mia_since)
-            # alarm only once it is overdue: STALL_DAYS past the expected arrival (movement_manager.path.date), or 180 days
+            # alarm only once it is overdue: STALL_DAYS past the return date, or 180 days
             # MIA without one. Minister 2343.09: 1st / 2nd Fleet after emergency FTL, due 2343.08.26, stopped war_loop at 64
             # days; Armstrong (2274) was really stuck (due 2274.06, still MIA years later).
-            due = ((f.get('movement_manager') or {}).get('path') or {}).get('date')
+            due = gone['back_on']
             overdue = (_days(s.date) - _days(due)) >= STALL_DAYS if due else mia_days >= 180
             if overdue:
                 out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'system': 'MIA', 'since': mia_since,
-                            'days': mia_days, 'why_it_should_move': [f'MIA: {MIA_ALARM[mia]}'],
+                            'days': mia_days, 'why_it_should_move': [f'MIA: {MIA_ALARM[gone["type"]]}'],
                             'order': next(iter(f.get('current_order') or {}), None)})
             continue
         if not reasons or fid in planned:
@@ -1853,13 +1851,14 @@ def our_war_fleets(s) -> list:
         sysid = str((mm.get('coordinate') or {}).get('origin'))
         dest = str((mm.get('target_coordinate') or {}).get('origin'))
         opp = [str(o.get('fleet')) for o in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(o, dict)]
+        gone = missing_in_action(f)
         rows.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'class': f.get('ship_class', '').replace('shipclass_', ''),
                      'ships': len(_as_list_any(f.get('ships'))),
                      'system': 'in transit' if sysid == '4294967295' else s._system_name(sysid),
                      'destination': None if dest in ('4294967295', 'None', sysid) else s._system_name(dest),
-                     'arrives': (mm.get('path') or {}).get('date'), 'order': next(iter(f.get('current_order') or {}), None),
+                     'arrives': gone['back_on'] if gone else (mm.get('path') or {}).get('date'), 'order': next(iter(f.get('current_order') or {}), None),
                      'in_combat_with': opp,
-                     'mia': f.get('mia_type') if str((mm.get('coordinate') or {}).get('origin')) in ('4294967295', 'None') else None,
+                     'mia': gone['type'] if gone else None,
                      'hp': actions_combat.hp_status(s, fid) if f.get('ship_class') == 'shipclass_military' else None})
     return rows
 

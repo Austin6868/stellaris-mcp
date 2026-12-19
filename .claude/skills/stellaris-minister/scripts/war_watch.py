@@ -30,7 +30,7 @@ except Exception:
     pass
 
 from stellaris_mcp import server  # noqa: E402
-from stellaris_mcp.gamestate import Snapshot  # noqa: E402
+from stellaris_mcp.gamestate import Snapshot, missing_in_action  # noqa: E402
 from stellaris_mcp.localisation import render  # noqa: E402
 
 ME = "0"
@@ -116,8 +116,10 @@ def report(s) -> list:
         if cls in ("shipclass_military", "shipclass_transport"):
             my_sys.add(sid)
             mm = f.get("movement_manager") or {}
+            gone = missing_in_action(f)
+            eta = gone["back_on"] if gone else (mm.get("path") or {}).get("date")
             mine.append((fid, cls, len(_ids(f.get("ships"))), float(f.get("military_power") or 0), sid,
-                         f.get("mia_type"), (mm.get("path") or {}).get("date"), combat(f), render(f.get("name"))))
+                         gone["type"] if gone else None, eta, combat(f), render(f.get("name"))))
     for sid, o in systems.items():
         if isinstance(o, dict) and str(o.get("controller", "")) == ME:
             seen.add(sid)

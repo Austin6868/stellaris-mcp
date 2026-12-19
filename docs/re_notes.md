@@ -2113,9 +2113,9 @@ and nothing could take it back.
   resolves those keys.
 - **Missing in action (save 2228.03.04, science fleet 372 after an emergency jump).** The fleet is in no system:
   `movement_manager.coordinate.origin=4294967295`; top level `mia_type=mia_emergency_ftl` (the other value used by the
-  alerts is `mia_return_home`); expected return `movement_manager.path.date`; the system it returns to
+  alerts is `mia_return_home`); expected return `return_date` (NOT `movement_manager.path.date`, corrected 2026-12-18); the system it returns to
   `movement_manager.target.coordinate.origin`. The start date is not in the save. `mia_type` stays in the save after the
-  fleet is back, so only "no system + mia_type" counts. `fleets_of` rows carry `mia {type, what, back_on, returns_to}`;
+  fleet is back, and a normal jump is in no system either: see "missing or only jumping" (2026-12-18). `fleets_of` rows carry `mia {type, what, back_on, returns_to}`;
   `fleet_orders` passes it on with a warning; econsum no longer lists such a ship as stuck and prints MISSING IN ACTION.
 - **Observation-post mission: reading is there, setting is TODO(RE).** `list_primitives` shows each post's
   `mission.mission`. The setter is a player command that is not in `docs/command_catalog.md` under any telling name
@@ -2629,3 +2629,20 @@ charged 180. Cause: the price of the last paid order was quoted for any target; 
 - Refund: replacing a paid outpost order without `append` gives its influence back (+120 seen once).
 - Live, read-only, on 2254.11.12: one jump 60, two 120, three 180 (Amanyea 180, as charged), four 240.
 - `automate_fleet`: `settings_confirmed` seen on a science ship in the campaign. Constructors still unproven.
+  - Later on 2026-12-18: constructor 2441, automated, did order a station by itself. Whether it goes on to a second one is open.
+
+## 2026-12-18: missing or only jumping (false missing-ship alarm, and the wrong return date)
+Seen by the minister (2255): `tick.py` and `fleet_orders` called a ship missing that was in an ordinary hyperlane jump.
+- `mia_type` stays in the save for good, and between two systems the origin is 4294967295 for a normal jump too. The old rule "no system +
+  `mia_type`" therefore matched every later jump of a ship that had once retreated.
+- 92 saves, fleets in no system with `mia_type`: all 34 in state `move_galaxy` have no `return_date`; all 412 others (408 `move_idle`,
+  4 `move_system`) have one. Fleets in a system never have one.
+- `return_date` is the real date of return. Consecutive saves: before it 199 of 199 still missing, after it 69 back and 13 not (one
+  due that very day; the saves of 2498 have `mia_reinforce` fleets due years earlier that never came back).
+- `movement_manager.path.date`, which the tools quoted until now, is the plan of the journey before: on the live dump of 2255.01.01 it
+  was earlier than `return_date` for all seven missing fleets, by 44 days to over three years. The "overdue" ships reported earlier
+  (Marco Polo 2249) were probably just not due yet; not checked.
+- Now: `gamestate.missing_in_action(f)` is the only place that decides (a unit test keeps `mia_type` out of other files); used by
+  `fleets_of`, the wartime lines, the stall alarm and its clock, and `war_watch.py`, which had tagged any ship with an old flag.
+- Live, read-only, on 2255.01.03: seven fleets missing, all with `return_date`; Explorer (372) and Marco Polo, both with an old flag,
+  not reported. Neither was inside a jump at that moment, so the jump case itself rests on the saves and the unit tests.

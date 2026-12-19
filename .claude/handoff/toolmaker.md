@@ -386,3 +386,7 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
   projects named in `list_fleets`, dropped outposts say who took the system, `queue_replaced_warning` on paused appends, and
   `triggered_requirement` projects count as needing a ship. Survey append verified by the minister on a real order
   (22 -> 43 queued, nothing dropped). `queued_orders_rest` sums up a queue past its first 8 orders.
+
+- 2026-12-18, refusals without text (merged, Python only): `propose_diplomacy` / `list_diplomatic_options` add `likely_reason` when the
+  game gives no reason: one side is a subject (independence rule), or the deal is already in force. Read live (dry runs) on four
+  empires. docs/re_notes.md, "diplomatic refusals without a reason text". Nothing in flight.

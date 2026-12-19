@@ -21,6 +21,52 @@ def _diplo_keys() -> list[str]:
     return [k for k in _game_keys('diplomatic_actions', 'action_') if k not in _DIPLO_BLOCK]
 
 
+def _diplo_independence() -> dict[str, tuple[bool, bool]]:
+    """action -> (the sender must be independent, the recipient must be independent). Both default to yes (header of
+    common/diplomatic_actions/00_actions.txt); the engine checks them outside `possible`, so a refusal carries no text."""
+    from . import config
+    from .clausewitz import parse_script
+    out = {}
+    for f in sorted((config.GAME_DIR / 'common' / 'diplomatic_actions').glob('*.txt')):
+        try:
+            d = parse_script(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else ()):
+            if k.startswith('action_') and isinstance(v, dict):
+                out[k] = (v.get('requires_actor_independence') != 'no', v.get('requires_recipient_independence') != 'no')
+    return out
+
+
+# What an agreement that is in force is called in our relations_manager row (only names seen in this campaign's save).
+_NO_TEXT = '(no reason text)'  # printed by the core (propose_raw) when the validator left its reason string empty
+_IN_FORCE = {'action_embassy': 'embassy', 'action_form_commercial_pact': 'commercial_pact',
+             'action_form_research_agreement': 'research_agreement', 'action_form_migration_pact': 'migration_access'}
+
+
+def _blank_refusal_reason(s, action_key: str, cid: str, rules: dict) -> str | None:
+    """Our own explanation for a refusal the game gave no text for; None when we cannot tell. An overlord we have not met
+    is not named."""
+    from .localisation import render
+    me, C = str(s.player_country_id()), s.countries()
+    field = _IN_FORCE.get(action_key)
+    if field and any(str(r.get('country')) == cid and r.get(field) == 'yes' for r in s._relations(me)):
+        return f'already in force with this empire ({field})'
+    actor, recipient = rules.get(action_key, (False, False))
+    if actor and (C.get(me) or {}).get('overlord') is not None:
+        return 'we are a subject, and this needs an independent sender'
+    lord = (C.get(cid) or {}).get('overlord')
+    if not recipient or lord is None:
+        return None
+    if str(lord) == me:
+        who = 'our subject'
+    elif str(lord) in s.known_country_ids():
+        who = f"a subject of {render((C.get(str(lord)) or {}).get('name'))} ({lord})"
+    else:
+        who = 'a subject of an empire we have not met'
+    return f'they are {who}, and this needs an independent recipient: asking again will not help while that lasts'
+
+
 def battle_from_our_side(b: dict, war_side: str, me: str | None = None) -> dict:
     """One war.battles record seen from our side. war_side = our side in the WAR ('attacker' / 'defender').
 
@@ -192,6 +238,7 @@ def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict
         raise ValueError(f'国家 {cid} 还没接触过（战争迷雾）')
     pipe = ctx.pipe()
     ok, no = [], []
+    rules = _diplo_independence()
     for k in _diplo_keys():
         r = pipe.request('diplo_propose', action=k, target_country=int(cid), dry_run=True)
         msg, acc = _split_acceptance(r.get('output') or r.get('error') or '')
@@ -201,6 +248,9 @@ def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict
             row = {'action': k, 'why_not': msg.replace('game rejected the proposal: ', '')}
             if acc:
                 row['ai_acceptance'] = acc
+            why = _blank_refusal_reason(s, k, cid, rules) if _NO_TEXT in msg else None
+            if why:
+                row['likely_reason'] = why
             no.append(row)
     # "Requires Positive Relations OR 20 Trust"（common/diplomatic_actions/00_actions.txt 的 requires_20_trust_or_good）：
     # opinion_level { who = from level >= good }（OPINION_GOOD = 300，defines）或 from 对我方 trust >= 20。
@@ -220,7 +270,7 @@ def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict
         no = keep
     return {'country_id': int(cid), 'can_propose_now': ok, 'cannot': no, 'cannot_hidden': hidden, 'trust_or_good_gate': gate,
             'note': '发：run_action propose_diplomacy {action, country_id}。发出后由对方 AI 决定接不接受。'
-                    '其余不能发的行动用 include_all=true 看'}
+                    '其余不能发的行动用 include_all=true 看。likely_reason = 游戏没给原因时本工具按存档和脚本推断的，不是游戏原话'}
 
 
 _DIPLO_INTEREST = {'action_form_defensive_pact', 'action_form_research_agreement', 'action_form_commercial_pact',
@@ -243,6 +293,9 @@ def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> d
     out = {'ok': bool(r.get('game_ok')), 'output': msg, 'dry_run': bool(dry_run)}
     if acc:
         out['ai_acceptance'] = acc
+    why = _blank_refusal_reason(s, str(action), cid, _diplo_independence()) if not out['ok'] and _NO_TEXT in msg else None
+    if why:
+        out['likely_reason'] = why
     return out
 
 

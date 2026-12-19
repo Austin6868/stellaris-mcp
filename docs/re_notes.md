@@ -2683,3 +2683,14 @@ Minister gap (2256): `survey_system append=true` replaced the whole queue, yet c
 Project requirements come in two forms. Besides `requirements`, 40 definitions on 4.6.2 carry only a `triggered_requirement` (fleet-scope
 trigger; nearly all ask for a construction ship). The reader ignored it, so they were listed as `needs_ship: false` and
 `start_special_project` would have started them without a ship; it now refuses them. Found on AUTOMATED_SHIPYARD_PROJECT, live 2256.06.02.
+
+## 2026-12-18: diplomatic refusals without a reason text
+Minister gap (2256): a non-aggression pact with the Avarrian was refused with "(no reason text)" although the AI acceptance was +50 and
+every visible condition in the script's `possible` block was met.
+- `requires_actor_independence` / `requires_recipient_independence` default to yes (header of `common/diplomatic_actions/00_actions.txt`).
+  They are not part of `possible`, so they have no fail_text, and the validator leaves its reason string empty.
+- Dry runs, 2256.10.02: the pact is refused without text for both subjects of one overlord and for our own subject; the overlord itself
+  passes. Both foreign agreements say `can_subject_do_diplomacy = yes`, so that term does not lift the rule.
+- An embassy that exists already (`embassy = yes` in our relations row) is refused without text too.
+- `propose_diplomacy` and `list_diplomatic_options` add `likely_reason` in these cases. It is our inference, not the game's words; when
+  neither case fits, nothing is added. An overlord we have not met is not named.

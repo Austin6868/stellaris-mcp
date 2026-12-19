@@ -57,7 +57,7 @@ ALERT_COVERAGE = {
     'alert_intel_negative': ('not_derived', 'intel_report {country_id} shows current intel per country'),
     'alert_spynetwork_lacking_power': ('not_derived', 'needed power per operation not modelled; intel_report / start_operation {list:true}'),
     'alert_ai_preparing_war': ('not_derived', 'AI war preparation is engine state, not in the save (TODO(RE)); list_diplomatic_standing shows threat / CBs'),
-    'alert_in_breach': ('not_derived', 'subject agreement breaches; we have no subjects / overlord'),
+    'alert_in_breach': ('not_derived', 'breaches of a subject agreement: how the save marks one is unknown (TODO(RE))'),
 }
 NOT_COVERED = [k for k, (st, _) in ALERT_COVERAGE.items() if st == 'not_derived']
 

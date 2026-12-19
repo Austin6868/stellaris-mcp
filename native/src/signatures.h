@@ -867,7 +867,8 @@ inline constexpr int kEfVtbl = 0x10;
 
 // Research a special project with a science ship (2026-12-03, recorded: Situation Log / right-click debris "Research Project"
 // with UNS Cortez at Annawan, v4.6.1): command vtable 0x25a4558, 0x30 bytes: header + +0x20 fleet ID, +0x24 -1, +0x28 special
-// project ID (country events.special_project id), +0x2c 2 (as recorded). Validate slot 0x40 sub_b59270 (calls the reach check
+// project ID (country events.special_project id), +0x2c mode: 2 replaces the orders (as recorded), 1 queues behind them (execute
+// 0xb5d5d0 in v4.6.2, static reading), 0 a special insert that is not used. Validate slot 0x40 sub_b59270 (calls the reach check
 // sub_dff9f0: SPECIAL_PROJECT_OUT_OF_REACH / _ALREADY_HAS_SHIPS / _REQUIRES_NO_SHIP), execute slot 0x48 sub_b58950, clone slot
 // 0x60 sub_b677c0. The clone template below matches 5 command classes; the right one is the vtable whose validate calls
 // the reach check (kSpecialProjectReach, unique), resolved at runtime.

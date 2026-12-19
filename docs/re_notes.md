@@ -2646,3 +2646,20 @@ Seen by the minister (2255): `tick.py` and `fleet_orders` called a ship missing 
   `fleets_of`, the wartime lines, the stall alarm and its clock, and `war_watch.py`, which had tagged any ship with an old flag.
 - Live, read-only, on 2255.01.03: seven fleets missing, all with `return_date`; Explorer (372) and Marco Polo, both with an old flag,
   not reported. Neither was inside a jump at that moment, so the jump case itself rests on the saves and the unit tests.
+
+## 2026-12-18: queued special projects, and the greeting option decided from visible opinion
+`research_project append` (minister gap: a project replaced the survey queue of the ship).
+- 4.6.2, static reading only: project command vtable 0x25afd08, execute 0xb5d5d0, validate 0xb5def0. Field +0x2c is the mode: 2 replaces the
+  orders (what the UI click sent in the 2026-12-03 recording), 1 queues behind them, 0 a special insert that is not used here.
+- The validator does not look at the mode, so a passing dry run says nothing about the queueing. No real queued project observed yet.
+
+Greeting options of `action.1` (minister gap: `answer_event` wanted `force`, because it could not tell whether the option was open).
+- The condition asks for opinion modifiers the other empire has of us. The save has them per relation, and the contact screen lists the
+  same ones, so `events_db._opinion_of_us` reads only those, and only for `who = root` in a country event.
+- Target facts are kept for countries we can already talk to; before communications they stay undecided. They only decide shown / enabled
+  and are never printed. A flag with `@` in its name (`flag@root`) and `owner` / `controller` inside a foreign scope stay undecided.
+- Live, read-only, 2256.03.20: all normal empires we know are decided; creatures, pirates and nomads stay undecided.
+  No such popup was open, so `answer_event` itself is unit-tested only.
+
+Outpost price by distance, confirmed by a payment: Vhallas cost exactly the quoted 180 influence + 90 alloys. It was taken when the
+constructor (Mekong) set off, not when building started.

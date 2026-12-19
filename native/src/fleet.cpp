@@ -318,7 +318,7 @@ int project_start_raw(uint32_t project_id, uint32_t player, bool dry, char* msg,
     }
 }
 
-int project_raw(uint32_t fid, uint32_t project_id, uint32_t player, bool dry, char* msg, size_t cap) {
+int project_raw(uint32_t fid, uint32_t project_id, uint32_t player, bool append, bool dry, char* msg, size_t cap) {
     __try {
         if (!check_fleet(fid, player, msg, cap)) return 0;
         alignas(16) uint8_t c[0x30];
@@ -327,7 +327,7 @@ int project_raw(uint32_t fid, uint32_t project_id, uint32_t player, bool dry, ch
         *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
         *reinterpret_cast<uint32_t*>(c + 0x24) = 0xffffffffu;
         *reinterpret_cast<uint32_t*>(c + 0x28) = project_id;
-        *reinterpret_cast<uint32_t*>(c + 0x2c) = 2;  // as recorded from the UI
+        *reinterpret_cast<uint32_t*>(c + 0x2c) = append ? 1 : 2;  // 1 behind the queue, 2 replaces (as recorded from the UI)
         char why[600];
         if (!validate_with_reason(c, why, sizeof why)) {
             snprintf(msg, cap, "game rejected the research order: %s", why[0] ? why : "(no reason text)");
@@ -337,7 +337,7 @@ int project_raw(uint32_t fid, uint32_t project_id, uint32_t player, bool dry, ch
         void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c);
         if (!heap) { snprintf(msg, cap, "clone failed"); return 0; }
         G.post(heap, 0);
-        snprintf(msg, cap, "fleet %u: research of special project %u ordered", fid, project_id);
+        snprintf(msg, cap, "fleet %u: research of special project %u %s", fid, project_id, append ? "queued" : "ordered");
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the research order");
@@ -653,13 +653,13 @@ bool start_special_project(uint32_t project_id, uint32_t player, bool dry, std::
     return rc == 1;
 }
 
-bool research_project(uint32_t fid, uint32_t project_id, uint32_t player, bool dry, std::string& out) {
+bool research_project(uint32_t fid, uint32_t project_id, uint32_t player, bool append, bool dry, std::string& out) {
     if (!(G.project_vtbl && G.fleet_tbl && G.post)) { out = "special project research not available (signature missing)"; return false; }
     char msg[800];
     uint64_t before = commands::enqueue_count();
-    int rc = project_raw(fid, project_id, player, dry, msg, sizeof msg);
+    int rc = project_raw(fid, project_id, player, append, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.project_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
-    if (!dry) bridge::log::write("fleet %u research project %u rc=%d %s", fid, project_id, rc, msg);
+    if (!dry) bridge::log::write("fleet %u research project %u append=%d rc=%d %s", fid, project_id, append, rc, msg);
     out = msg;
     return rc == 1;
 }

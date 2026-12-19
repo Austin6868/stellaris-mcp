@@ -1444,7 +1444,7 @@ def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
         r['others_rejected'] = {k: len(v) for k, v in why.items()}
     rows.sort(key=lambda r: (r['days_left'] is None, r['days_left'] or 0))
     return {'snapshot_date': s.date, 'projects': rows,
-            'note': 'order: run_action research_project {fleet_id, project_id} (the ship flies there and researches; debris give tech '
+            'note': 'order: run_action research_project {fleet_id, project_id, append} (the ship flies there and researches; debris give tech '
                     'progress on the components seen). A ship must be able to reach it (access / borders). needs_ship=false: no '
                     'ship can take it; start it with run_action start_special_project {project_id} (research points of `department`). '
                     'title / description = the situation log\'s text ([...] left in it = a scope this tool does not know). '
@@ -1453,11 +1453,13 @@ def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
 
 
 @action('research_project', '【会改动游戏】派科学船研究一个特殊项目（含战斗残骸）——和局势日志 / 右键残骸点 "Research Project" 一样（游戏校验，带原因）。'
-        '会替换这艘船的当前指令（含自动化）',
-        params={'fleet_id': '我方科学船舰队 ID', 'project_id': '特殊项目 ID（list_special_projects）', 'dry_run': '只校验，默认 false'})
-def _research_project(ctx, fleet_id, project_id, dry_run: bool = False) -> dict:
-    r = ctx.pipe().request('fleet_research_project', fleet_id=int(fleet_id), project_id=int(project_id), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+        '不加 append 会替换这艘船的当前指令（含自动化）；append=true 排在现有指令之后',
+        params={'fleet_id': '我方科学船舰队 ID', 'project_id': '特殊项目 ID（list_special_projects）',
+                'append': 'true = 排在现有指令之后，默认 false（替换）', 'dry_run': '只校验，默认 false'})
+def _research_project(ctx, fleet_id, project_id, append: bool = False, dry_run: bool = False) -> dict:
+    r = ctx.pipe().request('fleet_research_project', fleet_id=int(fleet_id), project_id=int(project_id), append=bool(append),
+                           dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
 
 
 def _project_research_effect(s, row: dict) -> dict:

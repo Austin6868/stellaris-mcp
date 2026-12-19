@@ -376,3 +376,8 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 - 2026-12-18, missing ships (merged, Python only): a normal jump of a ship with an old `mia_type` is no longer called missing, and the
   return date shown is now `return_date` (it was an old travel date). One helper, `gamestate.missing_in_action`. docs/re_notes.md,
   "missing or only jumping". Nothing in flight.
+
+- 2026-12-18, two minister gaps (merged, core reloaded): `research_project` has `append`; `answer_event` decides the greeting options of
+  `action.1` from the opinion modifiers in the save, no `force` needed. Outpost price by distance confirmed by a real payment (Vhallas).
+  Owed by observation: the first real queued project (static reading only), the next greeting popup. docs/re_notes.md, "queued special
+  projects". Nothing in flight.

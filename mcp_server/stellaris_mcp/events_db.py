@@ -339,7 +339,8 @@ def _leaf(k: str, v, facts: dict) -> bool | None:
         kind = facts.get('kind')
         return None if kind is None or v not in ('yes', 'no') else (kind in _KIND_TRIGGERS[k]) == (v == 'yes')
     if k == 'has_country_flag':
-        return None if facts.get('flags') is None else v in facts['flags']
+        # `flag@root` = a flag kept per target: how a save writes one has not been seen
+        return None if facts.get('flags') is None or '@' in v else v in facts['flags']
     if k == 'species_portrait':   # country scope: the portrait of the country's own species
         return None if not facts.get('portrait') else v == facts['portrait']
     if k == 'has_authority':
@@ -374,6 +375,17 @@ def _target_saved(name: str, facts: dict) -> bool | None:
     return True if name in local else None if name in world else False
 
 
+def _opinion_of_us(v, facts: dict | None) -> bool | None:
+    """`has_opinion_modifier = { who = root modifier = X }` asked of another country. Only this form: without `who` it is
+    about anyone, and a reverse one asks for our own modifiers. facts['opinion_of_us'] comes from target_facts()."""
+    held = (facts or {}).get('opinion_of_us')
+    if held is None or not isinstance(v, dict) or set(v) != {'who', 'modifier'}:
+        return None
+    if not all(isinstance(x, str) for x in v.values()) or v['who'].lower() != 'root':
+        return None
+    return v['modifier'] in held
+
+
 _TOOLTIP_WRAPPERS = frozenset(('custom_tooltip', 'custom_tooltip_fail', 'custom_tooltip_success', 'hidden_trigger'))
 _TOOLTIP_TEXTS = frozenset(('text', 'fail_text', 'success_text'))
 
@@ -381,13 +393,14 @@ _TOOLTIP_TEXTS = frozenset(('text', 'fail_text', 'success_text'))
 def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | None = None) -> bool | None:
     """Does this trigger block hold for our country? None = undecided. A country fact counts only where the scope is
     known to be our country: at the root of a country_event, inside `owner = { }`, or inside `controller = { }` when
-    `root_type` (the event's type) is a ship or fleet event. Explicit stack, no recursion."""
+    `root_type` (the event's type) is a ship or fleet event. Inside `event_target:<name> = { }` the facts are those of that
+    country, when target_facts() could read it (met, communications open). Explicit stack, no recursion."""
     top = _pairs(trig)
     if top is None:
         return None
     scripted = _scripted_triggers()
-    # frame: [operator, negate the result, pairs, next index, results, scope is our country]
-    stack: list[list] = [['AND', False, top, 0, [], root_is_country]]
+    # frame: [operator, negate the result, pairs, next index, results, facts of the scope's country (None = not known)]
+    stack: list[list] = [['AND', False, top, 0, [], facts if root_is_country else None]]
     steps = 0
     while True:
         f = stack[-1]
@@ -407,8 +420,18 @@ def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | Non
         f[3] += 1
         if k in _LOGIC:
             sub = [k, False, _pairs(v), 0, [], f[5]]
-        elif k in _TO_OUR_COUNTRY or (k == 'controller' and not f[5] and root_type in _CONTROLLER_ROOTS):
-            sub = ['AND', False, _pairs(v), 0, [], True]
+        elif (k in _TO_OUR_COUNTRY and (f[5] is None or f[5] is facts)) or (
+                k == 'controller' and f[5] is None and root_type in _CONTROLLER_ROOTS):
+            sub = ['AND', False, _pairs(v), 0, [], facts]
+        elif k.lower().startswith('event_target:') and isinstance(v, dict):
+            there = (facts.get('target_countries') or {}).get(k[len('event_target:'):].lower())
+            if there is None:
+                f[4].append(None)          # not a country, not met, or not saved by this popup
+                continue
+            sub = ['AND', False, _pairs(v), 0, [], there]
+        elif k == 'has_opinion_modifier':
+            f[4].append(_opinion_of_us(v, f[5]) if root_is_country else None)     # `who = root` is us only there
+            continue
         elif k not in _KIND_TRIGGERS and k in scripted and isinstance(v, str) and v in ('yes', 'no'):
             sub = ['AND', v == 'no', _pairs(scripted[k]), 0, [], f[5]]
         elif k == 'exists' and isinstance(v, str) and v.lower().startswith('event_target:'):
@@ -425,7 +448,7 @@ def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | Non
                 stack.append(['AND', False, inner, 0, [], f[5]])
             continue
         else:
-            f[4].append(_leaf(k, v, facts) if f[5] else None)
+            f[4].append(_leaf(k, v, f[5]) if f[5] is not None else None)
             continue
         if sub[2] is None or len(stack) >= _EVAL_DEPTH:
             f[4].append(None)
@@ -485,9 +508,33 @@ def pick_option_name(d: dict | None, index: int, facts: dict | str | None) -> di
     return out
 
 
+def _target_countries(ts) -> dict[str, dict]:
+    """Saved event targets that are other countries we have open communications with: {name: country_facts() +
+    'opinion_of_us' = the modifiers of its opinion of us (the diplomacy screen lists them), None = no relation entry read}.
+    Save: the other country's relations_manager.relation entry with country = us, `modifier` = one {modifier value ...} or a
+    list, absent when there is none. Used only to tell which options / texts the window shows; never printed."""
+    try:
+        known = {str(x) for x in ts.snap.known_country_ids()} - {str(x) for x in ts.snap.pre_communications_ids()}
+        out = {}
+        for name, (kind, cid) in ts.targets.items():
+            if kind != 'country' or cid == ts.me or cid not in known:
+                continue
+            c = ts.snap.countries().get(cid)
+            if not isinstance(c, dict):
+                continue
+            rel = next((r for r in _listed((c.get('relations_manager') or {}).get('relation'))
+                        if isinstance(r, dict) and str(r.get('country')) == ts.me), None)
+            held = None if rel is None else frozenset(
+                m['modifier'] for m in _listed(rel.get('modifier')) if isinstance(m, dict) and isinstance(m.get('modifier'), str))
+            out[name] = {**country_facts(c, ts.snap._section('species_db')), 'opinion_of_us': held}
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def target_facts(facts: dict | str | None, ts) -> dict | str | None:
     """`facts` plus what the open popup's scope tells a trigger (`ts` = text_scope() of that popup): the names of the
-    event targets it saved and the names of the global ones. Without a scope `facts` comes back unchanged and
+    event targets it saved and the names of the global ones, and what is known of the countries among them. Without a scope `facts` comes back unchanged and
     `exists = event_target:...` stays undecided."""
     if ts is None:
         return facts
@@ -499,7 +546,8 @@ def target_facts(facts: dict | str | None, ts) -> dict | str | None:
     except Exception:  # noqa: BLE001
         return facts
     base = {'kind': facts} if isinstance(facts, str) else (facts or {})
-    return {**base, 'event_targets': frozenset(ts.targets), 'global_event_targets': frozenset(world)}
+    return {**base, 'event_targets': frozenset(ts.targets), 'global_event_targets': frozenset(world),
+            'target_countries': _target_countries(ts)}
 
 
 # ---- [Scope.Function] commands in the window text ----

@@ -216,8 +216,24 @@ def test_watcher_title_is_filled(game, monkeypatch):
     monkeypatch.setattr(watch_events, 'our_facts', lambda: facts())
     e = watch_events.describe({'player_event_id': 7, 'key': 'pf.180'})
     assert e['title'] == 'Pre'
-    # the popup is not in the dump yet (it has just opened): the title stays as written, nothing is guessed
+    # the popup is in no dump, not even a new one: the title stays as written, nothing is guessed, and the line says so
     snap = Snap('pf.180')
     snap.data['player_event'] = []
     monkeypatch.setattr(watch_events, 'our_snapshot', lambda: snap)
-    assert watch_events.describe({'player_event_id': 7, 'key': 'pf.180'})['title'] == '[From.GetName]'
+    monkeypatch.setattr(watch_events, 'fresh_snapshot', lambda: None)
+    e = watch_events.describe({'player_event_id': 7, 'key': 'pf.180'})
+    assert e['title'] == '[From.GetName]' and 'list_popups' in e['names']
+
+
+def test_watcher_takes_one_new_export_for_a_popup_the_dump_does_not_have(game, monkeypatch):
+    """Minister 2265: the line of a popup that had just opened said "[From.GetName]"; the dump on disk was older than it."""
+    import watch_events
+    old, taken = Snap('pf.180'), []
+    old.data['player_event'] = []
+    monkeypatch.setattr(watch_events, 'our_snapshot', lambda: old)
+    monkeypatch.setattr(watch_events, 'our_facts', lambda: facts())
+    monkeypatch.setattr(watch_events, 'fresh_snapshot', lambda: taken.append(1) or Snap('pf.180'))
+    e = watch_events.describe({'player_event_id': 7, 'key': 'pf.180'})
+    assert e['title'] == 'Pre' and 'names' not in e and len(taken) == 1
+    monkeypatch.setattr(watch_events, 'our_snapshot', lambda: Snap('pf.180'))
+    assert watch_events.describe({'player_event_id': 7, 'key': 'pf.180'})['title'] == 'Pre' and len(taken) == 1

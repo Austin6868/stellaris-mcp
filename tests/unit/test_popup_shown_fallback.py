@@ -220,7 +220,7 @@ class _Snap:
 class _Ctx:
     def __init__(self, pops, facts, monkeypatch):
         self.pops, self.calls, self.console = pops, [], []
-        monkeypatch.setattr(events_db, 'our_facts', lambda snap: facts)
+        monkeypatch.setattr(events_db, 'our_facts', lambda snap, **kw: facts)
         monkeypatch.setattr(events_db, 'text_scope', lambda *a, **k: None)
 
     def snapshot(self, max_age_s=None):

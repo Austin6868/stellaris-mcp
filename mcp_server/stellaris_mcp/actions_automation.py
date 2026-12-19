@@ -76,6 +76,9 @@ def _set_planet_automation(ctx, on, planet_id=None, all: bool = False, sector: b
         st = ctx.pipe().request('automation_state', colony_ids=','.join(c for _, _, c in cols)).get('automation') or {}
         out['now_on'] = sorted(pid for pid, _, c in cols if st.get(c) == 1)
         out['now_off'] = sorted(pid for pid, _, c in cols if st.get(c) == 0)
+        meant = {p for p, _, _ in cols} if scope == 2 else {pid}
+        if meant <= set(out['now_on' if on else 'now_off']):
+            out['read_back_confirmed'] = f"read back from the game: automation is {'on' if on else 'off'} for planet(s) {sorted(meant)}"
     return out
 
 
@@ -286,6 +289,9 @@ def _set_planet_automation_setting(ctx, setting, on, planet_id=None, sector: boo
         time.sleep(0.6)
         C = ctx.snapshot(0)._section('colony') or {}
         out['now'] = {int(a): str(setting) in _as_list_any(((C.get(c) or {}).get('automation') or {}).get('settings')) for a, _, c in cols}
+        meant = [int(a) for a, _, _ in cols] if scope == 2 else [int(pid)]
+        if {out['now'].get(p) for p in meant} == {on}:      # `all` is this action's parameter
+            out['read_back_confirmed'] = f"read back from the save: {setting} is {'ticked' if on else 'not ticked'} for planet(s) {sorted(meant)}"
     return out
 
 

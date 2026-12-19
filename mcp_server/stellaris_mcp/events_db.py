@@ -386,6 +386,26 @@ def _opinion_of_us(v, facts: dict | None) -> bool | None:
     return v['modifier'] in held
 
 
+_NUMBER_OPS = {'>': lambda a, b: a > b, '>=': lambda a, b: a >= b, '<': lambda a, b: a < b, '<=': lambda a, b: a <= b}
+
+
+def _stockpile_compare(v, facts: dict | None) -> bool | None:
+    """`resource_stockpile_compare = { resource = energy value >= 1000 }`. facts['stockpile'] is there only when the caller
+    read it from a fresh snapshot of our own country (our_facts(stockpile=True)). A `mult`, a script variable or a plain
+    `value = N` stays undecided."""
+    stock = (facts or {}).get('stockpile')
+    if stock is None or not isinstance(v, dict) or set(v) != {'resource', 'value'} or not isinstance(v['value'], dict):
+        return None
+    op = _NUMBER_OPS.get(v['value'].get('_op'))
+    try:
+        want = float(v['value'].get('_value'))
+    except (TypeError, ValueError):
+        return None
+    if op is None or not isinstance(v['resource'], str):
+        return None
+    return op(stock.get(v['resource'], 0.0), want)
+
+
 _TOOLTIP_WRAPPERS = frozenset(('custom_tooltip', 'custom_tooltip_fail', 'custom_tooltip_success', 'hidden_trigger'))
 _TOOLTIP_TEXTS = frozenset(('text', 'fail_text', 'success_text'))
 
@@ -431,6 +451,9 @@ def trigger_holds(trig, facts: dict, root_is_country: bool, root_type: str | Non
             sub = ['AND', False, _pairs(v), 0, [], there]
         elif k == 'has_opinion_modifier':
             f[4].append(_opinion_of_us(v, f[5]) if root_is_country else None)     # `who = root` is us only there
+            continue
+        elif k == 'resource_stockpile_compare':
+            f[4].append(_stockpile_compare(v, f[5]))
             continue
         elif k not in _KIND_TRIGGERS and k in scripted and isinstance(v, str) and v in ('yes', 'no'):
             sub = ['AND', v == 'no', _pairs(scripted[k]), 0, [], f[5]]
@@ -921,12 +944,28 @@ class TextScope:
         return _TOKEN.sub(sub, t)
 
 
-def our_facts(snap) -> dict | None:
-    """country_facts() of the player's country in this snapshot; None when it cannot be read."""
+def asks_stockpile(key) -> bool:
+    """Does this event ask for what is in our stockpile (an option priced in resources)?"""
     try:
-        return country_facts(snap.countries().get(str(snap.player_country_id())), snap._section('species_db'))
+        return 'resource_stockpile_compare' in str(get(key))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def our_facts(snap, stockpile: bool = False) -> dict | None:
+    """country_facts() of the player's country in this snapshot; None when it cannot be read. stockpile=True adds what we
+    have in stock: only for a snapshot taken just now, an old one would decide a price wrongly."""
+    try:
+        c = snap.countries().get(str(snap.player_country_id()))
+        facts = country_facts(c, snap._section('species_db'))
     except Exception:  # noqa: BLE001
         return None
+    if stockpile and facts is not None:
+        from .gamestate import _resources
+        res = ((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources')
+        if isinstance(res, dict):
+            facts = {**facts, 'stockpile': _resources(res)}
+    return facts
 
 
 def text_scope(snap, player_event_id, d: dict | None, facts: dict | None) -> TextScope | None:

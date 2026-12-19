@@ -318,15 +318,28 @@ def fealty_to_us(s, overlord=None) -> list[dict]:
     return out
 
 
+def pending_without_window(ctx, windows) -> list[dict]:
+    """Proposals that wait for our answer while no window is open for them (minister, campaign 9, 2265: an embassy proposal
+    was pending, no window ever listed it). Empty when the pending table cannot be read."""
+    shown = {str(w.get('key')) for w in windows or [] if w.get('open') == 1}
+    try:
+        rows = _list_diplomatic_proposals(ctx).get('pending') or []
+    except Exception:  # noqa: BLE001 - an extra: the window list stands without it
+        return []
+    return [{k: r.get(k) for k in ('key', 'action', 'proposer', 'proposer_name')}
+            for r in rows if r.get('awaiting_us') and str(r.get('key')) not in shown]
+
+
 @action('list_diplo_windows', '外交窗口（只读，读游戏内存）：本核心加载以来打开过的"外交来函"窗口（incoming_diplomacy_view，提案和只有 Ok 的通知，'
-        '如对方宣誓秘密效忠），带是否还开着、行动名、双方、状态。这类窗口会让游戏停住，list_popups 看不到',
+        '如对方宣誓秘密效忠），带是否还开着、行动名、双方、状态。这类窗口会让游戏停住，list_popups 看不到。'
+        'pending_without_window = proposals that wait for our answer although no window is open for them (answer_proposal {key, accept})',
         params={})
 def _list_diplo_windows(ctx) -> dict:
     """Minister 2328 (campaign 8): a 'Pledge Secret Fealty' notification (Ok only) froze the game; nothing listed it."""
     rows = diplo_window_rows(ctx.pipe(), lambda: ctx.snapshot(86400))
     if rows is None:
         return {'available': False, 'note': 'core without the incoming-diplomacy hook (reload the core)'}
-    return {'available': True, 'windows': rows,
+    return {'available': True, 'windows': rows, 'pending_without_window': pending_without_window(ctx, rows),
             'note': 'close_diplo_window {seq} closes one (seq omitted = newest open). A window still waiting for an answer '
                     '(pending_answer) should be answered with answer_proposal instead - closing it may count as declining'}
 

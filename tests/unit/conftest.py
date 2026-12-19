@@ -3,10 +3,18 @@ on the installed game's files fails here too, not only after the push. A test th
 `@pytest.mark.game_files`; it is skipped where the game is not installed."""
 import pytest
 
-from stellaris_mcp import config, localisation
+from stellaris_mcp import config, console, localisation
 
 _REAL_GAME_DIR = config.GAME_DIR
 _table = localisation.table      # the cached function itself: tests put their own table in its place
+
+
+@pytest.fixture(autouse=True)
+def _no_live_export(monkeypatch):
+    """A unit test never makes the running game export its state (the watcher and list_popups do that by themselves)."""
+    def refuse(self, *a, **kw):
+        raise RuntimeError('a unit test asked the live game for an export')
+    monkeypatch.setattr(console.GameConsole, 'dump_gamestate', refuse)
 
 
 def pytest_collection_modifyitems(items):

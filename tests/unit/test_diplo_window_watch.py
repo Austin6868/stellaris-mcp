@@ -116,7 +116,7 @@ def test_the_hook_keeps_the_fields_it_saw_when_the_window_opened():
 
 # ---- the watcher ----
 
-def seen_lines(monkeypatch, capsys, rounds, argv=()):
+def seen_lines(monkeypatch, capsys, rounds, argv=(), kind='diplo_window', pipe=Pipe):
     """Run the watcher over a list of (boot, windows); returns the diplo lines per round."""
     import watch_events
     monkeypatch.setattr(sys, 'argv', ['watch_events.py', *argv])
@@ -125,7 +125,7 @@ def seen_lines(monkeypatch, capsys, rounds, argv=()):
     monkeypatch.setattr(watch_events, 'save_cursor', lambda *a: None)
     out = []
 
-    class Client(Pipe):
+    class Client(pipe):
         def __init__(self, **kw):
             super().__init__()
             self.n = -1
@@ -133,7 +133,7 @@ def seen_lines(monkeypatch, capsys, rounds, argv=()):
         def wait_events(self, after, timeout_ms=0):
             lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
             if self.n >= 0:
-                out.append([x for x in lines if x['type'] == 'diplo_window'])
+                out.append([x for x in lines if x['type'] == kind])
             self.n += 1
             if self.n >= len(rounds):
                 raise KeyboardInterrupt
@@ -169,6 +169,38 @@ def test_watcher_reports_a_window_that_closed_between_two_looks(monkeypatch, cap
 def test_watcher_start_tells_only_what_is_still_open(monkeypatch, capsys):
     """Old closed windows are history; one still open blocks the game and is always worth a line."""
     assert [x['seq'] for x in seen_lines(monkeypatch, capsys, [(1, [win(1, 0), win(2)])])[0]] == [2]
+
+
+class Pending(Pipe):
+    """One proposal from 5 to us (key 88) waits for an answer, one of ours (key 89) waits for theirs."""
+    def request(self, op, **kw):
+        if op == 'diplo_pending':
+            return {'pending': [{'key': 88, 'vtbl_rva': '0x10'}, {'key': 89, 'vtbl_rva': '0x10'}]}
+        return super().request(op, **kw)
+
+
+@pytest.fixture
+def directions(monkeypatch):
+    monkeypatch.setattr(actions_diplomacy, '_proposal_direction',
+                        lambda row, me: {'awaiting_us': row['key'] == 88, 'proposer': 5 if row['key'] == 88 else 0})
+
+
+def test_a_proposal_without_a_window_is_listed(directions):
+    """Minister 2265: an embassy proposal waited for an answer, no window ever opened for it and nothing said so."""
+    r = actions_diplomacy._list_diplo_windows(Ctx(Pending([win(1, 0, key=88), win(2)])))
+    assert [(p['key'], p['proposer']) for p in r['pending_without_window']] == [(88, 5)]
+    assert actions_diplomacy._list_diplo_windows(Ctx(Pending([win(1, status=1, key=88)])))['pending_without_window'] == []
+    assert actions_diplomacy._list_diplo_windows(Ctx(Pipe([win(1)])))['pending_without_window'] == []     # table unreadable
+
+
+def test_watcher_tells_of_a_proposal_without_a_window_once(directions, monkeypatch, capsys):
+    here = (1, [win(1, status=1, key=88)])
+    kw = {'kind': 'diplo_proposal', 'pipe': Pending}
+    r = seen_lines(monkeypatch, capsys, [(1, []), (1, []), (1, []), (1, [])], **kw)
+    assert [len(x) for x in r] == [0, 1, 0, 0]
+    assert r[1][0]['key'] == 88 and r[1][0]['proposer'] == 5 and 'answer_proposal' in r[1][0]['note']
+    # its window opens a moment later: the window's own line is enough
+    assert [len(x) for x in seen_lines(monkeypatch, capsys, [(1, []), here, here], **kw)] == [0, 0, 0]
 
 
 def test_watcher_counts_from_one_again_after_a_core_reload(monkeypatch, capsys):

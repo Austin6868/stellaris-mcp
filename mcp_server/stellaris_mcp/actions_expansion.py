@@ -322,7 +322,7 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
 
 
 @action('colonize', '【会改动游戏，须皇帝在本会话批准】殖民——和扩张规划界面点 Colonize 一样：在恒星基地船坞排一艘殖民船'
-        '（扣 150 食物 + 150 消费品 + 150 合金），造好后自动飞去殖民。dry_run=true 只校验',
+        '（扣的资源 = 殖民船设计的造价，随帝国和设计变，`changes` 里有实际扣的数），造好后自动飞去殖民。dry_run=true 只校验',
         params={'planet_id': '目标星球 ID（list_colony_targets 里的）', 'designation': '规划方向（col_mining / col_city / … ，默认自动）',
                 'starbase_id': '造殖民船的恒星基地（要有船坞），默认 = 我方控制星系里第一个有船坞的', 'species_id': '殖民物种 ID，默认创始物种',
                 'design_id': '殖民船设计 ID，默认本国 colonizer 设计', 'dry_run': '只校验，默认 false'})
@@ -638,7 +638,9 @@ def _queue_stations(ctx, fleet_id, max_stations: int = 6, keep_minerals: float =
 
 
 @action('survey_system', '【会改动游戏】派科学船勘测某个星系——和地图右键"勘测"一样（游戏校验）。'
-        '默认替换这艘船的全部指令（含自动化）；append=true 排在现有队列之后',
+        '默认替换这艘船的全部指令（含自动化）；append=true 排在现有队列之后。'
+        'A system can look surveyed and still need our own survey: the save names one surveyor per body (the first one, often '
+        'another empire), so an accepted order there is right, not a wasted trip',
         params={'fleet_id': '科学船舰队 ID', 'system_id': '目标星系 ID', 'append': '追加到指令队列，默认 false',
                 'dry_run': '只校验，默认 false'})
 def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False) -> dict:

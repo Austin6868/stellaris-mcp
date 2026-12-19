@@ -150,6 +150,7 @@ _FACT_GROUPS_BY_ACTION = {
     'set_war_goal': ('wars',), 'claim_system': ('claims',), 'resettle_pops': ('pops',), 'add_to_fleet_template': ('fleet_templates', 'queue'),
     'queue_move': ('queue_order',), 'queue_cancel': ('queue', 'queue_order'),
     'galactic_community_act': ('resolutions',),
+    **{a: ('colony_settings',) for a in ('set_designation', 'set_planet_automation', 'set_planet_automation_setting')},
     'set_job_limit': ('job_limits',), 'downgrade_starbase': ('starbases',), 'set_monthly_trade': ('monthly_trades',), 'ascend_colony': ('ascension',),
 }
 
@@ -289,6 +290,19 @@ def _facts(s, groups=None) -> dict:
             _g = _pg.get(str(_gid)) or {}
             if _g.get('size') is not None:
                 out['pops'][str(_gid)] = str(round(float(_g.get('size') or 0)))
+    if g('colony_settings'):
+        # what the planet view sets per colony: designation, automation switch and its ticks (minister, campaign 9, 2265:
+        # set_designation worked and came back confirmed: false)
+        _cs = s._section('colony') or {}
+        out['colony_settings'] = {}
+        for _pid, _p in ((s._section('planets') or {}).get('planet') or {}).items():
+            if not isinstance(_p, dict) or str(_p.get('owner')) != me or _p.get('colony') is None:
+                continue
+            _col = _cs.get(str(_p['colony'])) or {}
+            _auto = _col.get('automation') if isinstance(_col.get('automation'), dict) else {}
+            out['colony_settings'][f'planet {_pid}'] = (
+                f"designation={_col.get('final_designation')} "
+                f"automation={','.join(sorted(str(x) for x in _as_list_any(_auto.get('settings'))))}")
     # 舰队模板（大臣 2211 报：加船后 confirmed=false，模板不在对比范围里）
     out['fleet_templates'] = {}
     for _tid in ([str(x) for x in _as_list_any((c.get('fleet_template_manager') or {}).get('fleet_template'))] if g('fleet_templates') else []):

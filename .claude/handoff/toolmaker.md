@@ -1,6 +1,6 @@
 # Tool maker handoff (update at every milestone)
 
-Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
+Last updated: 2026-12-19 (six minister gaps of 2265; see the last entry)
 
 ## Standing instructions from the user (2026-12-14)
 - Goal: win Stellaris. I am the tool maker; the prime-minister session plays (campaign 9, started with `new_game`).
@@ -417,3 +417,8 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 - 2026-12-19, minister's request (exact habitability): op `habitability` plus fields in `list_colony_targets`, `system_survey`,
   `rank_outpost_targets`, `growth_levers`. Core reloaded, 47 health checks pass, 27 of 27 values equal the save. docs/re_notes.md, last section.
   Waiting for the user: whether to colonise Nallo II (planet 4298); do not repeat the question. Nothing in flight.
+
+- 2026-12-19, six minister gaps of 2265 (Python only, no reload): event prices decided on a fresh export, planet settings `confirmed`,
+  `pending_without_window` + watcher line `diplo_proposal`, popup names in the watcher, `colonize` price text, `survey_system` note.
+  docs/re_notes.md, last section. Open: a real proposal without a window, a real new popup in the watcher and `confirmed: true` on a real
+  `set_designation` were not seen yet. Minister must restart `watch_events.py`. Nothing in flight.

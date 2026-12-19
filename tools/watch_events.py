@@ -25,6 +25,8 @@ Diplomacy windows: each round also reads the incoming diplomacy windows (pipe op
 such as a pledge of secret fealty, which list_popups never shows) and prints one line per new window, also when it was closed
 again between two looks. At the start only the windows still open are printed (--include-open: all recorded ones):
 {"type":"diplo_window","seq":3,"action":"...","from":5,"from_name":"...","open":true,"pending_answer":false,"note":"..."}
+A proposal that waits for our answer without any open window is printed once, also at the start:
+{"type":"diplo_proposal","key":"...","action":"...","proposer":5,"proposer_name":"...","note":"..."}
 """
 from __future__ import annotations
 
@@ -52,6 +54,19 @@ def our_snapshot():
         return Snapshot(config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt')
     except Exception:  # noqa: BLE001
         return None
+
+
+def fresh_snapshot():
+    """One new export, for a popup whose text names something: a popup that has just opened is in no dump on disk yet. None in
+    manual mode or when the export fails."""
+    try:
+        from stellaris_mcp import config, console
+        if config.TRIGGER == 'manual':
+            return None
+        console.GameConsole().dump_gamestate()
+    except Exception:  # noqa: BLE001 - the line goes out with the names as written
+        return None
+    return our_snapshot()
 
 
 def our_facts() -> dict | None:
@@ -82,6 +97,13 @@ def describe(ev: dict) -> dict:
         if ev.get('key') and (d.get('desc_variants') or names or events_db.has_commands(ev['key'])):
             snap = our_snapshot()
             ts = events_db.text_scope(snap, ev.get('player_event_id'), d, facts) if snap is not None else None
+            if ts is None and events_db.has_commands(ev['key']):
+                new = fresh_snapshot()
+                if new is not None:
+                    snap, facts = new, events_db.our_facts(new, stockpile=True)
+                    ts = events_db.text_scope(snap, ev.get('player_event_id'), d, facts)
+                if ts is None:
+                    out['names'] = 'not resolved here: run_action list_popups fills them in'
         # the option list follows list_popups: the game's own list, else the event script's trigger / allow
         # (the core's event and the catch-up row carry no option count or keys: one row per option of the definition)
         defs = d.get('options', [])
@@ -191,6 +213,19 @@ def diplo_line(w: dict) -> dict:
     return out
 
 
+class _Ctx:
+    """What the diplomacy readers need of an action context: this watcher's pipe and the dump on disk."""
+
+    def __init__(self, client):
+        self._client = client
+
+    def pipe(self):
+        return self._client
+
+    def snapshot(self, max_age_s=0):
+        return our_snapshot()
+
+
 def main() -> int:
     once = '--once' in sys.argv
     show_repeat = '--include-repeats' in sys.argv
@@ -202,6 +237,8 @@ def main() -> int:
     research_busy: dict = {}   # 领域 → 上一轮是否有在研项目（第一轮只记录，不报）
     research_last: dict = {}   # 领域 → 最近一次看到的在研科技
     windows_seen: tuple = (None, 0)   # (boot, highest window seq already handled)
+    proposals_seen: set = set()       # keys of pending proposals without a window in the round before
+    proposals_told: set = set()       # the ones of them already printed
     while True:
         try:
             r = client.wait_events(after or 0, timeout_ms=5000)
@@ -296,6 +333,16 @@ def main() -> int:
                     emit(diplo_line(x))
                     shown += 1
             windows_seen = (boot, max([last] + [int(x.get('seq') or 0) for x in wins]))
+            # a proposal can wait for us with no window at all (minister 2265: an embassy proposal nobody was told of)
+            waiting = actions_diplomacy.pending_without_window(_Ctx(client), wins)
+            keys = {str(p['key']) for p in waiting}
+            for p in waiting:     # only the second time in a row: its window may open a moment after the proposal arrives
+                if str(p['key']) in proposals_seen - proposals_told:
+                    proposals_told.add(str(p['key']))
+                    emit({'type': 'diplo_proposal', **p, 'note': 'waits for our answer, no window is open for it: '
+                          'run_action answer_proposal {key, accept}'})
+                    shown += 1
+            proposals_seen, proposals_told = keys, proposals_told & keys
         if once and shown:
             return 0
 

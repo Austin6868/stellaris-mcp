@@ -2765,3 +2765,19 @@ from our three other science ships. The same ship was told "There is no route" f
   Two uncolonised planets gave plausible values (ocean: Human 0.8; desert: Namarian 0.9), not compared with the colonise dialog on screen.
 - Used by `list_colony_targets`, `system_survey`, `rank_outpost_targets` (founder species) and `growth_levers` (`habitability_by_species`, from the
   save). Fair play: only for bodies we surveyed. `value_score` still uses the guess. Not seen live: a target in `need_outpost_first`.
+
+## 2026-12-19: six minister gaps of 2265 (v4.6.2, Python only)
+- Prices in events: `resource_stockpile_compare = { resource = energy value >= 1000 }` is now decided for `list_popups` / `answer_event`, only on a
+  snapshot exported for that call (an old one would decide wrongly). `mult`, script variables and a plain `value = N` stay undecided. Verified
+  with two real events against our real stock (`precursor.311` option 0, `preftl.180` option 1: undecided before, True now). Applies only where the
+  game gave no list of shown options of its own.
+- `set_designation`, `set_planet_automation`, `set_planet_automation_setting` came back `confirmed: false` although they worked: no compared fact held
+  them. New fact group `colony_settings` (colony `final_designation` and `automation.settings`, our colonies only). An order that changes nothing
+  still has no change to show: the two automation actions add `read_back_confirmed`.
+- A proposal can wait for our answer with no window ever listed (embassy, 2265). `list_diplo_windows.pending_without_window` names them and
+  `watch_events.py` prints a `diplo_proposal` line once it was seen without a window in two rounds. Not yet seen with a real proposal.
+- `watch_events.py` exports once for a popup whose text names something and which no dump on disk holds yet; otherwise the line says the names are
+  not resolved. Not yet seen with a real popup.
+- `colonize`: the price is that of the colony ship design, not a fixed 150 / 150 / 150. `survey_system`: the save names one surveyor per body (the
+  first), so a system can look surveyed and still need our own survey.
+- Unit tests can no longer trigger a live export (`conftest.py`, `_no_live_export`).

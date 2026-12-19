@@ -232,12 +232,13 @@ def _list_popups(ctx) -> dict:
             except Exception:  # noqa: BLE001
                 continue
         return False
-    if config.TRIGGER != 'manual' and missing(snap):
+    fresh, priced = False, any(events_db.asks_stockpile(p.get('key')) for p in pops)
+    if config.TRIGGER != 'manual' and (priced or missing(snap)):
         try:
-            snap = repin_fresh(ctx)
-        except Exception:  # noqa: BLE001 - the export failed: the text stays as written
+            snap, fresh = repin_fresh(ctx), True
+        except Exception:  # noqa: BLE001 - the export failed: the text stays as written, a price undecided
             pass
-    facts = events_db.our_facts(snap) if snap is not None else None
+    facts = events_db.our_facts(snap, stockpile=fresh) if snap is not None else None
     return {'popups': [_popup_view(p, facts, snap) for p in pops]}
 
 
@@ -260,9 +261,15 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept
     pid = int(player_event_id)
     if pid not in pops:
         raise ValueError(f'没有开着的弹窗 player_event_id={pid}（当前：{sorted(pops)}）')
-    from . import events_db
-    snap = _snap_at_hand(ctx)
-    facts = events_db.our_facts(snap) if snap is not None else None
+    from . import config, events_db
+    from .actions_core import repin_fresh
+    snap, fresh = _snap_at_hand(ctx), False
+    if config.TRIGGER != 'manual' and events_db.asks_stockpile(pops[pid].get('key')):
+        try:
+            snap, fresh = repin_fresh(ctx), True     # whether we can pay is decided on today's stockpile only
+        except Exception:  # noqa: BLE001 - undecided then
+            pass
+    facts = events_db.our_facts(snap, stockpile=fresh) if snap is not None else None
     native = isinstance(pops[pid].get('shown_options'), list)
     view = _popup_view(pops[pid], facts, snap, keep_hidden=True)
     if native:    # the game's list decides; the options it left out stay addressable by index

@@ -266,21 +266,66 @@ def _list_diplomatic_proposals(ctx) -> dict:
             'note': '答复：run_action answer_proposal {key, accept: true/false}，只对 awaiting_us = true 的行。不答复的提案到期会自动作废'}
 
 
+def _country_name(snap, cid):
+    """The shown name of a country in a snapshot; None for no country (-1) or one the snapshot does not have."""
+    from .localisation import render
+    try:
+        c = snap.countries().get(str(cid))
+        return (render(c.get('name')) or None) if isinstance(c, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def diplo_window_rows(pipe, get_snap=None, open_only: bool = False) -> list | None:
+    """The recorded incoming diplomacy windows with the action and both countries named. get_snap: called only when there
+    is a row to name. None when the core cannot list them. Used by list_diplo_windows, lifecycle_status and watch_events."""
+    rows = pipe.request('diplo_windows').get('windows')
+    if rows is None:
+        return None
+    if open_only:
+        rows = [x for x in rows if x.get('open') == 1]
+    snap = None
+    if rows and get_snap is not None:
+        try:
+            snap = get_snap()
+        except Exception:  # noqa: BLE001 - the window is worth reporting without the names
+            snap = None
+    names = action_vtbl_names() if rows else {}
+    for row in rows:
+        vt = hex(int(row.get('action_vtbl_rva') or 0))
+        row['action'] = names.get(vt) or _ACTION_VTBLS.get(vt) or f'unknown ({vt})'
+        for k in ('from', 'to'):
+            row[k + '_name'] = _country_name(snap, row.get(k)) if snap is not None else None
+        # status 1 = still waiting for our answer (same field the pending-proposal table uses)
+        row['pending_answer'] = row.get('status') == 1
+    return rows
+
+
+def fealty_to_us(s, overlord=None) -> list[dict]:
+    """Subjects of other empires that pledged secret fealty to us. The save keeps the flag only on the pledging side: the
+    subject's relation entry towards us has secret_fealty = yes, our own entry has nothing (docs/re_notes.md). Pledges
+    between other empires are not ours to know and are left out."""
+    me = str(s.player_country_id())
+    out = []
+    for cid, c in s.countries().items():
+        if str(cid) == me or not isinstance(c, dict) or _opinion_entry(s, cid, me).get('secret_fealty') != 'yes':
+            continue
+        lord = c.get('overlord')
+        if overlord is not None and str(lord) != str(overlord):
+            continue
+        out.append({'country_id': int(cid), 'name': _country_name(s, cid), 'overlord_id': lord,
+                    'overlord': _country_name(s, lord) if lord is not None else None})
+    return out
+
+
 @action('list_diplo_windows', '外交窗口（只读，读游戏内存）：本核心加载以来打开过的"外交来函"窗口（incoming_diplomacy_view，提案和只有 Ok 的通知，'
         '如对方宣誓秘密效忠），带是否还开着、行动名、双方、状态。这类窗口会让游戏停住，list_popups 看不到',
         params={})
 def _list_diplo_windows(ctx) -> dict:
     """Minister 2328 (campaign 8): a 'Pledge Secret Fealty' notification (Ok only) froze the game; nothing listed it."""
-    r = ctx.pipe().request('diplo_windows')
-    rows = r.get('windows')
+    rows = diplo_window_rows(ctx.pipe(), lambda: ctx.snapshot(86400))
     if rows is None:
-        return {'available': False, 'note': r.get('error') or 'core without the incoming-diplomacy hook (reload the core)'}
-    names = action_vtbl_names()
-    for row in rows:
-        vt = hex(int(row.get('action_vtbl_rva') or 0))
-        row['action'] = names.get(vt) or _ACTION_VTBLS.get(vt) or f'unknown ({vt})'
-        # status 1 = still waiting for our answer (same field the pending-proposal table uses)
-        row['pending_answer'] = row.get('status') == 1
+        return {'available': False, 'note': 'core without the incoming-diplomacy hook (reload the core)'}
     return {'available': True, 'windows': rows,
             'note': 'close_diplo_window {seq} closes one (seq omitted = newest open). A window still waiting for an answer '
                     '(pending_answer) should be answered with answer_proposal instead - closing it may count as declining'}
@@ -759,7 +804,7 @@ def _cbs_of(s, owner_id: str) -> list:
 
 
 @action('list_diplomatic_standing', '外交态势（只读，只看接触过的国家）：每个国家对我方的看法（总值 + 各项修正：谁因为什么喜欢 / 讨厌我们）、'
-        '信任、威胁、协定，以及谁对我们握有宣战理由（casus belli）、我们对谁有',
+        '信任、威胁、协定，以及谁对我们握有宣战理由（casus belli）、我们对谁有；secret_fealty_to_us = 向我方秘密效忠的别国附庸及其宗主',
         params={'country_id': '只看这一个国家（可选）', 'max_age_s': '快照最大陈旧秒数，默认 300'})
 def _list_diplomatic_standing(ctx, country_id=None, max_age_s: float = 300) -> dict:
     from .localisation import render
@@ -799,6 +844,7 @@ def _list_diplomatic_standing(ctx, country_id=None, max_age_s: float = 300) -> d
                      'casus_belli_they_hold_on_us': their_cb, 'casus_belli_we_hold_on_them': sorted(set(ours.get(cid, [])))})
     danger = [r for r in rows if set(r['casus_belli_they_hold_on_us']) - {'cb_proxy_war'}]
     return {'snapshot_date': s.date, 'countries': rows,
+            'secret_fealty_to_us': fealty_to_us(s),
             'watch': [{'country_id': r['country_id'], 'name': r['name'], 'cb': r['casus_belli_they_hold_on_us'],
                        'relation_value': r['relation_value']} for r in danger],
             'note': 'relation_value = 存档 relation_current（两个方向存的是同一个数，不是单方看法；含理念等存档里没有的基础项，'

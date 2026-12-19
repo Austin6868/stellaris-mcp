@@ -21,6 +21,10 @@
 {"type":"war_status","wars":1,"previous":0}——被宣战 / 和平都会报；详情用 run_action list_wars。
 研究：每轮读内存里三个领域的在研队列（管道 op research_queues），某领域由忙变空、且没开自动研究时打一行
 {"type":"research_idle","area":"physics","last_tech":"..."}。
+Diplomacy windows: each round also reads the incoming diplomacy windows (pipe op diplo_windows; proposals and Ok-only notices
+such as a pledge of secret fealty, which list_popups never shows) and prints one line per new window, also when it was closed
+again between two looks. At the start only the windows still open are printed (--include-open: all recorded ones):
+{"type":"diplo_window","seq":3,"action":"...","from":5,"from_name":"...","open":true,"pending_answer":false,"note":"..."}
 """
 from __future__ import annotations
 
@@ -31,7 +35,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mcp_server'))
-from stellaris_mcp import events_db  # noqa: E402
+from stellaris_mcp import actions_diplomacy, events_db  # noqa: E402
 from stellaris_mcp.actions_events import _popup_view  # noqa: E402
 from stellaris_mcp.pipe import BridgeError, PipeClient  # noqa: E402
 
@@ -173,6 +177,20 @@ def emit(obj: dict) -> None:
     print(json.dumps(fit_popup_line(obj), ensure_ascii=False), flush=True)
 
 
+def diplo_line(w: dict) -> dict:
+    """One incoming diplomacy window as an output line, with what to do about it."""
+    out = {'type': 'diplo_window', 'seq': w.get('seq'), 'action': w.get('action'), 'from': w.get('from'),
+           'from_name': w.get('from_name'), 'open': w.get('open') == 1, 'pending_answer': bool(w.get('pending_answer'))}
+    if out['pending_answer']:
+        out['key'] = w.get('key')
+        out['note'] = 'waits for our answer: run_action list_diplomatic_proposals, then answer_proposal {key, accept}'
+    else:
+        out['note'] = ('a notice without an answer; ' + ('close it with run_action close_diplo_window {seq}. ' if out['open'] else
+                                                         'it is closed already. ')
+                       + 'What changed: list_diplomatic_standing (secret_fealty_to_us) and list_war_options')
+    return out
+
+
 def main() -> int:
     once = '--once' in sys.argv
     show_repeat = '--include-repeats' in sys.argv
@@ -183,6 +201,7 @@ def main() -> int:
     wars_seen: int | None = None
     research_busy: dict = {}   # 领域 → 上一轮是否有在研项目（第一轮只记录，不报）
     research_last: dict = {}   # 领域 → 最近一次看到的在研科技
+    windows_seen: tuple = (None, 0)   # (boot, highest window seq already handled)
     while True:
         try:
             r = client.wait_events(after or 0, timeout_ms=5000)
@@ -264,6 +283,19 @@ def main() -> int:
             if busy:
                 research_last[a] = info.get('tech')
             research_busy[a] = busy
+        # incoming diplomacy windows (minister 2264: a pledge of secret fealty was never reported and lapsed)
+        try:
+            wins = actions_diplomacy.diplo_window_rows(client, our_snapshot) or []
+        except (BridgeError, OSError):
+            wins = None
+        if wins is not None:
+            start = windows_seen[0] is None and '--include-open' not in sys.argv
+            last = windows_seen[1] if windows_seen[0] == boot else 0    # a new core counts from 1 again
+            for x in sorted(wins, key=lambda x: int(x.get('seq') or 0)):
+                if int(x.get('seq') or 0) > last and (not start or x.get('open') == 1):
+                    emit(diplo_line(x))
+                    shown += 1
+            windows_seen = (boot, max([last] + [int(x.get('seq') or 0) for x in wins]))
         if once and shown:
             return 0
 

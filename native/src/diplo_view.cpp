@@ -25,6 +25,9 @@ struct Rec {
     const void* view_vtbl = nullptr;
     void* action = nullptr;
     const void* action_vtbl = nullptr;
+    uint32_t from = 0xffffffffu;  // read before the window was built: the game frees the action of an Ok-only window
+    uint32_t to = 0xffffffffu;
+    uint64_t key = 0;
 };
 
 std::mutex g_m;
@@ -41,23 +44,44 @@ const void* read_vtbl(void* obj) {
     }
 }
 
+// sender +0x20, recipient +0x24, status +0x28, pending-table key +0x30; untouched outputs when unreadable
+bool read_fields(const void* action, uint32_t* from, uint32_t* to, uint32_t* status, uint64_t* key) {
+    __try {
+        if (!action) return false;
+        auto* a = static_cast<const uint8_t*>(action);
+        const uint32_t f = *reinterpret_cast<const uint32_t*>(a + 0x20), t = *reinterpret_cast<const uint32_t*>(a + 0x24);
+        const uint32_t st = *reinterpret_cast<const uint32_t*>(a + 0x28);
+        const uint64_t k = *reinterpret_cast<const uint64_t*>(a + 0x30);
+        *from = f;
+        *to = t;
+        *status = st;
+        *key = k;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void* __fastcall open_detour(void* ui, void* action, uint8_t flag, void* extra) {
-    void* view = g_orig(ui, action, flag, extra);
     Rec r{};
-    r.view = view;
-    r.view_vtbl = read_vtbl(view);
+    uint32_t status = 0xffffffffu;
     r.action = action;
     r.action_vtbl = read_vtbl(action);
+    read_fields(action, &r.from, &r.to, &status, &r.key);
+    void* view = g_orig(ui, action, flag, extra);
+    r.view = view;
+    r.view_vtbl = read_vtbl(view);
     {
         std::lock_guard lk(g_m);
         r.seq = ++g_seq;
         g_recs.push_back(r);
         while (g_recs.size() > 32) g_recs.pop_front();
     }
-    bridge::log::write("incoming diplomacy view #%llu: view vtbl rva 0x%llx, action vtbl rva 0x%llx",
+    bridge::log::write("incoming diplomacy view #%llu: view vtbl rva 0x%llx, action vtbl rva 0x%llx, from %u to %u, status %d",
                        (unsigned long long)r.seq,
                        (unsigned long long)(r.view_vtbl ? reinterpret_cast<uintptr_t>(r.view_vtbl) - exe_base() : 0),
-                       (unsigned long long)(r.action_vtbl ? reinterpret_cast<uintptr_t>(r.action_vtbl) - exe_base() : 0));
+                       (unsigned long long)(r.action_vtbl ? reinterpret_cast<uintptr_t>(r.action_vtbl) - exe_base() : 0), r.from, r.to,
+                       (int)status);
     return view;
 }
 
@@ -72,19 +96,13 @@ int is_open(const Rec& r) {
     }
 }
 
-void action_fields(const Rec& r, uint32_t* from, uint32_t* to, uint32_t* status, uint64_t* key) {
-    *from = *to = *status = 0xffffffffu;
-    *key = 0;
-    __try {
-        // the action object may be gone once the window closed: only read it while its vtable is unchanged
-        if (!r.action || read_vtbl(r.action) != r.action_vtbl) return;
-        auto* a = static_cast<uint8_t*>(r.action);
-        *from = *reinterpret_cast<uint32_t*>(a + 0x20);
-        *to = *reinterpret_cast<uint32_t*>(a + 0x24);
-        *status = *reinterpret_cast<uint32_t*>(a + 0x28);
-        *key = *reinterpret_cast<uint64_t*>(a + 0x30);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
+// The action's status now. False when the object is gone (the game frees it, sometimes before the window closes) or its
+// memory holds another action; the caller then has no status, never the one from the moment the window opened.
+bool live_status(const Rec& r, uint32_t* status, uint64_t* key) {
+    uint32_t from = 0xffffffffu, to = 0xffffffffu;
+    if (!r.action || !r.action_vtbl || read_vtbl(r.action) != r.action_vtbl) return false;
+    if (!read_fields(r.action, &from, &to, status, key)) return false;
+    return from == r.from && to == r.to;
 }
 
 // view->vtbl[0x38](view) under SEH (kept apart: __try cannot share a function with objects that need unwinding)
@@ -119,9 +137,11 @@ std::string list_json() {
     std::string s = "[";
     bool first = true;
     for (const Rec& r : recs) {
-        uint32_t from, to, status;
-        uint64_t key;
-        action_fields(r, &from, &to, &status, &key);
+        uint32_t status_now = 0xffffffffu;
+        uint64_t key_now = 0;
+        const bool live = live_status(r, &status_now, &key_now);
+        const uint32_t status = live ? status_now : 0xffffffffu;
+        const uint64_t key = live ? key_now : r.key;
         char b[400];
         snprintf(b, sizeof b,
                  "%s{\"seq\":%llu,\"open\":%d,\"view_vtbl_rva\":%llu,\"action_vtbl_rva\":%llu,\"from\":%lld,\"to\":%lld,"
@@ -129,7 +149,7 @@ std::string list_json() {
                  first ? "" : ",", (unsigned long long)r.seq, is_open(r),
                  (unsigned long long)(r.view_vtbl ? reinterpret_cast<uintptr_t>(r.view_vtbl) - exe_base() : 0),
                  (unsigned long long)(r.action_vtbl ? reinterpret_cast<uintptr_t>(r.action_vtbl) - exe_base() : 0),
-                 from == 0xffffffffu ? -1LL : (long long)from, to == 0xffffffffu ? -1LL : (long long)to,
+                 r.from == 0xffffffffu ? -1LL : (long long)r.from, r.to == 0xffffffffu ? -1LL : (long long)r.to,
                  status == 0xffffffffu ? -1LL : (long long)status, (unsigned long long)key);
         s += b;
         first = false;

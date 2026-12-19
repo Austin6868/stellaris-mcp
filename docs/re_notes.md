@@ -2740,3 +2740,18 @@ from our three other science ships. The same ship was told "There is no route" f
 - Not proven: that the missing route causes the wrong text; why Cervantes gets this text and the other nine get "no route".
 - Unexplained: why the game finds no route from Dimm. `_route` finds one through Twax'Ihdar and Tendor space, and the save shows
   `borders = yes` with both, so `find_route` and the route check of `move_fleet` can be too optimistic for such a ship.
+
+## 2026-12-19: an Ok-only diplomacy window was missed, and where a secret pledge is stored (v4.6.2)
+- Minister 2264.12: the "Pledge Secret Fealty" window (see "Incoming diplomacy windows" above) came and went with sender, recipient
+  and status -1. The fields were read AFTER the opener returned; for an Ok-only window the action object was already unreadable or
+  replaced by then. `diplo_view.cpp` now reads vtable, sender +0x20, recipient +0x24 and key +0x30 BEFORE calling the original, and a
+  status is reported only while the same action is still there (so a dead window is never "waiting for an answer").
+  Built and loaded is not proof: the capture is UNVERIFIED until the next real window (look for "from N to M" in the bridge log line).
+- `watch_events.py` prints one `diplo_window` line per new window, also when it is already closed again; `wait_month.py` names open
+  windows when the date stops; `lifecycle_status.open_diplo_windows` is None when the bridge could not be asked.
+- Storage (verified in a 2264.07 save): the pledge is only on the PLEDGING subject's side, `relations_manager.relation[]` entry with
+  `country=<us>` and `secret_fealty=yes`. Our own relation entry has nothing. `list_diplomatic_standing.secret_fealty_to_us` and
+  `list_war_options.subjects_pledged_to_us` read it.
+- A pledge can be withdrawn without any window that we noticed (pledged 2264.01.09, gone 2264.12.09): check it before planning `wg_allegiance`.
+- `list_war_options` now tries every goal in common/war_goals (the fixed list lacked `wg_allegiance`). About 65 goals are refused with
+  no text: only their number is returned. A pact or truce refuses all goals with one sentence: returned as "every war goal".

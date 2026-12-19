@@ -77,7 +77,7 @@ def nap(prev, cur, target):
     return min(5.0, max(1.0, (left - 3) / rate * 0.5))
 
 STOP_NOTES = {
-    'paused': '(STOPPED: the game paused itself, usually an event popup - check list_popups)',
+    'paused': '(STOPPED: the game paused itself, usually an event popup - check list_popups, then list_diplo_windows)',
     'frozen': '(STALLED: the date was read but did not move for %d s although the game reports running)',
     'no_date': '(NO DATE: no date could be read for %d s; the game may have advanced - read the date before acting)',
 }
@@ -129,13 +129,15 @@ async def console(s, line):
 
 
 async def game_status(s):
-    """(paused, open_popups) from the game: its own pause flag (True / False / None when unreadable) and how many
-    event popups are open (None when unknown). Reads: ~1 ms on the main thread."""
+    """(paused, open_popups, windows) from the game: its own pause flag (True / False / None when unreadable), how many
+    event popups are open and the open incoming diplomacy windows (both None when unknown). Reads: ~1 ms on the main
+    thread."""
     j = await _json_tool(s, 'run_action', {'name': 'lifecycle_status'})
     if 'paused' not in j and isinstance(j.get('result'), dict):
         j = j['result']
-    v, n = j.get('paused'), j.get('open_popups')
-    return (v if isinstance(v, bool) else None), (n if isinstance(n, int) and not isinstance(n, bool) else None)
+    v, n, w = j.get('paused'), j.get('open_popups'), j.get('open_diplo_windows')
+    return ((v if isinstance(v, bool) else None), (n if isinstance(n, int) and not isinstance(n, bool) else None),
+            (w if isinstance(w, list) else None))
 
 
 async def paused_flag(s):
@@ -149,8 +151,17 @@ def popup_note(n):
     return '(%d popup%s open - check list_popups)' % (n, '' if n == 1 else 's')
 
 
-def end_line(start, end, note, popups):
-    return ' '.join(x for x in ('paused', str(start), '->', str(end), note, popup_note(popups)) if x)
+def window_note(windows):
+    """Open incoming diplomacy windows (a proposal, or a notice with only Ok). list_popups does not show these."""
+    if not windows:
+        return ''
+    one = ['%s from %s%s' % (w.get('action'), w.get('from_name') or w.get('from'),
+                             ', waits for an answer' if w.get('pending_answer') else '') for w in windows]
+    return '(diplomacy window open: %s - check list_diplo_windows)' % '; '.join(one)
+
+
+def end_line(start, end, note, popups, windows=None):
+    return ' '.join(x for x in ('paused', str(start), '->', str(end), note, popup_note(popups), window_note(windows)) if x)
 
 
 async def main():
@@ -197,7 +208,8 @@ async def main():
                 note = STOP_NOTES[why]
                 if '%d' in note:
                     note %= int(time.time() - (watch.changed_at if why == 'frozen' else watch.read_at))
-            print(end_line(start, end or watch.last, note, (await game_status(s))[1]))
+            _, popups, windows = await game_status(s)
+            print(end_line(start, end or watch.last, note, popups, windows))
 
 if __name__ == '__main__':
     cli(sys.argv[1:])

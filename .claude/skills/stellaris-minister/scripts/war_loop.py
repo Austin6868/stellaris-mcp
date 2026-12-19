@@ -285,7 +285,7 @@ def main():
             wins = [w for w in (A._list_diplo_windows(ctx).get("windows") or []) if w.get("open") == 1]
             if wins:
                 out.append("incoming diplomacy window(s) open: " + "; ".join(
-                    f"#{w['seq']} {w.get('action')} from {w.get('from')}" + (" (waits for an answer)" if w.get("pending_answer") else "")
+                    f"#{w['seq']} {w.get('action')} from {w.get('from_name') or w.get('from')}" + (" (waits for an answer)" if w.get("pending_answer") else "")
                     for w in wins) + " - close_diplo_window {seq} / answer_proposal")
         except Exception as e:  # noqa: BLE001
             print(f"diplo_windows failed: {e}")

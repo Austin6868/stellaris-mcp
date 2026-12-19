@@ -623,12 +623,6 @@ def _enact_decision(ctx, planet_id, decision: str, dry_run: bool = False) -> dic
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 
-_WAR_GOALS_PLAYER = ['wg_conquest', 'wg_subjugation', 'wg_humiliation', 'wg_tribute', 'wg_independence', 'wg_end_threat',
-                     'wg_plunder', 'wg_force_ideology', 'wg_counterattack', 'wg_cleansing', 'wg_absorption', 'wg_assimilation',
-                     'wg_megacorp_subjugate', 'wg_expel_corp', 'wg_hostile_takeover', 'wg_take_galatron', 'wg_impose_ideology',
-                     'wg_ideological_subjugation', 'wg_proxy_war', 'wg_bring_into_the_fold', 'wg_wipe_them_out']
-
-
 def _war_backers(s, cid: str) -> list[dict]:
     """对 cid 宣战时可能被拉进战争的国家（存档关系，和外交界面能看到的一致）：
     防御协定 defensive_pact、同盟 alliance、联邦成员 / 准成员、宗主 overlord、附庸 subjects；再加这些国家各自的附庸（附庸跟宗主参战）。
@@ -701,19 +695,33 @@ def _list_war_options(ctx, country_id) -> dict:
     if cid not in s.known_country_ids():
         raise ValueError(f'国家 {cid} 还没接触过')
     pipe = ctx.pipe()
-    ok, no = [], {}
-    for g in _WAR_GOALS_PLAYER:
+    defs = _war_goal_defs()
+    if not defs:
+        raise ValueError('could not read common/war_goals from the game folder: no war goal was tried')
+    ok, no, silent = [], {}, []
+    for g, d in sorted(defs.items()):     # every goal the game files have: a fixed list left wg_allegiance out (minister 2264)
+        if not d['dlc_ok']:
+            continue
         r = pipe.request('declare_war', target_country=int(cid), war_goal=g, dry_run=True)
         if r.get('game_ok'):
             ok.append(g)
         else:
             why = (r.get('output') or '').replace('game rejected the proposal: ', '')
-            if why != 'unknown war goal':
-                no[g] = why
-    return {'country_id': int(cid), 'can_declare_with': ok, 'cannot': no,
+            why = why.strip().removesuffix(' Never')      # the game's word for a goal nobody can pick: says nothing
+            if 'no reason text' in why or why in ('', 'Never'):
+                silent.append(g)
+            elif why != 'unknown war goal':
+                # one line per reason: a pact or truce refuses every goal with the same sentence, and a trigger tree runs to pages
+                no.setdefault(why if len(why) <= 160 else why[:160] + '...', []).append(g)
+    blanket = next((k for k in no if not ok and not silent and all(x.startswith(k) for x in no)), None)
+    if blanket:     # a pact or a truce stands in front of every goal: one line, not the whole list
+        no = {blanket: 'every war goal'}
+    return {'country_id': int(cid), 'can_declare_with': ok, 'cannot': no, 'refused_without_reason_n': len(silent),
+            'subjects_pledged_to_us': actions_diplomacy.fealty_to_us(s, overlord=cid),
             'likely_joiners': _war_backers(s, cid),
-            'note': 'likely_joiners = 对方的防御协定 / 同盟 / 联邦 / 宗主 / 附庸（及其附庸），宣战后多半会一起打你，先比一比军力（list_countries / get_diplomacy）。'
+            'note': 'cannot = {被拒原因: [战争目标]}。likely_joiners = 对方的防御协定 / 同盟 / 联邦 / 宗主 / 附庸（及其附庸），宣战后多半会一起打你，先比一比军力（list_countries / get_diplomacy）。'
                     'wg_conquest = 拿走宣称过的星系（先 claim_system 宣称对方的星系）；wg_subjugation = 附庸；wg_humiliation = 羞辱（要先宣布对手 / 宿敌）。'
+                    'wg_allegiance = 把向我方秘密效忠的附庸（subjects_pledged_to_us）从它的宗主手里接过来：对宗主宣战，没有这样的附庸就不能用。'
                     '宣战：run_action declare_war {country_id, war_goal}'}
 
 

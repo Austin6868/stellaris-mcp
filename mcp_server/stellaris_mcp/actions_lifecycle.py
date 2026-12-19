@@ -3,7 +3,7 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
-from . import actions_advisor, actions_alerts, actions_fleets, actions_reports
+from . import actions_advisor, actions_alerts, actions_diplomacy, actions_fleets, actions_reports
 from .actions_core import action
 
 
@@ -42,13 +42,25 @@ def _all_saves() -> list:
 
 @action('lifecycle_status', 'Read-only: where the game is. state = in_game / front_end (main menu) / other (loading), and '
         'in_game = true when a campaign is running (session setup check); paused = the game\'s own flag; '
-        'open_popups = how many event popups are open (null when unknown)')
+        'open_popups = how many event popups are open (null when unknown); open_diplo_windows = incoming diplomacy windows '
+        'that are open, which list_popups does not show (null when unknown)')
 def _lifecycle_status(ctx) -> dict:
     st = _lifecycle(ctx.pipe())
     state = st.get('state') or 'unknown'
     paused = st.get('paused')  # read from the game's own flag; None outside a game or on a core without the signature
     return {'state': state, 'in_game': state == 'in_game', 'paused': paused if isinstance(paused, bool) else None,
-            'open_popups': _open_popups(ctx.pipe()) if state == 'in_game' else None}
+            'open_popups': _open_popups(ctx.pipe()) if state == 'in_game' else None,
+            'open_diplo_windows': _open_diplo_windows(ctx) if state == 'in_game' else None}
+
+
+def _open_diplo_windows(ctx):
+    """The open incoming diplomacy windows, named; None when they cannot be read. They stop the game like a popup."""
+    try:
+        rows = actions_diplomacy.diplo_window_rows(ctx.pipe(), lambda: ctx.snapshot(86400), open_only=True)
+    except Exception:  # noqa: BLE001 - the status stays readable without them
+        return None
+    keep = ('seq', 'action', 'from', 'from_name', 'pending_answer')
+    return None if rows is None else [{k: x.get(k) for k in keep} for x in rows]
 
 
 def _open_popups(pipe):

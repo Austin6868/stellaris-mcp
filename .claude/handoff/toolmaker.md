@@ -409,3 +409,7 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 - 2026-12-19 (merged, Python only): "Already surveyed!" to one cut-off science ship no longer marks a system finished, and a refused
   `survey_system` names the ships the game would accept (checked live by dry run). Open: why the game has no route from Dimm (459) when
   `_route` has one. docs/re_notes.md, last section.
+
+- 2026-12-19, minister's 2264.12 report (missed "Pledge Secret Fealty"): window sender captured before the opener runs, watcher line per
+  window, `open_diplo_windows` in `lifecycle_status`, pledges in `list_diplomatic_standing` / `list_war_options`, every war goal tried.
+  Open: the native capture is unverified until the next real window (bridge log "from N to M"). Minister must restart `watch_events.py`.

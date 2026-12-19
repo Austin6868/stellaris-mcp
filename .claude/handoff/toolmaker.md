@@ -398,3 +398,7 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 - Seen in play by the minister, 2257.05.02: an automated constructor goes on to a second station by itself; the robot plant on Las Veredas
   (planet 239) assembles pops (+2 in a month); `likely_reason` named a subject correctly. Still to be seen: an appended survey starting
   once the orders before it are done, Ganges finishing its whole station queue, the next action.1 greeting answered without force.
+
+- 2026-12-18, dig sites and reload while hidden (merged, core live): `list_dig_sites` / `excavate_site` / todo `dig_sites_waiting`; the
+  core finds a game window the dock hides, seen on a real reload (health 46/46); `reload_core.py` exits 4 when the dispatcher is not
+  ready. Still to be seen: a real excavation order (only dry runs so far). docs/re_notes.md, the two last sections. Nothing in flight.

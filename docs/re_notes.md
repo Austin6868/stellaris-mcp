@@ -2707,9 +2707,10 @@ The reload at 22:32 left the new core without its main-thread dispatcher: `enum_
 hidden the game because another program was in front. The pipe thread tries for 120 s before it opens the pipe, so `reload_core.py` gave up
 after 30 s; the pipe came up at about 22:35 with `dispatcher_ready: false`, and every later request looks for the window again.
 - The lookup now also takes a hidden, unowned `SDL_app` window once it has been hidden for 3 s (a cold start creates the window before it
-  shows it). Built and statically checked only, until a reload with the game hidden has been seen to work.
+  shows it). Verified 2026-12-18 23:05: one reload with the game hidden throughout; the window was found 8.6 s after it was released and
+  the health check passed 46 of 46.
 - `reload_core.py` refuses to unload a core whose dispatcher is not ready: the hooks would come off on the pipe thread.
 
 ## 2026-12-18: excavating an archaeological site
 The player's order is the command at `kExcavateSiteCmd` (layout in `native/src/signatures.h`). `list_dig_sites` and `excavate_site` use it.
-Static and unit-tested only so far. Unknown: whether the game's validator looks at the site's `visible_to`; the Python layer filters on it.
+Dry runs on a live game (2258.05.02): the game accepted an open site for all three science ships. No real order has been sent yet. Unknown: whether the game's validator looks at the site's `visible_to`; the Python layer filters on it.

@@ -70,3 +70,64 @@ def test_whatever_reads_the_games_pixels_asks_for_a_hold_first():
     body = src[src.index('def new_game_from_menu'):]
     assert 'hold_shown(' in body and body.index('hold_shown(') < body.index('grab(')
     assert 'wait_shown(' in body and body.index('wait_shown(') < body.index('grab(')
+
+
+class _FakeUser32:
+    """One game window whose visibility anybody may change behind the dock's back."""
+
+    def __init__(self):
+        self.visible = True
+
+    def ShowWindow(self, _hwnd, how):
+        self.visible = how != WL.SW_HIDE
+
+    def IsWindowVisible(self, _hwnd):
+        return self.visible
+
+
+def _dock(monkeypatch, tmp_path):
+    import window_dock
+    u, style = _FakeUser32(), {'button': True}
+    monkeypatch.setattr(WL, 'user32', u)
+    monkeypatch.setattr(WL, 'set_taskbar_button', lambda _h, shown: style.update(button=shown))
+    monkeypatch.setattr(WL, 'has_taskbar_button', lambda _h: style['button'])
+    monkeypatch.setattr(WL, 'enable_grips', lambda _h: None)
+    monkeypatch.setattr(WL, 'dock_state_file', lambda env=None: tmp_path / 'dock_state.json')
+    d = window_dock.Dock(1)
+    d.game = 2
+    return d, u, style
+
+
+def test_a_game_that_shows_itself_again_is_hidden_again(monkeypatch, tmp_path):
+    """User, 2026-12-18: "the game is showing up in another window again". The dock acted on mode changes only, so a game
+    window shown by anything else stayed on screen for as long as the user was in another program."""
+    d, u, _ = _dock(monkeypatch, tmp_path)
+    d.apply('hidden')
+    assert not u.visible
+    u.visible = True
+    d.apply('hidden')
+    assert not u.visible
+    assert 'repaired' in (tmp_path / 'dock_log.txt').read_text(encoding='utf-8')
+
+
+def test_a_docked_game_that_lost_its_state_gets_it_back(monkeypatch, tmp_path):
+    d, u, style = _dock(monkeypatch, tmp_path)
+    d.apply('docked')
+    assert u.visible and not style['button']
+    u.visible, style['button'] = False, True
+    d.apply('docked')
+    assert u.visible and not style['button']
+
+
+def test_an_undisturbed_window_is_left_alone_and_the_log_stays_small(monkeypatch, tmp_path):
+    d, _u, _ = _dock(monkeypatch, tmp_path)
+    d.apply('docked')
+    before = (tmp_path / 'dock_log.txt').read_text(encoding='utf-8')
+    d.settled = 'kept'
+    for _ in range(5):
+        d.apply('docked')
+    assert d.settled == 'kept' and (tmp_path / 'dock_log.txt').read_text(encoding='utf-8') == before
+    for i in range(3000):
+        d.log(f'line {i}')
+    text = (tmp_path / 'dock_log.txt').read_text(encoding='utf-8')
+    assert len(text) < 80_000 and 'line 2999' in text

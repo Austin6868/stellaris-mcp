@@ -40,6 +40,7 @@ MUTEX_NAME = 'stellaris_mcp_window_dock'
 STOP_EVENT_NAME = 'stellaris_mcp_window_dock_stop'
 POLL_S = 0.05
 GAME_GONE_GRACE_S = 90.0                    # the game re-creates its window while loading: wait before giving up
+LOG_MAX = 60_000                            # bytes of dock_log.txt before the older half goes
 ERROR_ALREADY_EXISTS = 183
 EVENT_MODIFY_STATE = 0x0002
 WAIT_OBJECT_0 = 0
@@ -95,8 +96,12 @@ class Dock:
         self.caption_checked = 0.0                              # last look at a captioned game window
         self.away = False                                       # another program is in front: game hidden
         self.other_since: float | None = None
+        self.repair_logged = 0.0
+        self.front_key: tuple | None = None
+        self.front = ''                                         # program in front at the last look, for the log
         self.published: tuple | None = None                     # what dock_state.json says
         self.state_file = wl.dock_state_file()
+        self.log_file = self.state_file.with_name('dock_log.txt')
 
     def alive(self, hwnd: int | None) -> bool:
         return bool(hwnd) and bool(wl.user32.IsWindow(hwnd))
@@ -117,9 +122,37 @@ class Dock:
         return wl.dock_continues(bool(self.game), self.alive(self.chat), bool(self.fixed_chat), gone_s,
                                  GAME_GONE_GRACE_S)
 
+    def log(self, text: str) -> None:
+        """Mode changes and repairs with the program in front: "the game showed up" can be looked up afterwards."""
+        try:
+            if self.log_file.exists() and self.log_file.stat().st_size > LOG_MAX:
+                self.log_file.write_bytes(self.log_file.read_bytes()[-LOG_MAX // 2:])
+            with self.log_file.open('a', encoding='utf-8') as f:
+                f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {text}\n')
+        except OSError:
+            pass
+
+    def drift(self) -> str:
+        """What somebody else (the game itself, another tool) changed about the window since `apply`; '' = nothing."""
+        visible = bool(wl.user32.IsWindowVisible(self.game))
+        if self.mode == 'hidden':
+            return 'the hidden game was shown' if visible else ''
+        if self.mode == 'docked':
+            if not visible:
+                return 'the docked game was hidden'
+            return 'the docked game had its taskbar button back' if wl.has_taskbar_button(self.game) else ''
+        return ''
+
     def apply(self, mode: str) -> None:
         if mode == self.mode:
-            return
+            drift = self.drift()
+            if not drift:
+                return
+            if time.time() - self.repair_logged > 5:            # a repair that does not hold comes back every step
+                self.repair_logged = time.time()
+                self.log(f'repaired: {drift}; in front: {self.front}')
+        else:
+            self.log(f'{self.mode} -> {mode}; in front: {self.front}')
         u = wl.user32
         if mode == 'hidden':
             u.ShowWindow(self.game, wl.SW_HIDE)
@@ -177,6 +210,9 @@ class Dock:
             u.GetWindowThreadProcessId(fg, ctypes.byref(pid))
             u.GetClassNameW(fg, cls, 128)
         kind = wl.foreground_kind(pid.value, cls.value, ours)
+        if (pid.value, cls.value) != self.front_key:            # the program's name costs a process lookup
+            self.front_key = (pid.value, cls.value)
+            self.front = f'{kind} {keyboard._process_name(pid.value) if pid.value else "-"} {cls.value}'
         now = time.time()
         self.other_since = (self.other_since or now) if kind == 'other' else None
         self.away = wl.away_step(self.away, kind, now - self.other_since if self.other_since else 0.0)

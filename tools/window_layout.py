@@ -437,6 +437,12 @@ def set_taskbar_button(hwnd: int, shown: bool) -> bool:
     return True
 
 
+def has_taskbar_button(hwnd: int) -> bool:
+    """Whether the window style gives it its own taskbar / Alt-Tab entry (see `set_taskbar_button`)."""
+    ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    return not ex & WS_EX_TOOLWINDOW or bool(ex & WS_EX_APPWINDOW)
+
+
 def stack_behind(hwnd: int, front: int) -> None:
     """Put hwnd directly behind `front` in the z-order, without activating it."""
     user32.SetWindowPos(hwnd, front, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING)

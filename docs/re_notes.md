@@ -2674,6 +2674,9 @@ Minister gap (2256): `survey_system append=true` replaced the whole queue, yet c
 - A paused order with `append` now also compares the fleet's queue before and after (`queue_replaced_warning` when queued ids are gone).
 - A queued project is `collect_data_fleet_order = { special_project = <id> ... }` in the save, seen on constructor 2 (project 19) behind
   three build orders. That is the first real proof that `research_project append` queues.
+- Verified on a real order (2256.06.02, paused, after the reload): a survey with append on a science ship with 22 queued orders gave 43;
+  the old ones (order ids 64-85) kept their place, the new ones are 86-106, and the current order did not change. `queued_orders_rest`
+  in the fleet lists now sums up what comes after the first 8.
 - Dropped construction orders carry `taken_by` when another empire owns the system now. Vhallas: influence went from 79 (2256.02.08) to
   262 (2256.03.20), which would fit a refund of the 180 paid; the moment itself was not watched.
 

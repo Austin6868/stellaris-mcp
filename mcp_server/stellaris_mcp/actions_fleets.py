@@ -30,7 +30,7 @@ def _fleet_orders(ctx, include_stations: bool = False, fleet_id=None) -> dict:
         if wanted is not None and str(f['fleet_id']) not in wanted:
             continue
         row = {k: f[k] for k in ('fleet_id', 'name', 'class', 'order', 'sub_order', 'heading_to')}
-        row.update({k: f[k] for k in ('order_target', 'queued_orders_n', 'queued_orders', 'mia',
+        row.update({k: f[k] for k in ('order_target', 'queued_orders_n', 'queued_orders', 'queued_orders_rest', 'mia',
                                            'movement', 'arrives', 'arrives_in_days', 'position') if k in f})
         ships = (fleets_sec.get(str(f['fleet_id'])) or {}).get('ships') or []
         ships = ships if isinstance(ships, (list, tuple)) else [ships]

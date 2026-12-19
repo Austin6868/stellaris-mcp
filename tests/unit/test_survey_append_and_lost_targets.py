@@ -87,3 +87,16 @@ def test_dropped_order_names_the_empire_that_took_the_system():
     assert 'Nharr' not in A._with_present_owner(_Map('12', contacts=('0',)), [d])[0]['taken_by']
     # an owner from an earlier report is not kept once the system is free again
     assert 'taken_by' not in A._with_present_owner(_Map(None), [dict(d, taken_by='X')])[0]
+
+
+def test_the_cut_off_part_of_a_long_queue_is_summed_up():
+    """A 43-order survey queue showed its first 8 orders only: an appended survey could not be checked (minister, 2256.06)."""
+    from stellaris_mcp.gamestate import Snapshot
+    rows = ([{'order': 'survey_planet_order', 'system': 'Lothandra', 'planet_id': i} for i in range(3)]
+            + [{'order': 'research_anomaly_order', 'system': 'Zed'}]
+            + [{'order': 'survey_planet_order', 'system': 'Elissa', 'planet_id': i} for i in range(21)]
+            + [{'order': 'build_orbital_station_order', 'class': 'shipclass_starbase', 'system': 'Elissa'}, {'order': 'move_order'}])
+    assert Snapshot._queue_rest(rows) == ['3x survey_planet_order in Lothandra', '1x research_anomaly_order in Zed',
+                                          '21x survey_planet_order in Elissa',
+                                          '1x build_orbital_station_order (shipclass_starbase) in Elissa', '1x move_order']
+    assert Snapshot._queue_rest([]) == []

@@ -556,6 +556,18 @@ class Snapshot:
         rows.sort(key=lambda r: r[:2])
         return [self._order_row(name, n) for _, _, name, n in rows]
 
+    @staticmethod
+    def _queue_rest(rows: list[dict]) -> list[str]:
+        """The orders after the listed ones, in sequence: neighbours of the same kind in the same system become one line."""
+        runs = []
+        for r in rows:
+            what = r['order'] + (f" ({r['class']})" if r.get('class') else '') + (f" in {r['system']}" if r.get('system') else '')
+            if runs and runs[-1][1] == what:
+                runs[-1][0] += 1
+            else:
+                runs.append([1, what])
+        return [f'{n}x {what}' for n, what in runs]
+
     _MIA_WHAT = {'mia_emergency_ftl': 'emergency FTL', 'mia_return_home': 'returning home after a retreat'}
 
     def fleets_of(self, cid: str, include_stations: bool = False, _skip_fog: bool = False) -> list[dict]:
@@ -627,6 +639,8 @@ class Snapshot:
                 # the whole queue can be 20 survey orders: the count is exact, the list is the next few
                 out[-1]['queued_orders_n'] = len(queued)
                 out[-1]['queued_orders'] = queued[:self._QUEUE_SHOWN]
+                if len(queued) > self._QUEUE_SHOWN:
+                    out[-1]['queued_orders_rest'] = self._queue_rest(queued[self._QUEUE_SHOWN:])
         return out
 
     # ---------------- 领土 / 前哨目标 ----------------

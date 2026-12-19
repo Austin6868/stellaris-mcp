@@ -907,6 +907,15 @@ inline constexpr const char* kAnomalyResearchCmd =
     "C7 44 24 44 FF FF FF FF EB ?? 8B 42 18 89 44 24 44 C7 44 24 48 01 00 00 00 33 D2 48 8D 4C 24 20 E8 ?? ?? ?? ?? 90 48 83 C4 58 C3";
 inline constexpr int kAnomalyVtbl = 0x2b;
 
+// Excavate an archaeological site (2026-12-18, static, 4.6.2): command vtable 0x25afdc0, 0x30 bytes: header + +0x20 fleet ID,
+// +0x24 site ID (NOT the planet ID), +0x28 int queue mode as above (2 = replace, 1 = append). Validate 0x40, execute 0x48, clone
+// 0x60. A refusal can come without a text (a site type's `potential` trigger is silent by design). The match is one of the game's
+// own builders (stack object, +0x28 = 1). Unique match.
+inline constexpr const char* kExcavateSiteCmd =
+    "C7 40 D0 FF FF FF FF 33 D2 89 50 D4 C7 40 D8 00 00 FF FF 66 89 50 DC 88 50 DE 89 50 E0 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 "
+    "8B 81 68 01 00 00 89 44 24 40 8B 81 6C 01 00 00 89 44 24 44 C7 44 24 48 01 00 00 00";
+inline constexpr int kExcavateVtbl = 0x20;
+
 // Fleet split / "new fleet from ships" (2026-12-02, static): command vtable 0x2560150, 0x78 bytes, built by the fleet view
 // sub_13a0040 (FLEET_IN_FTL / NOT_ALLOWED_TO_LEAVE_FLEET in its validator sub_b55370): +0x20 country; +0x28 CVector<u32> of
 // ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 DESTINATION fleet ID: -1 = a new fleet

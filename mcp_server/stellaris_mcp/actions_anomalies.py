@@ -126,6 +126,35 @@ def anomalies_waiting(s) -> dict | None:
     return {'count': len(soon), 'blocking_stations': sum(1 for r in soon if r.get('blocks_station')), 'planets': soon}
 
 
+def _ask_ships(pipe, rows, ships, op: str, target: str, prefix: str, extra) -> dict:
+    """Ask the game by dry run which ship may take which target. Fills row['ships'] ({fleet_id, **extra(ship, row)}) and
+    row['refused'] ({reason: fleet IDs}); returns {fleet_id: reason} for ships refused for the same reason on every row
+    (no route out, say), which is then said once and not on each row."""
+    for r in rows:
+        can, no = [], {}
+        for x in ships:
+            g = pipe.request(op, fleet_id=int(x['fleet_id']), append=False, dry_run=True, **{target: r[target]})
+            if g.get('game_ok'):
+                can.append({'fleet_id': x['fleet_id'], **extra(x, r)})
+            else:
+                why = str(g.get('output') or g.get('error') or '').replace(prefix, '')
+                why = why.split(' The current Scientist finds')[0]   # the game appends its difficulty line; base_days says it
+                no.setdefault(why, []).append(x['fleet_id'])
+        r['ships'] = can
+        if no:
+            r['refused'] = no
+    nowhere = {}
+    for x in ships if len(rows) > 1 else ():
+        whys = {next((w for w, f in r.get('refused', {}).items() if x['fleet_id'] in f), None) for r in rows}
+        if len(whys) == 1 and None not in whys:
+            nowhere[x['fleet_id']] = whys.pop()
+    for r in rows if nowhere else ():
+        left = {w: [f for f in fs if f not in nowhere] for w, fs in r.pop('refused', {}).items()}
+        if any(left.values()):
+            r['refused'] = {w: fs for w, fs in left.items() if fs}
+    return nowhere
+
+
 @action('list_anomalies', 'Anomalies we know of (read-only): planet, system, level, whether it blocks a mining / research station, and per '
         'science ship the base research days; the game checks each ship by dry run and its refusal is shown',
         params={'ours_only': 'only systems we own (default true); false = every anomaly we know',
@@ -137,30 +166,8 @@ def _list_anomalies(ctx, ours_only: bool = True, max_age_s: float = 120) -> dict
     if ours_only:
         rows = [r for r in rows if r['ours']]
     ships = _science_ships(s)
-    pipe = ctx.pipe()
-    for r in rows:
-        can, no = [], {}
-        for x in ships:
-            g = pipe.request('fleet_research_anomaly', fleet_id=int(x['fleet_id']), planet_id=r['planet_id'], append=False, dry_run=True)
-            if g.get('game_ok'):
-                can.append({'fleet_id': x['fleet_id'], 'base_days': _base_days(x['scientist_level'], r['level'])})
-            else:
-                why = str(g.get('output') or g.get('error') or '').replace('game rejected the anomaly order: ', '')
-                why = why.split(' The current Scientist finds')[0]   # the game appends its difficulty line; base_days says it
-                no.setdefault(why, []).append(x['fleet_id'])
-        r['ships'] = can
-        if no:
-            r['refused'] = no
-    # a ship refused for the same reason everywhere (no route out, say) is said once, not on every row
-    nowhere = {}
-    for x in ships if len(rows) > 1 else ():
-        whys = {next((w for w, f in r.get('refused', {}).items() if x['fleet_id'] in f), None) for r in rows}
-        if len(whys) == 1 and None not in whys:
-            nowhere[x['fleet_id']] = whys.pop()
-    for r in rows if nowhere else ():
-        left = {w: [f for f in fs if f not in nowhere] for w, fs in r.pop('refused', {}).items()}
-        if any(left.values()):
-            r['refused'] = {w: fs for w, fs in left.items() if fs}
+    nowhere = _ask_ships(ctx.pipe(), rows, ships, 'fleet_research_anomaly', 'planet_id', 'game rejected the anomaly order: ',
+                         lambda x, r: {'base_days': _base_days(x['scientist_level'], r['level'])})
     out = {'snapshot_date': s.date, 'anomalies': rows, 'science_ships': ships,
            'blocking_stations': sum(1 for r in rows if r.get('blocks_station')),
            'note': 'order: run_action research_anomaly {fleet_id, planet_id, append}. Or let the ship find them itself: automate_fleet '

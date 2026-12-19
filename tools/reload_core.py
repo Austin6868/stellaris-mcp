@@ -34,6 +34,11 @@ def main() -> int:
     if not before.get('reloadable'):
         print('当前桥接不支持热更换（不是 M4 加载器），需要先退出游戏、deploy install、重启一次。')
         return 2
+    if not before.get('dispatcher_ready'):
+        # 没有主线程分发器时旧核心只能在管道线程上拆钩子，主线程可能正执行到一半
+        print('The running core is not attached to the game window, so it cannot be unloaded safely: wait until '
+              'ping says dispatcher_ready (bring the game into view once), then reload.')
+        return 4
     print('reload_core ->', PipeClient().reload_core())
     t0 = time.time()
     after = None

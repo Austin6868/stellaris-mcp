@@ -1084,6 +1084,22 @@ std::string handle(const std::string& line) {
             [fid, pid, append, dry](std::string& out) { return fleet::research_anomaly(fid, pid, actions::player_country_id(), append, dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_excavate_site") {
+        // {fleet_id, site_id, append, dry_run}
+        auto f = req.find("fleet_id");
+        auto pl = req.find("site_id");
+        if (f == req.end() || f->second.kind != json::Value::Number || pl == req.end() || pl->second.kind != json::Value::Number)
+            return error_response(id, "fleet_excavate_site needs fleet_id and site_id");
+        uint32_t fid = static_cast<uint32_t>(f->second.num);
+        uint32_t pid = static_cast<uint32_t>(pl->second.num);
+        auto a = req.find("append");
+        bool append = a != req.end() && a->second.kind == json::Value::Bool && a->second.b;
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task(
+            [fid, pid, append, dry](std::string& out) { return fleet::excavate_site(fid, pid, actions::player_country_id(), append, dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "start_special_project") {
         // {project_id, dry_run}
         auto pr = req.find("project_id");

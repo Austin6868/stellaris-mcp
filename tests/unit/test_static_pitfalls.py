@@ -966,3 +966,19 @@ def test_private_scanner_runs_where_text_enters_the_repository():
     assert '.githooks/* text eol=lf' in attrs
     ci = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
     assert 'check_private.py history' in ci
+
+
+def test_the_core_finds_the_game_window_while_the_dock_hides_it():
+    """2026-12-18: a hot reload while another program was in front left the bridge without its main-thread dispatcher: the window
+    search skipped windows that are not visible, and the dock hides the game whenever the user is elsewhere."""
+    src = (Path(__file__).resolve().parents[2] / 'native' / 'src' / 'mainthread.cpp').read_text(encoding='utf-8')
+    cb = src[src.index('BOOL CALLBACK enum_cb('):src.index('void set_main_thread_id(')]
+    skip = [ln for ln in cb.splitlines() if 'IsWindowVisible' in ln and 'return TRUE' in ln]
+    assert not skip, f'the window search drops a hidden game window: {skip}'
+    assert 'ctx->hidden = hwnd' in cb and 'ctx.hidden' in src
+
+
+def test_a_core_without_its_main_thread_dispatcher_is_not_reloaded():
+    """Unloading such a core removes the hooks from the pipe thread while the game may be running through them."""
+    src = (Path(__file__).resolve().parents[2] / 'tools' / 'reload_core.py').read_text(encoding='utf-8')
+    assert src.index("before.get('dispatcher_ready')") < src.index('PipeClient().reload_core()')

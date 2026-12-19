@@ -488,6 +488,16 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
                          'hint': 'list_anomalies -> research_anomaly {fleet_id, planet_id, append}, or automate_fleet with the option anomalies'})
     except Exception as e:  # noqa: BLE001
         errors.append(f'anomalies: {e}')
+    # dig sites in our systems nobody works on (minister 2258: one lay in our space and no tool named it)
+    try:
+        from . import actions_digs
+        if w := actions_digs.digs_waiting(s):
+            todo.append({'what': 'dig_sites_waiting', 'count': len(w), 'name': f'{len(w)} in our systems, no science ship digs',
+                         'sites': [f"{r['name']} (site {r['site_id']}) at {r['planet']}, stage {r['stage']}/{r['stages']}, "
+                                   f"difficulty {r['difficulty']}" for r in w[:8]],
+                         'hint': 'list_dig_sites -> excavate_site {fleet_id, site_id, append}; it binds the ship for years'})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f'dig sites: {e}')
     # 4) 殖民地建造队列
     try:
         busy = set()

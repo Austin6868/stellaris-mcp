@@ -2701,3 +2701,15 @@ every visible condition in the script's `possible` block was met.
 not fully surveyed. Both used the save's `surveyed_by`, which names only the first surveyor. They now ask the game (survey dry run with one
 of our science ships, as `system_survey` does): False = blocker, and `fully_surveyed` becomes false in `list_outpost_targets`; null = the
 game could not be asked, said as a warning. Only targets the save calls complete are asked.
+
+## 2026-12-18: a hot reload while the dock hides the game
+The reload at 22:32 left the new core without its main-thread dispatcher: `enum_cb` skipped windows that are not visible, and the dock had
+hidden the game because another program was in front. The pipe thread tries for 120 s before it opens the pipe, so `reload_core.py` gave up
+after 30 s; the pipe came up at about 22:35 with `dispatcher_ready: false`, and every later request looks for the window again.
+- The lookup now also takes a hidden, unowned `SDL_app` window once it has been hidden for 3 s (a cold start creates the window before it
+  shows it). Built and statically checked only, until a reload with the game hidden has been seen to work.
+- `reload_core.py` refuses to unload a core whose dispatcher is not ready: the hooks would come off on the pipe thread.
+
+## 2026-12-18: excavating an archaeological site
+The player's order is the command at `kExcavateSiteCmd` (layout in `native/src/signatures.h`). `list_dig_sites` and `excavate_site` use it.
+Static and unit-tested only so far. Unknown: whether the game's validator looks at the site's `visible_to`; the Python layer filters on it.

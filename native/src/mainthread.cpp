@@ -168,16 +168,21 @@ LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 struct FindCtx {
     DWORD pid;
     HWND found;
+    HWND hidden;  // the dock hides the game while the user is in another program
 };
 
 BOOL CALLBACK enum_cb(HWND hwnd, LPARAM lp) {
     auto* ctx = reinterpret_cast<FindCtx*>(lp);
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != ctx->pid || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+    if (pid != ctx->pid || GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
     wchar_t cls[64] = {};
     GetClassNameW(hwnd, cls, 64);
     if (wcscmp(cls, L"SDL_app") != 0) return TRUE;  // 【已验证】群星主窗口类名 SDL_app
+    if (!IsWindowVisible(hwnd)) {
+        ctx->hidden = hwnd;
+        return TRUE;
+    }
     ctx->found = hwnd;
     return FALSE;
 }
@@ -194,8 +199,15 @@ bool ensure_installed() {
         return true;
     }
     if (!g_msg) g_msg = RegisterWindowMessageW(L"stellaris_mcp_bridge_exec");
-    FindCtx ctx{GetCurrentProcessId(), nullptr};
+    FindCtx ctx{GetCurrentProcessId(), nullptr, nullptr};
     EnumWindows(enum_cb, reinterpret_cast<LPARAM>(&ctx));
+    if (!ctx.found && ctx.hidden) {
+        // At a cold start the window exists for a moment before it is shown: take a hidden one only once it has stayed hidden.
+        static std::atomic<ULONGLONG> hidden_since{0};
+        ULONGLONG now = GetTickCount64(), none = 0;
+        hidden_since.compare_exchange_strong(none, now);
+        if (now - hidden_since.load() >= 3000) ctx.found = ctx.hidden;
+    }
     if (!ctx.found) return false;
 
     DWORD owner = GetWindowThreadProcessId(ctx.found, nullptr);

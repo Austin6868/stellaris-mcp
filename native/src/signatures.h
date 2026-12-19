@@ -952,7 +952,9 @@ inline constexpr int kFaVtbl = 0x26;
 // 带"目标"的舰队指令（2026-11-30）：建造（前哨 / 星球空间站，虚表 0x259add0）和勘测（虚表 0x259a5e8，SURVEY_ORDER）
 // 共用布局（0x40 字节）：+0x20 舰队 ID、+0x28 目标对象虚表（rdata 0x2513780）、+0x30 目标类型（3 = 星系，此时 +0x34 = -1、
 // +0x38 = 星系 ID；对星球：+0x30 / +0x34 = 界面对象 +0x178 / +0x17c，+0x38 = -1）、+0x3c 建造种类字节（界面 +0x180；
-// 前哨录到 0x0a）、+0x3d / +0x3e 修饰键（0）。校验槽 0x40，不过就槽 0 删除。右键星球"建空间站"= sub_11915e0。
+// 前哨录到 0x0a）、+0x3d / +0x3e 修饰键（0）。
+// CORRECTION 2026-12-18: the shared layout ends at +0x38. Build: +0x3c kind, +0x3d append, +0x3e another modifier key.
+// Survey: +0x3c append (execute clears the fleet's orders when 0), +0x3d another modifier key, no kind byte. 校验槽 0x40，不过就槽 0 删除。右键星球"建空间站"= sub_11915e0。
 inline constexpr const char* kSurveyCmd =
     "48 8D 05 ?? ?? ?? ?? 48 89 03 B8 FF FF FF FF 89 43 20 48 85 FF 8B C8 74 ?? 8B 4F 30 89 4B 20 48 8D 0D ?? ?? ?? ?? 48 89 4B 28 "
     "C7 43 30 03 00 00 00";

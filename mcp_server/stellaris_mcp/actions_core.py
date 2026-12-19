@@ -414,6 +414,21 @@ def _queued_orders_starved(before, after, snap) -> list:
         return []
 
 
+def _queued_order_ids(snap, fleet_id) -> set:
+    """order_id of every order in the fleet's queue (save: fleet.order, one key per order kind)."""
+    q = ((snap._section('fleet') or {}).get(str(fleet_id)) or {}).get('order')
+    nodes = [n for v in q.values() for n in (v if isinstance(v, list) else [v])] if isinstance(q, dict) else []
+    return {str(n['order_id']) for n in nodes if isinstance(n, dict) and n.get('order_id') is not None}
+
+
+def _append_lost_orders(before_ids, after_snap, fleet_id) -> str | None:
+    """Warning when an order given with append=true removed queued ones. Only for a paused game, where no order can finish in
+    between. Minister 2256: survey_system append replaced the whole queue and came back ok + confirmed."""
+    gone = set(before_ids or ()) - _queued_order_ids(after_snap, fleet_id) if before_ids else None
+    return (f'append was asked for, but {len(gone)} order(s) that were queued on fleet {fleet_id} are gone: the queue was '
+            'replaced. Re-issue them and report this to the tool maker') if gone else None
+
+
 def _with_confirmation(fn, name, skip_verify_if=None):
     import functools
 
@@ -449,6 +464,12 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             before = _facts(bsnap, groups) if bsnap is not None else None
         except Exception:  # noqa: BLE001
             before = None
+        queue_before = None
+        if kwargs.get('append') and kwargs.get('fleet_id') is not None and bsnap is not None:
+            try:
+                queue_before = _queued_order_ids(bsnap, kwargs['fleet_id'])
+            except Exception:  # noqa: BLE001 - an extra check, never fail the order on it
+                queue_before = None
         _mark_write(age_dump=False)    # the result below is compared with a fresh export
         res = fn(ctx, *args, **kwargs)
         if not isinstance(res, dict) or before is None:
@@ -476,6 +497,10 @@ def _with_confirmation(fn, name, skip_verify_if=None):
         starved = _queued_orders_starved(before, after, asnap)
         if starved:
             res['queued_orders_warning'] = starved
+        if queue_before and asnap is not None:
+            lost = _append_lost_orders(queue_before, asnap, kwargs['fleet_id'])
+            if lost:
+                res['queue_replaced_warning'] = lost
         res['confirmed'] = bool(changes)
         read_back = res.pop('read_back_confirmed', None)
         if not changes and read_back:

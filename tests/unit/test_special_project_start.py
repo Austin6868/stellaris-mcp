@@ -127,6 +127,7 @@ def test_definitions_are_read_from_the_game_files():
     a = d['AMOEBAS_PACIFICATION_PROJECT']
     assert a['needs_ship'] is False and a['cost'] == 3000.0 and a['department'] == 'physics_technology'
     assert any(v['needs_ship'] for v in d.values()) and len(d) > 500
+    assert d['AUTOMATED_SHIPYARD_PROJECT']['requirements'] == ['shipclass_constructor']
 
 
 # Save facts (92 saves scanned 2026-12-18, and followed through campaign 9's autosaves 2240.01 - 2242.06): a shipless project
@@ -241,3 +242,25 @@ def test_option_groups_are_read_from_the_game_files():
     d = ax._project_defs()
     assert d['ABANDONED_TERRAFORMING_2_PROJECT']['same_option_group_as'] == ['ABANDONED_TERRAFORMING_1_PROJECT']
     assert 'same_option_group_as' not in d['AMOEBAS_PACIFICATION_PROJECT']
+
+
+def test_a_triggered_requirement_needs_a_ship_too(monkeypatch, tmp_path):
+    """AUTOMATED_SHIPYARD_PROJECT and 39 others on 4.6.2 ask for a construction ship in `triggered_requirement` blocks and
+    have no `requirements`: they were listed as needs_ship false, so start_special_project would have started them."""
+    from stellaris_mcp import config
+    d = tmp_path / 'common' / 'special_projects'
+    d.mkdir(parents=True)
+    (tmp_path / 'common' / 'scripted_variables').mkdir()
+    (d / 'a.txt').write_text('''special_project = { key = "YARD" cost = 0
+        triggered_requirement = { text = CONSTRUCTOR_PROJECT_REQUIREMENTS count = 1
+            trigger = { OR = { is_ship_class = shipclass_constructor is_arkship_fleet = yes } } } }
+    special_project = { key = "RAID" requirements = { leader = commander }
+        triggered_requirement = { text = RAID_A trigger = { OR = { is_ship_class = shipclass_military is_ship_class = shipclass_starbase } } }
+        triggered_requirement = { text = RAID_B trigger = { always = yes } } }
+    special_project = { key = "DESK" cost = 10 }''', encoding='utf-8')
+    monkeypatch.setattr(config, 'GAME_DIR', tmp_path)
+    monkeypatch.setattr(ax, '_PROJECT_DEFS', {})
+    defs = ax._project_defs()
+    assert defs['YARD']['needs_ship'] is True and defs['YARD']['requirements'] == ['shipclass_constructor']
+    assert defs['RAID']['requirements'] == ['leader', 'shipclass_military or shipclass_starbase', 'RAID_B']
+    assert defs['DESK']['needs_ship'] is False and defs['DESK']['requirements'] == []

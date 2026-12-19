@@ -246,8 +246,10 @@ int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sy
         *reinterpret_cast<int32_t*>(c + 0x30) = ttype;
         *reinterpret_cast<int32_t*>(c + 0x34) = tid;
         *reinterpret_cast<int32_t*>(c + 0x38) = sys;
-        c[0x3c] = kind;
-        c[0x3d] = append ? 1 : 0;  // 界面填输入状态 vtbl[0x28]（同移动命令 +0x40 的"追加到队列"= Shift）
+        // The two commands differ from here on. Build: +0x3c kind, +0x3d append. Survey has no kind: +0x3c append (its
+        // execute clears the orders when it is 0), +0x3d another modifier key of the UI (TODO(RE), 0 = not held).
+        c[0x3c] = survey ? (append ? 1 : 0) : kind;
+        c[0x3d] = !survey && append ? 1 : 0;
         char why[300];
         bool ok = validate_with_reason(c, why, sizeof why);
         if (!ok || dry) {
@@ -257,7 +259,7 @@ int target_raw(bool survey, uint32_t fid, int32_t ttype, int32_t tid, int32_t sy
             return ok ? 1 : 0;
         }
         G.post(c, 0);
-        snprintf(msg, cap, "%s order posted for fleet %u", survey ? "survey" : "build", fid);
+        snprintf(msg, cap, "%s order posted for fleet %u%s", survey ? "survey" : "build", fid, append ? " (behind its queue)" : "");
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the order");

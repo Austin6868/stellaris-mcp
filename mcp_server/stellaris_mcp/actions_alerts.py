@@ -1659,7 +1659,7 @@ def dropped_civilian_orders(s) -> list:
     from .localisation import render
     old = _civ_state(s)
     if old.get('_date') == s.date and isinstance(old.get('_dropped'), list):
-        return old['_dropped']
+        return _with_present_owner(s, old['_dropped'])
     F = s._section('fleet') or {}
     P = (s._section('planets') or {}).get('planet') or {}
     owned = set(s.owned_system_ids())
@@ -1715,11 +1715,36 @@ def dropped_civilian_orders(s) -> list:
         CIV_ORDERS.write_text(json.dumps(state), encoding='utf-8')
     except OSError:
         pass
-    return dropped
+    return _with_present_owner(s, dropped)
+
+
+def _with_present_owner(s, dropped: list) -> list:
+    """Copies of the dropped orders with `taken_by` where another empire owns the system now, as our map shows it. Minister
+    2256.03: Vhallas had been taken by somebody else and the report only guessed at influence and advised to re-issue."""
+    if not dropped:
+        return []
+    from .localisation import render
+    P = (s._section('planets') or {}).get('planet') or {}
+    me, owners, known, contacts = str(s.player_country_id()), s.system_owner_map(), s.known_system_ids(), s.known_country_ids()
+    out = []
+    for d in dropped:
+        row = {k: v for k, v in d.items() if k != 'taken_by'}
+        sid = str(((P.get(str(d.get('planet_id'))) or {}).get('coordinate') or {}).get('origin'))
+        owner = owners.get(sid) if sid in known else None
+        if owner is not None and str(owner) != me:
+            name = render((s.countries().get(str(owner)) or {}).get('name')) if str(owner) in contacts else None
+            row['taken_by'] = name or 'an empire we have no communications with'
+        out.append(row)
+    return out
 
 
 def dropped_order_text(d: dict) -> str:
     """One line for a dropped construction order (shared by game_alerts, idle_report and the per-turn hook)."""
+    head = (f"{d['fleet']} lost its {d['kind']} order at {d['system']} (planet {d['planet_id']}) without building it, between "
+            f"{d.get('last_queued')} and {d.get('noticed')}: ")
+    if d.get('taken_by'):
+        return (head + f"the system now belongs to {d['taken_by']}, so it cannot be built there. Orders queued behind it were "
+                'dropped with it: check that ship with list_fleets and give it a new queue')
     why = 'the game cancels a build order it cannot carry out (hostile fleet there, no route) and every order queued behind it'
     if d.get('kind') == 'outpost':
         base, ab = expansion_cost_base(), outpost_alloy_base()
@@ -1730,8 +1755,7 @@ def dropped_order_text(d: dict) -> str:
                   if inf is not None else '')
                + ' - short of influence or alloys at that moment, a hostile fleet there or no route all drop it without a '
                'message, with every order queued behind it')
-    return (f"{d['fleet']} lost its {d['kind']} order at {d['system']} (planet {d['planet_id']}) without building it, between "
-            f"{d.get('last_queued')} and {d.get('noticed')}: {why}. Ignore this if you replaced or cancelled the order yourself; "
+    return (head + f'{why}. Ignore this if you replaced or cancelled the order yourself; '
             'otherwise re-check with outpost / build_station {dry_run: true} and re-issue')
 
 

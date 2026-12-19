@@ -381,3 +381,7 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
   `action.1` from the opinion modifiers in the save, no `force` needed. Outpost price by distance confirmed by a real payment (Vhallas).
   Owed by observation: the first real queued project (static reading only), the next greeting popup. docs/re_notes.md, "queued special
   projects". Nothing in flight.
+
+- 2026-12-18, three minister gaps (see git log "Surveys queue behind"): `survey_system append` byte fixed in the core (+0x3c), queued
+  projects named in `list_fleets`, dropped outposts say who took the system, `queue_replaced_warning` on paused appends, and
+  `triggered_requirement` projects count as needing a ship. Open: a real survey append has not been observed yet (asked the minister).

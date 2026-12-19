@@ -575,13 +575,14 @@ def _queue_stations(ctx, fleet_id, max_stations: int = 6, keep_minerals: float =
     return out
 
 
-@action('survey_system', '【会改动游戏】派科学船勘测某个星系——和地图右键"勘测"一样（游戏校验）。会替换这艘船的当前指令（含自动化）',
+@action('survey_system', '【会改动游戏】派科学船勘测某个星系——和地图右键"勘测"一样（游戏校验）。'
+        '默认替换这艘船的全部指令（含自动化）；append=true 排在现有队列之后',
         params={'fleet_id': '科学船舰队 ID', 'system_id': '目标星系 ID', 'append': '追加到指令队列，默认 false',
                 'dry_run': '只校验，默认 false'})
 def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('fleet_target_order', order='survey', fleet_id=int(fleet_id), target_type=3, target_id=-1,
                            system_id=int(system_id), kind=0, append=bool(append), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
 
 
 # ---------------- 边境地图（只读） ----------------
@@ -1292,10 +1293,28 @@ def _build_megastructure(ctx, fleet_id, planet_id, type, dry_run: bool = False) 
 _PROJECT_DEFS: dict = {}
 
 
+def _triggered_requirement(tr) -> str:
+    """What a `triggered_requirement` block asks for: the ship classes its trigger names, else its text key. Arkship fleets
+    (nomads) are accepted next to the class and are not listed."""
+    classes, todo = [], [tr.get('trigger')] if isinstance(tr, dict) else []
+    while todo:
+        node = todo.pop(0)
+        if isinstance(node, list):
+            todo.extend(node)
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                if k == 'is_ship_class':
+                    classes.extend(str(x) for x in _as_list_any(v))
+                elif k not in ('NOT', 'NOR', 'NAND'):
+                    todo.append(v)
+    return ' or '.join(dict.fromkeys(classes)) or str(tr.get('text') if isinstance(tr, dict) else tr)
+
+
 def _project_defs() -> dict:
     """common/special_projects: {key: {cost, department, days_to_research, needs_ship, requirements}}. needs_ship = the
-    definition has a non-empty `requirements` block (science ship / leader / transport / military fleet / handled by an event);
-    the game's start command does not check it, the situation log does (393 of 733 definitions on 4.6.2)."""
+    definition has a non-empty `requirements` block (science ship / leader / transport / military fleet / handled by an event)
+    or a `triggered_requirement` (fleet-scope trigger: construction ships, some military and science ones);
+    the game's start command does not check them, the situation log does."""
     if _PROJECT_DEFS:
         return _PROJECT_DEFS
     import re
@@ -1327,6 +1346,7 @@ def _project_defs() -> dict:
                 continue
             req = v.get('requirements')
             keys = list(req.keys()) if isinstance(req, dict) else ([str(req)] if req not in (None, '', [], {}) else [])
+            keys += [_triggered_requirement(t) for t in _as_list_any(v.get('triggered_requirement'))]
             _PROJECT_DEFS[str(v['key'])] = {
                 'cost': _num(v.get('cost'), local), 'department': v.get('tech_department'),
                 'days_to_research': _num(v.get('days_to_research'), local), 'needs_ship': bool(keys), 'requirements': keys}

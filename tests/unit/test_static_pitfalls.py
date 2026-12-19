@@ -623,6 +623,15 @@ def test_queued_outpost_that_cannot_be_paid_is_reported(tmp_path, monkeypatch):
         def jumps_from(self, sources):
             return {}
 
+        def system_owner_map(self):
+            return {sid: '0' for sid in self._owned}
+
+        def known_system_ids(self):
+            return {'7'}
+
+        def known_country_ids(self):
+            return {'0'}
+
         def _system_name(self, sid):
             return {'7': 'Sirius'}.get(str(sid))
 

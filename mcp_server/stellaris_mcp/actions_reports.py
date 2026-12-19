@@ -538,6 +538,7 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
         for d in actions_alerts.dropped_civilian_orders(s):
             todo.append({'what': 'construction_order_dropped', 'fleet_id': d['fleet_id'], 'name': d['fleet'], 'kind': d['kind'],
                          'system': d['system'], 'planet_id': d['planet_id'], 'noticed': d.get('noticed'),
+                         **({'taken_by': d['taken_by']} if d.get('taken_by') else {}),
                          'hint': actions_alerts.dropped_order_text(d)})
         for w in actions_alerts.queued_build_shortfalls(s):
             todo.append({'what': 'queued_builds_exceed_stock', 'resource': w['resource'], 'cost': w['cost'], 'stock': w['stock'],

@@ -528,7 +528,8 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   MCP `assign_leader` 支持 fleet_id / planet_id / unassign 三选一，`replace=true` 允许覆盖已有指挥官。
 - 舰船设计 ID 会变：科技升级后游戏换掉自动设计、旧 ID 报 "no such ship design"。`build {kind:"ship", ship_size}` 取该尺寸最新设计；
   旧 ID 会提示现有设计。
-- 建造 / 勘测命令 +0x3d = 界面输入状态 vtbl[0x28]（同移动命令的"追加"= Shift）→ `build_station` / `survey_system` 支持 `append`。
+- 建造命令 +0x3d = 界面输入状态 vtbl[0x28]（同移动命令的"追加"= Shift）→ `build_station` 支持 `append`。
+  **Corrected 2026-12-18:** the survey command has append at **+0x3c**, not +0x3d (see "survey append" at the end of this file).
 - 【已验证，实投（大臣）】资源区划、build_station（采矿 / 研究）、survey_system、move_fleet、merge_fleets、recruit_leader、
   assign_leader（科学船）、set_edict 都成功；科学船没有科学家时不会自动勘测（大臣发现）。
 
@@ -2663,3 +2664,19 @@ Greeting options of `action.1` (minister gap: `answer_event` wanted `force`, bec
 
 Outpost price by distance, confirmed by a payment: Vhallas cost exactly the quoted 180 influence + 90 alloys. It was taken when the
 constructor (Mekong) set off, not when building started.
+
+## 2026-12-18: survey append, names for queued projects, dropped orders in systems somebody took
+Minister gap (2256): `survey_system append=true` replaced the whole queue, yet came back ok + confirmed.
+- 4.6.2, static reading. Survey command vtable 0x25b04f0, execute 0xb57bb0: it clears the fleet's orders when the byte at +0x3c is 0. The
+  UI writes +0x3c from input-state vtbl[0x28] (Shift) and +0x3d from vtbl[0x38] (another modifier key, TODO(RE)). There is no kind byte.
+- Build command vtable 0x25b0210, execute 0xb550c0: +0x3c kind, +0x3d append, +0x3e the other modifier. This one was right all along.
+- The core had used the build layout for both, so a survey was always sent with "replace".
+- A paused order with `append` now also compares the fleet's queue before and after (`queue_replaced_warning` when queued ids are gone).
+- A queued project is `collect_data_fleet_order = { special_project = <id> ... }` in the save, seen on constructor 2 (project 19) behind
+  three build orders. That is the first real proof that `research_project append` queues.
+- Dropped construction orders carry `taken_by` when another empire owns the system now. Vhallas: influence went from 79 (2256.02.08) to
+  262 (2256.03.20), which would fit a refund of the 180 paid; the moment itself was not watched.
+
+Project requirements come in two forms. Besides `requirements`, 40 definitions on 4.6.2 carry only a `triggered_requirement` (fleet-scope
+trigger; nearly all ask for a construction ship). The reader ignored it, so they were listed as `needs_ship: false` and
+`start_special_project` would have started them without a ship; it now refuses them. Found on AUTOMATED_SHIPYARD_PROJECT, live 2256.06.02.

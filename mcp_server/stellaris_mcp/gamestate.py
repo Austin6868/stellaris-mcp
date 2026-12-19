@@ -489,6 +489,15 @@ class Snapshot:
             row['paid'] = {k: _f(v) for k, v in node['resources'].items()}
         return row
 
+    def _project_target(self, project_id: int) -> dict:
+        """{project_id, project, system} of one of our special projects, as the situation log names it."""
+        if getattr(self, '_project_rows', None) is None:
+            from .actions_expansion import _special_projects
+            self._project_rows = {p['project_id']: p for p in _special_projects(self)}
+        p = self._project_rows.get(project_id) or {}
+        row = {'project_id': project_id, 'project': p.get('title') or p.get('what'), 'system': p.get('system')}
+        return {k: v for k, v in row.items() if v is not None}
+
     def _order_row(self, name: str, node) -> dict:
         """One order as the fleet view's order list shows it: what, and on which planet / in which system.
         The target sits on the order itself or on one of its nested sub_orders (walked with a loop, never recursion)."""
@@ -502,6 +511,9 @@ class Snapshot:
             # call a build that is under way "not started": building = progress > 0 or in_progress. The unit of
             # progress is not established (probably days), so it is passed on raw, never converted.
             row.update(Snapshot.build_order_progress(node))
+        if isinstance(node, dict) and str(node.get('special_project')).isdigit():
+            row.update(self._project_target(int(node['special_project'])))  # collect_data_fleet_order: the project id only
+            return row
         planet_id = system_id = None
         for _ in range(6):
             if not isinstance(node, dict):

@@ -2717,3 +2717,17 @@ Dry runs on a live game (2258.05.02): the game accepted an open site for all thr
 order, sent by the minister at 2258.05.02 (paused): `confirmed: true`, the old order replaced by
 `excavate_archaeological_site_fleet_order` behind a move to the system, and two `research_project append` orders queued after it. Not seen
 yet: the ship arriving and the dig making progress. Unknown: whether the game's validator looks at the site's `visible_to`; the Python layer filters on it.
+Seen later: the ship arrived and began the dig; after its first roll the site was still at stage 1 of 4.
+
+## 2026-12-19: what an edict costs, and a council stance in the before/after check
+- Edict cost and upkeep are the script's amount x `value:edict_size_effect` = 1 + 0.01 per point of `country.empire_size` over
+  `EMPIRE_SIZE_BASE` (100, `common/defines`). Verified in play: base 15 at size 214 was charged 32.1. `list_edicts` now shows the scaled
+  amounts, `size_multiplier`, and `paid_this_month` (`budget.current_month.expenses.edicts`).
+- Live at 2259.04.02, size 216: the two active edicts come to 86.4 unity, the budget charged 26.4. The 60 between them fits an edict fund of
+  60 (inferred; the fund itself was not read). Edict cost / upkeep modifiers are not in the figures.
+- Some edicts have several cost blocks (`zro_crystal`, the drone campaigns); these used to show no cost at all. Blocks with a trigger are
+  listed under `conditional`; a multiplier that is not the size effect is named in `multiplier_not_applied`, its amount left at the base.
+- The unity -5.1 for `map_the_stars` (2202) stays unexplained: the size effect can only raise a cost.
+- `galactic_community_act` reported `confirmed: false` for a stance that was taken: no fact looked at resolutions. The new fact
+  `resolutions` holds our stance on every resolution being voted on or proposed. The fact reads the live state correctly; a real stance
+  order with the new check has not been seen yet.

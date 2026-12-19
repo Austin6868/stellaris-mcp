@@ -149,6 +149,7 @@ _FACT_GROUPS_BY_ACTION = {
     'propose_diplomacy': ('pacts',), 'answer_proposal': ('pacts',), 'declare_war': ('wars', 'pacts'), 'offer_peace': ('wars',),
     'set_war_goal': ('wars',), 'claim_system': ('claims',), 'resettle_pops': ('pops',), 'add_to_fleet_template': ('fleet_templates', 'queue'),
     'queue_move': ('queue_order',), 'queue_cancel': ('queue', 'queue_order'),
+    'galactic_community_act': ('resolutions',),
     'set_job_limit': ('job_limits',), 'downgrade_starbase': ('starbases',), 'set_monthly_trade': ('monthly_trades',), 'ascend_colony': ('ascension',),
 }
 
@@ -234,6 +235,15 @@ def _facts(s, groups=None) -> dict:
             cl = l.get('council_location')
             if isinstance(cl, dict) and cl.get('type'):
                 out['leaders'][str(lid)] += f"|council:{cl.get('id')}"
+    if g('resolutions'):
+        # our stance on every resolution on the floor or in the queue: all that a vote, a stance or a proposal changes
+        gc, res = s._section('galactic_community') or {}, s._section('resolution') or {}
+        out['resolutions'] = {}
+        for rid in _as_list_any(gc.get('voting')) + _as_list_any(gc.get('proposed')):
+            r = res.get(str(rid)) if isinstance(res.get(str(rid)), dict) else {}
+            out['resolutions'][f"{rid} {r.get('type')}"] = next(
+                (stance for field, stance in (('supporters', 'support'), ('opponents', 'oppose'), ('abstain', 'abstain'))
+                 if me in [str(x) for x in _as_list_any(r.get(field))]), 'no stance')
     out['edicts'] = sorted(str(e.get('edict')) for e in _as_list_any(c.get('edicts')) if isinstance(e, dict))
     out['policies'] = {str(p.get('policy')): str(p.get('selected')) for p in _as_list_any(c.get('active_policies')) if isinstance(p, dict)}
     out['traditions'] = sorted(_as_list_any(c.get('traditions')))

@@ -1268,6 +1268,14 @@ def expansion_cost_distance() -> float | None:
     return _define(_EXPANSION_DISTANCE, 'EXPANSION_COST_DISTANCE')
 
 
+_EMPIRE_SIZE_BASE: list = []
+
+
+def empire_size_base() -> float | None:
+    """EMPIRE_SIZE_BASE: the empire size up to which costs are not raised."""
+    return _define(_EMPIRE_SIZE_BASE, 'EMPIRE_SIZE_BASE')
+
+
 _OUTPOST_ALLOYS: list = []
 
 

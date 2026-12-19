@@ -110,8 +110,9 @@ _EDICT_COSTS: dict = {}
 
 
 def _edict_costs() -> dict:
-    """法令花费 / 维护费的基础值（common/edicts/*.txt 的 resources.cost / upkeep，@变量按文件解析）。
-    实际值 = 基础值 × value:edict_size_effect = ×(1 + 0.01 × 超出行政上限的扩张度)（common/script_values/00_script_values.txt）。"""
+    """The script's cost and upkeep of every edict (common/edicts/*.txt, `resources`): {edict: {'cost': [block], 'upkeep': [block],
+    'length_months'}}, a block being {'amounts': {resource: base}, 'multiplier': str | None, 'if': trigger | None}.
+    An edict can have several blocks (zro_crystal: unity by empire size and zro by its own formula)."""
     if _EDICT_COSTS:
         return _EDICT_COSTS
     import re
@@ -132,24 +133,63 @@ def _edict_costs() -> dict:
                 continue
             res = body.get('resources') if isinstance(body.get('resources'), dict) else {}
 
-            def amounts(block, vars_=vars_):
-                out = {}
-                if isinstance(block, dict):
+            def blocks(raw_blocks, vars_=vars_):
+                out = []
+                for block in raw_blocks if isinstance(raw_blocks, list) else [raw_blocks]:
+                    if not isinstance(block, dict):
+                        continue
+                    amounts = {}
                     for rk, rv in block.items():
-                        if rk in ('multiplier', 'mult'):
+                        if rk in ('multiplier', 'mult', 'trigger'):
                             continue
                         v = vars_.get(rv, rv) if isinstance(rv, str) else rv
                         try:
-                            out[rk] = float(v)
+                            amounts[rk] = float(v)
                         except (TypeError, ValueError):
-                            out[rk] = rv
+                            amounts[rk] = rv
+                    out.append({'amounts': amounts, 'multiplier': block.get('multiplier', block.get('mult')), 'if': block.get('trigger')})
                 return out
 
             length = body.get('length')
             length = vars_.get(length, length) if isinstance(length, str) else length
-            _EDICT_COSTS[k] = {'cost': amounts(res.get('cost')), 'upkeep_monthly': amounts(res.get('upkeep')),
+            _EDICT_COSTS[k] = {'cost': blocks(res.get('cost')), 'upkeep': blocks(res.get('upkeep')),
                                'length_months': None if str(length) in ('-1', '-1.0') else length}
     return _EDICT_COSTS
+
+
+def _edict_size_multiplier(c: dict) -> float | None:
+    """The game's `value:edict_size_effect` for this country: 1 + 0.01 per point of empire size over EMPIRE_SIZE_BASE
+    (common/script_values/00_script_values.txt). None = the size or the define could not be read."""
+    from .actions_alerts import empire_size_base
+    size, base = _f_or_none(c.get('empire_size')), empire_size_base()
+    return None if size is None or base is None else round(1 + 0.01 * max(0.0, size - base), 4)
+
+
+def _edict_cost_row(key: str, size_multiplier: float | None) -> dict:
+    """Cost fields of one edict for a list row, at our empire size. A multiplier we cannot work out is named, not guessed."""
+    d = _edict_costs().get(key)
+    if d is None:
+        return {}
+    row = {'cost': {}, 'upkeep_monthly': {}, 'length_months': d['length_months']}
+    unscaled, conditional = {}, []
+    for field, kind in (('cost', 'cost'), ('upkeep_monthly', 'upkeep')):
+        for b in d[kind]:
+            m = b['multiplier']
+            f = size_multiplier if m == 'value:edict_size_effect' else None if m is not None else 1
+            got = {r: round(v * (1 if f is None else f), 2) if isinstance(v, float) else v for r, v in b['amounts'].items()}
+            if f is None:
+                unscaled.update(dict.fromkeys(got, m))
+            if b['if'] is not None:
+                conditional.append({field: got, 'if': b['if']})
+                continue
+            for r, v in got.items():
+                old = row[field].get(r)
+                row[field][r] = round(old + v, 2) if isinstance(old, float) and isinstance(v, float) else v
+    if unscaled:
+        row['multiplier_not_applied'] = unscaled
+    if conditional:
+        row['conditional'] = conditional
+    return row
 
 
 def _leader_recruit_cost(level) -> float | None:
@@ -173,6 +213,7 @@ def _list_edicts(ctx, max_age_s: float = 60) -> dict:
     loc = table()
     avail, blocked = [], []
     active = {e['edict'] for e in _active_edicts(c)}
+    size_mult = _edict_size_multiplier(c)
     for k in keys:
         if k in active:
             continue
@@ -180,11 +221,17 @@ def _list_edicts(ctx, max_age_s: float = 60) -> dict:
         msg = v.get('msg', '')
         if msg.startswith('this edict is not available') or msg == 'unknown edict':
             continue
-        row = {'edict': k, 'name': loc.get(f'edict_{k}') or loc.get(k), 'msg': msg, **_edict_costs().get(k, {})}
+        row = {'edict': k, 'name': loc.get(f'edict_{k}') or loc.get(k), 'msg': msg, **_edict_cost_row(k, size_mult)}
         (avail if v.get('ok') else blocked).append(row)
-    act = [{**e, **_edict_costs().get(e['edict'], {})} for e in _active_edicts(c)]
+    act = [{**e, **_edict_cost_row(e['edict'], size_mult)} for e in _active_edicts(c)]
+    paid = (((c.get('budget') or {}).get('current_month') or {}).get('expenses') or {}).get('edicts')
+    paid = {r: round(v, 2) for r, x in paid.items() if (v := _f_or_none(x)) is not None} if isinstance(paid, dict) else {}
     return {'snapshot_date': s.date, 'active': act, 'can_activate_now': avail,
-            'cost_note': '花费 / 维护费是基础值，实际 ×(1 + 1% × 超出行政上限的扩张度)；upkeep_monthly 是每月维护费',
+            'empire_size': _f_or_none(c.get('empire_size')), 'size_multiplier': size_mult, 'paid_this_month': paid,
+            'cost_note': 'cost / upkeep_monthly already include size_multiplier (+1% per point of empire size over 100); a resource in '
+                         'multiplier_not_applied is the base amount, its multiplier is not worked out. Not included: the edict fund, '
+                         'which pays part of the unity upkeep, and edict cost / upkeep modifiers. paid_this_month = what the '
+                         'budget really charged for all edicts together',
             'shown_but_rejected': blocked,
             'note': '下令：run_action set_edict {edict, activate: true/false}。法令要花影响力 / 能量等，有持续时间或锁定期'}
 

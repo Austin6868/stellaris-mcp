@@ -402,3 +402,6 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 - 2026-12-18, dig sites and reload while hidden (merged, core live): `list_dig_sites` / `excavate_site` / todo `dig_sites_waiting`; the
   core finds a game window the dock hides, seen on a real reload (health 46/46); `reload_core.py` exits 4 when the dispatcher is not
   ready. The minister's first real order was confirmed (2258.05.02); still to be seen: the dig making progress. `fleet_orders` takes `max_age_s`. docs/re_notes.md, the two last sections. Nothing in flight.
+
+- 2026-12-19 (merged, Python only): `list_edicts` shows costs at our empire size plus `paid_this_month`; `galactic_community_act` is
+  confirmed through the new fact `resolutions` (not yet seen on a real order). docs/re_notes.md, last section. Nothing in flight.

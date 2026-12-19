@@ -592,7 +592,23 @@ def _queue_stations(ctx, fleet_id, max_stations: int = 6, keep_minerals: float =
 def _survey_system(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('fleet_target_order', order='survey', fleet_id=int(fleet_id), target_type=3, target_id=-1,
                            system_id=int(system_id), kind=0, append=bool(append), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
+    if out['ok']:
+        return out
+    # The refusal is about this ship as much as about the system: a ship cut off from Cervantes was told "Already surveyed!"
+    # while three others were accepted (2261.08). Ask the other science ships (dry run, no order).
+    try:
+        s = ctx.snapshot(600)
+        pipe = ctx.pipe()
+        out['ships_the_game_would_accept'] = [
+            {'fleet_id': str(f['fleet_id']), 'name': f.get('name')} for f in _science_fleets(s)
+            if str(f['fleet_id']) != str(int(fleet_id)) and _ask_survey(pipe, f['fleet_id'], system_id).get('game_ok')]
+    except Exception:  # noqa: BLE001 - the game's refusal stands on its own
+        return out
+    if out['ships_the_game_would_accept']:
+        out['note'] = ('the system is not finished: the game accepts this survey from the ships listed. A ship with no route there can be '
+                       'told "Already surveyed!" as well as "no route", so do not read the refusal as a fact about the system')
+    return out
 
 
 # ---------------- 边境地图（只读） ----------------
@@ -604,24 +620,41 @@ def _known_systems(s) -> set:
     return s.known_system_ids()
 
 
+def _science_fleets(s) -> list:
+    return [f for f in s.fleets_of(str(s.player_country_id())) if 'science' in str(f.get('class'))]
+
+
 def _science_fleet_ids(s) -> list:
-    return [f['fleet_id'] for f in s.fleets_of(str(s.player_country_id())) if 'science' in str(f.get('class'))]
+    return [f['fleet_id'] for f in _science_fleets(s)]
+
+
+def _ask_survey(pipe, fleet_id, system_id) -> dict:
+    """The game's answer to a survey order, without giving it."""
+    return pipe.request('fleet_target_order', order='survey', fleet_id=int(fleet_id), target_type=3, target_id=-1,
+                        system_id=int(system_id), kind=0, append=False, dry_run=True)
 
 
 def _game_survey_status(ctx, s, sids) -> dict:
     """{system_id: True (game: "Already surveyed!") / False (game would accept a survey) / None (cannot tell)} via a survey
-    dry-run with one of our science ships. The save's planet `surveyed_by` holds ONE country (5872 planets with 1 value,
-    0 with more, 2422.12), so it cannot say whether we surveyed a planet another empire surveyed first; the game's own check can."""
+    dry-run with our science ships, until one is accepted. One ship's "Already surveyed!" is not enough: a ship without a route
+    gets it for an open system too (Cervantes, 2261.08), so True needs that answer from every ship. The save's planet
+    `surveyed_by` holds ONE country (5872 planets with 1 value, 0 with more, 2422.12), so it cannot say whether we surveyed a
+    planet another empire surveyed first; the game's own check can."""
     sci = _science_fleet_ids(s)
     out = {str(x): None for x in sids}
     if not sci:
         return out
     pipe = ctx.pipe()
     for sid in out:
-        r = pipe.request('fleet_target_order', order='survey', fleet_id=int(sci[0]), target_type=3, target_id=-1,
-                         system_id=int(sid), kind=0, append=False, dry_run=True)
-        txt = str(r.get('output') or '')
-        out[sid] = True if 'Already surveyed' in txt else (False if r.get('game_ok') else None)
+        done = []
+        for fid in sci:
+            r = _ask_survey(pipe, fid, sid)
+            if r.get('game_ok'):
+                out[sid] = False
+                break
+            done.append('Already surveyed' in str(r.get('output') or ''))
+        else:
+            out[sid] = True if all(done) else None
     return out
 
 

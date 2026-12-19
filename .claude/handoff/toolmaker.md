@@ -405,3 +405,7 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 
 - 2026-12-19 (merged, Python only): `list_edicts` shows costs at our empire size plus `paid_this_month`; `galactic_community_act` is
   confirmed through the new fact `resolutions` (not yet seen on a real order). docs/re_notes.md, last section. Nothing in flight.
+
+- 2026-12-19 (merged, Python only): "Already surveyed!" to one cut-off science ship no longer marks a system finished, and a refused
+  `survey_system` names the ships the game would accept (checked live by dry run). Open: why the game has no route from Dimm (459) when
+  `_route` has one. docs/re_notes.md, last section.

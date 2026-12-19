@@ -2731,3 +2731,12 @@ Seen later: the ship arrived and began the dig; after its first roll the site wa
 - `galactic_community_act` reported `confirmed: false` for a stance that was taken: no fact looked at resolutions. The new fact
   `resolutions` holds our stance on every resolution being voted on or proposed. The fact reads the live state correctly; a real stance
   order with the new check has not been seen yet.
+
+## 2026-12-19: "Already surveyed!" is an answer about one ship
+Dry runs at 2261.09 to 2261.10: a science ship at Dimm (459) was told "Already surveyed!" for Cervantes (221), an open system the game accepted
+from our three other science ships. The same ship was told "There is no route" for 9 of the 11 open targets asked and accepted for none.
+- So the text does not prove that a system is finished. `_game_survey_status` now asks every science ship: any acceptance = open, "Already
+  surveyed!" from all = finished, anything else = cannot tell. `survey_system` lists `ships_the_game_would_accept` when it is refused.
+- Not proven: that the missing route causes the wrong text; why Cervantes gets this text and the other nine get "no route".
+- Unexplained: why the game finds no route from Dimm. `_route` finds one through Twax'Ihdar and Tendor space, and the save shows
+  `borders = yes` with both, so `find_route` and the route check of `move_fleet` can be too optimistic for such a ship.

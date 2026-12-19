@@ -386,9 +386,11 @@ def set_research(tech_key: str) -> dict:
 @_guard
 def list_outpost_targets(max_jumps: int = 2, max_age_s: float | None = None) -> dict:
     """可以修前哨的候选星系：从我方星系沿超空间航道 max_jumps 跳以内、还没有恒星基地的星系。
-    能否真的修（是否已勘测、是否被占、资源够不够）以 build_outpost 时游戏的检查为准。"""
+    能否真的修（是否已勘测、是否被占、资源够不够）以 build_outpost 时游戏的检查为准。
+    fully_surveyed takes the game's own survey check into account; survey_complete_per_game = its answer (null = could not ask)."""
+    from .actions_expansion import settle_outpost_surveys
     s = _snapshot(_default_age(max_age_s))
-    return {**_meta(s), 'targets': s.outpost_targets(max(1, min(int(max_jumps), 5)))}
+    return {**_meta(s), 'targets': settle_outpost_surveys(_ActionCtx(), s, s.outpost_targets(max(1, min(int(max_jumps), 5))))}
 
 
 @mcp.tool()

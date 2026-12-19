@@ -2694,3 +2694,9 @@ every visible condition in the script's `possible` block was met.
 - An embassy that exists already (`embassy = yes` in our relations row) is refused without text too.
 - `propose_diplomacy` and `list_diplomatic_options` add `likely_reason` in these cases. It is our inference, not the game's words; when
   neither case fits, nothing is added. An overlord we have not met is not named.
+
+## 2026-12-18: an outpost target first surveyed by another empire
+`check_outpost` said likely_ok and `tick.py` listed "OUTPOST ready" for Lothandra (system 164, 2256.11) while the game refused the order as
+not fully surveyed. Both used the save's `surveyed_by`, which names only the first surveyor. They now ask the game (survey dry run with one
+of our science ships, as `system_survey` does): False = blocker, and `fully_surveyed` becomes false in `list_outpost_targets`; null = the
+game could not be asked, said as a warning. Only targets the save calls complete are asked.

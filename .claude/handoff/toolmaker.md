@@ -390,3 +390,7 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 - 2026-12-18, refusals without text (merged, Python only): `propose_diplomacy` / `list_diplomatic_options` add `likely_reason` when the
   game gives no reason: one side is a subject (independence rule), or the deal is already in force. Read live (dry runs) on four
   empires. docs/re_notes.md, "diplomatic refusals without a reason text". Nothing in flight.
+
+- 2026-12-18, outposts and surveys (merged, Python only): `check_outpost` and `list_outpost_targets` (so `tick.py`) take the game's survey
+  answer. `server.py` changed: a running MCP server keeps the old `list_outpost_targets` until it restarts; `tick.py` starts its own.
+  docs/re_notes.md, "first surveyed by another empire". Nothing in flight.

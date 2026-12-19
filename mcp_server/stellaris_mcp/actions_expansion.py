@@ -16,6 +16,16 @@ def _check_outpost(ctx, fleet_id: str | None = None, system_id: str | None = Non
         raise ValueError('system_id is required')
     s = ctx.snapshot()
     out = s.outpost_precheck(None if fleet_id is None else str(fleet_id), str(system_id))
+    # the save names only the first surveyor of a body: ask the game whether the system is surveyed for us (Lothandra, 2256.11)
+    sid = str(system_id)
+    done = out['surveyed_per_game'] = _game_survey_status(ctx, s, [sid])[sid]
+    if done is False:
+        out['likely_ok'] = False
+        out['blockers'].append('the system is not fully surveyed for us: the game would still accept a survey order there and refuses '
+                               'the outpost until it is done (survey_system first)')
+    elif done is None:
+        out['warnings'].append('could not ask the game whether the system is fully surveyed for us (no science ship of ours can check '
+                               'it); the save alone cannot tell when another empire surveyed it first')
     if fleet_id is None:
         return out
     # 存档推断之外再让游戏自己校验一次（dry_run，不下令）：能查出"没有路线"（关闭的边境等）、"已经在执行"之类存档看不出的情况
@@ -613,6 +623,23 @@ def _game_survey_status(ctx, s, sids) -> dict:
         txt = str(r.get('output') or '')
         out[sid] = True if 'Already surveyed' in txt else (False if r.get('game_ok') else None)
     return out
+
+
+def settle_outpost_surveys(ctx, s, rows: list) -> list:
+    """Correct `fully_surveyed` of outpost target rows with the game's own answer (survey_complete_per_game: true / false / null =
+    could not be asked). Only rows the save calls complete are asked: a body with no surveyor at all is certainly open. tick.py
+    listed Lothandra as "OUTPOST ready" (2256.11) because another empire had surveyed it first."""
+    ask = [str(r['system_id']) for r in rows if r.get('fully_surveyed')]
+    try:
+        game = _game_survey_status(ctx, s, ask) if ask else {}
+    except Exception:  # noqa: BLE001 - the list itself comes from the save and stays useful without the game's answer
+        game = {}
+    for r in rows:
+        if r.get('fully_surveyed'):
+            r['survey_complete_per_game'] = game.get(str(r['system_id']))
+            if r['survey_complete_per_game'] is False:
+                r['fully_surveyed'] = False
+    return rows
 
 
 def _survey_order(node):

@@ -129,11 +129,16 @@ def anomalies_waiting(s) -> dict | None:
 def _ask_ships(pipe, rows, ships, op: str, target: str, prefix: str, extra) -> dict:
     """Ask the game by dry run which ship may take which target. Fills row['ships'] ({fleet_id, **extra(ship, row)}) and
     row['refused'] ({reason: fleet IDs}); returns {fleet_id: reason} for ships refused for the same reason on every row
-    (no route out, say), which is then said once and not on each row."""
+    (no route out, say), which is then said once and not on each row. When the bridge could not ask, ships is None and not_asked says why."""
     for r in rows:
         can, no = [], {}
         for x in ships:
             g = pipe.request(op, fleet_id=int(x['fleet_id']), append=False, dry_run=True, **{target: r[target]})
+            if g.get('ok') is False:   # the bridge's own error, not an answer of the game
+                for row in rows:
+                    row.pop('refused', None)
+                    row.update(ships=None, not_asked=str(g.get('error') or g.get('output') or 'no answer'))
+                return {}
             if g.get('game_ok'):
                 can.append({'fleet_id': x['fleet_id'], **extra(x, r)})
             else:

@@ -192,3 +192,17 @@ def test_a_site_type_we_cannot_read_stays_in_the_list(monkeypatch):
     monkeypatch.setattr(actions_digs, '_site_stages', lambda: {})
     rows, finished = actions_digs._known_sites(_Snap())
     assert {r['site_id'] for r in rows} == {5, 7, 8} and finished == 0 and all(r['stages'] is None for r in rows)
+
+
+def test_a_bridge_that_could_not_ask_is_not_shown_as_a_refusal():
+    """Seen live 2026-12-18: with the bridge not attached, its own error stood under `refused` as if the game had said it."""
+    class Down(_Pipe):
+        def request(self, op, **kw):
+            self.calls.append((op, kw))
+            return {'ok': False, 'game_ok': False, 'output': '', 'error': 'main-thread dispatcher not installed'}
+    p = Down()
+    out = actions_digs._list_dig_sites(_ctx(_Snap(), p))
+    assert [r['site_id'] for r in out['sites']] == [8, 7] and 'refused_everywhere' not in out
+    for r in out['sites']:
+        assert r['ships'] is None and 'refused' not in r and 'dispatcher' in r['not_asked']
+    assert len(p.calls) == 1, 'the same answer would come back for every ship'

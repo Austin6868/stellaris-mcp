@@ -422,3 +422,9 @@ Last updated: 2026-12-19 (six minister gaps of 2265; see the last entry)
   `pending_without_window` + watcher line `diplo_proposal`, popup names in the watcher, `colonize` price text, `survey_system` note.
   docs/re_notes.md, last section. Open: a real proposal without a window, a real new popup in the watcher and `confirmed: true` on a real
   `set_designation` were not seen yet. Minister must restart `watch_events.py`. Nothing in flight.
+
+- 2026-12-19, timelapse: the user asked to upload the 400-frame clip; NOT uploaded, 357 of the frames show empty space (docs/re_notes.md,
+  last section). Recordings now go to D: (mechanical, 633 GB free): `timelapse.py record --every-days 30 --max-frames 20000 --out
+  D:/stellaris_mcp/timelapse/campaign9_from_2287`, appends when started again, end with `timelapse.py stop`. Copies of the older recordings
+  are there too; the originals on C: (`%LOCALAPPDATA%\stellaris_mcp\timelapse`) were not deleted. The watcher's `diplo_proposal` line worked
+  live. Open gap from the minister: `set_favorite_job` returns `confirmed: false` although `favorite_jobs_after` shows the change.

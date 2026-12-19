@@ -2781,3 +2781,13 @@ from our three other science ships. The same ship was told "There is no route" f
 - `colonize`: the price is that of the colony ship design, not a fixed 150 / 150 / 150. `survey_system`: the save names one surveyor per body (the
   first), so a system can look surveyed and still need our own survey.
 - Unit tests can no longer trigger a live export (`conftest.py`, `_no_live_export`).
+
+## 2026-12-19: the 400-frame recording of 2243-2253 shows the empire in its first 43 frames only
+- Frames 1-43 (2243.12.07 - 2244.12.02) show the territory, mean brightness about 35. In frames 44-400 the map view is on
+  empty space (stars and the UI panels, brightness about 6; only 65 and 319 are brighter). Looked at: frames 100 and 400.
+  Likely the edge scroll of "the galaxy map also slides to the corner" above; the camera was not logged, so not proven.
+- `timelapse.py record` does not notice: it has no check of what the picture shows. Look at a late frame before rendering,
+  or add a check (not built).
+- Rendering those 400 frames wrote the mp4 (2.9 MB) but failed the render's own check ("frame 100 has mean brightness 33.2, the
+  picture it was made from has 6.0") and made no GIF. Not investigated; possibly the seek returned an early frame.
+- Size: about 0.36 MB a frame at 1280 px, so 12 frames a game year are about 4.4 MB.

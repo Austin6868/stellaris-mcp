@@ -394,3 +394,7 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 - 2026-12-18, outposts and surveys (merged, Python only): `check_outpost` and `list_outpost_targets` (so `tick.py`) take the game's survey
   answer. `server.py` changed: a running MCP server keeps the old `list_outpost_targets` until it restarts; `tick.py` starts its own.
   docs/re_notes.md, "first surveyed by another empire". Nothing in flight.
+
+- Seen in play by the minister, 2257.05.02: an automated constructor goes on to a second station by itself; the robot plant on Las Veredas
+  (planet 239) assembles pops (+2 in a month); `likely_reason` named a subject correctly. Still to be seen: an appended survey starting
+  once the orders before it are done, Ganges finishing its whole station queue, the next action.1 greeting answered without force.

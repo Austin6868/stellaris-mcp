@@ -2630,7 +2630,8 @@ charged 180. Cause: the price of the last paid order was quoted for any target; 
 - Refund: replacing a paid outpost order without `append` gives its influence back (+120 seen once).
 - Live, read-only, on 2254.11.12: one jump 60, two 120, three 180 (Amanyea 180, as charged), four 240.
 - `automate_fleet`: `settings_confirmed` seen on a science ship in the campaign. Constructors still unproven.
-  - Later on 2026-12-18: constructor 2441, automated, did order a station by itself. Whether it goes on to a second one is open.
+  - Later on 2026-12-18: constructor 2441, automated, did order a station by itself. By 2257.05.02 it had started a second one by itself too
+    (seen in play by the minister), so automation carries on from station to station.
 
 ## 2026-12-18: missing or only jumping (false missing-ship alarm, and the wrong return date)
 Seen by the minister (2255): `tick.py` and `fleet_orders` called a ship missing that was in an ordinary hyperlane jump.

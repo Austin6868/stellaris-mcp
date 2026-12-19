@@ -185,9 +185,37 @@ def _our_species(s) -> dict:
     return out
 
 
+def _game_habitability(ctx, pairs: list) -> dict:
+    """{(planet_id, species_id): 0.0-1.0} as the planet view shows it. Pairs the game does not answer are left out; an older
+    core without the op answers none. Ask only for bodies we surveyed (_habitability_visible)."""
+    pairs = sorted({(int(p), int(sp)) for p, sp in pairs})
+    if not pairs:
+        return {}
+    res = ctx.pipe().habitability(pairs).get('results') or {}
+    return {k: round(res[f'{k[0]}:{k[1]}']['raw'] / 100000, 3) for k in pairs if (res.get(f'{k[0]}:{k[1]}') or {}).get('ok')}
+
+
+def _habitability_visible(s, p: dict, game_surveyed: bool | None) -> bool:
+    """Whether we may read the exact number: we surveyed the body (save), or the game calls its whole system surveyed. A body
+    another empire surveyed first may still be unsurveyed for us, so the save alone does not settle that one."""
+    return game_surveyed is True or (s.planet_surveyed_hint(p) and not s.planet_first_surveyed_by_other(p))
+
+
+def _add_exact_habitability(ctx, s, intels: list) -> None:
+    """Put `habitability` (founder species, null = not known) beside each `habitability_guess` of _system_intel results."""
+    _, c = s.country(None)
+    sp = int(c.get('founder_species_ref') or 0)
+    pl = s._section('planets').get('planet') or {}
+    rows = [(r, _habitability_visible(s, pl.get(str(r['planet_id'])) or {}, sv.get('surveyed_per_game')))
+            for sv in intels for r in sv.get('planets') or [] if 'habitability_guess' in r]
+    exact = _game_habitability(ctx, [(r['planet_id'], sp) for r, visible in rows if visible])
+    for r, visible in rows:
+        r['habitability'] = exact.get((r['planet_id'], sp)) if visible else None
+
+
 @action('list_colony_targets', '现在能殖民的星球（只读，游戏校验 + 界面把关）：已勘测、本国能殖民、不在扩张计划里、可达。'
         '按物种逐个 dry-run（默认创始物种；species=all 把我方所有有人口的物种都过一遍）。带离我方星系的跳数、'
-        '每个物种的宜居度粗估（按物种偏好和气候组，以游戏界面为准）',
+        '每个物种的宜居度：habitability = 游戏界面显示的数（0.8 = 80%，null = 问不到），habitability_guess = 按气候组的粗估',
         params={'species': '物种 ID，或 all（我方所有有人口的物种），默认创始物种', 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
     from .localisation import render
@@ -227,15 +255,22 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
                                             'size': p.get('planet_size'), 'system_id': sysid, 'system': s._system_name(sysid),
                                             'jumps_from_our_systems': dist.get(sysid), 'species_options': []}
                 row['species_options'].append({'species_id': int(sp), 'species': render(spd.get('name')),
+                                               'habitability': None,
                                                'habitability_guess': _habitability_guess(spd, p.get('planet_class'))})
+    # The game accepted these planets, so we surveyed them (its colonize check wants that)
+    exact = _game_habitability(ctx, [(pid, o['species_id']) for pid, row in by_planet.items() for o in row['species_options']])
+    for pid, row in by_planet.items():
+        for o in row['species_options']:
+            o['habitability'] = exact.get((int(pid), o['species_id']))
     out = sorted(by_planet.values(), key=lambda x: (x['jumps_from_our_systems'] if isinstance(x['jumps_from_our_systems'], int) else 99,
                                                     -int(x['size'] or 0)))
     # 先修前哨才能殖民的好星球（2026-12-02，第 6 局 2210：游戏全拒、targets 为 0，但扩张规划界面里 Sirius III 大陆 90% 就在无主星系——
-    # 殖民要先拥有星系）。条件：我方勘测过、可居住气候、无主星系、在视野距离内；宜居度按创始物种粗估，"不同气候"不列。
+    # 殖民要先拥有星系）。条件：我方勘测过、可居住气候、无主星系、在视野距离内。宜居度问游戏；问不到的按创始物种粗估。
+    # Dropped: "other climate" by the guess, unless the game's number for one of the species checked is as good as a same-climate one.
     owners = _system_owners(s)
     cl = _planet_climates()
     fsp = sdb.get(founder) or {}
-    need_outpost = []
+    open_planets = []
     for pid in cands:
         if pid in by_planet:
             continue
@@ -248,13 +283,28 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
         sysid = str((p.get('coordinate') or {}).get('origin'))
         if owners.get(sysid) is not None or not isinstance(dist.get(sysid), int):
             continue
+        open_planets.append((pid, p, pcl, sysid))
+    # Only systems holding a body another empire surveyed first need the game's answer (one dry-run per ship and system)
+    doubt = {sysid for _pid, p, _pcl, sysid in open_planets if s.planet_first_surveyed_by_other(p)}
+    gs = _game_survey_status(ctx, s, sorted(doubt)) if doubt else {}
+    near = _game_habitability(ctx, [(pid, sp) for pid, p, _pcl, sysid in open_planets
+                                    if _habitability_visible(s, p, gs.get(sysid)) for sp in sp_ids])
+    exact.update(near)
+    need_outpost, rank = [], {}
+    for pid, p, pcl, sysid in open_planets:
         g = _habitability_guess(fsp, pcl)
-        if g.startswith('不同气候') or g.startswith('未知'):
+        options = [{'species_id': int(sp), 'species': render((sdb.get(sp) or {}).get('name')),
+                    'habitability': near.get((int(pid), int(sp))),
+                    'habitability_guess': _habitability_guess(sdb.get(sp) or {}, pcl)} for sp in sp_ids]
+        best = max((o['habitability'] for o in options if o['habitability'] is not None), default=None)
+        if (g.startswith('不同气候') or g.startswith('未知')) and (best is None or best < 0.6):
             continue
+        rank[int(pid)] = 0 if (best >= 0.8 if best is not None else g.startswith(('理想', '盖亚'))) else 1
         need_outpost.append({'planet_id': int(pid), 'name': _planet_label(p), 'planet_class': pcl, 'size': p.get('planet_size'),
                              'system_id': int(sysid) if sysid.isdigit() else sysid, 'system': s._system_name(sysid),
-                             'jumps_from_our_systems': dist.get(sysid), 'habitability_guess': g})
-    need_outpost.sort(key=lambda x: (0 if x['habitability_guess'].startswith(('理想', '盖亚')) else 1, x['jumps_from_our_systems'],
+                             'jumps_from_our_systems': dist.get(sysid), 'habitability_guess': g,
+                             'species_options': options})
+    need_outpost.sort(key=lambda x: (rank[x['planet_id']], x['jumps_from_our_systems'],
                                      -int(x['size'] or 0)))
     # Fallen-empire border (minister 2423.06, fallen_empires.7): mark targets whose system touches a fallen empire's system
     for row in out + need_outpost:
@@ -265,6 +315,8 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
                                  'pops_internal': ours.get(sp)} for sp in sp_ids],
             'colony_ship_design': designs[0], 'targets': out,
             'need_outpost_first': need_outpost[:15],
+            'habitability_source': 'game' if exact or not (out or need_outpost) else
+            'guess only (the game gave no number: an older core, or bodies we may not have surveyed ourselves)',
             'note': '下令：run_action colonize {planet_id, species_id}（宜居度最好的物种去；规划方向默认自动）。'
                     'need_outpost_first = 好星球在无主星系里，先 build_outpost 拿下星系再殖民'}
 
@@ -1008,16 +1060,18 @@ def _founder_species_obj(s) -> dict:
 
 
 @action('system_survey', '星系勘测情报（只读，等同界面星系视图；只给我方已勘测的星球，没勘测的标 surveyed=false）：每颗星球类型 / 大小 / 资源点'
-        '（产出、可建采矿站 / 研究站、是否障碍）/ 建国物种宜居度粗估 / 异常；星系汇总：前哨 + 建站后每月产出、超空间航道数、邻居归属、价值分',
+        '（产出、可建采矿站 / 研究站、是否障碍）/ 建国物种宜居度（游戏的数 + 粗估）/ 异常；星系汇总：前哨 + 建站后每月产出、超空间航道数、邻居归属、价值分',
         params={'system_id': '星系 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _system_survey(ctx, system_id, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     sid = str(int(system_id))
     out = _system_intel(s, sid, _founder_species_obj(s), _game_survey_status(ctx, s, [sid])[sid])
+    _add_exact_habitability(ctx, s, [out])
     out['survey_in_progress'] = _survey_activity(s).get(sid) or []
     out['survey_note'] = _SURVEY_NOTE
     out['note'] = ('value_score = 站点每月产出加权（能量 / 矿物 / 食物 1、科研 2、合金 3、稀有资源 4）+ 可殖民理想星球 5 / 同气候 2；'
-                   '宜居度是按物种偏好的粗估，产出不含科技 / 修正')
+                   'habitability = founder species, as the planet view shows it (0.8 = 80%, null = not known: the body may be '
+                   'unsurveyed for us); habitability_guess = climate guess, the one value_score uses. 产出不含科技 / 修正')
     return out
 
 
@@ -1032,8 +1086,9 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
     targets = s.outpost_targets(max(1, min(int(max_jumps), 5)))
     gs = _game_survey_status(ctx, s, [str(t['system_id']) for t in targets])
     activity = _survey_activity(s)
-    for t in targets:
-        sv = _system_intel(s, str(t['system_id']), sp, gs.get(str(t['system_id'])))
+    intels = [_system_intel(s, str(t['system_id']), sp, gs.get(str(t['system_id']))) for t in targets]
+    _add_exact_habitability(ctx, s, intels)
+    for t, sv in zip(targets, intels):
         if not sv.get('discovered'):
             continue
         sc = sv['survey_counts']
@@ -1041,6 +1096,7 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
         colonizable = [p['name'] for p in sv['planets'] if str(p.get('habitability_guess', '')).startswith(('理想', '盖亚', '同气候'))]
         rows.append({'system_id': sv['system_id'], 'system': sv['system'], 'jumps': t['jumps'], 'value_score': sv['value_score'],
                      'station_yield_per_month': sv['station_yield_per_month'], 'colonizable_guess': colonizable,
+                     'habitability': {p['name']: p['habitability'] for p in sv['planets'] if p.get('habitability') is not None},
                      'unsurveyed_planets': unsurveyed, 'unsurveyed_is_minimum': sc['unsurveyed_is_minimum'],
                      'first_surveyed_by_other_empire': sc['first_surveyed_by_other_empire'],
                      'survey_complete_per_game': sv['surveyed_per_game'], 'hyperlanes': sv['hyperlanes'],

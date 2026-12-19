@@ -24,6 +24,10 @@ bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool 
 bool colonize(uint32_t planet_id, uint32_t species_id, uint32_t design_id, uint32_t starbase_id,
               const std::string& designation, uint32_t player, bool dry_run, std::string& out);
 
+// Read only: habitability of a species on a planet for our country, as the planet view shows it (100000 = 100%).
+// Works for any planet ID: the caller must only ask about planets we have surveyed (fog of war, Python layer).
+bool habitability(uint32_t planet_id, uint32_t species_id, uint32_t player, int64_t& value, std::string& out);
+
 // 建筑升级：把星球上 building_id 这座建筑升级成 key（如 building_colony_shelter → building_capital）
 bool upgrade_building(uint32_t planet_id, uint32_t building_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
 // 区域（区划专精）：在 district_id 的区域槽 slot_id 上建区域 key（zone_factory 等），进星球建造队列

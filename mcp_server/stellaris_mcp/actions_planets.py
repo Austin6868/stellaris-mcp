@@ -884,6 +884,23 @@ def _logistic(P, K):
     return max(_LOG_R * P2 * (1 - P2 / K), 0.0)
 
 
+def _habitability_by_species(groups: list, species_db: dict) -> list:
+    """One row per species living on a colony, worst habitability first: [{species_id, species, habitability, pops}]."""
+    from .localisation import render
+    rows = {}
+    for g in groups:
+        sp = str((g.get('key') or {}).get('species'))
+        if not sp.isdigit():
+            continue
+        r = rows.setdefault(sp, {'species_id': int(sp), 'species': render((species_db.get(sp) or {}).get('name')),
+                                 'habitability': None, 'pops': 0})
+        r['pops'] += round(_f_float(g.get('size')))
+        if g.get('habitability') is not None:
+            h = round(_f_float(g['habitability']), 3)
+            r['habitability'] = h if r['habitability'] is None else min(h, r['habitability'])
+    return sorted(rows.values(), key=lambda r: (r['habitability'] is None, r['habitability'] or 0, -r['pops']))
+
+
 @action('growth_levers', '人口增长杠杆（只读）：各殖民地按 logistic 公式（月增长 ≈ 0.0025 × 人口 × (1 − 人口 / 住房)，存档拟合）的预测 vs 实际、'
         '离最快增长点（人口 = 住房的一半）多远；"从 A 迁 100 人到 B"每个组合让全国月增长变多少（resettle_pops 一次 100 人）；'
         '游戏文件里能加增长的来源（logistic_growth_mult / bonus_pop_growth），标出已有 / 没有',
@@ -895,6 +912,7 @@ def _growth_levers(ctx, planet_id=None, max_age_s: float = 120) -> dict:
     P_ = (s._section('planets') or {}).get('planet') or {}
     C_ = s._section('colony') or {}
     G_ = s._section('pop_groups') or {}
+    sdb = s._section('species_db') or {}
     cols = []
     for pid, p in P_.items():
         if not (isinstance(p, dict) and str(p.get('owner')) == me and p.get('colony') is not None):
@@ -916,6 +934,8 @@ def _growth_levers(ctx, planet_id=None, max_age_s: float = 120) -> dict:
         pred = 3.0 if colonizing else _logistic(pops, K)
         cols.append({'planet_id': int(pid), 'name': render(p.get('name')), 'pops': pops, 'housing': K,
                      'fill': round(pops / K, 2) if K else None, 'habitability': min(hab) if hab else None,
+                     'habitability_by_species': _habitability_by_species(
+                         [G_.get(str(gid)) or {} for gid in _as_list_any(col.get('pop_groups'))], sdb),
                      'stability': round(_f_float(col.get('stability')), 1), 'colonizing': colonizing,
                      'predicted_monthly_growth': round(pred, 2), 'last_month': cats or obs,
                      'months_per_100': round(100 / pred, 1) if pred > 0 else None,

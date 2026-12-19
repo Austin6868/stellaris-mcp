@@ -403,6 +403,20 @@ inline constexpr int kCplFn = 0x04;
 inline constexpr const char* kColReachable = "48 8D 4E 20 48 8B 01 FF 90 80 00 00 00 48 8B C8 E8 ?? ?? ?? ?? 84 C0";
 inline constexpr int kCrFn = 0x11;
 
+// Habitability of a species on a planet, the number the planet view and the colonise dialog show (2026-12-19).
+// sub_b29f60(int64* out, species*, planet*, country*, planet class*, breakdown = 0, 0): fixed point, 100000 = 100%.
+// planet* = planet table entry + 0x20 (the object behind the colonise check), its class pointer at kHabClassOff.
+// With breakdown = 0 it only builds temporaries of its own. The match is the call inside sub_b2a330, which passes the
+// planet's OWNER; for an uncolonised planet the UI (best species, sub_b2a560) passes the viewing country, as we do.
+inline constexpr const char* kHabitability =
+    "33 C0 4C 8B C3 48 89 44 24 30 48 8B D6 48 89 44 24 28 48 8B CF 48 8B 83 ?? ?? ?? ?? 48 89 44 24 20 E8 ?? ?? ?? ??";
+inline constexpr int kHabClassOff = 0x18;  // disp32: planet object -> planet class
+inline constexpr int kHabFn = 0x22;        // rel32
+// The same class offset read a second time, in sub_b2a560: both must agree or the function stays unavailable.
+inline constexpr const char* kHabClassCheck =
+    "48 8B 00 EB ?? 33 C0 48 89 44 24 30 48 89 44 24 28 48 8B 86 ?? ?? ?? ?? 48 89 44 24 20";
+inline constexpr int kHabClassCheckOff = 0x14;  // disp32
+
 // 传统类别对本国是否适用（类别的 potential 条件，含 DLC 要求如 has_paragon_dlc）：sub_50ef20(类别, 国家)。
 // 没有 potential 时直接返回 true。传统类别选择界面（0x14250c5）逐个类别跳过已采纳的、再用它过滤——sub_516900 不查这一项
 // （2026-11-29 实测：蜂巢 / 机械专用树和缺 DLC 的树 sub_516900 都说能采纳）。类别 = 传统 +0x88（sub_81db10 也这么取）。

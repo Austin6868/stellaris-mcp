@@ -45,7 +45,14 @@ using SbPlatformMakeFn = void*(__fastcall*)(void* cmd, uint32_t country, void* s
 // Defense platform buildable (0x548) constructor: (this, starbase ID, design ref) - see signatures.h kPlatformBuildable.
 using PlatformCtorFn = void*(__fastcall*)(void* self, uint32_t starbase_id, void* design_ref);
 
+// Habitability as the UI shows it - see signatures.h kHabitability.
+using HabitabilityFn = int64_t*(__fastcall*)(int64_t* out, void* species, void* planet, void* country, void* planet_class,
+                                             void* breakdown, void* unused);
+
 struct {
+    HabitabilityFn habitability = nullptr;
+    int planet_class_off = -1;
+    void** species_tbl = nullptr;
     AllocFn alloc = nullptr;
     PostFn post = nullptr;
     ValidateFn validate = nullptr;
@@ -559,6 +566,27 @@ int ship_raw(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool dry
     } __except (record_fault(GetExceptionInformation())) {
         snprintf(msg, cap, "exception at stage %d, rva 0x%llx, address 0x%llx", stage, (unsigned long long)g_fault_rva,
                  (unsigned long long)g_fault_addr);
+        return -1;
+    }
+}
+
+// Read only. rc: 1 = *value filled, 0 = refused, -1 = exception.
+int habitability_raw(uint32_t planet_id, uint32_t species_id, uint32_t player, int64_t* value, char* msg, size_t cap) {
+    __try {
+        uint8_t* pe = table_lookup(G.planet_tbl, planet_id, 0x18);
+        if (!pe) { snprintf(msg, cap, "no such planet"); return 0; }
+        uint8_t* sp = table_lookup(G.species_tbl, species_id, 0x10);
+        if (!sp) { snprintf(msg, cap, "no such species"); return 0; }
+        auto* me = static_cast<uint8_t*>(actions::player_object());
+        if (!me || *reinterpret_cast<uint32_t*>(me + 0x20) != player) { snprintf(msg, cap, "no player country"); return 0; }
+        uint8_t* planet = pe + 0x20;
+        void* cls = *reinterpret_cast<void**>(planet + G.planet_class_off);
+        if (!cls) { snprintf(msg, cap, "planet has no class"); return 0; }
+        *value = 0;
+        G.habitability(value, sp, planet, me, cls, nullptr, nullptr);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%lx", GetExceptionCode());
         return -1;
     }
 }
@@ -1097,6 +1125,18 @@ bool init(void* alloc, void* post) {
         G.get_planner = reinterpret_cast<GetPlannerFn>(scan::rel32(c2 + kCplFn));
     if (uint8_t* c3 = find_one("ColReachable", kColReachable, &hits); c3 && hits == 1)
         G.reachable = reinterpret_cast<ReachableFn>(scan::rel32(c3 + kCrFn));
+    if (uint8_t* h1 = find_one("Habitability", kHabitability, &hits); h1 && hits == 1) {
+        int off = scan::disp32(h1 + kHabClassOff), off2 = -1;
+        if (uint8_t* h2 = find_one("HabClassCheck", kHabClassCheck, &hits); h2 && hits == 1) off2 = scan::disp32(h2 + kHabClassCheckOff);
+        bool ok = off > 0 && off < 0x1000 && off == off2;
+        if (ok) {
+            G.planet_class_off = off;
+            G.habitability = reinterpret_cast<HabitabilityFn>(scan::rel32(h1 + kHabFn));
+        }
+        bridge::log::write("planet class offset: +0x%x / +0x%x %s", off, off2, ok ? "ok" : "REJECTED (sites disagree)");
+    }
+    if (uint8_t* st = find_one("SpeciesTbl", kSpeciesTbl, &hits); st && hits == 1)
+        G.species_tbl = reinterpret_cast<void**>(scan::rel32(st + kStTbl));
     if (uint8_t* cd = find_one("ColonyTypeDb", kColonyTypeDb, &hits); cd && hits == 1)
         G.colony_type_db = reinterpret_cast<void**>(scan::rel32(cd + kCtdGlobal));
     if (uint8_t* ft = find_one("FleetTemplateRemove", kFleetTemplateAdd, &hits); ft && hits == 1) G.fleet_template_vtbl = scan::rel32(ft + kFtaVtbl);
@@ -1260,6 +1300,18 @@ bool build_ship(uint32_t starbase_id, uint32_t design_id, uint32_t player, bool 
     if (rc == 1 && !dry && !posted_check(before)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     out = msg;
     if (!dry) bridge::log::write("build_ship starbase %u design %u%s -> rc=%d %s", starbase_id, design_id, dry ? " (dry)" : "", rc, msg);
+    return rc == 1;
+}
+
+bool habitability(uint32_t planet_id, uint32_t species_id, uint32_t player, int64_t& value, std::string& out) {
+    if (!(G.habitability && G.planet_class_off > 0 && G.species_tbl && G.planet_tbl)) {
+        out = "habitability not available (signature missing)";
+        return false;
+    }
+    char msg[120] = "";
+    int rc = habitability_raw(planet_id, species_id, player, &value, msg, sizeof msg);
+    if (rc < 0) bridge::log::write("habitability planet %u species %u -> %s", planet_id, species_id, msg);
+    out = msg;
     return rc == 1;
 }
 

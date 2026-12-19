@@ -214,6 +214,45 @@ std::string handle(const std::string& line) {
         if (!r.executed) return task_response(id, r);
         return "{\"id\":" + id + ",\"ok\":true,\"results\":" + results + "}";
     }
+    if (op->second.str == "habitability") {
+        // Read only: {pairs: "planet:species,..."} -> {results: {"planet:species": {ok, raw, msg}}}; raw 100000 = 100%.
+        auto ps = req.find("pairs");
+        if (ps == req.end() || ps->second.kind != json::Value::String)
+            return error_response(id, "habitability needs pairs (\"planet:species,...\")");
+        std::vector<std::pair<uint32_t, uint32_t>> pairs;
+        for (const char* p = ps->second.str.c_str(); *p;) {
+            char* e = nullptr;
+            unsigned long a = strtoul(p, &e, 10);
+            if (e == p || *e != ':') return error_response(id, "bad pair list");
+            p = e + 1;
+            unsigned long b = strtoul(p, &e, 10);
+            if (e == p || (*e && *e != ',')) return error_response(id, "bad pair list");
+            if (pairs.size() >= 1000) return error_response(id, "at most 1000 pairs per call");
+            pairs.emplace_back(static_cast<uint32_t>(a), static_cast<uint32_t>(b));
+            p = *e ? e + 1 : e;
+        }
+        std::string results;
+        auto r = mainthread::run_task(
+            [&](std::string& out) {
+                uint32_t me = actions::player_country_id();
+                results = "{";
+                for (size_t i = 0; i < pairs.size(); ++i) {
+                    std::string msg;
+                    int64_t v = 0;
+                    bool ok = planet_build::habitability(pairs[i].first, pairs[i].second, me, v, msg);
+                    char row[120];
+                    snprintf(row, sizeof row, "%s\"%u:%u\":{\"ok\":%s,\"raw\":%lld,\"msg\":", i ? "," : "", pairs[i].first,
+                             pairs[i].second, ok ? "true" : "false", static_cast<long long>(v));
+                    results += row + json::quote(msg) + "}";
+                }
+                results += "}";
+                out = "ok";
+                return true;
+            },
+            15000);
+        if (!r.executed) return task_response(id, r);
+        return "{\"id\":" + id + ",\"ok\":true,\"results\":" + results + "}";
+    }
     if (op->second.str == "colonize") {
         bool hp = false, hs = false, hd = false;
         double pid = num(req, "planet_id", -1, &hp);

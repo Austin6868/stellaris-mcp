@@ -413,3 +413,7 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 - 2026-12-19, minister's 2264.12 report (missed "Pledge Secret Fealty"): window sender captured before the opener runs, watcher line per
   window, `open_diplo_windows` in `lifecycle_status`, pledges in `list_diplomatic_standing` / `list_war_options`, every war goal tried.
   Open: the native capture is unverified until the next real window (bridge log "from N to M"). Minister must restart `watch_events.py`.
+
+- 2026-12-19, minister's request (exact habitability): op `habitability` plus fields in `list_colony_targets`, `system_survey`,
+  `rank_outpost_targets`, `growth_levers`. Core reloaded, 47 health checks pass, 27 of 27 values equal the save. docs/re_notes.md, last section.
+  Waiting for the user: whether to colonise Nallo II (planet 4298); do not repeat the question. Nothing in flight.

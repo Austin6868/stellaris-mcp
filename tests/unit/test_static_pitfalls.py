@@ -171,7 +171,7 @@ READ_WITHOUT_KW = {('reform_civics', 'civics')}
 READ_OPS = {'build_dry_batch', 'can_adopt_traditions', 'diplo_pending', 'empire_stats', 'fleets_live', 'game_info', 'lifecycle_status',
             'list_popups', 'ping', 'policy_names', 'recent_commands', 'research_queues', 'status', 'tradition_cost', 'wait_events',
             'wars_live', 'ascension_info', 'automation_state', 'record_commands', 'galactic_community', 'exec_console', 'reload_core',
-            'diplo_windows', 'agenda_state', 'building_state'}
+            'diplo_windows', 'agenda_state', 'building_state', 'habitability'}
 
 
 def test_write_actions_are_marked():

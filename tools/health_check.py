@@ -121,6 +121,10 @@ class Checker:
             res = (r.get('results') or {}).get('building_mcp_health_check_nonexistent', {})
             self.record('build_dry_batch answers per key', r.get('ok') is True and res.get('ok') is False
                         and res.get('msg') == f'no such planet {NO_SUCH_ID}', json.dumps(r)[:200])
+            r = self.c.habitability([(NO_SUCH_ID, 0)])
+            res = (r.get('results') or {}).get(f'{NO_SUCH_ID}:0', {})
+            self.record('habitability: bogus planet rejected', r.get('ok') is True and res.get('ok') is False
+                        and res.get('msg') == 'no such planet', json.dumps(r)[:200])
             r = self.c.market_trade('mcp_health_check_nonexistent', 1, dry_run=True)
             self.record('market: unknown resource rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == 'unknown resource', repr(r.get('output')))

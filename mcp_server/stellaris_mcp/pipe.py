@@ -119,6 +119,18 @@ class PipeClient:
         return self.request('build_dry_batch', kind=kind, keys=','.join(str(k) for k in keys),
                             **{k: int(v) for k, v in ids.items()})
 
+    def habitability(self, pairs: list) -> dict:
+        """Read only: the habitability the planet view shows, for (planet_id, species_id) pairs (colonised or not).
+        {ok, results: {"planet:species": {ok, raw, msg}}}, raw 100000 = 100%. The bridge takes 1000 pairs per call.
+        It does not check what we surveyed: the caller must (fog of war)."""
+        out = {'ok': True, 'results': {}}
+        for i in range(0, len(pairs), 1000):
+            r = self.request('habitability', pairs=','.join(f'{int(p)}:{int(sp)}' for p, sp in pairs[i:i + 1000]))
+            if not r.get('ok'):
+                return r
+            out['results'].update(r.get('results') or {})
+        return out
+
     def build_army(self, planet_id: int, army_type: str, species_id: int, dry_run: bool = False) -> dict:
         """招募陆军（和星球界面陆军页点招募一样：进建造队列、扣矿物）。"""
         return self.request('build_army', planet_id=int(planet_id), type=army_type, species_id=int(species_id), dry_run=bool(dry_run))

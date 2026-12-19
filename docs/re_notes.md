@@ -2755,3 +2755,13 @@ from our three other science ships. The same ship was told "There is no route" f
 - A pledge can be withdrawn without any window that we noticed (pledged 2264.01.09, gone 2264.12.09): check it before planning `wg_allegiance`.
 - `list_war_options` now tries every goal in common/war_goals (the fixed list lacked `wg_allegiance`). About 65 goals are refused with
   no text: only their number is returned. A pact or truce refuses all goals with one sentence: returned as "every war goal".
+
+## 2026-12-19: exact habitability from the game (v4.6.2)
+- The save stores habitability only for pop groups that already live on a planet; for a colony target we had only a guess from the climate group.
+- `sub_b29f60(int64* out, species*, planet*, country*, planet_class*, breakdown = 0, 0)` returns the UI's number, fixed point 100000 = 100%.
+  planet = planet table entry + 0x20, its class pointer at +0x128 (read from two code sites that must agree). For an uncolonised planet the UI
+  passes the viewing country, and so do we. Signatures `kHabitability`, `kHabClassCheck`; read-only op `habitability` {pairs: "planet:species,..."}.
+- Verified live (paused, 2265.11.02): 27 of 27 pop-group species on our 7 colonies gave exactly the save's value (0.2 to 1.0), 5 ms for all.
+  Two uncolonised planets gave plausible values (ocean: Human 0.8; desert: Namarian 0.9), not compared with the colonise dialog on screen.
+- Used by `list_colony_targets`, `system_survey`, `rank_outpost_targets` (founder species) and `growth_levers` (`habitability_by_species`, from the
+  save). Fair play: only for bodies we surveyed. `value_score` still uses the guess. Not seen live: a target in `need_outpost_first`.

@@ -131,3 +131,12 @@ def test_an_undisturbed_window_is_left_alone_and_the_log_stays_small(monkeypatch
         d.log(f'line {i}')
     text = (tmp_path / 'dock_log.txt').read_text(encoding='utf-8')
     assert len(text) < 80_000 and 'line 2999' in text
+
+
+def test_a_new_dock_does_not_flash_the_game_over_another_program(monkeypatch, tmp_path):
+    """Until the first 0.25 s had passed a fresh dock took the user for present and showed a hidden game."""
+    import window_dock
+    d, _u, _ = _dock(monkeypatch, tmp_path)
+    assert WL.away_step(d.away, 'other', 0.0) is True
+    assert WL.away_step(d.away, 'ours', 0.0) is False
+    assert window_dock.Dock().away is True

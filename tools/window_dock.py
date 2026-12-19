@@ -94,7 +94,7 @@ class Dock:
         self.game_size: tuple[int, int] | None = None           # window size that matches the game's render size
         self.game_lost_at: float | None = None
         self.caption_checked = 0.0                              # last look at a captioned game window
-        self.away = False                                       # another program is in front: game hidden
+        self.away = True                                        # another program is in front: game hidden (until the first look says otherwise)
         self.other_since: float | None = None
         self.repair_logged = 0.0
         self.front_key: tuple | None = None

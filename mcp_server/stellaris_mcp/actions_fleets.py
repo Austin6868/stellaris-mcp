@@ -10,9 +10,10 @@ from .actions_core import _as_list_any, _designs_of, _f_float, _system_owners, _
 @action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令；带领袖。科学船没有科学家时标 warning（不会勘测 / 自动化不动）',
         params={'include_stations': '是否包含空间站，默认 false',
                 'fleet_id': 'only these fleets: one id, a list or a comma-separated string; a station asked for by id is included '
-                            'even with include_stations false; ids that are not ours are listed in not_found'})
-def _fleet_orders(ctx, include_stations: bool = False, fleet_id=None) -> dict:
-    s = ctx.snapshot()
+                            'even with include_stations false; ids that are not ours are listed in not_found',
+                'max_age_s': 'oldest acceptable snapshot in seconds, default 30; 0 = read the game now'})
+def _fleet_orders(ctx, include_stations: bool = False, fleet_id=None, max_age_s: float | None = None) -> dict:
+    s = ctx.snapshot(max_age_s)
     me = s.player_country_id()
     fleets_sec = s._section('fleet')
     # 领袖岗位：location {type: ship, id: 船 ID}（指挥官挂旗舰、科学家挂科学船）

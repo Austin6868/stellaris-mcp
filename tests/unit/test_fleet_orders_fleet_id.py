@@ -44,3 +44,15 @@ def test_station_is_included_when_asked_for_by_id():
 def test_ids_that_are_not_ours_are_listed_not_raised():
     r = actions_fleets._fleet_orders(_ctx(), fleet_id='1,99,x')
     assert _ids(r) == ['1'] and r['not_found'] == ['99', 'x']
+
+
+def test_the_snapshot_age_can_be_chosen():
+    """fleet_orders refused max_age_s while the tools used next to it accept it (minister, 2258.05.02)."""
+    ctx, asked = _ctx(), []
+    s = ctx.snapshot()
+    ctx.snapshot = lambda age=None: asked.append(age) or s
+    actions_fleets._fleet_orders(ctx)
+    actions_fleets._fleet_orders(ctx, max_age_s=0)
+    assert asked == [None, 0]
+    from stellaris_mcp.actions_core import REGISTRY
+    assert 'max_age_s' in REGISTRY['fleet_orders'].params

@@ -2713,4 +2713,7 @@ after 30 s; the pipe came up at about 22:35 with `dispatcher_ready: false`, and 
 
 ## 2026-12-18: excavating an archaeological site
 The player's order is the command at `kExcavateSiteCmd` (layout in `native/src/signatures.h`). `list_dig_sites` and `excavate_site` use it.
-Dry runs on a live game (2258.05.02): the game accepted an open site for all three science ships. No real order has been sent yet. Unknown: whether the game's validator looks at the site's `visible_to`; the Python layer filters on it.
+Dry runs on a live game (2258.05.02): the game accepted an open site for all three science ships. First real
+order, sent by the minister at 2258.05.02 (paused): `confirmed: true`, the old order replaced by
+`excavate_archaeological_site_fleet_order` behind a move to the system, and two `research_project append` orders queued after it. Not seen
+yet: the ship arriving and the dig making progress. Unknown: whether the game's validator looks at the site's `visible_to`; the Python layer filters on it.

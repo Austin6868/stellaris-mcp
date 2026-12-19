@@ -401,4 +401,4 @@ Last updated: 2026-12-18 (ten minister gaps merged; see the last entry)
 
 - 2026-12-18, dig sites and reload while hidden (merged, core live): `list_dig_sites` / `excavate_site` / todo `dig_sites_waiting`; the
   core finds a game window the dock hides, seen on a real reload (health 46/46); `reload_core.py` exits 4 when the dispatcher is not
-  ready. Still to be seen: a real excavation order (only dry runs so far). docs/re_notes.md, the two last sections. Nothing in flight.
+  ready. The minister's first real order was confirmed (2258.05.02); still to be seen: the dig making progress. `fleet_orders` takes `max_age_s`. docs/re_notes.md, the two last sections. Nothing in flight.

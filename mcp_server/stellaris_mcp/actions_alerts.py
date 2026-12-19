@@ -1239,22 +1239,32 @@ def _build_targets(f: dict) -> list:
 
 
 _EXPANSION_BASE: list = []
+_EXPANSION_DISTANCE: list = []
 
 
-def expansion_cost_base() -> float | None:
-    """EXPANSION_COST_BASE of the game's defines: the influence an outpost costs next to our border, before the per-jump
-    surcharge (EXPANSION_COST_DISTANCE) and before cost modifiers. Read from the file, never assumed; None when not found."""
-    if not _EXPANSION_BASE:
+def _define(cache: list, name: str) -> float | None:
+    """A number from the game's common/defines/00_defines.txt, read once. Never assumed; None when not found."""
+    if not cache:
         val = None
         try:
             from . import config
             txt = (config.GAME_DIR / 'common' / 'defines' / '00_defines.txt').read_text(encoding='utf-8-sig', errors='replace')
-            m = re.search(r'^\s*EXPANSION_COST_BASE\s*=\s*([0-9.]+)', txt, re.M)
+            m = re.search(r'^\s*' + name + r'\s*=\s*([0-9.]+)', txt, re.M)
             val = float(m.group(1)) if m else None
         except (OSError, ValueError):
             val = None
-        _EXPANSION_BASE.append(val)
-    return _EXPANSION_BASE[0]
+        cache.append(val)
+    return cache[0]
+
+
+def expansion_cost_base() -> float | None:
+    """EXPANSION_COST_BASE: the influence an outpost costs next to our border (1 jump), before cost modifiers."""
+    return _define(_EXPANSION_BASE, 'EXPANSION_COST_BASE')
+
+
+def expansion_cost_distance() -> float | None:
+    """EXPANSION_COST_DISTANCE: the influence each further hyperlane jump adds, before cost modifiers."""
+    return _define(_EXPANSION_DISTANCE, 'EXPANSION_COST_DISTANCE')
 
 
 _OUTPOST_ALLOYS: list = []
@@ -1312,21 +1322,92 @@ def _outpost_base_price() -> dict:
 
 # Not a floor: 2224.01 the game charged 60 influence (cost modifiers) where this said "at least 75".
 _BASE_PRICE_SOURCE = ('game files EXPANSION_COST_BASE + @outpost_cost (base values: our cost modifiers lower or raise both, '
-                      'distance adds influence)')
+                      'every jump beyond the first adds influence)')
 
 
-def outpost_price(s) -> tuple:
-    """(price {resource: amount}, source text) of one more outpost, for an order that is not in the snapshot yet: a started
-    outpost order in this snapshot, else the last started one seen (civilian_orders.json), else the game files' base values.
-    Campaign 9, 2214: the payment note of `outpost append` named influence only and the queued order was dropped for alloys."""
+def _distance_factor(jumps) -> float:
+    """Influence at `jumps` hyperlane jumps from our nearest system / influence at one jump. Paid orders in the saves of
+    several campaigns fit base + distance x (jumps - 1), times the country's modifier: campaign 9, 2254: 60 at one jump, 180
+    at three; others 135 = 2 x 67.5, 180 = 2 x 90. Alloys do not change. 1 when the jumps or the defines are unknown."""
+    base, step = expansion_cost_base(), expansion_cost_distance()
+    if not jumps or jumps <= 1 or not base or step is None:
+        return 1.0
+    return (base + step * (jumps - 1)) / base
+
+
+def _order_system(s, b) -> str | None:
+    """The system a build order's target lies in."""
+    P = (s._section('planets') or {}).get('planet') or {}
+    sid = ((P.get(str((b.get('deposit_holder') or {}).get('id'))) or {}).get('coordinate') or {}).get('origin')
+    return None if sid is None else str(sid)
+
+
+def _is_ours(s, system_id) -> bool:
+    return system_id is not None and system_id in {str(x) for x in s.owned_system_ids()}
+
+
+def outpost_jumps(s, system_id, also_ours=()) -> int | None:
+    """Hyperlane jumps from our nearest system to `system_id`; `also_ours` = systems that will be ours by then. None when it
+    cannot be reached or is ours already."""
+    if system_id is None:
+        return None
+    ours = set(s.owned_system_ids()) | {str(x) for x in also_ours}
+    return s.jumps_from(ours).get(str(system_id)) or None
+
+
+def _paid_outpost_orders(s) -> list:
+    """[(planet_id, resources, jumps)] of the outposts just paid in this snapshot. `jumps` is the distance it was paid at: the
+    one noted when the order was first seen, because our border can move while the ship is still on its way."""
+    noted = _civ_state(s).get('_outpost_jumps') or {}
+    out = []
     for _fid, _f, _key, b in _constructor_orders(s):
         if (b.get('class') == 'shipclass_starbase' and isinstance(b.get('resources'), dict) and b['resources']
                 and b.get('in_progress') != 'yes'):
-            return {r: _f_float(v) for r, v in b['resources'].items()}, 'an outpost order that has just been paid'
-    seen = (_civ_state(s).get('_price') or {}).get('shipclass_starbase')
-    if isinstance(seen, dict) and seen:
-        return {r: _f_float(v) for r, v in seen.items()}, 'the last outpost order that was paid (distance changes the influence part)'
-    return _outpost_base_price(), _BASE_PRICE_SOURCE
+            pid = str((b.get('deposit_holder') or {}).get('id'))
+            jumps = noted[pid] if pid in noted else outpost_jumps(s, _order_system(s, b))
+            out.append((pid, {r: _f_float(v) for r, v in b['resources'].items()}, jumps))
+    return out
+
+
+def outpost_border_price(s) -> tuple:
+    """(price {resource: amount}, kind, source text) of one more outpost NEXT TO our border: the influence of a paid order
+    divided by its own distance. kind: 'paid_now' (an order of this snapshot), 'last_paid' (civilian_orders.json), 'base'
+    (game files). Campaign 9, 2214: the payment note of `outpost append` named influence only and the queued order was
+    dropped for alloys; 2254: the price of the last order was quoted for any distance."""
+    paid = _paid_outpost_orders(s)
+    if paid:
+        _pid, price, jumps = paid[0]
+        kind, source = 'paid_now', 'an outpost order that has just been paid'
+    else:
+        st = _civ_state(s)
+        seen = (st.get('_price') or {}).get('shipclass_starbase')
+        if not (isinstance(seen, dict) and seen):
+            return _outpost_base_price(), 'base', _BASE_PRICE_SOURCE
+        price, jumps = {r: _f_float(v) for r, v in seen.items()}, st.get('_price_jumps')
+        kind, source = 'last_paid', 'the last outpost order that was paid'
+    base, inf = expansion_cost_base(), price.get('influence')
+    if inf and jumps:
+        price['influence'] = round(inf / _distance_factor(jumps), 2)
+    elif inf and base and inf > base:  # distance not known and more than a border outpost: it says nothing about the influence
+        price['influence'] = base
+        source += ' (alloys only: its distance is not known, so influence is the base value of the game files)'
+    return price, kind, source
+
+
+def _price_at(border: dict, jumps) -> dict:
+    return {r: round(v * _distance_factor(jumps), 2) if r == 'influence' else v for r, v in border.items()}
+
+
+def outpost_price(s, system_id=None, also_ours=()) -> tuple:
+    """(price {resource: amount}, source text) of an outpost in `system_id` that is not ordered yet; without a system, of one
+    next to our border. An estimate: the save and the game's commands give no price before the order is paid."""
+    border, _kind, source = outpost_border_price(s)
+    if system_id is None:
+        return border, source + ' (next to our border; each further jump adds influence)'
+    jumps = outpost_jumps(s, system_id, also_ours)
+    if jumps is None:
+        return border, source + ' (estimate next to our border: no distance found for this system, each further jump adds influence)'
+    return _price_at(border, jumps), f'estimate for {jumps} jump{"s" * (jumps > 1)} from our border, from ' + source
 
 
 def _civ_state(s) -> dict:
@@ -1405,13 +1486,14 @@ def station_orders_by_planet(s) -> dict:
 
 def queued_build_costs(s) -> dict:
     """{'cost': {resource: total}, 'orders': n, 'unpriced': n, 'estimated': {class: source}, 'by_class': {class: n},
-    'stale': [...]} for our constructors' queued build orders. A queued order carries no cost in the save; the game charges it when the order
+    'stale': [...], 'outposts': [{fleet_id, system_id, jumps, price}]} for our constructors' queued build orders. A queued order carries no cost in the save; the game charges it when the order
     starts (the current order then shows `resources`) and drops it without a message when the stock is short at that
     moment (campaign 9, 2205: a queued outpost vanished with influence 74 against 75). Queued ones are priced from
     1) a started order of the same class in this snapshot, 2) the last started order seen (civilian_orders.json `_price`),
-    3) the game files' base values: outposts EXPANSION_COST_BASE influence + @outpost_cost alloys (distance adds
-    influence), mining / research stations @civilian_station_cost minerals; cost modifiers change all of them.
-    2) and 3) are marked estimated. Campaign 9, 2214.12: load_game clears civilian_orders.json, so without 3) the two
+    3) the game files' base values: outposts EXPANSION_COST_BASE influence + @outpost_cost alloys, mining / research stations @civilian_station_cost minerals; cost modifiers change all of them.
+    Outposts are priced one by one for their distance (outpost_price), counted as if what the same ship builds before them
+    were ours already: that is the border at the moment they are paid.
+    2), 3) and outposts further than one jump are marked estimated. Campaign 9, 2214.12: load_game clears civilian_orders.json, so without 3) the two
     queued research stations lost their price and the warning went from minerals 800 to 600 across a reload.
     'stale' = queued orders left out of the sum because the game cannot build them: the planet already has a station
     (save: planet `shipclass_orbital_station`), or the same target is being built / queued earlier (a planet holds one
@@ -1420,7 +1502,7 @@ def queued_build_costs(s) -> dict:
     from .localisation import render
     P = (s._section('planets') or {}).get('planet') or {}
     rows = list(_constructor_orders(s))
-    price, pending, stale, taken = {}, [], [], {}
+    price, pending, outposts, stale, taken = {}, [], [], [], {}
 
     def target(b):
         pid, cls = str((b.get('deposit_holder') or {}).get('id')), b.get('class')
@@ -1443,6 +1525,8 @@ def queued_build_costs(s) -> dict:
         other_row = None
         if cls in _STATION_CLASSES and p.get('shipclass_orbital_station') is not None:
             reason = 'station_exists'
+        elif cls == 'shipclass_starbase' and _is_ours(s, _order_system(s, b)):
+            reason = 'already_ours'
         elif slot in taken:
             other_row = taken[slot]
             reason, other = 'duplicate', other_row[0]
@@ -1454,15 +1538,32 @@ def queued_build_costs(s) -> dict:
             continue
         taken[slot] = (fleet_name(fid, f), 'queued', fid)
         pending.append(cls)
+        if cls == 'shipclass_starbase':
+            outposts.append((fid, int(_f_float(b.get('order_id')) or 0), _order_system(s, b)))
     estimated = {}
     seen = _civ_state(s).get('_price') or {}
+    priced_outposts = []
+    if outposts:
+        border, kind, source = outpost_border_price(s)
+        if border:
+            price['shipclass_starbase'] = border
+            if kind != 'paid_now':
+                estimated['shipclass_starbase'] = source
+        before: dict = {}  # systems each ship will have built in by then
+        for fid, _f, key, b in rows:
+            if key == 'current_order' and b.get('class') == 'shipclass_starbase' and _order_system(s, b):
+                before.setdefault(fid, []).append(_order_system(s, b))
+        for fid, _oid, sid in sorted(outposts, key=lambda o: (o[0], o[1])):
+            jumps = outpost_jumps(s, sid, before.get(fid, ()))
+            if jumps and jumps > 1:
+                estimated.setdefault('shipclass_starbase', source + ', times the distance of each target')
+            priced_outposts.append({'fleet_id': fid, 'system_id': sid, 'jumps': jumps, 'price': _price_at(border, jumps)})
+            if sid:
+                before.setdefault(fid, []).append(sid)
     for cls in set(pending) - set(price):
         if isinstance(seen.get(cls), dict) and seen[cls]:
             price[cls] = {r: _f_float(v) for r, v in seen[cls].items()}
             estimated[cls] = 'last started order of this kind'
-        elif cls == 'shipclass_starbase' and _outpost_base_price():
-            price[cls] = _outpost_base_price()
-            estimated[cls] = _BASE_PRICE_SOURCE
         elif cls in _STATION_CLASSES and civilian_station_cost():
             price[cls] = {'minerals': civilian_station_cost()}
             estimated[cls] = _STATION_PRICE_SOURCE
@@ -1472,10 +1573,15 @@ def queued_build_costs(s) -> dict:
         if cls not in price:
             unpriced += 1
             continue
+        if cls == 'shipclass_starbase':
+            continue
         for r, v in price[cls].items():
             cost[r] = cost.get(r, 0.0) + v
+    for o in priced_outposts:
+        for r, v in o['price'].items():
+            cost[r] = cost.get(r, 0.0) + v
     return {'cost': cost, 'orders': len(pending), 'unpriced': unpriced, 'estimated': estimated, 'by_class': by_class,
-            'stale': stale}
+            'stale': stale, 'outposts': priced_outposts}
 
 
 def stale_build_orders(s) -> list:
@@ -1485,6 +1591,8 @@ def stale_build_orders(s) -> list:
         kind = str(d['class']).replace('shipclass_', '').replace('_', ' ')
         if d['reason'] == 'station_exists':
             why = 'the planet already has a station'
+        elif d['reason'] == 'already_ours':
+            why = 'the system is already ours'
         elif d.get('other_state') == 'building':
             why = f"{d['other_fleet']} (fleet {d['other_fleet_id']}) is building the same target now"
         else:
@@ -1559,6 +1667,9 @@ def dropped_civilian_orders(s) -> list:
         now.setdefault(fid, [])
         if isinstance(b.get('resources'), dict) and b.get('in_progress') != 'yes':
             price[str(b.get('class'))] = {r: _f_float(v) for r, v in b['resources'].items()}
+    paid, price_jumps = _paid_outpost_orders(s), old.get('_price_jumps')
+    if paid:
+        price['shipclass_starbase'], price_jumps = paid[0][1], paid[0][2]
     me = str(s.player_country_id())
     _, mc = s.country(me)
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
@@ -1595,7 +1706,8 @@ def dropped_civilian_orders(s) -> list:
                             'last_queued': old.get('_date'), 'noticed': s.date,
                             'influence_when_noticed': round(influence, 1) if influence is not None else None,
                             'alloys_when_noticed': round(alloys, 1) if alloys is not None else None})
-    state = {'_date': s.date, '_price': price, '_dropped': dropped}
+    state = {'_date': s.date, '_price': price, '_price_jumps': price_jumps,
+             '_outpost_jumps': {pid: jumps for pid, _res, jumps in paid}, '_dropped': dropped}
     state.update(now)
     try:
         CIV_ORDERS.parent.mkdir(parents=True, exist_ok=True)
@@ -1611,7 +1723,7 @@ def dropped_order_text(d: dict) -> str:
     if d.get('kind') == 'outpost':
         base, ab = expansion_cost_base(), outpost_alloy_base()
         inf, al = d.get('influence_when_noticed'), d.get('alloys_when_noticed')
-        cost = ' and '.join(x for x in (f'influence {base:.0f} or more' if base else '', f'alloys about {ab:.0f}' if ab else '') if x)
+        cost = ' and '.join(x for x in (f'influence about {base:.0f} per jump from our border' if base else '', f'alloys about {ab:.0f}' if ab else '') if x)
         why = ('an outpost is paid when its order starts' + (f' ({cost})' if cost else '')
                + (f'; influence was {inf:.0f}' + (f', alloys {al:.0f}' if al is not None else '') + ' when this was noticed'
                   if inf is not None else '')

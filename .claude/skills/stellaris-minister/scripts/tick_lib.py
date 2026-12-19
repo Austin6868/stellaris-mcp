@@ -211,23 +211,27 @@ def _outpost_orders(data) -> list[dict]:
                 name = o.get('system') or o.get('planet') or '?'
                 sid = o.get('system_id')
                 out.append({'key': str(sid) if sid is not None else f'name:{name}', 'sid': sid, 'system': name,
-                            'fleet_id': f.get('fleet_id'), 'ship': f.get('name'), 'state': state})
+                            'fleet_id': f.get('fleet_id'), 'ship': f.get('name'), 'state': state, 'price': o.get('price'),
+                            'jumps': o.get('jumps')})
     return out
 
 
-def _outpost_cost(data, stock) -> tuple[str, str]:
-    """(cost label, affordable yes/no/unknown). No read action gives the price of a specific target: fleet_orders carries one
-    price for "one more outpost" (kind base = game files, last_paid = the last order that was paid, paid_now). The game adds
-    influence per jump of distance and cost modifiers change it, so the figure is never called exact; `no` only when the
-    stock does not even cover that figure."""
+def _outpost_cost(data, stock, order) -> tuple[str, str]:
+    """(cost label, affordable no/unknown) of one queued outpost. fleet_orders puts an estimate for its distance on the order
+    (`price`, `jumps`); an older server only has one price next to our border (kind base = game files, last_paid = the last
+    order that was paid, paid_now). The game prices per jump and cost modifiers change it, so the figure is never called
+    exact; `no` only when the stock does not even cover that figure."""
     pr = _g(data, 'fleet_orders').get('outpost_price')
-    res = pr.get('resources') if isinstance(pr, dict) else None
+    own = order.get('price')
+    res = own or (pr.get('resources') if isinstance(pr, dict) else None)
     if not res:
         return 'cost unknown (no price read)', 'unknown'
     bits = ', '.join(f'{k} {v:g}' for k, v in sorted(res.items()))
-    kind = pr.get('kind')
+    kind = pr.get('kind') if isinstance(pr, dict) else None
     what = {'base': 'base from the game files', 'last_paid': 'last paid', 'paid_now': 'just paid'}.get(kind, str(kind))
-    lab = f'cost ~ {{{bits}}} ({what}; distance adds influence, modifiers change it)'
+    where = (f"estimate for {order['jumps']} jump{'s' * (order['jumps'] > 1)}" if own and order.get('jumps')
+             else 'distance adds influence')
+    lab = f'cost ~ {{{bits}}} ({what}; {where}, modifiers change it)'
     short = [f'{k} {round(stock.get(k) or 0)} < {v:g}' for k, v in sorted(res.items()) if k in stock and (stock.get(k) or 0) < v]
     return lab, ('no (' + ', '.join(short) + ')') if short else 'unknown'
 
@@ -326,7 +330,7 @@ def _constructors(data) -> list[str]:
         if o['state'] == 'current':
             L.append(f'{head}, current order, paid when it starts')
         else:
-            lab, aff = _outpost_cost(data, stock)
+            lab, aff = _outpost_cost(data, stock, o)
             L.append(f'{head}, queued; {lab}; affordable now: {aff}')
     st = _g(data, 'stations')
 
@@ -464,10 +468,10 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
                           'run_action list_leaders'))
         if 'summary' in data:
             stock = _g(data, 'summary').get('stockpile', {}) or {}
-            lab, aff = _outpost_cost(data, stock)
-            if aff.startswith('no'):
-                for o in _outpost_orders(data):
-                    if o['state'] == 'queued':
+            for o in _outpost_orders(data):
+                if o['state'] == 'queued':
+                    lab, aff = _outpost_cost(data, stock, o)
+                    if aff.startswith('no'):
                         out.append(_a('constructors', f"outpost_unaffordable:{o['key']}",
                                       f"queued outpost at {o['system']} cannot be paid now: {aff[4:-1]} (price {lab.split('(')[0].strip()}); "
                                       f"the order vanishes without a message when it starts", 'run_action fleet_orders'))

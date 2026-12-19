@@ -368,3 +368,7 @@ Last updated: 2026-12-18 (nine minister gaps merged; see the last entry)
   explore + survey before), `automate_fleet` reads them back (`settings_confirmed`). Dry runs verified live only. Owed by observation: the
   first real `automate_fleet` with other options, and whether an automated constructor now builds. Also: `save_game` on a taken name no
   longer says "save requested". docs/re_notes.md, "fleet automation ran explore + survey".
+
+- 2026-12-18, outpost price by distance (merged, Python only): quotes, target lists, queue cost and `tick.py` price each outpost for its
+  jumps from our border (75 per jump x modifier); a queued outpost in a system already ours is reported as stale. Live read on
+  2254.11.12: Amanyea 180, as charged. Owed by observation: the next outpost paid at 2+ jumps against its estimate.

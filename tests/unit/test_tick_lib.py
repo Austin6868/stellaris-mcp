@@ -373,6 +373,16 @@ def test_affordability_no_when_base_not_covered_unknown_otherwise():
     assert 'affordable now: unknown' in text and 'cost unknown' in text
 
 
+def test_a_queued_outpost_with_its_own_price_is_judged_by_it():
+    d = with_outposts(base(), price={'influence': 60, 'alloys': 40}, kind='last_paid', queued=[('88', 'Iram')])
+    d['summary']['stockpile'].update(influence=150, alloys=500)
+    q = d['fleet_orders']['fleets'][-1]['queued_orders'][0]
+    q.update(price={'influence': 180, 'alloys': 40}, jumps=3)
+    text = '\n'.join(T.render_domain(d, 'constructors'))
+    assert 'influence 180' in text and '3 jumps' in text and 'affordable now: no (influence 150 < 180)' in text
+    assert any('Iram' in a['text'] and 'influence 150 < 180' in a['text'] for a in T.alerts(d) if 'outpost_unaffordable' in a['key'])
+
+
 def test_last_paid_price_is_labelled_as_last_paid():
     d = with_outposts(base(), kind='last_paid', queued=[('88', 'Iram')])
     assert 'last paid' in '\n'.join(T.render_domain(d, 'constructors'))

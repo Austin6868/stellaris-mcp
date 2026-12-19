@@ -58,9 +58,10 @@ def _fleet_orders(ctx, include_stations: bool = False, fleet_id=None) -> dict:
 def _outpost_facts(s, rows) -> dict:
     """Read-only extras for the status tick: `system_id` on every outpost build order (current target and queued rows; the order rows
     carry only the system name), `owned_system_ids` (systems with a starbase of ours: the ownership test for "outpost built"),
-    and `outpost_price` {resources, kind, source}: the best known price of one more outpost, never per target - kind
+    `price` / `jumps` on every queued outpost (estimate for its distance when its turn comes), and `outpost_price`
+    {resources, kind, source}: the best known price of one more outpost next to our border - kind
     'paid_now' (an order of this snapshot that was just paid), 'last_paid' (the last paid order, civilian_orders.json) or
-    'base' (game files EXPANSION_COST_BASE + @outpost_cost; cost modifiers change both and distance adds influence)."""
+    'base' (game files EXPANSION_COST_BASE + @outpost_cost; cost modifiers change both)."""
     out = {}
     try:
         planets = (s._section('planets') or {}).get('planet') or {}
@@ -81,9 +82,13 @@ def _outpost_facts(s, rows) -> dict:
         out['owned_system_ids'] = sorted(s.owned_system_ids())
         if any_outpost:
             from . import actions_alerts
-            price, source = actions_alerts.outpost_price(s)
-            kind = ('base' if source == actions_alerts._BASE_PRICE_SOURCE
-                    else 'paid_now' if source.startswith('an outpost order') else 'last_paid')
+            price, kind, source = actions_alerts.outpost_border_price(s)
+            by_system = {(o['fleet_id'], o['system_id']): o for o in actions_alerts.queued_build_costs(s)['outposts']}
+            for r in rows:
+                for q in r.get('queued_orders') or []:
+                    o = by_system.get((str(r.get('fleet_id')), q.get('system_id'))) if isinstance(q, dict) else None
+                    if o and q.get('class') == 'shipclass_starbase':
+                        q['price'], q['jumps'] = o['price'], o['jumps']
             out['outpost_price'] = {'resources': {k: round(v, 1) for k, v in price.items()}, 'kind': kind, 'source': source}
     except Exception as e:  # noqa: BLE001 - extras only; the fleet list must not fail on them
         out['outpost_facts_error'] = f'{type(e).__name__}: {e}'[:160]

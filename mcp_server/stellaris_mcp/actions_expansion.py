@@ -17,12 +17,6 @@ def _check_outpost(ctx, fleet_id: str | None = None, system_id: str | None = Non
     s = ctx.snapshot()
     out = s.outpost_precheck(None if fleet_id is None else str(fleet_id), str(system_id))
     if fleet_id is None:
-        try:
-            from . import actions_alerts
-            price, source = actions_alerts.outpost_price(s)
-            out['cost'] = {'price': price, 'source': source}
-        except Exception as e:  # price is a courtesy here
-            out['cost'] = {'unavailable': str(e)[:120]}
         return out
     # 存档推断之外再让游戏自己校验一次（dry_run，不下令）：能查出"没有路线"（关闭的边境等）、"已经在执行"之类存档看不出的情况
     r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=True)
@@ -55,21 +49,22 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
     if fe_text:
         out['warning'] = fe_text
     if append and out['ok']:
-        out.update(_queued_outpost_payment(s))
+        out.update(_queued_outpost_payment(s, str(fleet_id), str(system_id)))
     return out
 
 
-def _queued_outpost_payment(s) -> dict:
+def _queued_outpost_payment(s, fleet_id=None, system_id=None) -> dict:
     """What an appended outpost order will have to pay, from the snapshot taken before the order (campaign 9, 2205: a queued
     outpost was dropped without a message, influence 74 against 75 when its turn came; 2214: another one was dropped for
     alloys while this note named influence only). An outpost costs influence and alloys; the price comes from
-    actions_alerts.outpost_price (a paid order, else the game files' base values), nothing is derived beyond that. Every
-    resource of the whole construction queue plus this order is compared with the stock."""
+    actions_alerts.outpost_price (a paid order, else the game files' base values) for the target's distance, with what this ship
+    builds before it counted as ours already. Every resource of the whole construction queue plus this order is compared with the stock."""
     try:
         from . import actions_alerts, actions_economy
         st = actions_economy.economy_state(s)
-        price, source = actions_alerts.outpost_price(s)
         qb = actions_alerts.queued_build_costs(s)
+        first = [sid for sid, o in actions_alerts.outpost_orders_by_system(s).items() if o['fleet_id'] == str(fleet_id)]
+        price, source = actions_alerts.outpost_price(s, system_id, first)
         before = qb['by_class'].get('shipclass_starbase', 0)
         need = dict(qb['cost'])
         for r, v in price.items():
@@ -990,6 +985,8 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
                      'survey_complete_per_game': sv['surveyed_per_game'], 'hyperlanes': sv['hyperlanes'],
                      'survey_in_progress': activity.get(str(sv['system_id'])) or [],
                      'bordering': sorted({n['owner'] for n in sv['neighbours'] if n['owner'] not in ('us', 'unclaimed', 'unknown (unexplored)')})})
+        if t.get('influence_estimate') is not None:
+            rows[-1]['influence_estimate'] = t['influence_estimate']
         if t.get('outpost_ordered'):
             rows[-1]['outpost_ordered'] = t['outpost_ordered']
     rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
@@ -1015,7 +1012,8 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
                     'game_check = 用 checked_with_fleet（默认离该星系最近的建造船，constructor_jumps 跳）让游戏 dry-run 的结果'
                     '（"This Ship is already performing this order" = 这艘船正在修）. '
                     'outpost_ordered = one of our construction ships has this outpost as its current order (under way; building / '
-                    'progress say whether work on site has begun) or queued: do not order it again'}
+                    'progress say whether work on site has begun) or queued: do not order it again. '
+                    'influence_estimate = what the outpost would cost from the border of today (grows with every jump; alloys do not)'}
 
 
 def _planet_buildings(s, planet_id) -> list:

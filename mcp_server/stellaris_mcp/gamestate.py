@@ -713,17 +713,15 @@ class Snapshot:
                     out.add(str(sid))
         return out
 
-    def outpost_targets(self, max_jumps: int = 2) -> list[dict]:
-        """从我方星系沿超空间航道 BFS，列出 max_jumps 跳以内、还没有恒星基地的星系。
-        能不能真的修（是否已勘测、是否被别人占、钱够不够）以游戏的检查为准。"""
+    def jumps_from(self, sources, max_jumps: int | None = None) -> dict[str, int]:
+        """{system_id: hyperlane jumps from the nearest of `sources`} (breadth first, the sources themselves = 0)."""
         go = self._section('galactic_object')
-        owned = self.owned_system_ids()
-        dist = {s: 0 for s in owned}
-        frontier = list(owned)
+        dist = {str(s): 0 for s in sources}
+        frontier = list(dist)
         while frontier:
             nxt = []
             for sid in frontier:
-                if dist[sid] >= max_jumps:
+                if max_jumps is not None and dist[sid] >= max_jumps:
                     continue
                 for h in _as_list((go.get(sid) or {}).get('hyperlane')):
                     t = str(h.get('to')) if isinstance(h, dict) else None
@@ -731,8 +729,16 @@ class Snapshot:
                         dist[t] = dist[sid] + 1
                         nxt.append(t)
             frontier = nxt
+        return dist
+
+    def outpost_targets(self, max_jumps: int = 2) -> list[dict]:
+        """从我方星系沿超空间航道 BFS，列出 max_jumps 跳以内、还没有恒星基地的星系。
+        能不能真的修（是否已勘测、是否被别人占、钱够不够）以游戏的检查为准。"""
+        go = self._section('galactic_object')
+        dist = self.jumps_from(self.owned_system_ids(), max_jumps)
         from . import actions_alerts  # lazy: actions_alerts sits above this module
         ordered = actions_alerts.outpost_orders_by_system(self)
+        border = actions_alerts.outpost_border_price(self)[0]
         out = []
         for sid, d in sorted(dist.items(), key=lambda x: (x[1], x[0])):
             if d == 0:
@@ -745,6 +751,8 @@ class Snapshot:
             row = {'system_id': sid, 'name': render(g.get('name')), 'jumps': d,
                    'planets': total, 'surveyed_planets': done, 'fully_surveyed': total > 0 and done == total,
                    'star_class': g.get('star_class')}
+            if border.get('influence'):
+                row['influence_estimate'] = actions_alerts._price_at(border, d)['influence']
             fe = self.fallen_empire_text(sid)
             if fe:
                 row['fallen_empire_border'] = fe
@@ -806,12 +814,18 @@ class Snapshot:
                 warnings.append(f"{render(g.get('name'))} may not be fully surveyed ({done}/{total} planets by the save) - the game "
                                 "refuses outposts in unsurveyed systems; game_check decides")
         stock = self.empire_summary(pid).get('stockpile', {})
-        if stock.get('alloys', 0) < 90:
-            warnings.append(f"合金 {stock.get('alloys')}，修前哨通常要约 90（实际按距离等浮动）")
-        if stock.get('influence', 0) < 75:
-            warnings.append(f"影响力 {stock.get('influence')}，修前哨通常要约 75（实际按距离等浮动）")
+        try:
+            from . import actions_alerts  # lazy: actions_alerts sits above this module
+            price, source = actions_alerts.outpost_price(self, str(system_id))
+            cost = {'price': price, 'jumps': actions_alerts.outpost_jumps(self, str(system_id)), 'source': source}
+            for r, v in sorted(price.items()):
+                if (stock.get(r) or 0) < v:
+                    warnings.append(f'this outpost needs about {r} {v:.0f}, stock {stock.get(r) or 0:.0f}: the order is dropped '
+                                    'without a message when the stock is short as it starts')
+        except Exception as e:  # noqa: BLE001 - the price is a courtesy here
+            cost = {'unavailable': f'{type(e).__name__}: {e}'[:120]}
         out = {'fleet_id': None if fleet_id is None else str(fleet_id), 'system_id': str(system_id), 'snapshot_date': self.date,
-               'likely_ok': not blockers, 'blockers': blockers, 'warnings': warnings}
+               'likely_ok': not blockers, 'blockers': blockers, 'warnings': warnings, 'cost': cost}
         if fleet_id is None:
             out['needs_construction_ship'] = ('no fleet_id given: only the system was checked. Whether a construction ship can '
                                               'be sent (it is ours and a constructor, a route exists, nothing else is already '

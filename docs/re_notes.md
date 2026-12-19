@@ -1544,7 +1544,7 @@ Verified from saves (minister's lost outpost, 2205) and live on 2206.05.09 (a70a
 - Outpost influence cost: `common/defines/00_defines.txt` `EXPANSION_COST_BASE = 75`, `EXPANSION_COST_DISTANCE = 75`
   per jump, `EXPANSION_COST_MAX = 1000`. The tools read the base from the file and use it only as a labelled floor
   (`outpost_cost_floor`); the real price comes from a started order when one exists (`_price` in
-  `civilian_orders.json`). The distance formula is not re-implemented.
+  `civilian_orders.json`). The distance formula: see "outposts are priced by distance" (2026-12-18).
 - Why the gap existed: `queued_build_costs` / `dropped_civilian_orders` were only run by `war_loop.py`
   (`new_alerts`); the peacetime tick (`idle_report`) and the per-turn hook never called them, a queue with no
   started outpost was "unpriced", and the dropped report was one-shot to the first caller.
@@ -1985,7 +1985,7 @@ Outpost influence price: `EXPANSION_COST_BASE = 75` is a base, not a floor. 2224
 (`country_starbase_influence_cost_mult`) lower it, distance raises it. The alert now says "about N [estimate]" and
 points at the dry run; payment key `outpost_cost_floor` renamed `outpost_cost_base`. TODO: exact price from a
 `trigger check_modifier_value` probe of that modifier (new narrow whitelist line in `console.py`, like the leader
-caps); needs a loaded game to verify, float thresholds untested.
+caps); needs a loaded game to verify, float thresholds untested. Distance: solved 2026-12-18, see below.
 
 ## 2026-12-17: shell app layout is pinned (the pair drifted off-screen)
 Seen (user screenshot + measured twice): app window at (1327,302,2767,1694), game at (-673,0,1327,1392) on a
@@ -2611,3 +2611,21 @@ Rule: a new peacetime reminder belongs in `idle_report` (tick shows unknown kind
   orders and settings of all eight ships unchanged. A dry run does not show which settings the order ends up with: that is still to be
   seen in the first real `automate_fleet` (`settings_confirmed`).
 - `save_game` on a taken name (game returns 1) said "save requested" next to the error; it now gives only the error and `file_written`.
+
+## 2026-12-18: outposts are priced by distance (the quote was the last order paid)
+Seen by the minister (2254): `check_outpost` said 60 influence for all ten systems tried; Amanyea, three jumps from our border, was
+charged 180. Cause: the price of the last paid order was quoted for any target; the low-stock warnings assumed the same (or 75 / 90).
+- Rule: influence = (`EXPANSION_COST_BASE` + `EXPANSION_COST_DISTANCE` x (jumps - 1)) x the country's cost modifier; both defines are
+  75, so it is 75 x jumps before modifiers. Jumps = hyperlane jumps from our nearest system. Alloys showed no distance effect.
+- Evidence: 111 paid outpost orders in the saves, all at one jump but two at two jumps (135 = 2 x 67.5, 180 = 2 x 90), plus Amanyea
+  (180 at three against 60 at one). Not established: how a modifier on the distance part combines, and where `EXPANSION_COST_MAX`
+  (1000) applies; the tools do not model the cap (it would take more than 13 jumps).
+- Now: border price = a paid order / its own jumps (the jumps noted when the order is first seen, because the border can move), else the
+  game files. `check_outpost` has `cost` {price, jumps, source} with and without a ship; `list_outpost_targets` / `rank_outpost_targets`
+  carry `influence_estimate`; queued outposts are priced one by one, counting what the same ship builds earlier as ours by then;
+  `tick.py` shows each order's own price. All of it is an estimate until the order is paid.
+- A queued outpost in a system that is already ours is reported as stale and no longer counted in the queue's cost (live 2254.11.12:
+  constructor 409 still had one for Orvall, dist 0). What the constructor does when it gets there is not observed.
+- Refund: replacing a paid outpost order without `append` gives its influence back (+120 seen once).
+- Live, read-only, on 2254.11.12: one jump 60, two 120, three 180 (Amanyea 180, as charged), four 240.
+- `automate_fleet`: `settings_confirmed` seen on a science ship in the campaign. Constructors still unproven.

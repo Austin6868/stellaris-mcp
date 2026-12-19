@@ -27,7 +27,7 @@ _DATE = re.compile(r'\]: \[(\d+\.\d+\.\d+)\] Log effect')
 import os as _os  # noqa: E402
 
 FAIR_PLAY = _os.environ.get('STELLARIS_FAIR_PLAY', '1') != '0'
-_FAIR_OK = [re.compile(x) for x in (r'^game_paused( (true|false))?$', r'^(game_)?speed [1-5]$', r'^help( [a-z_]+)?$',
+_FAIR_OK = [re.compile(x) for x in (r'^game_paused (true|false)$', r'^(game_)?speed [1-5]$', r'^help( [a-z_]+)?$',
                                      r'^debug_dumpgamestate [A-Za-z0-9_]*$', r'^effect log = "[^"]*"$')]
 # Leader capacity (2026-12-14): the cap is not in the save, and the leaders screen shows it. The only `trigger` lines
 # let through read our own country's country_<class>_cap_add modifiers, behind `is_scope_type = country is_ai = no`
@@ -52,8 +52,11 @@ def check_fair(cmds: list[str]) -> None:
     if not FAIR_PLAY:
         return
     for c in cmds:
+        if c.strip() == 'game_paused':  # 2026-12-18: the minister sent it to READ the pause state and started the game
+            raise FairPlayError('game_paused without an argument toggles the pause, it does not report it. Read the state with '
+                                'run_action lifecycle_status (field `paused`); set it with "game_paused true" or "game_paused false"')
         if not any(r.match(c) for r in _FAIR_OK):
-            raise FairPlayError(f'公平模式：不允许执行 "{c}"。只允许 game_paused / speed / help / 导出快照；'
+            raise FairPlayError(f'公平模式：不允许执行 "{c}"。只允许 game_paused true|false / speed / help / 导出快照；'
                                 '改动游戏请用 run_action 里和界面操作等价的命令（会正常扣资源、受游戏规则约束）')
 
 

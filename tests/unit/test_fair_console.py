@@ -42,3 +42,16 @@ def test_only_cap_exempt_leaders_are_left_out():
     assert not counts({'class': 'commander', 'level': 5, 'tier': 'leader_tier_legendary'}, False)
     assert not counts({'class': 'official', 'level': 5, 'traits': ['leader_trait_ruler_hive_mind']}, True)
     assert not counts({'class': 'commander', 'level': 2, 'flags': {'hired_admiral_merc_leader': 62808}}, False)
+
+
+@pytest.mark.parametrize('line', ['game_paused', 'game_paused ', ' game_paused'])
+def test_the_pause_line_without_a_state_is_refused(line):
+    """Without an argument it toggles: the minister sent it to READ the pause state and started the game (2026-12-18)."""
+    with pytest.raises(console.FairPlayError) as e:
+        console.check_fair([line])
+    msg = str(e.value)
+    assert 'toggles' in msg and 'lifecycle_status' in msg and 'game_paused true' in msg
+
+
+def test_the_pause_line_with_a_state_passes():
+    console.check_fair(['game_paused true', 'game_paused false'])

@@ -404,7 +404,7 @@ def _list_building_upgrades(ctx, planet_id=None) -> dict:
 
 
 @action('upgrade_building', '【会改动游戏】升级星球上的一座建筑——和界面点建筑上的"升级"一样（游戏校验，扣资源）',
-        params={'planet_id': '我方星球 ID', 'building_id': '现有建筑 ID（list_building_upgrades 里的）', 'to': '升级后的建筑类型',
+        params={'planet_id': '我方星球 ID', 'building_id': '现有建筑 ID（list_building_upgrades 里的）', 'to': '升级后的建筑类型（list_building_upgrades 里的 to）',
                 'dry_run': '只校验，默认 false'})
 def _upgrade_building(ctx, planet_id, building_id, to: str, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('upgrade_building', planet_id=int(planet_id), building_id=int(building_id), type=str(to), dry_run=bool(dry_run))

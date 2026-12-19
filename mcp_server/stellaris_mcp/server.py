@@ -11,6 +11,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import create_model, model_validator
 
 from . import actions_registry, config, docs
 from .console import ConsoleError, GameConsole, dump_path
@@ -465,22 +466,44 @@ class _ActionCtx:
 
 @mcp.tool()
 @_guard
-def list_actions() -> dict:
-    """列出 run_action 可用的扩展操作（名字、说明、参数）。新能力会先出现在这里，不需要重连 MCP。"""
+def list_actions(search: str | None = None) -> dict:
+    """列出 run_action 可用的扩展操作（名字、说明、参数）。新能力会先出现在这里，不需要重连 MCP。
+    The full list is about 70 KB: pass search (words from the name or description, e.g. "monthly trade") to get only the matches."""
     reg = globals()['actions_registry'].REGISTRY
+    if search:
+        return reg['list_actions'].fn(_ActionCtx(), search=search)
     return {'actions': [{'name': a.name, 'description': a.description, 'params': a.params} for a in reg.values()]}
 
 
 @mcp.tool()
 @_guard
 def run_action(name: str, params: dict | None = None) -> dict:
-    """执行一个扩展操作。name 来自 list_actions；params 是参数字典（没有参数就省略）。"""
+    """执行一个扩展操作。name 来自 list_actions；params 是参数字典（没有参数就省略）。
+    Every action also takes two params that shorten the answer: fields ("fleet_id,order_target.system": keep only these keys, at any
+    depth; ok / errors / warnings always stay) and, for reports, where ({"planet_id": 3} or {"planet_id": [3, 4]}: only the matching rows)."""
     reg = globals()['actions_registry'].REGISTRY
     a = reg.get(name)
     if a is None:
-        raise ToolError(f'没有操作 {name!r}；先用 list_actions 看有哪些')
+        raise ToolError(f'没有操作 {name!r}；先用 list_actions 看有哪些' + globals()['actions_registry'].suggest_action(name))
     result = a.fn(_ActionCtx(), **(params or {}))
     return result if isinstance(result, dict) else {'result': result}
+
+
+def _refuse_unknown_arguments() -> None:
+    """The library drops argument names a tool does not have, so run_action {args: ...} ran without its parameters."""
+    for tool in mcp._tool_manager.list_tools():
+        model = tool.fn_metadata.arg_model
+
+        def check(cls, data, known=tuple(model.model_fields)):
+            bad = [k for k in data if k not in known] if isinstance(data, dict) else []
+            if bad:
+                raise ValueError(f"unknown argument {', '.join(map(repr, bad))}; this tool takes: {', '.join(known) or 'nothing'}")
+            return data
+        tool.fn_metadata.arg_model = create_model(
+            model.__name__, __base__=model, __validators__={'known_arguments': model_validator(mode='before')(classmethod(check))})
+
+
+_refuse_unknown_arguments()
 
 
 def main() -> None:

@@ -113,7 +113,7 @@ def test_every_dump_request_checks_for_a_save_in_flight(monkeypatch):
             pass
     assert len(waits) == 2
     try:
-        g.exec_lines(['game_paused'])
+        g.exec_lines(['game_paused true'])
     except Stop:
         pass
     assert len(waits) == 2  # no dump in the batch: no wait

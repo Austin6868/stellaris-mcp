@@ -11,7 +11,7 @@ from .actions_core import _as_list_any, _f_or_none, action
 @action('market', '【dry_run=false 时会改动游戏，须皇帝在本会话批准】在内部市场买卖资源，货币是贸易值（trade）。'
         'lots = 手数：矿物 / 食物 / 能量 / 消费品每手 100，合金每手 25。dry_run=true 只问游戏能不能成交（不花钱）。'
         '返回 trade_cost / trade_gain（含 30% 手续费，卖出实得可能向下取整）和 trade_per_unit；价格随每次买卖浮动',
-        params={'resource': 'minerals / food / energy / alloys / consumer_goods …', 'lots': '手数（1～1000）',
+        params={'resource': 'minerals / food / energy / alloys / consumer_goods …', 'lots': '手数（1～1000）；1 lot = 100 units (alloys 25), so 500 energy = 5 lots',
                 'side': 'buy 或 sell', 'dry_run': '只检查，默认 false'})
 def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) -> dict:
     side = str(side).lower()
@@ -139,7 +139,8 @@ def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=
     # 注：update 不给 side 时用现有交易的方向（见下）
     act = str(action).lower()
     if act not in ('add', 'update', 'remove'):
-        raise ValueError('action 只能是 add / update / remove')
+        more = f'；to {act} every month: action: "add", side: "{act}"' if act in ('buy', 'sell') else ''
+        raise ValueError('action 只能是 add / update / remove' + more)
     s = ctx.snapshot(30)
     if act in ('remove', 'update') and item_id is not None:
         rows, _ = _monthly_trades(s)

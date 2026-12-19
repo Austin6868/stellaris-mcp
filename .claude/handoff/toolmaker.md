@@ -1,6 +1,6 @@
 # Tool maker handoff (update at every milestone)
 
-Last updated: 2026-12-19 (six minister gaps of 2265; see the last entry)
+Last updated: 2026-12-19 (shorter answers and name hints; see the last entry)
 
 ## Standing instructions from the user (2026-12-14)
 - Goal: win Stellaris. I am the tool maker; the prime-minister session plays (campaign 9, started with `new_game`).
@@ -432,3 +432,7 @@ Last updated: 2026-12-19 (six minister gaps of 2265; see the last entry)
 - 2026-12-19, timelapse: the user chose to wait for a new clip. The recorder now skips views without the empire (`in_view` in frames;
   docs/re_notes.md, last section). Next: once the recording in D:/stellaris_mcp/timelapse/campaign9_from_2287 has enough good frames, look at some,
   render (the render's brightness check failed on the old clip, not investigated) and replace `docs/media/timelapse.*` + the README text.
+
+- 2026-12-19, "Build them": pause toggle refused, name hints, `fields` / `where` / `list_actions {search}` / `mcpcall.py -c` (docs/re_notes.md, last
+  section; tried live read-only on 2289.04). Open from the same gap pass, not asked for: later outcome of sent proposals; false
+  `confirmed: false` of `set_favorite_job`; no price in the dry runs of `set_monthly_trade` and `outpost` without `append`.

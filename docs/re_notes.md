@@ -2800,3 +2800,14 @@ from our three other science ships. The same ship was told "There is no route" f
   stars near the centre and drift up to a few dozen pixels toward the edges (perspective): good enough for a share, not for a click.
 - The skip itself was only tested in unit tests (camera at the corner (-1000, 1000)); the old frames have no camera data to replay.
 - The sliding of the map is not fixed: a long slide leaves a gap in the recording instead of empty pictures.
+
+## 2026-12-19: shorter answers, name hints, and the pause command that toggles (Python only)
+- `fields` / `where` on every action (`actions_core.shape_output`, wired in `_with_arg_check`): `fields` keeps keys at any depth ("a.b" = b under a),
+  `ok` / errors / warnings / snapshot date always stay; a field found nowhere returns `fields_not_found` + `fields_available`. `where` keeps matching
+  rows of every table that has the keys (`where_matched`), errors when no table has them, and is refused for write actions and `batch`.
+  Live 2289.04: `fleet_orders` 5862 -> 1390 characters with four fields and `mcpcall.py -c` (compact, one row per line).
+- `run_action list_actions {search}` = matching actions with parameters; without search the names only (3.5 KB; the MCP tool's full list is 112 KB).
+- Unknown action -> `suggest_action` (aliases, fixed tools, near names); unknown or missing parameter -> near names and their descriptions.
+- The MCP library silently drops argument names a tool does not have: `run_action {name, args: {...}}` ran without its parameters. `server.py`
+  now refuses them (`_refuse_unknown_arguments`). Needs a server restart in long-lived sessions; `mcpcall.py` starts a fresh server each time.
+- Console `game_paused` without an argument TOGGLES and is refused; read `lifecycle_status.paused`, set with `game_paused true|false`.

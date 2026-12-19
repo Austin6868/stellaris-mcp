@@ -89,30 +89,257 @@ def action(name: str, description: str, params: dict[str, str] | None = None, sk
             f = _with_confirmation(fn, name, skip_verify_if)
         elif '会改动游戏' not in description and name not in _NO_PIN:
             f = _with_pin(fn)  # read-only: one snapshot for the whole call
-        f = _with_arg_check(fn, f, name)
-        REGISTRY[name] = Action(name, description, params or {}, f, _with_arg_check(fn, fn, name))
+        f = _with_arg_check(fn, f, name, description)
+        REGISTRY[name] = Action(name, description, params or {}, f, _with_arg_check(fn, fn, name, description))
         return fn
     return deco
 
 
-def _did_you_mean(bad, names) -> str:
-    """"; did you mean 'x'?" for each unknown parameter that is close to a real one: difflib match, or a shared word
-    token (split on '_'; a bare 'id' token is too weak). Empty string when nothing is close.
+# Names the minister guessed (transcripts of 2026-12-18) -> the real action(s) / MCP tool(s). tests/unit/test_wrong_name_hints.py
+# checks that every target exists and that no alias has become a real action.
+ACTION_ALIASES = {
+    'list_proposals': ('list_diplomatic_proposals',), 'list_traditions': ('get_traditions',),
+    'list_build_queue': ('planet_queue', 'shipyard_queue'), 'list_build_queues': ('planet_queue', 'shipyard_queue'),
+    'list_ship_designs': ('list_ship_options', 'ship_design_details'), 'list_designs': ('list_ship_options', 'ship_design_details'),
+    'list_starbases': ('list_starbase_options',), 'list_colonies': ('list_planets', 'growth_report'),
+    'diplomacy_view': ('list_diplo_windows',), 'diplomacy_options': ('list_diplomatic_options',),
+    'list_diplo_options': ('list_diplomatic_options',), 'list_countries_diplo': ('get_diplomacy', 'list_countries'),
+    'list_constructors': ('list_fleets_live', 'idle_report', 'fleet_orders'), 'watchlist_list': ('watchlist_check',),
+    'list_planet_jobs': ('growth_levers', 'list_job_limits', 'resource_jobs'), 'list_archaeological_sites': ('list_dig_sites',),
+}
+# The MCP tools of server.py: callable directly, not through run_action / batch.
+FIXED_TOOLS = ('exec_console', 'exec_effect', 'eval_text', 'pause', 'unpause', 'refresh_state', 'get_empire_summary', 'list_countries',
+               'list_planets', 'list_fleets', 'query_gamestate', 'get_planet', 'get_research', 'get_events', 'get_diplomacy',
+               'search_script_docs', 'get_script_doc', 'set_research', 'list_outpost_targets', 'build_outpost',
+               'automate_science_ship', 'list_actions', 'run_action')
+# Wrong parameter -> the real one, where the spelling alone does not lead there. The answer carries the real one's description.
+PARAM_HINTS = {'market': {'amount': 'lots', 'action': 'side'}, 'adopt_tradition': {'key': 'tradition'},
+               'build': {'building': 'type', 'district': 'type'}}
+_WEAK_WORDS = frozenset(('list', 'get', 'set', 'id', 'report', 'options', 'status', 'check', 'show', ''))
+
+
+def suggest_action(name) -> str:
+    """What to call instead of an unknown action name: "；did you mean 'x' or 'y'?", or '' when nothing is close."""
+    import difflib
+    name = str(name)
+    if name in FIXED_TOOLS and name not in REGISTRY:
+        return f"；{name} is an MCP tool of its own: call it directly, not through run_action / batch"
+    known = [*REGISTRY, *(t for t in FIXED_TOOLS if t not in REGISTRY)]
+    hits = list(ACTION_ALIASES.get(name, ()))
+    if not hits:
+        toks = set(name.split('_')) - _WEAK_WORDS
+        hits = difflib.get_close_matches(name, known, n=3, cutoff=0.72)
+        shared = [(len(toks & set(n.split('_'))), n) for n in known if n not in hits]
+        hits += [n for k, n in sorted(shared, key=lambda t: -t[0]) if k]
+    if not hits:
+        return ''
+    return '；did you mean ' + ' or '.join(repr(h) + (' (an MCP tool of its own)' if h not in REGISTRY else '') for h in hits[:4]) + '?'
+
+
+# --- `fields` / `where`: accepted by every action ---------------------------------------------------------------------------
+# The minister cut answers with head / cut to save tokens and lost facts that way (2026-12-18). These drop whole keys / rows,
+# say what they dropped, and never hide the outcome of an order.
+_KEEP_TOP = frozenset(('ok', 'output', 'confirmed', 'snapshot_date', 'where_matched'))
+
+
+def _keep_always(k, top) -> bool:
+    k = str(k)
+    return k in ('ok', 'confirmed', 'error', 'errors', 'warning', 'warnings') or k.endswith(('_warning', '_warnings', '_error', '_errors')) \
+        or (top and k in _KEEP_TOP)
+
+
+def _parse_fields(fields):
+    if fields is None:
+        return None
+    if isinstance(fields, str):
+        fields = fields.split(',')
+    out = [f.strip() for f in fields if isinstance(f, str) and f.strip()] if isinstance(fields, (list, tuple)) else []
+    if not out or len(out) != len([f for f in fields if f != '']):
+        raise ValueError('fields must name at least one key: ["fleet_id", "order_target.system"] or "fleet_id,order_target.system"')
+    return out
+
+
+def _parse_where(where):
+    if where is None:
+        return None
+    if not isinstance(where, dict) or not where:
+        raise ValueError('where must be {key: value} or {key: [values]}, e.g. {"planet_id": 3}')
+    return where
+
+
+_ABSENT = object()
+
+
+def _path_get(node, path):
+    for k in path.split('.'):
+        if not isinstance(node, dict) or k not in node:
+            return _ABSENT
+        node = node[k]
+    return node
+
+
+def _same(a, b) -> bool:
+    return (a is None) == (b is None) and (a == b or str(a).lower() == str(b).lower())
+
+
+def _row_matches(row, where) -> bool:
+    for k, want in where.items():
+        have = _path_get(row, k)
+        if have is _ABSENT:
+            return False
+        haves = have if isinstance(have, list) else [have]
+        if not any(_same(h, w) for h in haves for w in (want if isinstance(want, (list, tuple)) else [want])):
+            return False
+    return True
+
+
+def _rows_of(node):
+    """The rows of a table: a list of dicts, or a dict of dicts keyed by id / name. None when it is neither."""
+    if isinstance(node, list):
+        return [r for r in node if isinstance(r, dict)] or None
+    if isinstance(node, dict) and node and all(isinstance(v, dict) for v in node.values()) \
+            and (len(node) > 1 or str(next(iter(node))).isdigit()):
+        return list(node.values())
+    return None
+
+
+def _apply_where(data, where, stats):
+    """Tables whose rows have all the `where` keys keep the matching rows; everything else is copied unchanged."""
+    top = [data]
+    todo = [(data, '', top, 0)]  # node, path of its table, where the result goes
+    for node, path, holder, slot in todo:  # grows while it runs: breadth first
+        if not isinstance(node, (dict, list)):
+            continue
+        rows = _rows_of(node) if holder is not top or isinstance(node, list) else None
+        if rows:
+            for r in rows:
+                stats['keys'].update(dict.fromkeys(map(str, r)))
+            if all(any(_path_get(r, k) is not _ABSENT for r in rows) for k in where):
+                if isinstance(node, list):
+                    out = [r for r in node if isinstance(r, dict) and _row_matches(r, where)]
+                else:
+                    out = {k: r for k, r in node.items() if _row_matches(r, where)}
+                n = stats['matched'].setdefault(path or 'rows', [0, 0])
+                n[0] += len(out)
+                n[1] += len(rows)
+                holder[slot] = out
+                continue
+        if isinstance(node, list):
+            if not node:
+                stats['empty'].append(path)
+            copy = list(node)
+            todo.extend((v, path, copy, i) for i, v in enumerate(node))
+        else:
+            copy = dict(node)
+            todo.extend((v, path if rows else f'{path}.{k}' if path else str(k), copy, k) for k, v in node.items())
+        holder[slot] = copy
+    return top[0]
+
+
+def _pick(data, fields, hits):
+    """The parts of `data` under a key named by one of `fields` (a path may start at any depth); _ABSENT when there are none."""
+    nodes = [(data, {f: f for f in fields}, None, None)]  # node, path still to match -> field, parent index, key in the parent
+    got = []
+    for i, (node, paths, _, _) in enumerate(nodes):  # grows while it runs: parents come before their children
+        got.append({})
+        is_dict = isinstance(node, dict)
+        for k, v in node.items() if is_dict else enumerate(node):
+            if is_dict and k in paths:
+                hits.add(paths[k])
+                got[i][k] = v
+            elif isinstance(v, (dict, list)):
+                rest = {p[len(f'{k}.'):]: f for p, f in paths.items() if is_dict and p.startswith(f'{k}.')}
+                nodes.append((v, {**rest, **paths}, i, k))
+    for i in range(len(nodes) - 1, -1, -1):
+        node, _, parent, key = nodes[i]
+        out, top = got[i], parent is None
+        if isinstance(node, list):
+            out = [out[k] for k in sorted(out)]
+        elif out or top or node.get('ok') is False or node.get('error'):
+            out = {k: out.get(k, v) for k, v in node.items() if k in out or _keep_always(k, top)}
+        if top:
+            return out if out or isinstance(node, dict) else _ABSENT
+        if out:
+            got[parent][key] = out
+
+
+def _all_keys(data) -> list:
+    out, todo = {}, [data]
+    for node in todo:
+        if isinstance(node, dict):
+            out.update(dict.fromkeys(str(k) for k in node if not str(k).isdigit()))
+        if isinstance(node, (dict, list)):
+            todo.extend(node.values() if isinstance(node, dict) else node)
+    return list(out)
+
+
+def _has_rows(data) -> bool:
+    """Is there anything in the answer, or only empty lists (then a field without a hit is no mistake)?"""
+    if isinstance(data, list):
+        return any(isinstance(v, dict) for v in data)
+    return any(v if isinstance(v, dict) else isinstance(v, list) and any(isinstance(r, dict) for r in v) for v in data.values())
+
+
+def shape_output(data, fields, where):
+    """`where` keeps the matching rows of every table that has the keys, then `fields` keeps the named keys at any depth."""
+    if not isinstance(data, (dict, list)):
+        return data
+    full = data
+    if where:
+        stats = {'keys': {}, 'matched': {}, 'empty': []}
+        data = _apply_where(data, where, stats)
+        if not stats['matched'] and stats['keys']:
+            empty = f"; empty lists: {', '.join(stats['empty'][:10])}" if stats['empty'] else ''
+            raise ValueError(f"where: no table of this answer has rows with {', '.join(map(repr, where))}"
+                             f"{' together' if len(where) > 1 else ''}; row keys: {', '.join(list(stats['keys'])[:60])}{empty}")
+        if isinstance(data, dict) and stats['matched']:
+            data['where_matched'] = {p: f'{a} of {b}' for p, (a, b) in stats['matched'].items()}
+    if not fields:
+        return data
+    hits, in_full = set(), set()
+    out = _pick(data, fields, hits)
+    _pick(full, fields, in_full)
+    if out is _ABSENT:
+        out = []
+    if isinstance(out, dict) and set(fields) - hits:  # nothing to show for a field: an empty list is the answer, say so
+        out.update({k: v for k, v in data.items() if v in ([], {}) and k not in out})
+        lost = [f for f in fields if f not in in_full]
+        if lost and _has_rows(full):
+            out['fields_not_found'] = lost
+            out['fields_available'] = _all_keys(full)[:80]
+    return out
+
+
+def _did_you_mean(bad, names, name=None) -> str:
+    """"; did you mean 'x'?" for each unknown parameter that is close to a real one: PARAM_HINTS, a difflib match, or a shared
+    word token (split on '_'; a bare 'id' token is too weak). Empty string when nothing is close.
     Only the call-time check uses it: a TypeError raised inside an action body never reaches this."""
     import difflib
     out = []
+    act = REGISTRY.get(name)
     for k in bad:
+        known = PARAM_HINTS.get(name, {}).get(k)
+        if known:
+            out.append(f"{k!r} -> did you mean {known!r} ({act.params.get(known, '') if act else ''})?")
+            continue
         toks = set(str(k).split('_')) - {'id', ''}
         close = difflib.get_close_matches(str(k), names, n=3)
         close += [n for n in names if n not in close and toks & (set(n.split('_')) - {'id', ''})]
         if close:
             out.append(f"{k!r} -> did you mean {' or '.join(repr(c) for c in close[:3])}?")
+        elif str(k).endswith('_id') and act and _is_read_only(name, act.description):
+            out.append(f'{k!r}: this report covers everything; to see one row pass where: {{"{k}": 3}}')
     return ('；' + '; '.join(out)) if out else ''
 
 
-def _with_arg_check(orig, f, name):
+def _is_read_only(name, description) -> bool:
+    return '会改动游戏' not in description and name != 'batch'
+
+
+def _with_arg_check(orig, f, name, description=''):
     """未知参数 / 缺必填参数 → ValueError（服务端 _guard 会把 ValueError 原文转给模型）。
-    起因（2026-12-02 大臣）：run_action growth_levers {planet_id: 3} 只报 "Error executing tool run_action"——TypeError 的原文被 mcp 藏掉了。"""
+    起因（2026-12-02 大臣）：run_action growth_levers {planet_id: 3} 只报 "Error executing tool run_action"——TypeError 的原文被 mcp 藏掉了。
+    Also takes the reserved `fields` / `where` off every call (checked before the action runs) and shapes its answer."""
     import functools
     import inspect
     sig = inspect.signature(orig)
@@ -120,14 +347,23 @@ def _with_arg_check(orig, f, name):
 
     @functools.wraps(orig)
     def w(ctx, *a, **kw):
+        fields = _parse_fields(kw.pop('fields', None))
+        where = _parse_where(kw.pop('where', None))
+        if where and not _is_read_only(name, description):
+            raise ValueError(f'{name} changes the game: where only filters reports (fields works here)')
         bad = [k for k in kw if k not in sig.parameters or k == 'ctx']
         if bad:
-            raise ValueError(f'{name} 不认识参数 {bad}；可用参数：{names}' + _did_you_mean(bad, names))
+            raise ValueError(f'{name} 不认识参数 {bad}；可用参数：{names}' + _did_you_mean(bad, names, name))
         try:
             sig.bind(ctx, *a, **kw)
         except TypeError as e:
-            raise ValueError(f'{name} 参数不对：{e}；可用参数：{names}') from None
-        return f(ctx, *a, **kw)
+            act = REGISTRY.get(name)
+            need = [p for p in names[len(a):] if p not in kw and sig.parameters[p].default is inspect.Parameter.empty
+                    and sig.parameters[p].kind not in (inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)]
+            told = '; '.join(f'{p} = {act.params[p]}' for p in need if act and p in act.params)
+            raise ValueError(f'{name} 参数不对：{e}；可用参数：{names}' + (f'；{told}' if told else '')) from None
+        res = f(ctx, *a, **kw)
+        return shape_output(res, fields, where) if fields or where else res
     return w
 
 

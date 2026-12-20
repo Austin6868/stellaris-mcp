@@ -242,7 +242,7 @@ def leader_vacancies(s) -> dict:
     big.sort(reverse=True)
     if big:
         out['planets_without_governor'] = {'count': len(big), 'largest': [f'{n} #{pid} ({pops:.0f} pops)' for pops, n, pid in big[:5]]}  # id: two colonies can share a name (minister 2474)
-    lost = [f'{s._leader_name(lid)} #{lid}' for lid, l in mine.items() if actions_leaders.governs_nothing(s, l)]
+    lost = [f'{s._leader_name(lid)} #{lid}' for lid, l in mine.items() if actions_leaders.governs_nothing(s, lid, l)]
     if lost:
         out['governors_governing_nothing'] = lost
     idle_env = [s._leader_name(lid) for lid, l in mine.items() if l.get('class') == 'envoy'

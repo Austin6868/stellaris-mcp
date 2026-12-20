@@ -12,19 +12,21 @@ EARTH_COLONY = 2264924160
 
 
 class Pipe:
-    def __init__(self):
-        self.calls = []
+    def __init__(self, refuse=()):
+        self.calls, self.refuse = [], refuse
 
     def request(self, op, **kw):
         self.calls.append((op, kw))
-        return {'game_ok': True, 'output': 'ok'}
+        ok = kw.get('leader_id') not in self.refuse
+        return {'game_ok': ok, 'output': 'ok' if ok else 'rejected'}
 
 
 class Snap:
     """Planet 3 Earth (colony 2264924160) and 239 Tau (colony 48) are ours; planet 63 is foreign and has colony 3."""
     date = '2304.11.05'
 
-    def __init__(self, posts, pool=()):
+    def __init__(self, posts, pool=(), ruler=None):
+        self.ruler = ruler
         self.leaders = {str(i): {'class': 'official', 'country': '0', 'species': '7', 'level': '3',
                                  **({'location': {'type': 'planet', 'assignment': 'planet', 'id': str(loc)}} if loc is not None else {})}
                         for i, loc in posts.items()}
@@ -42,7 +44,7 @@ class Snap:
         return '0'
 
     def country(self, _cid=None):
-        return '0', {'owned_leaders': self.owned, 'founder_species_ref': '7'}
+        return '0', {'owned_leaders': self.owned, 'founder_species_ref': '7', 'ruler': str(self.ruler)}
 
     def countries(self):
         return {'0': {}}
@@ -62,7 +64,7 @@ class Snap:
 
 class Ctx:
     def __init__(self, snap):
-        self.s, self.p = snap, Pipe()
+        self.s, self.p = snap, Pipe(refuse=(snap.ruler,))
 
     def snapshot(self, _age=0):
         return self.s
@@ -127,3 +129,27 @@ def test_vacancies_and_stability_count_only_real_governors(monkeypatch):
     rows = {r['planet_id']: r for r in actions_advisor.stability_rows(s)['planets']}
     assert rows[3]['governor'] is None and 'no governor' in rows[3]['causes']
     assert rows[239]['governor'] == 'Leader 12' and 'no governor' not in rows[239]['causes']
+
+
+# A ruler cannot govern a world: the game refused ours for three colonies (2305.02), and none of 31 other rulers does.
+def test_a_refused_ruler_is_told_why():
+    r = actions_leaders._assign_leader(Ctx(Snap({11: None}, ruler=11)), 11, planet_id=3)
+    assert r['ok'] is False and 'ruler' in r['why_not']
+    r = actions_leaders._assign_leader(Ctx(Snap({11: None, 12: None}, ruler=12)), 11, planet_id=3)
+    assert r['ok'] is True and 'why_not' not in r
+
+
+def test_a_rulers_stale_post_is_not_reported(monkeypatch):
+    s = Snap({11: 3, 12: 239}, ruler=11)
+    assert not actions_leaders.governs_nothing(s, '11', s.leaders['11'])
+    assert actions_leaders.governs_nothing(s, '12', s.leaders['12'])
+    assert actions_leaders._leader_row(s, '11', s.leaders['11'])['assigned_to'] is None
+    assert actions_advisor.leader_vacancies(s)['governors_governing_nothing'] == ['Leader 12 #12']
+
+
+def test_auto_fill_hires_instead_of_posting_the_ruler(monkeypatch):
+    monkeypatch.setattr(actions_leaders, 'standing_policies', lambda: {'auto_governor': {'species': '7'}})
+    monkeypatch.setattr('time.sleep', lambda _s: None)
+    ctx = Ctx(Snap({11: 3, 12: 48}, pool=[21], ruler=11))
+    out = actions_leaders.auto_fill_governors(ctx, ctx.s)
+    assert not out['failed'] and [kw['leader_id'] for _op, kw in ctx.p.calls] == [21, 21]

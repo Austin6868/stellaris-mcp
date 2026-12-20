@@ -440,3 +440,4 @@ Last updated: 2026-12-19 (shorter answers and name hints; see the last entry)
 - 2026-12-20, "Fix it" (leader list): the list was right, `assign_leader {planet_id}` was wrong: it sent the planet id, the game wants the
   colony id, so our governors governed nothing. Fixed, plus readers and auto-fill (docs/re_notes.md "Governor posts"). Owed: the minister
   re-posts its four governors, then check in a fresh dump that our colonies carry `governor`.
+  Done 2305.02.05: five colonies carry a governor in the save. The ruler cannot govern, so he is no longer flagged or auto-posted.

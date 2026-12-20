@@ -2824,4 +2824,7 @@ from our three other science ships. The same ship was told "There is no route" f
   refused. Readers match on the colony id only. A post that is no colony of ours is reported: `governs_nothing` in
   `list_leaders` (idle), `governors_governing_nothing` in the vacancies, "misplaced governor" in the alerts. The standing
   auto-governor policy re-posts such leaders before it hires.
-- Status: unit tests and a live read / dry run. A real posting with the colony id is NOT yet confirmed in a save.
+- **Verified in a save (2305.02.05):** after real postings with the colony id, colonies 3, 239, 5001, 4246 and 320 each carry
+  `governor = <the posted leader>`, and that leader's `location.id` is the colony id.
+- A ruler cannot govern: the game refused ours for three colonies, and 0 of 31 other rulers has a planet post. His left-over
+  post is no longer reported, auto-fill skips him, and a refused `assign_leader` says so (`why_not`).

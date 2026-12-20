@@ -19,10 +19,20 @@ def governed_planet(s, loc) -> str | None:
     return str(pid) if p and str(p.get('owner')) == str(s.player_country_id()) else None
 
 
-def governs_nothing(s, l: dict) -> bool:
+def _no_colony_post(s, l: dict) -> bool:
     """A governor's post that is no colony of ours."""
     loc = l.get('location')
     return isinstance(loc, dict) and loc.get('type') == 'planet' and governed_planet(s, loc) is None
+
+
+def _is_our_ruler(s, lid) -> bool:
+    return str(s.country(None)[1].get('ruler')) == str(lid)
+
+
+def governs_nothing(s, lid, l: dict) -> bool:
+    """A governor to post again. Not the ruler: a ruler cannot govern (the game refused ours for three colonies in 2305.02,
+    and none of the 31 other rulers in that save does), so his left-over post is nothing anybody can act on."""
+    return _no_colony_post(s, l) and not _is_our_ruler(s, lid)
 
 
 def _assignment(s, loc) -> dict | None:
@@ -60,7 +70,7 @@ def _leader_row(s, lid: str, l: dict) -> dict:
     return {'leader_id': int(lid), 'name': name, 'class': l.get('class'), 'level': l.get('level'),
             **_species_fields(s, l),
             'traits': [t for t in traits if isinstance(t, str)],
-            'assigned_to': _assignment(s, l.get('location'))}
+            'assigned_to': None if _no_colony_post(s, l) and _is_our_ruler(s, lid) else _assignment(s, l.get('location'))}
 
 
 def _species_fields(s, l: dict) -> dict:
@@ -82,7 +92,7 @@ def _is_idle(s, l: dict, council_seat, is_ruler: bool) -> bool:
     and not the ruler (the ruler has neither field in the save and is never idle)."""
     if is_ruler or council_seat is not None:
         return False
-    return not isinstance(l.get('location'), dict) or bool(_stale_first_contact_post(s, l.get('location'))) or governs_nothing(s, l)
+    return not isinstance(l.get('location'), dict) or bool(_stale_first_contact_post(s, l.get('location'))) or _no_colony_post(s, l)
 
 
 # ---------------- leader capacity (per class; the "3 / 3" on the leaders screen) ----------------
@@ -399,6 +409,8 @@ def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool
                     raise ValueError(f'舰队 {fleet_id} 已有领袖 {olid}；先 unassign 他，或 replace=true')
         ty, target, extra = 2, int(ships[0]), {'ship_id': int(ships[0])}
     r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=10, dry_run=bool(dry_run))
+    if planet_id is not None and not r.get('game_ok') and _is_our_ruler(s, lid):
+        extra['why_not'] = f'leader {lid} is our ruler, and a ruler cannot be a governor: pick another official'
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), **extra}
 
 
@@ -696,7 +708,7 @@ def auto_fill_governors(ctx, s) -> dict:
     on = {str((l.get('location') or {}).get('id')) for l in mine.values()
           if isinstance(l.get('location'), dict) and l['location'].get('type') == 'planet'}
     vacant = [(pid, p, cid) for pid, p, cid, _col in actions_economy._plan_colonies(s) if str(cid) not in on]
-    misplaced = [lid for lid, l in mine.items() if l.get('class') == 'official' and governs_nothing(s, l)]
+    misplaced = [lid for lid, l in mine.items() if l.get('class') == 'official' and governs_nothing(s, lid, l)]
     cands = sorted(((lid, l) for lid, l in pool.items() if l.get('class') == 'official' and str(l.get('species')) == pol['species']),
                    key=lambda x: -int(x[1].get('level') or 0))
     pipe = ctx.pipe()

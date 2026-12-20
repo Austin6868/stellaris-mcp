@@ -9,6 +9,22 @@ from .actions_core import _as_list_any, _f_or_none, _leader_pool, action
 
 # ---------------- 领袖：查看 / 从领袖池招募（命令层，和"招募领袖"界面一样） ----------------
 
+def governed_planet(s, loc) -> str | None:
+    """Planet id of the colony of OURS this post governs, else None. A governor's location.id is the COLONY id. The game
+    accepts any number there: until 2304.11 of campaign 9 assign_leader sent planet ids and those governors governed nothing."""
+    if not isinstance(loc, dict) or loc.get('type') != 'planet':
+        return None
+    pid = s._colony_to_planet().get(str(loc.get('id')))
+    p = ((s._section('planets') or {}).get('planet') or {}).get(str(pid)) or {} if pid is not None else {}
+    return str(pid) if p and str(p.get('owner')) == str(s.player_country_id()) else None
+
+
+def governs_nothing(s, l: dict) -> bool:
+    """A governor's post that is no colony of ours."""
+    loc = l.get('location')
+    return isinstance(loc, dict) and loc.get('type') == 'planet' and governed_planet(s, loc) is None
+
+
 def _assignment(s, loc) -> dict | None:
     """A leader's `location` as the minister can use it. For type 'planet' the save stores the COLONY id (Earth:
     2264924160 = 0x87000000, while get_planet wants 3): translate it to the planet id and keep the raw value."""
@@ -18,9 +34,10 @@ def _assignment(s, loc) -> dict | None:
     if loc.get('type') != 'planet':
         return out
     from .localisation import render
-    pid = s._colony_to_planet().get(str(loc.get('id')))
+    pid = governed_planet(s, loc)
     if pid is None:
-        out['id_note'] = 'colony id (no planet found for it): not usable with get_planet'
+        out['governs_nothing'] = True
+        out['id_note'] = 'this post is no colony of ours, so the leader governs nothing: assign_leader {leader_id, planet_id} again'
         return out
     out['colony_id'] = loc.get('id')
     out['id'] = int(pid) if str(pid).isdigit() else pid
@@ -61,11 +78,11 @@ def _species_fields(s, l: dict) -> dict:
 
 
 def _is_idle(s, l: dict, council_seat, is_ruler: bool) -> bool:
-    """No job: no location (or a stale first-contact post), no council seat, and not the ruler (the ruler has neither field
-    in the save and is never idle)."""
+    """No job: no location (or a stale first-contact post, or a governor's post that is no colony of ours), no council seat,
+    and not the ruler (the ruler has neither field in the save and is never idle)."""
     if is_ruler or council_seat is not None:
         return False
-    return not isinstance(l.get('location'), dict) or bool(_stale_first_contact_post(s, l.get('location')))
+    return not isinstance(l.get('location'), dict) or bool(_stale_first_contact_post(s, l.get('location'))) or governs_nothing(s, l)
 
 
 # ---------------- leader capacity (per class; the "3 / 3" on the leaders screen) ----------------
@@ -355,8 +372,12 @@ def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool
         p = (s._section('planets')['planet']).get(str(planet_id)) or {}
         if str(p.get('owner')) != str(s.player_country_id()):
             raise ValueError(f'星球 {planet_id} 不是我方星球')
-        # 【已验证 dry-run】类型 1 + 星球 ID（填殖民地 ID 会被拒）
-        ty, target, extra = 1, int(planet_id), {}
+        # type 1 takes the COLONY id, as every governor the game placed itself shows; the game accepts any number here
+        col = (s._section('colony') or {}).get(str(p.get('colony'))) if p.get('colony') is not None else None
+        if not isinstance(col, dict) or col.get('colonizing_species'):
+            raise ValueError(f'planet {planet_id} has no finished colony, so there is nothing to govern')
+        ty, target = 1, int(p['colony'])
+        extra = {'planet_id': int(planet_id), 'colony_id': target}
     else:
         own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
         f = own.get(str(fleet_id))
@@ -663,7 +684,8 @@ def _set_auto_governor(ctx, on, species_id=None) -> dict:
 def auto_fill_governors(ctx, s) -> dict:
     """Apply the auto_governor policy to snapshot s: {'filled': [lines], 'failed': [lines]} ('failed' -> caller stops).
     Recruit and assign go straight to the pipe (the raw game commands, no save comparison); a governor's location id is
-    the colony id, a vacancy is a colony that no leader of ours sits on."""
+    the colony id, a vacancy is a colony that no leader of ours sits on. Governors whose post is no colony of ours are
+    used first (they are already paid for)."""
     import time
     from . import actions_economy
     pol = standing_policies().get('auto_governor')
@@ -673,13 +695,21 @@ def auto_fill_governors(ctx, s) -> dict:
     mine, pool = _leader_pool(s)
     on = {str((l.get('location') or {}).get('id')) for l in mine.values()
           if isinstance(l.get('location'), dict) and l['location'].get('type') == 'planet'}
-    vacant = [(pid, p, cid) for pid, p, cid, _col in actions_economy._plan_colonies(s) if str(cid) not in on and str(pid) not in on]
+    vacant = [(pid, p, cid) for pid, p, cid, _col in actions_economy._plan_colonies(s) if str(cid) not in on]
+    misplaced = [lid for lid, l in mine.items() if l.get('class') == 'official' and governs_nothing(s, l)]
     cands = sorted(((lid, l) for lid, l in pool.items() if l.get('class') == 'official' and str(l.get('species')) == pol['species']),
                    key=lambda x: -int(x[1].get('level') or 0))
     pipe = ctx.pipe()
     from .localisation import render
-    for pid, p, _cid in vacant:
+    for pid, p, cid in vacant:
         name = render(p.get('name')) or pid
+        if misplaced:
+            lid = misplaced.pop(0)
+            a = pipe.request('assign_leader', leader_id=int(lid), type=1, target=int(cid), task=10, dry_run=False)
+            out['filled' if a.get('game_ok') else 'failed'].append(
+                f'{s._leader_name(lid)} ({lid}) governed nothing, now governor of {name} ({pid})' if a.get('game_ok')
+                else f'assign {lid} to {name}: {a.get("output")}')
+            continue
         if not cands:
             out['failed'].append(f'no official of species {pol["species"]} in the leader pool for {name}')
             continue
@@ -689,7 +719,7 @@ def auto_fill_governors(ctx, s) -> dict:
             out['failed'].append(f'recruit {lid} for {name}: {r.get("output")}')
             continue
         time.sleep(0.3)  # the recruit executes on a later frame
-        a = pipe.request('assign_leader', leader_id=int(lid), type=1, target=int(pid), task=10, dry_run=False)
+        a = pipe.request('assign_leader', leader_id=int(lid), type=1, target=int(cid), task=10, dry_run=False)
         if a.get('game_ok'):
             out['filled'].append(f'{s._leader_name(lid)} ({lid}) recruited and made governor of {name} ({pid})')
         else:

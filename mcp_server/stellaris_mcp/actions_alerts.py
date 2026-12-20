@@ -637,8 +637,12 @@ def _post(s, l: dict, council_names: dict) -> str:
         f = (s._section('fleet') or {}).get(str(sh.get('fleet'))) or {}
         return f'fleet {render(f.get("name")) or sh.get("fleet")} ({sh.get("fleet")})'
     if t == 'planet':
-        p = ((s._section('planets') or {}).get('planet') or {}).get(i) or {}
-        return f'governor of {render(p.get("name")) or i} ({i})'
+        from .actions_leaders import governed_planet
+        pid = governed_planet(s, loc)
+        if pid is None:
+            return f'misplaced governor (post {i} is no colony of ours: governs nothing)'
+        p = s._section('planets')['planet'][pid]
+        return f'governor of {render(p.get("name")) or pid} ({pid})'
     return f'{t} {loc.get("assignment") or ""} {i}'.strip()
 
 

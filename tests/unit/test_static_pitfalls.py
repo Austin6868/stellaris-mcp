@@ -551,7 +551,10 @@ def test_governor_assignment_is_a_planet_id_not_a_colony_id():
             return {'2264924160': '3'}
 
         def _section(self, name):
-            return {'planet': {'3': {'name': 'Earth'}}} if name == 'planets' else {}
+            return {'planet': {'3': {'name': 'Earth', 'owner': '0'}}} if name == 'planets' else {}
+
+        def player_country_id(self):
+            return '0'
 
     a = actions_leaders._assignment(Snap(), {'type': 'planet', 'id': 2264924160})
     assert a['id'] == 3 and a['colony_id'] == 2264924160 and a['type'] == 'planet'

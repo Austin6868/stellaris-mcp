@@ -237,11 +237,14 @@ def leader_vacancies(s) -> dict:
     big = []
     for pid, p, cid, col in actions_economy._plan_colonies(s):
         # a governor's location id is the COLONY id (minister 2201.02: Felix Billings on Earth = colony 2231369728, planet 3)
-        if str(pid) not in on_planet and str(cid) not in on_planet:
+        if str(cid) not in on_planet:
             big.append((_f_float(col.get('num_pops')), render(p.get('name')), pid))
     big.sort(reverse=True)
     if big:
         out['planets_without_governor'] = {'count': len(big), 'largest': [f'{n} #{pid} ({pops:.0f} pops)' for pops, n, pid in big[:5]]}  # id: two colonies can share a name (minister 2474)
+    lost = [f'{s._leader_name(lid)} #{lid}' for lid, l in mine.items() if actions_leaders.governs_nothing(s, l)]
+    if lost:
+        out['governors_governing_nothing'] = lost
     idle_env = [s._leader_name(lid) for lid, l in mine.items() if l.get('class') == 'envoy'
                 and (not isinstance(l.get('location'), dict) or l['location'].get('type') in (None, 'none')
                      or actions_leaders._stale_first_contact_post(s, l['location']))]
@@ -314,6 +317,9 @@ def vacancy_lines(v: dict) -> list:
     if v.get('planets_without_governor'):
         g = v['planets_without_governor']
         out.append(f"planets without governor: {g['count']} (largest {', '.join(g['largest'])}) [assign_leader {{leader_id, planet_id}}]")
+    if v.get('governors_governing_nothing'):
+        out.append('governors whose post is no colony of ours (they govern nothing): ' + ', '.join(v['governors_governing_nothing'])
+                   + ' [assign_leader {leader_id, planet_id} again]')
     if v.get('idle_envoys'):
         out.append('idle envoys: ' + ', '.join(v['idle_envoys']) + ' [assign_envoy]')
     if v.get('pool'):
@@ -475,7 +481,7 @@ def stability_rows(s) -> dict:
         crime = _f_float(col.get('crime'))
         if crime >= 20:
             causes.append(f'crime {crime:.0f}')
-        if str(pid) not in governors:
+        if str(cid) not in governors:
             causes.append('no governor')
         if str(pid) in revolts:
             causes.append('situation: ' + revolts[str(pid)])
@@ -483,7 +489,7 @@ def stability_rows(s) -> dict:
         rows.append({'planet_id': pid, 'planet': render(p.get('name')), 'stability': round(stab, 1), 'pops': round(_f_float(col.get('num_pops'))),
                      'change': t.get('change'), 'since': t.get('from'), 'falling_twice': t.get('falling_twice', False),
                      'critical': stab < STABILITY_CRITICAL or bool(t.get('falling_twice')), 'causes': causes,
-                     'governor': governors.get(str(cid)) or governors.get(str(pid))})  # location id = colony id
+                     'governor': governors.get(str(cid))})  # location id = colony id
     rows.sort(key=lambda r: r['stability'])
     same = _same_kind_as_founder(s)
     officials = [{'leader_id': int(lid), 'name': s._leader_name(lid), 'level': l.get('level')}

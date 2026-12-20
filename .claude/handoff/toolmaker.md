@@ -436,3 +436,7 @@ Last updated: 2026-12-19 (shorter answers and name hints; see the last entry)
 - 2026-12-19, "Build them": pause toggle refused, name hints, `fields` / `where` / `list_actions {search}` / `mcpcall.py -c` (docs/re_notes.md, last
   section; tried live read-only on 2289.04). Open from the same gap pass, not asked for: later outcome of sent proposals; false
   `confirmed: false` of `set_favorite_job`; no price in the dry runs of `set_monthly_trade` and `outpost` without `append`.
+
+- 2026-12-20, "Fix it" (leader list): the list was right, `assign_leader {planet_id}` was wrong: it sent the planet id, the game wants the
+  colony id, so our governors governed nothing. Fixed, plus readers and auto-fill (docs/re_notes.md "Governor posts"). Owed: the minister
+  re-posts its four governors, then check in a fresh dump that our colonies carry `governor`.

@@ -525,6 +525,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
 - 招募拒绝原因（`sub_7fffd0` 静态分析）：只有两条——领袖对象 +0xb80 的 u16 第 11 位 = 培训中（CANNOT_HIRE_LEADER_IN_TRAINING），
   否则付不起（CANNOT_AFFORD_TO_HIRE）。**超出领袖上限不拦**（界面"RECRUIT_LEADER_HIRE_ANYWAY"：加维护费照样能招）。招募花费还没读出（TODO）。
 - 指派【已验证 dry-run】：解除指派 = 岗位 {0, 10, -1}；官员当星球总督 = {1, 10, **星球 ID**}（填殖民地 ID 被拒）。
+  **Corrected 2026-12-20:** the target is the **colony id**; the planet id is accepted but governs nothing (see "Governor posts" at the end).
   MCP `assign_leader` 支持 fleet_id / planet_id / unassign 三选一，`replace=true` 允许覆盖已有指挥官。
 - 舰船设计 ID 会变：科技升级后游戏换掉自动设计、旧 ID 报 "no such ship design"。`build {kind:"ship", ship_size}` 取该尺寸最新设计；
   旧 ID 会提示现有设计。
@@ -1523,6 +1524,7 @@ a session in `%LOCALAPPDATA%\stellaris_mcp\roles.json`; `role_of`, `handoff_dir_
   Ship assignments carry real ship ids.
 - `list_leaders` now translates through `Snapshot._colony_to_planet()`: `assigned_to = {type, id = planet id, name,
   colony_id}` (`actions_leaders._assignment`).
+  (2026-12-20: governors placed by our own `assign_leader` carried the planet id instead; see "Governor posts" at the end.)
 
 
 ## 2026-12-14 Queued fleet orders in the save (verified on a campaign 9 dump, 2205.07.01)
@@ -2811,3 +2813,15 @@ from our three other science ships. The same ship was told "There is no route" f
 - The MCP library silently drops argument names a tool does not have: `run_action {name, args: {...}}` ran without its parameters. `server.py`
   now refuses them (`_refuse_unknown_arguments`). Needs a server restart in long-lived sessions; `mcpcall.py` starts a fresh server each time.
 - Console `game_paused` without an argument TOGGLES and is refused; read `lifecycle_status.paused`, set with `game_paused true|false`.
+
+## 2026-12-20 Governor posts take the colony id; ours had governed nothing
+- Save facts (campaign 9, 2304.11): all 36 governors of other empires have `location.id` = colony id, and that colony has
+  `governor = <leader>`. The 4 governors our `assign_leader` had placed carried the PLANET id; none of our 11 colonies had a
+  `governor`, and the colony that happened to be number 3 (another empire's) named ours.
+- The validator of the assign command accepts type 1 with any number (planet id, colony id, 77777777): a dry run proves
+  nothing here. The 2026-11-30 note "colony id refused" does not reproduce.
+- Fix: `assign_leader {planet_id}` and `auto_fill_governors` send `planets[pid].colony`; a world without a finished colony is
+  refused. Readers match on the colony id only. A post that is no colony of ours is reported: `governs_nothing` in
+  `list_leaders` (idle), `governors_governing_nothing` in the vacancies, "misplaced governor" in the alerts. The standing
+  auto-governor policy re-posts such leaders before it hires.
+- Status: unit tests and a live read / dry run. A real posting with the colony id is NOT yet confirmed in a save.

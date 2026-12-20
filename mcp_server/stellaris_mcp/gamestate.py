@@ -511,6 +511,11 @@ class Snapshot:
             # call a build that is under way "not started": building = progress > 0 or in_progress. The unit of
             # progress is not established (probably days), so it is passed on raw, never converted.
             row.update(Snapshot.build_order_progress(node))
+        elif name == 'build_megastructure_fleet_order' and isinstance(node, dict):
+            # same fields as a station order; here progress IS days: habitat 76 -> 256 -> 436 -> 616 over four
+            # half-yearly autosaves (180 days apart, campaign 9, 2330.07 to 2332.01)
+            row['type'] = node.get('type')
+            row.update(Snapshot.build_order_progress(node))
         if isinstance(node, dict) and str(node.get('special_project')).isdigit():
             row.update(self._project_target(int(node['special_project'])))  # collect_data_fleet_order: the project id only
             return row
@@ -1042,7 +1047,24 @@ class Snapshot:
             ld = self._section('leaders').get(oid) or {}
             if ld.get('country') == pid:
                 return
+        if sec == 'deposit':  # planets.planet.<id> of our systems lists these ids; the system view shows what they are
+            if oid in self._own_system_deposits():
+                return
+            raise FogError(f'战争迷雾：deposit.{oid} is not on a surveyed body of a system we own. To see deposits use '
+                           'run_action system_survey {system_id} (any system we surveyed) or habitat_targets (our systems)')
         raise FogError(f'战争迷雾：{sec}.{oid} 不是我方对象，不能下钻')
+
+    def _own_system_deposits(self) -> set[str]:
+        """Ids of the deposits on every surveyed body in the systems we own."""
+        planets = self._section('planets').get('planet') or {}
+        G = self._section('galactic_object')
+        out: set[str] = set()
+        for sid in self.owned_system_ids():
+            for pid in _as_list((G.get(sid) or {}).get('planet')):
+                p = planets.get(str(pid)) or {}
+                if self.planet_surveyed_hint(p):
+                    out.update(str(d) for d in _as_list(p.get('deposits')))
+        return out
 
 
 _FMT_RE = re.compile('\x11.|§.')

@@ -2828,3 +2828,17 @@ from our three other science ships. The same ship was told "There is no route" f
   `governor = <the posted leader>`, and that leader's `location.id` is the colony id.
 - A ruler cannot govern: the game refused ours for three colonies, and 0 of 31 other rulers has a planet post. His left-over
   post is no longer reported, auto-fill skips him, and a refused `assign_leader` says so (`why_not`).
+
+## 2026-12-20 Deposits of our own systems, megastructure build progress, designation guard, watchlist edit (Python only)
+- `habitat_targets`: each planet lists the deposits that yield something, each system has `system_deposits` (base yield of every surveyed body,
+  stars / moons / asteroids included), and `under_construction` names the habitats already being built. `query_gamestate deposit.<id>` works for
+  deposits on surveyed bodies of systems we own; anything else stays refused and the refusal names `system_survey`.
+- Save facts: an unfinished habitat / megastructure is NOT in the `megastructures` section. It exists only as the construction ship's
+  `current_order.build_megastructure_fleet_order` (`type`, `planet`, `progress`, `in_progress`). `progress` counts days, 1 per game day:
+  76 (2330.07.01), 256 (2331.01.01), 436 (2331.07.01), 616 (2332.01.01), 796 (2332.07.01) in the campaign 9 autosaves. Base time is the type's
+  `build_days` (habitat 1800); how build-speed modifiers act on it is not established, so the field is `days_left_without_speed_bonus`.
+- `list_megastructures.under_construction` and the order rows of `list_fleets` / `fleet_orders` carry that progress.
+- `set_designation` without a designation used to mean "automatic" and silently dropped a chosen one; it is refused now, `auto` is explicit.
+- `watchlist_edit {id, note?, check?, until?}` changes an entry in place; "none" clears check / until.
+- Verified live, read-only (2332.07): deposits, the UNS Mekong build (838 of 1800 days), the blank-designation refusal, own and foreign deposit
+  queries. `auto` and `watchlist_edit` are covered by unit tests only.

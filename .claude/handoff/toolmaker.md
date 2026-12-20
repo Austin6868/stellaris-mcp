@@ -441,3 +441,8 @@ Last updated: 2026-12-19 (shorter answers and name hints; see the last entry)
   colony id, so our governors governed nothing. Fixed, plus readers and auto-fill (docs/re_notes.md "Governor posts"). Owed: the minister
   re-posts its four governors, then check in a fresh dump that our colonies carry `governor`.
   Done 2305.02.05: five colonies carry a governor in the save. The ruler cannot govern, so he is no longer flagged or auto-posted.
+
+- 2026-12-20, "Build it" + "these fixes, use your best judgement, no need my approval": own deposits visible, megastructure build progress,
+  blank designation refused, `watchlist_edit` (docs/re_notes.md, last section). The user's rule since then: tool fixes need no approval
+  (model changes, `GetCursorPos` hook, window embedding and anything outside fair play still do). The new 247-frame timelapse
+  (2287 to 2332) is in the repo; the recorder keeps running into D:/stellaris_mcp/timelapse/campaign9_from_2287.

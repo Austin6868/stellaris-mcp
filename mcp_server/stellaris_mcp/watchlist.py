@@ -39,7 +39,8 @@ def save(items: list[dict]) -> None:
     STORE.write_text(json.dumps({'items': items}, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
-def add(note: str, check: dict | str | None = None, until: str | None = None, game_date: str | None = None) -> dict:
+def _parse_check(note: str, check: dict | str | None) -> tuple[str, dict | None, str | None]:
+    """(note, check, not_evaluated): a valid check dict is kept, free text moves into the note, anything else is refused."""
     not_evaluated = None
     if isinstance(check, str):          # free text: no condition a tool can test, so it is a reminder shown every round
         text = check.strip()
@@ -55,6 +56,11 @@ def add(note: str, check: dict | str | None = None, until: str | None = None, ga
         if check['check'] not in KINDS:
             raise ValueError(f"unknown check kind {check['check']!r}: use one of {', '.join(KINDS)}, "
                              'or omit check for a plain reminder')
+    return note, check, not_evaluated
+
+
+def add(note: str, check: dict | str | None = None, until: str | None = None, game_date: str | None = None) -> dict:
+    note, check, not_evaluated = _parse_check(note, check)
     items = load()
     nid = max([int(i['id']) for i in items] + [0]) + 1
     item = {'id': nid, 'note': str(note), 'check': check, 'added_date': game_date, 'added_at': time.strftime('%Y-%m-%d %H:%M'),
@@ -62,6 +68,28 @@ def add(note: str, check: dict | str | None = None, until: str | None = None, ga
     if not_evaluated:
         item['not_evaluated'] = not_evaluated
     items.append(item)
+    save(items)
+    return item
+
+
+def edit(item_id: int, note: str | None = None, check: dict | str | None = None, until: str | None = None) -> dict:
+    """Change only the given fields of one entry; its id and start date stay. check / until = 'none' clears that field."""
+    if note is None and check is None and until is None:
+        raise ValueError('nothing to change: give note, check or until')
+    items = load()
+    item = next((i for i in items if int(i['id']) == int(item_id)), None)
+    if item is None:
+        raise ValueError(f"no watchlist entry {item_id}; existing ids: {', '.join(str(i['id']) for i in items) or 'none'}")
+    if note is not None:
+        item['note'] = str(note)
+    if check is not None:
+        clear = isinstance(check, str) and check.strip().lower() == 'none'
+        item['note'], item['check'], why = _parse_check(item['note'], None if clear else check)
+        item.pop('not_evaluated', None)
+        if why:
+            item['not_evaluated'] = why
+    if until is not None:
+        item['until'] = None if until.strip().lower() in ('', 'none') else until
     save(items)
     return item
 

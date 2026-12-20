@@ -23,6 +23,17 @@ def _watchlist_add(ctx, note: str, check: dict | str | None = None, until: str |
     return {'added': item, 'now': watchlist.evaluate(s, item)}
 
 
+@action('watchlist_edit', 'Change a watchlist entry in place (id and start date stay); only the fields you give change. '
+        '只记在本地文件 watchlist.json，不改游戏',
+        params={'id': 'entry id', 'note': 'new text', 'check': 'new check (same forms as watchlist_add); "none" = plain reminder',
+                'until': 'new game date ("2295.01.01"); "none" = no date'})
+def _watchlist_edit(ctx, id, note: str | None = None, check: dict | str | None = None, until: str | None = None) -> dict:  # noqa: A002
+    from . import watchlist
+    s = ctx.snapshot(None)
+    item = watchlist.edit(int(id), note, check, until)
+    return {'edited': item, 'now': watchlist.evaluate(s, item)}
+
+
 @action('watchlist_rm', '盯办清单删一条（不盯了）。只记在本地文件 watchlist.json，不改游戏', params={'id': '条目 id'})
 def _watchlist_rm(ctx, id) -> dict:  # noqa: A002
     from . import watchlist

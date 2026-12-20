@@ -503,14 +503,19 @@ def _list_designations(ctx, planet_id) -> dict:
     ok = [{'designation': k, 'name': loc.get(k)} for k in keys if (res.get(k) or {}).get('ok')]
     sample = next(iter(res.values()), {}).get('msg') if res and not ok else None
     return {'planet_id': int(planet_id), 'available': ok, 'note': sample or
-            '下令：run_action set_designation {planet_id, designation}（designation 留空 = 自动）'}
+            '下令：run_action set_designation {planet_id, designation}（designation: auto = 自动）'}
 
 
-@action('set_designation', '【会改动游戏】设置星球规划方向——和星球界面选规划方向一样（游戏校验）。designation 留空 = 自动',
-        params={'planet_id': '我方星球 ID', 'designation': '规划方向键（list_designations 里的，如 col_mining），空 = 自动',
+@action('set_designation', '【会改动游戏】设置星球规划方向——和星球界面选规划方向一样（游戏校验）。designation=auto = 自动（留空会被拒绝）',
+        params={'planet_id': '我方星球 ID', 'designation': '规划方向键（list_designations 里的，如 col_mining），auto = 自动',
                 'dry_run': '只校验，默认 false'})
 def _set_designation(ctx, planet_id, designation: str = '', dry_run: bool = False) -> dict:
-    r = ctx.pipe().request('set_designation', planet_id=int(planet_id), designation=str(designation or ''), dry_run=bool(dry_run))
+    key = str(designation or '').strip()
+    if not key:
+        raise ValueError(f'no designation given, nothing was changed. Pass one from list_designations {{planet_id: {planet_id}}} '
+                         '(e.g. col_mining), or "auto" to let the game choose')
+    r = ctx.pipe().request('set_designation', planet_id=int(planet_id), designation='' if key == 'auto' else key,
+                           dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 

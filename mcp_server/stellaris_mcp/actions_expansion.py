@@ -885,7 +885,8 @@ _HAB_BAD_CLASSES = ('pc_habitat', 'pc_ringworld_habitable', 'pc_ringworld_habita
                     'pc_ringworld_tech_damaged', 'pc_ringworld_seam', 'pc_ringworld_seam_damaged', 'pc_cosmogenesis_world')
 
 
-@action('habitat_targets', '轨道栖息地可建位置（只读，按游戏文件 habitats.txt 的条件近似；最终以游戏校验为准）：我方星系、每个星系可放的星球、花费与我方库存',
+@action('habitat_targets', '轨道栖息地可建位置（只读，按游戏文件 habitats.txt 的条件近似；最终以游戏校验为准）：我方星系、每个星系可放的星球、'
+        'each planet\'s deposits and the system total, 花费与我方库存',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
     from .localisation import render
@@ -898,6 +899,7 @@ def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
     ms = s._section('megastructures') or {}
     ruined_ring = {str((m.get('coordinate') or {}).get('origin')) for m in ms.values()
                    if isinstance(m, dict) and str(m.get('type', '')).startswith('ring_world_ruined')}
+    defs = _deposit_defs()
     rows = []
     for sid in sorted(s.owned_system_ids(), key=int):
         g = G.get(sid) or {}
@@ -906,10 +908,15 @@ def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
             continue
         if sid in ruined_ring:
             continue
-        ok = []
+        ok, total = [], {}
         for p in pids:
             x = pl.get(p) or {}
             cls = str(x.get('planet_class') or '')
+            deps = [{'deposit': t, 'produces': defs[t]['produces']} for t in _planet_deposits(s, x)
+                    if (defs.get(t) or {}).get('produces')] if s.planet_surveyed_hint(x) else []  # planet features yield nothing
+            for d in deps:
+                for rk, rv in d['produces'].items():
+                    total[rk] = round(total.get(rk, 0) + rv, 2)
             if cls in _HAB_BAD_CLASSES or 'asteroid' in cls or x.get('anomaly') or x.get('megastructures'):
                 continue
             mo = x.get('moon_of')
@@ -918,16 +925,18 @@ def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
             if not s.planet_surveyed_hint(x):
                 continue
             ok.append({'planet_id': int(p), 'name': render(x.get('name')), 'class': cls,
-                       'colonized': x.get('owner') is not None})
+                       'colonized': x.get('owner') is not None, 'deposits': deps})
         if ok:
-            rows.append({'system_id': int(sid), 'system': s._system_name(sid), 'planets': ok})
+            rows.append({'system_id': int(sid), 'system': s._system_name(sid), 'system_deposits': total, 'planets': ok})
     stock = s.empire_summary(me).get('stockpile') or {}
     cost = {'influence': 200, 'alloys': 1500}
     return {'has_tech_habitat_1': 'tech_habitat_1' in techs, 'cost': cost, 'build_days': 1800,
             'stockpile': {k: stock.get(k) for k in cost}, 'can_afford': all((stock.get(k) or 0) >= v for k, v in cost.items()),
-            'systems': rows,
+            'under_construction': _megastructure_builds(s), 'systems': rows,
             'note': '每个星系只能有一个栖息地。下令：run_action build_habitat {fleet_id, planet_id, dry_run}。'
-                    '近似：轨道残骸 / 星界伤痕没查；花费没算修正'}
+                    '近似：轨道残骸 / 星界伤痕没查；花费没算修正. system_deposits = monthly base yield of the deposits on every '
+                    'surveyed body of the system (stars, moons and asteroids included), before any bonus; planet features that yield nothing '
+                    'are left out (system_survey shows them)'}
 
 
 # ---------------- 星系勘测情报（只读；只给我方已勘测 / 已探索的，等同界面星系视图） ----------------
@@ -1274,7 +1283,32 @@ def _tech_dlc() -> dict:
     return _TECH_DLC
 
 
-@action('list_megastructures', '巨构（只读）：我方现有巨构（含破损的环世界等）及其下一阶段 / 修复（花费、工期、需要的科技、有没有）；'
+def _megastructure_builds(s) -> list[dict]:
+    """Habitats / megastructures our construction ships are building or have queued. The save keeps an unfinished one only in the
+    ship's order (no megastructure entry yet); its progress counts days, one per day (see gamestate._order_row)."""
+    defs = _mega_defs()
+    F = s._section('fleet') or {}
+    rows = []
+    for f in _constructors(s):
+        raw = F.get(str(f['fleet_id'])) or {}
+        for blk in (raw.get('current_order'), raw.get('order')):
+            for node in _as_list_any((blk or {}).get('build_megastructure_fleet_order') if isinstance(blk, dict) else None):
+                if not isinstance(node, dict):
+                    continue
+                o = s._order_row('build_megastructure_fleet_order', node)
+                done, days = o.get('progress') or 0, (defs.get(str(o.get('type'))) or {}).get('build_days')
+                row = {'fleet_id': f['fleet_id'], 'fleet': f.get('name'), 'type': o.get('type'), 'planet_id': o.get('planet_id'),
+                       'planet': o.get('planet'), 'system': o.get('system'),
+                       'state': 'building' if o['building'] else ('queued' if blk is raw.get('order') else 'on its way'),
+                       'progress_days': done, 'base_build_days': days}
+                if isinstance(days, float) and o['building']:
+                    row['days_left_without_speed_bonus'] = max(days - done, 0)
+                rows.append(row)
+    return rows
+
+
+@action('list_megastructures', 'Habitats and megastructures being built (under_construction: progress, days left); '
+        '巨构（只读）：我方现有巨构（含破损的环世界等）及其下一阶段 / 修复（花费、工期、需要的科技、有没有）；'
         '以及新建各类巨构需要的科技和 DLC。建 / 修目前只有 build_habitat（栖息地）能下单',
         params={'max_age_s': '快照最大陈旧秒数，默认 300'})
 def _list_megastructures(ctx, max_age_s: float = 300) -> dict:
@@ -1310,7 +1344,8 @@ def _list_megastructures(ctx, max_age_s: float = 300) -> dict:
                        'needs_tech': need, 'missing_tech': [x for x in need if x not in techs],
                        'dlc_ok': ok, 'requires_dlc': sorted(set((d['requires_dlc'] or []) + tdlc)) or None})
     starts.sort(key=lambda r: (not r['dlc_ok'], len(r['missing_tech']), r['type']))
-    return {'ours': ours, 'new_builds': starts, 'has_mega_engineering': 'tech_mega_engineering' in techs,
+    return {'under_construction': _megastructure_builds(s), 'ours': ours, 'new_builds': starts,
+            'has_mega_engineering': 'tech_mega_engineering' in techs,
             'note': '修复破损环世界 = 巨构"升级"（ring_world_ruined → ring_world_restored，10000 合金、3600 天，要 tech_mega_engineering、'
                     '星系内全部星球已勘测）。升级 / 新建非栖息地巨构的下单命令还没做（等有 Mega-Engineering 再录）'}
 

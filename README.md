@@ -3,7 +3,7 @@
 Play a single-player game of Stellaris by talking to Claude. Claude gets the same controls a player has (research,
 build, move fleets, diplomacy, answer events) as MCP tools, and plays by the game's own rules.
 
-![About one game year of campaign play, one frame every two seconds of running clock](docs/media/timelapse.gif)
+![45 game years of campaign play, 2287 to 2332, in 247 frames of the galaxy map](docs/media/timelapse.gif)
 
 This is an unofficial, personal fan project. It injects a DLL into the game, so it is for **single-player custom
 games only**: no Ironman, no multiplayer. Read the [disclaimer](#disclaimer) before you build or run it.

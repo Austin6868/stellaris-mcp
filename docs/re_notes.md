@@ -2842,3 +2842,15 @@ from our three other science ships. The same ship was told "There is no route" f
 - `watchlist_edit {id, note?, check?, until?}` changes an entry in place; "none" clears check / until.
 - Verified live, read-only (2332.07): deposits, the UNS Mekong build (838 of 1800 days), the blank-designation refusal, own and foreign deposit
   queries. `auto` and `watchlist_edit` are covered by unit tests only.
+
+## 2026-12-20: merge rule for fleets (hook-enforced)
+- `actions_alerts.mergeable_fleets`: own military / transport fleets grouped by (system, class, move target, current_order kind,
+  set_escort leader for transports). Skipped: in combat (`combat.in_combat_with`), `merge_exempt.json`, a pending merge-move, MIA.
+  Leash / escort-leader / plan fleets sort first so the merge keeps them.
+- Military groups: command size = sum of the ship size `size_multiplier` over the fleet's designs; limit =
+  `_command_limit_estimate` (base 50 + command_limit_add, then x(1 + command_limit_mult), then x `galaxy.command_limit_galaxy_mult`).
+  Whether the galaxy multiplier scales only the base: TODO(RE), static-only (the save value is 1 in campaign 9).
+- Hook: the merge section is a loud kind in `tools/watchlist.py` (repeats every prompt; the `en route` merge-on-arrival hint only
+  when it changes). `merge_exempt.json` mtime is part of the hook cache key.
+- Verified live, read-only (2338.08): empire_stats gives fleet_command_limit_est 230 (five techs), no merge groups; the only two
+  military fleets sharing a system (#2 and #3 at 113) were both in combat, and 145 + 140 would exceed 230 anyway.

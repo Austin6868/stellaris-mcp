@@ -56,7 +56,9 @@ def _refresh_in_background() -> None:
 def _check_text(allow_stale: bool = False) -> str:
     dump = config.SAVE_DIR / f'dump_{config.DUMP_SUFFIX}.sav.txt'
     from stellaris_mcp import actions_plans
-    stamp = [p.stat().st_mtime_ns if p.exists() else 0 for p in (dump, watchlist.STORE, actions_plans.STORE)]
+    from stellaris_mcp import actions_fleets
+    stores = (dump, watchlist.STORE, actions_plans.STORE, actions_fleets._merge_exempt_path())  # an exemption clears its line now
+    stamp = [p.stat().st_mtime_ns if p.exists() else 0 for p in stores]
     key = '-'.join(map(str, stamp))
     cache = cache_file()
     try:
@@ -81,6 +83,7 @@ def _check_text(allow_stale: bool = False) -> str:
         from stellaris_mcp import actions_alerts
         parts.append(actions_alerts.war_fleets_text(snap))  # every fleet while at war (emperor 2417)
         parts.append(actions_alerts.stalled_text(snap))
+        parts.append(actions_alerts.mergeable_text(snap))  # merge rule, loud every prompt (emperor, campaign 9)
         parts.append(actions_alerts.scattered_text(snap))  # idle small fleets left behind (emperor 2429)
         parts.append(actions_alerts.construction_text(snap))  # dropped / unpayable queued build orders (campaign 9, 2205)
         capped = actions_alerts.capped_resources(snap)  # stockpiles at their cap (user 2467: the minister was never told)
@@ -142,6 +145,7 @@ _KINDS = (  # (header prefix, singular, plural)
     ('【作战 / 施政计划】', 'plan', 'plans'),
     ('【舰队停滞】', 'stalled fleet', 'stalled fleets'),
     ('【战时舰队】', 'war fleet line', 'war fleet lines'),
+    ('【⚠ 可合并舰队', 'merge line', 'merge lines'),
     ('【散落舰队', 'scattered fleet group', 'scattered fleet groups'),
     ('[Construction orders]', 'construction alert', 'construction alerts'),
     ('【资源满仓', 'capped resource', 'capped resources'),
@@ -149,6 +153,9 @@ _KINDS = (  # (header prefix, singular, plural)
     ('【领袖空缺', 'leader vacancy line', 'leader vacancy lines'),
     ('【稳定度', 'stability line', 'stability lines'),
 )
+# Loud kinds: their item lines repeat on every reminder until resolved, not only when they change (the merge rule).
+# An 'en route' line is a merge-on-arrival hint and repeats only when it changes.
+_LOUD = ('【⚠ 可合并舰队',)
 _STALE_PREFIX = '（以下是上一份快照的提醒'  # transient first line from _check_text while a refresh runs: never news
 _DATE_RE = re.compile(r'(快照|snapshot)\s+\d{4}\.\d{1,2}\.\d{1,2}')  # volatile: snapshot date in headers / items
 _DAYS_RE = re.compile(r'（\d+ 天）')  # volatile: stalled-fleet age counter grows every tick
@@ -225,6 +232,7 @@ def parse_reminder(text: str) -> list:
             it['due'] = (is_watch and first.lstrip().startswith('⚠')) or \
                 (sec['kind'] is not None and sec['kind'][0] == 'plan' and '▶' in it['raw'])
             it['counted'] = not first.lstrip().startswith('（另有')
+            it['loud'] = bool(sec['header'] and sec['header'].startswith(_LOUD)) and not first.lstrip().startswith('en route')
         out.append(sec)
     return out
 
@@ -259,7 +267,7 @@ def diff_reminder(text: str, old_items: dict, event: str) -> str:
             current.add(k)
             old = old_items.get(k)
             changed = old is None or old.get('text') != it['text']
-            if changed or (it['due'] and event == 'PostToolUse'):
+            if changed or it.get('loud') or (it['due'] and event == 'PostToolUse'):
                 keep.append(it)
             elif it['counted']:
                 c = counts.setdefault(sec['kind'] or ('line', 'lines'), [0, 0])

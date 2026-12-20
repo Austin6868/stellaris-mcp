@@ -912,7 +912,72 @@ def _command_limit_estimate(s, fleet_id=None) -> dict:
                 else:
                     mult += v
                 src.append({'source': key, 'category': cat, 'modifier': mod, 'value': v})
-    return {'limit': round((50 + add) * (1 + mult), 1), 'base': 50, 'sources': src, 'unresolved': unk}
+    # Galaxy setting (save galaxy.command_limit_galaxy_mult, 1 by default; defines COMMAND_LIMIT_MULT_DEFAULT 1.0, range 0.5-5).
+    # Applied to the whole total here; whether the game scales only the base: TODO(RE) (only matters when it is not 1).
+    gm = _f_float((s._section('galaxy') or {}).get('command_limit_galaxy_mult')) or 1.0
+    return {'limit': round((50 + add) * (1 + mult) * gm, 1), 'base': 50, 'galaxy_mult': gm, 'sources': src, 'unresolved': unk}
+
+
+def _fleet_command_size(s, fleet_id, sizes=None) -> float:
+    """Command points the fleet's ships take now: sum of size_multiplier of each ship's design size (ships.<id>.
+    ship_design_implementation.design -> ship_design growth_stages ship_size). Unknown designs count 0."""
+    sizes = dict(_designs_of(s)) if sizes is None else sizes
+    SH = s._section('ships') or {}
+    sd = s._section('ship_design')
+    total = 0.0
+    for sid in _as_list_any(((s._section('fleet') or {}).get(str(fleet_id)) or {}).get('ships')):
+        did = ((SH.get(str(sid)) or {}).get('ship_design_implementation') or {}).get('design')
+        try:
+            sz = sizes.get(int(did))
+        except (TypeError, ValueError):
+            sz = None
+        if sz is None:
+            d = sd.get(str(did)) or {}
+            gs = d.get('growth_stages') if isinstance(d, dict) else None
+            gs = gs[0] if isinstance(gs, list) and gs else (gs if isinstance(gs, dict) else {})
+            sz = gs.get('ship_size')
+        total += (_ship_size_cost(sz) or 0) if sz else 0
+    return total
+
+
+# ---------------- Merge exemptions (minister / emperor 2026-12-20: merging same-system fleets is a rule, pickets are exempt) ----
+def _merge_exempt_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'merge_exempt.json'
+
+
+def _load_merge_exempt() -> dict:
+    import json
+    try:
+        v = json.loads(_merge_exempt_path().read_text('utf-8'))
+        return {str(k): str(n) for k, n in v.items()} if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@action('merge_exempt', 'Exempt fleets from the "merge fleets that can be merged" rule on purpose (pickets, escorts, a fleet held apart '
+        'for a reason). Exempt fleets get no merge line in the hook. Local file only, does not change the game (只记在本地文件). '
+        'No fleet_ids = list the exemptions',
+        params={'fleet_ids': 'fleet id(s): [12, 40] or "12,40" (optional; empty = list)', 'note': 'why (required when adding)',
+                'remove': 'true = take the exemption away'})
+def _merge_exempt(ctx, fleet_ids=None, note: str = '', remove: bool = False) -> dict:
+    import json
+    E = _load_merge_exempt()
+    if fleet_ids not in (None, '', []):
+        ids = [str(int(x)) for x in (str(fleet_ids).strip('[] ').split(',') if isinstance(fleet_ids, (str, int)) else fleet_ids)
+               if str(x).strip()]
+        if remove:
+            for i in ids:
+                E.pop(i, None)
+        else:
+            if not str(note or '').strip():
+                raise ValueError('give a note: why are these fleets kept apart (picket, escort, ...)?')
+            for i in ids:
+                E[i] = str(note).strip()
+        path = _merge_exempt_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(E, ensure_ascii=False, indent=1), 'utf-8')
+    return {'ok': True, 'exempt': E, 'file': str(_merge_exempt_path())}
 
 
 def _template_command_check(s, tid, t, design_id, count, remove) -> dict:

@@ -15,6 +15,7 @@ Last updated: 2026-12-19 (shorter answers and name hints; see the last entry)
   `GetCursorPos` hook and anything outside fair play still need an explicit yes.
 
 ## State (merged into main, nothing in flight)
+- 2026-12-20 merge rule (minister relaying the emperor): hook line 【⚠ 可合并舰队 / MERGE FLEETS】 repeats every prompt (watchlist _LOUD) with the exact merge_fleets call; merge_exempt {fleet_ids, note, remove}; transit hint for transports; empire_stats.fleet_command_limit_est. Tests: tests/unit/test_fleet_merge_rule.py.
 - Game v4.6.2 in campaign 9 (UNE, started 2026-12-14 ~03:41), windowed 2000x1392, caption stripped, docked to the
   Claude window. Dock runs from the main checkout. In-game health check on 4.6.2: 41 pass / 0 fail / 0 skip.
 - 6429a2e: nine signatures relocated for 4.6.2, every sig 1 hit; health check at the main menu 15 pass / 0 fail /

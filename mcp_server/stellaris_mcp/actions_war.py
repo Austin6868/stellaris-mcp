@@ -313,6 +313,17 @@ def _empire_stats(ctx, max_age_s: float = 60) -> dict:
         out['naval_over_cap'] = out['naval_capacity_used'] > mx
         out['naval_over_by_pct'] = round((out['naval_capacity_used'] / mx - 1) * 100, 1) if out['naval_over_cap'] else 0
     out['note'] = '上限来自游戏实时计算（sub_80e540，和顶栏一致）；提高办法：锚地模块、科技、传统、政策'
+    try:  # fleet command limit (per fleet): estimate from the save; an admiral's own traits add on top per fleet
+        from . import actions_fleets
+        est = actions_fleets._command_limit_estimate(s)
+        out['fleet_command_limit_est'] = {
+            'limit': est['limit'], 'galaxy_mult': est['galaxy_mult'],
+            'sources': [f"{x['source']} {x['modifier']} {x['value']:+g}" for x in est['sources']],
+            'unresolved': est['unresolved'],
+            'note': 'estimate from the save (base 50 + techs / traditions / perks / civics), not the live game value; '
+                    "an admiral's traits add per fleet (merge_fleets / alerts use the fleet's own estimate)"}
+    except Exception as e:  # noqa: BLE001 - the live naval numbers above must still come back
+        out['fleet_command_limit_est'] = {'error': f'{type(e).__name__}: {e}'}
     return out
 
 

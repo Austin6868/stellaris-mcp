@@ -28,7 +28,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
 IMPORTANT = {'leader_lost', 'colony_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
-             'planet_stability_critical', 'fleets_scattered', 'monthly_sell_drains',
+             'planet_stability_critical', 'fleets_scattered', 'fleets_mergeable', 'monthly_sell_drains',
              'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
              'civilian_under_attack',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
@@ -1089,6 +1089,14 @@ def _collect(ctx, s) -> list:
                 title='Fleets scattered', priority='MEDIUM')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'scattered fleet check failed: {type(e).__name__}: {e}', priority='LOW')
+    # Mergeable fleets (emperor via the minister, 2026-12-20): a rule, so HIGH; exempt on purpose with merge_exempt
+    try:
+        for g in mergeable_fleets(s)['groups']:
+            add('fleets_mergeable', f"{g['system']}: {len(g['fleet_ids'])} {g['class']} fleets can merge: " + ', '.join(g['fleets'][:6])
+                + f" -> {g['call']}", {'system_id': g['system_id'], 'class': g['class'], 'fleet_ids': sorted(g['fleet_ids'])},
+                title='Fleets to merge', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'mergeable fleet check failed: {type(e).__name__}: {e}', priority='LOW')
     # Upgrades available / empty leader posts (emperor 2425): one line per category, reminders only
     try:
         from . import actions_advisor
@@ -2187,8 +2195,153 @@ def scattered_fleets(s) -> list:
 
 def scattered_text(s) -> str:
     rows = scattered_fleets(s)
+    try:  # fleets with a merge line already get the louder rule; do not say it twice
+        merged = {i for g in mergeable_fleets(s)['groups'] for i in g['fleet_ids']}
+    except Exception:  # noqa: BLE001
+        merged = set()
+    if merged:
+        kept = []
+        for g in rows:
+            ids = [i for i in g['fleet_ids'] if i not in merged]
+            if ids == g['fleet_ids']:
+                kept.append(g)
+            elif ids and (g['class'] != 'transport' or len(ids) >= 2):
+                kept.append({**g, 'fleet_ids': ids, 'fleets': [t for t in g['fleets'] if any(f'({i},' in t for i in ids)],
+                             'hint': f'merge_fleets {{fleet_ids: {ids}}}' if len(ids) > 1 else 'join it to a main fleet (move_fleet, then merge_fleets)'})
+        rows = kept
     if not rows:
         return ''
     return '\n'.join(['【散落舰队（无指令、不在计划 / 拴绳 / 护航里，且同星系没有我方主力）】'] + [
         f"  {g['system']}({g['system_id']}) {g['class']} x{len(g['fleet_ids'])}: " + ', '.join(g['fleets'][:6]) + f" -> {g['hint']}"
         for g in rows])
+
+
+# ---------------- Mergeable fleets (minister for the emperor, 2026-12-20: "merge fleets that can be merged" is a rule the hook
+# enforces on every prompt, not a reminder). Same system + same class + same orders + not fighting -> one loud line with the call.
+MERGE_HEADER = '【⚠ 可合并舰队 / MERGE FLEETS】'
+_NOWHERE = ('4294967295', 'None', '')
+
+
+def _order_kind(f: dict) -> str:
+    """The kind of the fleet's current order (first key of current_order), '' when it has none."""
+    o = f.get('current_order')
+    return next(iter(o), '') if isinstance(o, dict) and o else ''
+
+
+def mergeable_fleets(s) -> dict:
+    """{'groups': [...], 'in_transit': [...], 'exempt': {...}}.
+    groups: our military / transport fleets in the same system with the same class, the same move target, the same order kind
+    (and, for transports, the same set_escort leader), none in combat, none exempt (merge_exempt) and none in a pending
+    merge-move. Military groups carry the combined command size against the fleet command limit (estimate): when all of them do
+    not fit, fleet_ids is the biggest set that fits and the rest is in 'left_out'. A group where fewer than two fit is not a group.
+    in_transit: transport fleets in different systems moving to the same target system (merge them when they are all there)."""
+    from . import actions_fleets, actions_plans
+    from .localisation import render
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    F = s._section('fleet') or {}
+    exempt = actions_fleets._load_merge_exempt()
+    escorts = {str(k): str(v) for k, v in actions_fleets._load_escorts().items()}
+    pending = set()
+    for mv in actions_fleets._load_merge_moves():
+        pending |= {str(x) for x in (mv.get('fleet_ids') or [])} if isinstance(mv, dict) else set()
+    keep_first = {str(k) for k in actions_fleets._load_leashes()} | set(escorts.values()) | \
+        {str(k) for k in actions_plans.fleet_steps()}  # fleets other records name: put them first so the merge keeps them
+    rows = []
+    for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else str(x)
+        f = F.get(fid) or {}
+        cls = f.get('ship_class')
+        if cls not in ('shipclass_military', 'shipclass_transport') or not _as_list_any(f.get('ships')):
+            continue
+        if fid in exempt or fid in pending or _as_list_any((f.get('combat') or {}).get('in_combat_with')):
+            continue
+        mm = f.get('movement_manager') or {}
+        sid = str((mm.get('coordinate') or {}).get('origin'))
+        if sid in _NOWHERE:
+            continue  # missing in action
+        tgt = str((mm.get('target_coordinate') or {}).get('origin'))
+        tgt = None if tgt in _NOWHERE or tgt == sid and not f.get('current_order') else tgt
+        rows.append({'fid': fid, 'f': f, 'cls': cls, 'sid': sid, 'tgt': tgt, 'order': _order_kind(f),
+                     'escort': escorts.get(fid) if cls == 'shipclass_transport' else None,
+                     'power': _f_float(f.get('military_power')), 'ships': len(_as_list_any(f.get('ships')))})
+    by = {}
+    for r in rows:
+        by.setdefault((r['sid'], r['cls'], r['tgt'], r['order'], r['escort']), []).append(r)
+    sizes = None
+    groups, transit = [], []
+
+    def label(r):
+        return f"{render(r['f'].get('name')) or r['fid']} ({r['fid']}, {r['ships']} ships" + \
+            (f", power {r['power']:.0f})" if r['cls'] == 'shipclass_military' else ')')
+
+    for (sid, cls, tgt, _order, _esc), rs in by.items():
+        if len(rs) < 2:
+            continue
+        rs.sort(key=lambda r: (r['fid'] not in keep_first, -r['power'], -r['ships']))
+        kind = 'military' if cls == 'shipclass_military' else 'transport'
+        g = {'system': s._system_name(sid), 'system_id': int(sid) if sid.isdigit() else sid, 'class': kind,
+             'moving_to': s._system_name(tgt) if tgt else None, 'moving_to_id': int(tgt) if tgt and tgt.isdigit() else None}
+        if kind == 'military':
+            if sizes is None:
+                from .actions_core import _designs_of
+                sizes = dict(_designs_of(s))
+            for r in rs:
+                r['size'] = actions_fleets._fleet_command_size(s, r['fid'], sizes)
+            lim = actions_fleets._command_limit_estimate(s, rs[0]['fid'])['limit']
+            fit, out, used = [], [], 0.0
+            for r in rs:  # rs[0] (the fleet the merge should keep) always goes in; then the biggest that still fit
+                if not fit or used + r['size'] <= lim:
+                    fit.append(r)
+                    used += r['size']
+                else:
+                    out.append(r)
+            if len(fit) < 2:
+                continue
+            g.update(command_size=used, command_limit_est=lim, combined_size_all=sum(r['size'] for r in rs),
+                     left_out=[int(r['fid']) for r in out], left_out_labels=[label(r) for r in out])
+            rs = fit
+        ids = [int(r['fid']) for r in rs]
+        call = {'fleet_ids': ids}
+        if g['moving_to_id'] is not None:
+            call['then_move_to_system'] = g['moving_to_id']
+        g.update(fleet_ids=ids, fleets=[label(r) for r in rs],
+                 call='run_action merge_fleets ' + json.dumps(call),
+                 exempt_with=f'run_action merge_exempt {{"fleet_ids": {ids}, "note": "<why they stay apart>"}}')
+        groups.append(g)
+    # Transports heading to one target from different systems: merge when they are all there
+    heading = {}
+    for r in rows:
+        if r['cls'] == 'shipclass_transport' and r['tgt'] and r['tgt'] != r['sid']:
+            heading.setdefault(r['tgt'], []).append(r)
+    for tgt, rs in heading.items():
+        if len({r['sid'] for r in rs}) < 2:
+            continue  # all in one system: already a group above (or one fleet)
+        ids = [int(r['fid']) for r in rs]
+        transit.append({'moving_to': s._system_name(tgt), 'moving_to_id': int(tgt) if tgt.isdigit() else tgt, 'fleet_ids': ids,
+                        'fleets': [f"{label(r)} now at {s._system_name(r['sid'])}" for r in rs],
+                        'call_on_arrival': 'run_action merge_fleets ' + json.dumps({'fleet_ids': ids})})
+    groups.sort(key=lambda g: -len(g['fleet_ids']))
+    return {'groups': groups, 'in_transit': transit, 'exempt': exempt}
+
+
+def mergeable_text(s) -> str:
+    m = mergeable_fleets(s)
+    if not m['groups'] and not m['in_transit']:
+        return ''
+    lines = [MERGE_HEADER + ' rule: own fleets in one system with the same class and orders are merged; this line repeats every '
+             'prompt until they are merged or exempted']
+    for g in m['groups']:
+        where = f"{g['system']}({g['system_id']})"
+        move = f" moving to {g['moving_to']}({g['moving_to_id']})" if g['moving_to'] else ''
+        size = ''
+        if g['class'] == 'military':
+            size = f" | command size {g['command_size']:.0f} / limit {g['command_limit_est']:.0f} (estimate)"
+            if g['left_out']:
+                size += f"; all together {g['combined_size_all']:.0f} is over it, left out: {', '.join(g['left_out_labels'][:4])}"
+        lines.append(f"  {where} {g['class']} x{len(g['fleet_ids'])}{move}: " + ', '.join(g['fleets'][:6])
+                     + f" -> {g['call']}{size} | keep apart: {g['exempt_with']}")
+    for t in m['in_transit']:
+        lines.append(f"  en route to {t['moving_to']}({t['moving_to_id']}) transport x{len(t['fleet_ids'])}: "
+                     + ', '.join(t['fleets'][:6]) + f" -> when all are there: {t['call_on_arrival']}")
+    return '\n'.join(lines)

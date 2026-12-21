@@ -2867,3 +2867,17 @@ from our three other science ships. The same ship was told "There is no route" f
   `invasion_result` for 30 days.
 - Live: Foosh'ro (Saphiban) had League of Tendor 22 armies 5350 HP on the planet. Its controller reads 16777225
   (not a country id; unexplained, pre-existing, TODO(RE)).
+
+## 2026-12-21: a map tooltip stays up with nobody touching the game (the parked mouse hovered the map)
+
+- **Seen by the user, confirmed by a PrintWindow grab (campaign 9, paused, cursor over the chat):** the tooltip
+  "United Nations of Earth / Member of the Galactic Concord" stood at the client centre (1000, 696) of the 2000x1392
+  window, over our empire emblem. `park_mouse` (2026-12-18 entry) hands SDL the client centre after every leave, and
+  the game hovers whatever map object lies there.
+- **Fix (`native/src/mainthread.cpp`):** the park point is on the top bar, `(width - 300, 18)`. `interface/main.gui`
+  "topbar" is a full-width 36 px container with a background (blocks the map) and no tooltip; the resources end near
+  x 1040, the `time_window` widgets take the right 226 px; `EDGE_SCROLLING_PIXELS = 3` (common/defines) is the
+  edge-scroll border. A window narrower than 1400 px keeps the centre.
+- Static check: `test_parked_mouse_hovers_nothing`.
+- **Verified live (2351.01.02, hot reload, health 47/0/0):** a PrintWindow grab after the reload shows no map tooltip
+  and no top-bar tooltip at the park point.

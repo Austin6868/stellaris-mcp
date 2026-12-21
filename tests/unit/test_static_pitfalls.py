@@ -916,6 +916,22 @@ def test_mouse_is_parked_off_the_window_edge_when_it_leaves():
         'a cursor already away at install time (game start, hot reload) is never parked'
 
 
+def test_parked_mouse_hovers_nothing():
+    """2026-12-21: the user saw a map tooltip ('United Nations of Earth') with nobody touching the game: park_mouse put
+    SDL's mouse at the client centre, and the game hovers whatever map object lies there. The park point must sit on
+    the top bar (a full-width 36 px panel that blocks the map and has no tooltip) in the empty stretch between the
+    resources and the clock, at least EDGE_SCROLLING_PIXELS (3) from every edge."""
+    src = (ROOT / 'native' / 'src' / 'mainthread.cpp').read_text(encoding='utf-8')
+    park = src[src.index('void park_mouse('):]
+    park = park[:park.index('\n}\n')]
+    assert 'rc.right / 2, rc.bottom / 2' not in park, 'park_mouse still parks at the client centre (map hover)'
+    assert 'kParkY' in src and 'kParkFromRight' in src, 'park point constants missing'
+    y = int(re.search(r'kParkY\s*=\s*(\d+)', src).group(1))
+    from_right = int(re.search(r'kParkFromRight\s*=\s*(\d+)', src).group(1))
+    assert 3 <= y <= 36 - 3, 'park y must be on the top bar (36 px) and off the edge-scroll border'
+    assert 226 < from_right, 'park x must be left of the clock / pause widgets (right 226 px of the top bar)'
+
+
 def _check_private():
     import importlib.util
     spec = importlib.util.spec_from_file_location('check_private', ROOT / 'tools' / 'check_private.py')

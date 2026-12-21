@@ -116,14 +116,27 @@ bool grips_on(HWND hwnd) { return GetPropW(hwnd, kGripProp) != nullptr; }
 // leave it gets one more mouse position, the middle of the window. SDL then asks for leave tracking again, Windows
 // answers at once with another WM_MOUSELEAVE because the cursor is not there, and that one is dropped.
 // Main thread only (window procedure).
-bool g_mouse_parked = false;    // SDL holds our middle-of-the-window position
+// 2026-12-21: the middle of the window made the game hover whatever map object lay there (a country tooltip stayed
+// up with nobody touching the game). The park point is on the top bar instead (interface/main.gui "topbar": full
+// width, 36 px high, a background that blocks the map, no tooltip), in the empty stretch between the resources
+// (left, end near x 1040) and the clock / pause widgets (right 226 px), clear of the 3 px edge-scroll border
+// (EDGE_SCROLLING_PIXELS). A window too narrow for that gap keeps the middle.
+constexpr int kParkY = 18;
+constexpr int kParkFromRight = 300;
+constexpr int kResourcesEnd = 1100;
+bool g_mouse_parked = false;    // SDL holds our parked position
 bool g_leave_tracked = false;   // we asked Windows for the next WM_MOUSELEAVE
 
 void park_mouse(HWND hwnd) {
     RECT rc{};
     if (!GetClientRect(hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return;
+    int x = rc.right - kParkFromRight, y = kParkY;
+    if (x < kResourcesEnd || rc.bottom <= 2 * kParkY) {
+        x = rc.right / 2;
+        y = rc.bottom / 2;
+    }
     g_mouse_parked = true;
-    CallWindowProcW(orig_for(hwnd), hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(rc.right / 2, rc.bottom / 2));
+    CallWindowProcW(orig_for(hwnd), hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
 }
 
 bool mouse_button_down() {

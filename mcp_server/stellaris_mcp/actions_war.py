@@ -1322,10 +1322,19 @@ def third_party_armies(s, planet_id) -> list:
         else:
             continue
         r = rows.setdefault(o, {'country_id': int(o) if o.isdigit() else o, 'country': render((names.get(o) or {}).get('name')) or o,
-                                'armies': 0, 'health': 0.0, 'on_planet': 0, 'in_system': 0, 'inbound': 0, 'at_war_with_us': o in war})
+                                'armies': 0, 'health': 0.0, 'on_planet': 0, 'in_system': 0, 'inbound': 0, 'fighting': 0,
+                                'retreating': 0, 'at_war_with_us': o in war})
         r['armies'] += 1
         r[where] += 1
         r['health'] += _f_float(a.get('health'))
+        # Foosh'ro 2349.07: landed armies in a ground battle with the owner carry ground_combat (the battle id) and, once they
+        # break off, retreat_date (when they leave); ground_combat_status lists only battles with our armies in them
+        if where == 'on_planet' and a.get('ground_combat') is not None:
+            r['fighting'] += 1
+            rd = a.get('retreat_date')
+            if rd and _date_days(rd) >= _date_days(s.date):
+                r['retreating'] += 1
+                r['retreat_by'] = min(r.get('retreat_by') or rd, rd, key=_date_days)
     for r in rows.values():
         r['health'] = round(r['health'])
     return sorted(rows.values(), key=lambda r: -r['health'])
@@ -1341,6 +1350,10 @@ def third_party_warning(s, planet_id, rows=None) -> str | None:
     parts = []
     for r in rows:
         where = ', '.join(f'{r[k]} {k.replace("_", " ")}' for k in ('on_planet', 'in_system', 'inbound') if r[k])
+        if r.get('fighting'):
+            where += f", {r['fighting']} in a ground battle with the owner"
+        if r.get('retreating'):
+            where += f", {r['retreating']} retreating by {r['retreat_by']}"
         parts.append(f"{r['country']} {r['armies']} armies {r['health']} HP ({where}; "
                      + ('at war with us: they add to the defenders' if r['at_war_with_us'] else 'not at war with us: '
                         'if they land too, the planet can go to them instead of us') + ')')

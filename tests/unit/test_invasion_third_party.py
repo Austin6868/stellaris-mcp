@@ -177,3 +177,15 @@ def test_record_landing_skips_our_own_planet(monkeypatch):
     assert store == {}
     actions_war.record_landing(_snap({}), 42)
     assert store['42']['owner_before'] == '5' and store['42']['how'] == 'land_armies'
+
+
+def test_third_party_in_a_ground_battle_with_the_owner_and_retreating_is_shown():
+    """Foosh'ro 2349.07: League armies on the planet with ground_combat and retreat_date, no battle in ground_combat (none of
+    ours there); the minister could not tell whether 'on planet' meant landed."""
+    a = dict(_army('6', 250, colony='900'), ground_combat='553648129', retreat_date='2349.07.29')
+    b = dict(_army('6', 250, colony='900'), ground_combat='553648129', retreat_date='2300.01.01')  # stale date: not retreating
+    s = _snap({'1': a, '2': b}, date='2349.07.01')
+    r = actions_war.third_party_armies(s, 42)[0]
+    assert r['fighting'] == 2 and r['retreating'] == 1 and r['retreat_by'] == '2349.07.29'
+    w = actions_war.third_party_warning(s, 42)
+    assert 'in a ground battle with the owner' in w and 'retreating by 2349.07.29' in w

@@ -2854,3 +2854,16 @@ from our three other science ships. The same ship was told "There is no route" f
   when it changes). `merge_exempt.json` mtime is part of the hook cache key.
 - Verified live, read-only (2338.08): empire_stats gives fleet_command_limit_est 230 (five techs), no merge groups; the only two
   military fleets sharing a system (#2 and #3 at 113) were both in combat, and 145 + 140 would exceed 230 anyway.
+
+## 2026-12-20: third-party armies at invasion targets, invasion outcomes (verified live, read-only, 2349.07)
+- Micaw 2348.05: our invasion won but the League of Tendor (not at war with us) had 22 armies there and got the planet.
+  `actions_war.third_party_armies(s, pid)`: armies of anyone but us and the owner, on the planet (army `colony` = the planet's
+  colony id) or embarked (`ship`) in fleets at or flying to its system. Fog: nothing unless the system is in
+  `actions_combat._vision`; inbound fleets only from visible systems. Shown in land_armies (hostile ones join the 1.5x
+  strength check), list_invasion_targets, ground_combat, game_alerts `invasion_contested`.
+- Outcomes: `update_invasions` (pure) over the local `.claude/skills/stellaris-minister/invasions.json` (gitignored);
+  entries come from ground_combat battles and land_armies landings. won / went_to_other (controller is a third country,
+  in sight) / owner_changed (out of sight) / failed / never_landed (60 days) / unknown. Alerts `invasion_lost`,
+  `invasion_result` for 30 days.
+- Live: Foosh'ro (Saphiban) had League of Tendor 22 armies 5350 HP on the planet. Its controller reads 16777225
+  (not a country id; unexplained, pre-existing, TODO(RE)).

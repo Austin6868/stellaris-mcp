@@ -1,0 +1,179 @@
+"""Micaw 2348.05 (minister, campaign 9): our invasion won, but the League of Tendor had 22 armies in the system and got the
+planet. Third-party armies at a planet we invade are warned about (fog-limited), and the outcome of each invasion we were in is
+reported: won / went_to_other / failed / owner_changed / never_landed."""
+import pytest
+
+from stellaris_mcp import actions_combat, actions_war
+from stellaris_mcp.gamestate import Snapshot
+
+
+class _GS:
+    index = ()
+
+    def __init__(self, data):
+        self.data = data
+
+    def section(self, key):
+        if key not in self.data:
+            raise KeyError(key)
+        return self.data[key]
+
+    def scalar(self, key):
+        return self.data.get(key)
+
+
+def _snap(armies, fleets=None, owner='5', controller=None, date='2348.05.10', wars=('5',)):
+    pl = {'name': {'key': 'Micaw'}, 'owner': owner, 'colony': '900', 'coordinate': {'origin': '7'}}
+    if controller:
+        pl['controller'] = controller
+    s = Snapshot.__new__(Snapshot)
+    s.fog = True
+    s.gs = _GS({'date': date, 'player': [{'name': 'x', 'country': '0'}],
+                'galactic_object': {'7': {'name': {'key': 'Micaw'}}, '8': {'name': {'key': 'Far'}}},
+                'country': {'0': {'type': 'default', 'name': {'key': 'UNE'}},
+                            '5': {'type': 'default', 'name': {'key': 'Defender'}},
+                            '6': {'type': 'default', 'name': {'key': 'League of Tendor'}},
+                            '9': {'type': 'default', 'name': {'key': 'Hostile Ally'}}},
+                'war': {'1': {'attackers': [{'country': '0'}], 'defenders': [{'country': c} for c in wars]}},
+                'planets': {'planet': {'42': pl}}, 'army': armies, 'fleet': fleets or {}})
+    return s
+
+
+@pytest.fixture(autouse=True)
+def _vision(monkeypatch):
+    vis = {'7'}
+    monkeypatch.setattr(actions_combat, '_vision', lambda s: vis)
+    return vis
+
+
+def _army(owner, hp, colony=None, ship=None):
+    a = {'owner': owner, 'health': hp, 'max_health': hp}
+    if colony:
+        a['colony'] = colony
+    if ship:
+        a['ship'] = ship
+    return a
+
+
+def test_third_party_armies_on_planet_in_system_and_inbound_are_counted_apart_from_defenders():
+    armies = {'1': _army('5', 300, colony='900'),          # defender
+              '2': _army('0', 500, colony='900'),          # ours
+              '3': _army('6', 200, colony='900'),          # League on the planet
+              '4': _army('6', 150, ship='71'),             # League embarked in system 7
+              '5': _army('6', 100, ship='81'),             # League flying in from a visible system
+              '6': _army('6', 999, ship='91')}             # League elsewhere: not counted
+    fleets = {'70': {'ships': ['71'], 'movement_manager': {'coordinate': {'origin': '7'}}},
+              '80': {'ships': ['81'], 'movement_manager': {'coordinate': {'origin': '7'}, 'target_coordinate': {'origin': '7'}}},
+              '90': {'ships': ['91'], 'movement_manager': {'coordinate': {'origin': '8'}}}}
+    fleets['80']['movement_manager']['coordinate']['origin'] = '7'
+    rows = actions_war.third_party_armies(_snap(armies, fleets), 42)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r['country'] == 'League of Tendor' and r['armies'] == 3 and r['health'] == 450
+    assert r['on_planet'] == 1 and r['in_system'] == 2 and r['at_war_with_us'] is False
+    w = actions_war.third_party_warning(_snap(armies, fleets), 42)
+    assert 'League of Tendor' in w and 'instead of us' in w
+
+
+def test_inbound_counts_only_from_a_visible_system(_vision):
+    armies = {'1': _army('6', 100, ship='81')}
+    fleets = {'80': {'ships': ['81'], 'movement_manager': {'coordinate': {'origin': '8'}, 'target_coordinate': {'origin': '7'}}}}
+    assert actions_war.third_party_armies(_snap(armies, fleets), 42) == []
+    _vision.add('8')
+    assert actions_war.third_party_armies(_snap(armies, fleets), 42)[0]['inbound'] == 1
+
+
+def test_fog_hides_everything_when_the_planet_is_out_of_sight(_vision):
+    _vision.clear()
+    assert actions_war.third_party_armies(_snap({'3': _army('6', 200, colony='900')}), 42) == []
+
+
+def test_third_party_at_war_with_us_is_flagged_as_extra_defenders():
+    rows = actions_war.third_party_armies(_snap({'3': _army('9', 200, colony='900')}, wars=('5', '9')), 42)
+    assert rows[0]['at_war_with_us'] is True
+    assert 'add to the defenders' in actions_war.third_party_warning(_snap({'3': _army('9', 200, colony='900')}, wars=('5', '9')), 42)
+
+
+def _battle(owner='5', controller='5'):
+    return {'planet_id': 42, 'planet': 'Micaw', 'owner': owner, 'controller': controller}
+
+
+def _outcome(after_kwargs, fought=True, tracked=None):
+    s0 = _snap({}, date='2348.05.10')
+    t = actions_war.update_invasions(s0, tracked or {}, [_battle()] if fought else [], {'7'})
+    s1 = _snap({}, date='2348.05.16', **after_kwargs)
+    return actions_war.update_invasions(s1, t, [], {'7'})['42']
+
+
+def test_planet_going_to_a_third_party_is_reported_as_not_ours():
+    e = _outcome({'controller': '6'})
+    assert e['result'] == 'went_to_other' and e['controller_after_name'] == 'League of Tendor'
+    assert 'NOT to us' in actions_war.invasion_outcome_text(e)
+
+
+def test_won_failed_and_owner_changed():
+    assert _outcome({'controller': '0'})['result'] == 'won'
+    assert _outcome({'owner': '0'})['result'] == 'won'
+    assert _outcome({})['result'] == 'failed'
+    assert _outcome({'owner': '6', 'controller': '6'})['result'] == 'went_to_other'  # in sight: the third party got it
+    s0 = _snap({}, date='2348.05.10')
+    t = actions_war.update_invasions(s0, {}, [_battle()], {'7'})
+    e = actions_war.update_invasions(_snap({}, date='2348.05.16', owner='6'), t, [], set())['42']
+    assert e['result'] == 'owner_changed' and e['controller_after'] is None  # out of sight: only the owner is known
+
+
+def test_a_battle_still_going_is_not_finished():
+    s0 = _snap({}, date='2348.05.10')
+    t = actions_war.update_invasions(s0, {}, [_battle()], {'7'})
+    t = actions_war.update_invasions(_snap({}, date='2348.05.20'), t, [_battle()], {'7'})
+    assert 'result' not in t['42'] and t['42']['fought'] is True
+
+
+def test_recorded_landing_reports_a_fight_that_happened_between_snapshots():
+    s0 = _snap({}, date='2348.05.10')
+    tracked = {'42': actions_war._invasion_entry(s0, 42, s0._section('planets')['planet']['42'], 'land_armies')}
+    # no battle ever seen; the planet flipped to us
+    e = actions_war.update_invasions(_snap({}, date='2348.05.12', controller='0'), tracked, [], {'7'})['42']
+    assert e['result'] == 'won'
+    # nothing happened yet: still pending, then never_landed after the pending window
+    e = actions_war.update_invasions(_snap({}, date='2348.06.01'), tracked, [], {'7'})['42']
+    assert 'result' not in e
+    e = actions_war.update_invasions(_snap({}, date='2348.08.15'), tracked, [], {'7'})['42']
+    assert e['result'] == 'never_landed'
+
+
+def test_out_of_sight_controller_is_not_read():
+    s0 = _snap({}, date='2348.05.10')
+    t = actions_war.update_invasions(s0, {}, [_battle()], {'7'})
+    e = actions_war.update_invasions(_snap({}, date='2348.05.16', controller='6'), t, [], set())['42']
+    assert 'result' not in e  # fog: wait rather than read the controller
+    e = actions_war.update_invasions(_snap({}, date='2348.08.16', controller='6'), t, [], set())['42']
+    assert e['result'] == 'unknown' and e['controller_after'] is None
+
+
+def test_finished_entries_age_out():
+    e = _outcome({'controller': '6'})
+    t = actions_war.update_invasions(_snap({}, date='2348.07.16'), {'42': e}, [], {'7'})
+    assert '42' in t
+    t = actions_war.update_invasions(_snap({}, date='2349.01.01'), {'42': e}, [], {'7'})
+    assert t == {}
+
+
+def test_track_invasions_shows_recent_outcomes(monkeypatch):
+    store = {}
+    monkeypatch.setattr(actions_war, '_load_invasions', lambda: dict(store))
+    monkeypatch.setattr(actions_war, '_save_invasions', lambda d: (store.clear(), store.update(d)))
+    actions_war.track_invasions(_snap({}, date='2348.05.10'), [_battle()])
+    shown = actions_war.track_invasions(_snap({}, date='2348.05.16', controller='6'), [])
+    assert [x['result'] for x in shown] == ['went_to_other'] and 'League of Tendor' in shown[0]['text']
+    assert actions_war.track_invasions(_snap({}, date='2348.07.16', controller='6'), []) == []
+
+
+def test_record_landing_skips_our_own_planet(monkeypatch):
+    store = {}
+    monkeypatch.setattr(actions_war, '_load_invasions', lambda: dict(store))
+    monkeypatch.setattr(actions_war, '_save_invasions', lambda d: store.update(d))
+    actions_war.record_landing(_snap({}, owner='0'), 42)
+    assert store == {}
+    actions_war.record_landing(_snap({}), 42)
+    assert store['42']['owner_before'] == '5' and store['42']['how'] == 'land_armies'

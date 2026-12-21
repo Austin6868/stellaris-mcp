@@ -490,7 +490,8 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
         if sysid not in seen and me not in map(str, disc):
             continue
         col = str(pl['colony'])
-        defenders = [a for a in A.values() if isinstance(a, dict) and str(a.get('colony')) == col and str(a.get('owner')) != me]
+        # defenders = the owner's armies; everyone else's (not ours) are third parties, listed apart (Micaw 2348.05)
+        defenders = [a for a in A.values() if isinstance(a, dict) and str(a.get('colony')) == col and str(a.get('owner')) == str(pl.get('owner'))]
         row = {'planet_id': int(pid), 'name': render(pl.get('name')), 'owner': render((names.get(str(pl.get('owner'))) or {}).get('name')),
                'controller': pl.get('controller'), 'system_id': int(sysid), 'system': s._system_name(sysid),
                'system_owner': render((names.get(str(owners.get(sysid))) or {}).get('name')) if owners.get(sysid) else None,
@@ -498,6 +499,10 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
         if sysid in seen:
             row['defenders'] = len(defenders)
             row['defender_health'] = round(sum(float(a.get('health') or 0) for a in defenders))
+            tp = third_party_armies(s, pid)
+            if tp:
+                row['third_party'] = tp
+                row['warning'] = third_party_warning(s, pid, tp)
         if transport is not None:
             r = pipe.request('fleet_land', fleet_id=int(transport), target_id=int(col), dry_run=True)
             row['can_land_now'] = bool(r.get('game_ok'))
@@ -562,8 +567,15 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
     theirs = [a for a in (s._section('army') or {}).values()
               if isinstance(a, dict) and str(a.get('colony')) == str(pl['colony']) and str(a.get('owner')) == str(pl.get('owner'))]
     theirs_hp = sum(_f_float(a.get('health')) for a in theirs)
+    # Third-party armies (Micaw 2348.05): ones at war with us fight with the defenders; the others can take the planet from us
+    tp = third_party_armies(s, planet_id)
+    hostile_tp = [r for r in tp if r['at_war_with_us'] and r['on_planet']]
+    theirs_n = len(theirs) + sum(r['on_planet'] for r in hostile_tp)
+    theirs_hp += sum(r['health'] for r in hostile_tp)
+    if tp:
+        warnings.append(third_party_warning(s, planet_id, tp))
     if theirs_hp and ours_hp < 1.5 * theirs_hp:
-        warnings.append(f'兵力不够稳：我方这支运兵舰队陆军 {ours_hp:.0f} HP，对方守军 {len(theirs)} 支 {theirs_hp:.0f} HP（低于 1.5 倍；'
+        warnings.append(f'兵力不够稳：我方这支运兵舰队陆军 {ours_hp:.0f} HP，对方守军 {theirs_n} 支 {theirs_hp:.0f} HP（低于 1.5 倍；'
                         '守军还有要塞 / 防御加成，2413 年 1567 对 1875 全军覆没）——先轰炸或多带陆军')
     # Armies only land on the world the transport ORBITS (FLEETORDER_LAND_ARMIES_NOT_IN_ORBIT / "land armies on the orbited
     # world"); the command validates without it and the order then waits forever. Minister 2413.10: Transport Fleet 1 sat 10+
@@ -590,6 +602,10 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
     if moved:
         out['moved_into_orbit_first'] = moved
         out['note'] = 'landing queued behind the move into orbit (Shift-append); check ground_combat once the fleet arrives'
+    if out['ok'] and not dry_run:
+        record_landing(s, planet_id)  # ground_combat / game_alerts then report who ended up with the planet
+    if tp:
+        out['third_party'] = tp
     if warnings:
         out['warnings'] = warnings
     return out
@@ -1257,12 +1273,228 @@ def ground_combat_status(s) -> list:
     return out
 
 
-@action('ground_combat', '地面战况（只读）：我方陆军正站在别人星球上（=入侵进行中）的地方，双方陆军数量和总血量。'
+# ---------------- Third-party armies and invasion outcomes (minister 2348.05: our invasion of Micaw won, but the League of
+# Tendor had 22 armies in the system and the planet went to them; nothing had warned, and nothing said who got it) ----------
+def third_party_armies(s, planet_id) -> list:
+    """Armies of countries other than us and the planet's owner that stand on the planet, or ride in fleets in its system or
+    flying to it. Fog of war: nothing unless the planet's system is in our vision; inbound fleets only when they are in our
+    vision too. One row per country: {country_id, country, armies, health, on_planet, in_system, inbound, at_war_with_us}."""
+    import re
+    from . import actions_combat
+    from .localisation import render
+    pl = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
+    if not isinstance(pl, dict) or pl.get('colony') is None:
+        return []
+    me, owner, col = str(s.player_country_id()), str(pl.get('owner')), str(pl['colony'])
+    sysid = str((pl.get('coordinate') or {}).get('origin'))
+    vis = actions_combat._vision(s)
+    if sysid not in vis:
+        return []
+    F = s._section('fleet') or {}
+    if hasattr(F, 'keys_matching'):  # raw pre-filter: fleets whose position or target names this system (parsed values checked)
+        cand = ((k, F.get(k)) for k in F.keys_matching(re.compile(rb'\torigin=' + sysid.encode() + rb'\r?\n')))
+    else:
+        cand = F.items()
+    ship_where = {}
+    for _fid, f in cand:
+        if not isinstance(f, dict):
+            continue
+        mm = f.get('movement_manager') or {}
+        at = str((mm.get('coordinate') or {}).get('origin'))
+        to = str((mm.get('target_coordinate') or {}).get('origin'))
+        where = 'in_system' if at == sysid else ('inbound' if to == sysid and at in vis else None)
+        if where:
+            for sh in _as_list_any(f.get('ships')):
+                ship_where[str(sh.get('ship') if isinstance(sh, dict) else sh)] = where
+    war = actions_fleets._at_war_with(s)
+    names = s.countries()
+    rows = {}
+    for a in (s._section('army') or {}).values():
+        if not isinstance(a, dict):
+            continue
+        o = str(a.get('owner'))
+        if o in (me, owner, 'None'):
+            continue
+        if a.get('colony') is not None and str(a.get('colony')) == col:
+            where = 'on_planet'
+        elif a.get('ship') is not None and str(a.get('ship')) in ship_where:
+            where = ship_where[str(a.get('ship'))]
+        else:
+            continue
+        r = rows.setdefault(o, {'country_id': int(o) if o.isdigit() else o, 'country': render((names.get(o) or {}).get('name')) or o,
+                                'armies': 0, 'health': 0.0, 'on_planet': 0, 'in_system': 0, 'inbound': 0, 'at_war_with_us': o in war})
+        r['armies'] += 1
+        r[where] += 1
+        r['health'] += _f_float(a.get('health'))
+    for r in rows.values():
+        r['health'] = round(r['health'])
+    return sorted(rows.values(), key=lambda r: -r['health'])
+
+
+def third_party_warning(s, planet_id, rows=None) -> str | None:
+    """One warning line for third-party armies at a planet we invade (None when there are none)."""
+    rows = third_party_armies(s, planet_id) if rows is None else rows
+    if not rows:
+        return None
+    from .localisation import render
+    pl = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
+    parts = []
+    for r in rows:
+        where = ', '.join(f'{r[k]} {k.replace("_", " ")}' for k in ('on_planet', 'in_system', 'inbound') if r[k])
+        parts.append(f"{r['country']} {r['armies']} armies {r['health']} HP ({where}; "
+                     + ('at war with us: they add to the defenders' if r['at_war_with_us'] else 'not at war with us: '
+                        'if they land too, the planet can go to them instead of us') + ')')
+    return (f"third-party armies at {render(pl.get('name')) or planet_id}: " + '; '.join(parts)
+            + ' - Micaw 2348.05: our invasion won and the League of Tendor got the planet')
+
+
+INVASION_SHOW_DAYS = 30  # an outcome stays in ground_combat / game_alerts this long after the fight ended
+INVASION_PENDING_DAYS = 60  # a recorded landing that never turned into a fight or an owner change is dropped after this
+
+
+def _invasions_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'invasions.json'
+
+
+def _load_invasions() -> dict:
+    import json
+    try:
+        v = json.loads(_invasions_path().read_text('utf-8'))
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_invasions(d: dict) -> None:
+    import json
+    p = _invasions_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(d, ensure_ascii=False, indent=1), 'utf-8')
+    except OSError:
+        pass
+
+
+def _invasion_entry(s, pid, pl, how) -> dict:
+    from .localisation import render
+    return {'planet_id': int(pid), 'planet': render(pl.get('name')) or str(pid),
+            'system_id': str((pl.get('coordinate') or {}).get('origin')),
+            'owner_before': str(pl.get('owner')), 'controller_before': str(pl.get('controller')),
+            'started': s.date, 'how': how, 'fought': False}
+
+
+def update_invasions(s, tracked: dict, battles: list, vision: set) -> dict:
+    """Pure: tracked invasions {planet_id: entry} updated from snapshot s and the current battles (ground_combat_status rows).
+    A tracked planet with no battle any more gets result / ended: won (owner or controller is us), went_to_other (controller
+    is a third country), owner_changed, failed (we fought and the old controller still holds it), never_landed (recorded by
+    land_armies, nothing happened for INVASION_PENDING_DAYS), unknown (out of sight). Old finished entries are dropped."""
+    me = str(s.player_country_id())
+    P = (s._section('planets') or {}).get('planet') or {}
+    now = _date_days(s.date)
+    out = {k: dict(v) for k, v in tracked.items() if isinstance(v, dict)}
+    for b in battles:
+        if b.get('planet_id') is None:
+            continue
+        k = str(b['planet_id'])
+        e = out.get(k)
+        if e is None or e.get('ended'):
+            e = _invasion_entry(s, k, P.get(k) or {}, 'seen_in_ground_combat')
+            e['owner_before'], e['controller_before'] = str(b.get('owner')), str(b.get('controller'))
+        e['fought'] = True
+        e['last_seen'] = s.date
+        e.pop('ended', None)
+        e.pop('result', None)
+        out[k] = e
+    live = {str(b.get('planet_id')) for b in battles}
+    names = s.countries()
+    from .localisation import render
+    for k, e in list(out.items()):
+        if e.get('ended'):
+            if now - _date_days(e['ended']) > 3 * INVASION_SHOW_DAYS:
+                del out[k]
+            continue
+        if k in live:
+            continue
+        pl = P.get(k) or {}
+        owner, ctrl = str(pl.get('owner')), str(pl.get('controller') or pl.get('owner'))
+        seen = e.get('system_id') in vision
+        if owner == me or (seen and ctrl == me):
+            res = 'won'
+        elif seen and ctrl not in (e['owner_before'], e['controller_before'], 'None'):
+            res = 'went_to_other'
+        elif owner != e['owner_before']:
+            res = 'owner_changed'
+        elif seen and e.get('fought'):
+            res = 'failed'
+        elif now - _date_days(e.get('last_seen') or e['started']) > INVASION_PENDING_DAYS:
+            res = 'unknown' if not seen else ('failed' if e.get('fought') else 'never_landed')
+        else:
+            continue
+        e.update(result=res, ended=s.date, owner_after=owner, controller_after=ctrl if seen else None,
+                 owner_after_name=render((names.get(owner) or {}).get('name')) or owner,
+                 controller_after_name=(render((names.get(ctrl) or {}).get('name')) or ctrl) if seen else None)
+    return out
+
+
+def invasion_outcome_text(e: dict) -> str:
+    p, r = e['planet'], e.get('result')
+    if r == 'won':
+        return f"invasion of {p} WON: the planet is ours"
+    if r == 'went_to_other':
+        return (f"invasion of {p}: the planet went to {e.get('controller_after_name')} (controller), NOT to us - "
+                'a third party had armies there (third_party_armies / land_armies warnings)')
+    if r == 'owner_changed':
+        return f"invasion of {p}: the planet now belongs to {e.get('owner_after_name')}"
+    if r == 'failed':
+        return f"invasion of {p} FAILED: our armies are gone, {e.get('controller_after_name') or e.get('owner_after_name')} still holds it"
+    if r == 'never_landed':
+        return f"landing on {p} never happened ({INVASION_PENDING_DAYS} days after land_armies): transport lost or order dropped?"
+    return f"invasion of {p}: outcome unknown (system out of sight); owner {e.get('owner_after_name')}"
+
+
+def track_invasions(s, battles=None) -> list:
+    """Load, update and save the tracked invasions (local file invasions.json); return the outcomes of fights that ended in
+    the last INVASION_SHOW_DAYS game days, newest first, each with a 'text' line."""
+    from . import actions_combat
+    battles = ground_combat_status(s) if battles is None else battles
+    old = _load_invasions()
+    new = update_invasions(s, old, battles, actions_combat._vision(s))
+    if new != old:
+        _save_invasions(new)
+    now = _date_days(s.date)
+    done = [dict(e, text=invasion_outcome_text(e)) for e in new.values()
+            if e.get('ended') and now - _date_days(e['ended']) <= INVASION_SHOW_DAYS]
+    return sorted(done, key=lambda e: -_date_days(e['ended']))
+
+
+def record_landing(s, planet_id) -> None:
+    """land_armies: remember the target so the outcome is reported even when the fight starts and ends between snapshots."""
+    pl = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
+    if str(pl.get('owner')) == str(s.player_country_id()):
+        return  # armies sent home to our own planet: not an invasion
+    d = _load_invasions()
+    e = d.get(str(int(planet_id)))
+    if e is None or e.get('ended'):
+        d[str(int(planet_id))] = _invasion_entry(s, planet_id, pl, 'land_armies')
+        _save_invasions(d)
+
+
+@action('ground_combat', '地面战况（只读游戏；入侵记录只记在本地文件 invasions.json）：我方陆军正站在别人星球上（=入侵进行中）的地方，双方陆军数量和总血量；'
+        'third_party = 别的国家（不是我方也不是星球主人）在星球上 / 星系里 / 正飞过来的陆军（Micaw 2348.05 就是这样丢的）；'
+        'finished = 最近 30 天结束的入侵和结果：won / went_to_other（星球落到第三方手里）/ failed / owner_changed / never_landed。'
         '轨道轰炸 / 再派陆军 / 撤退前先看',
         params={'max_age_s': '快照最大陈旧秒数，默认 30'})
 def _ground_combat(ctx, max_age_s: float = 30) -> dict:
     s = ctx.snapshot(max_age_s)
-    return {'snapshot_date': s.date, 'battles': ground_combat_status(s)}
+    battles = ground_combat_status(s)
+    for b in battles:
+        if b.get('planet_id') is not None:
+            tp = third_party_armies(s, b['planet_id'])
+            if tp:
+                b['third_party'] = tp
+                b['warning'] = third_party_warning(s, b['planet_id'], tp)
+    return {'snapshot_date': s.date, 'battles': battles, 'finished': track_invasions(s, battles)}
 
 
 # ---------------- Live war numbers (2026-12-02, minister: wanted the pipe op as an action) ----------------

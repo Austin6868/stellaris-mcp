@@ -47,3 +47,5 @@ native/build/
 
 # shell app (app/): Electron is installed by app/start.cmd
 app/node_modules/
+.claude/skills/stellaris-minister/merge_exempt.json
+.claude/skills/stellaris-minister/invasions.json

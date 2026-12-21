@@ -26,7 +26,7 @@ from .gamestate import missing_in_action
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
-IMPORTANT = {'leader_lost', 'colony_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
+IMPORTANT = {'leader_lost', 'invasion_contested', 'invasion_lost', 'colony_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'fleets_mergeable', 'monthly_sell_drains',
              'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
@@ -811,9 +811,21 @@ def _collect(ctx, s) -> list:
             who = ', '.join(f"{render((F.get(o) or {}).get('name')) or o} ({o}, power {_f_float((F.get(o) or {}).get('military_power')):.0f})" for o in opp)
             add('civilian_under_attack', f"{render(f.get('name')) or fid} ({f.get('ship_class')}) attacked at {s._system_name(sid)}({sid}) by {who}",
                 {'fleet_id': int(fid), 'against': sorted(opp)}, title='Civilian ship attacked', priority='HIGH')
-    for g in actions_war.ground_combat_status(s):
+    battles = actions_war.ground_combat_status(s)
+    for g in battles:
         add('alert_army_combat', f'ground combat at {g["planet"]}: our {g["our_health"]:.0f} hp vs their {g["their_health"]:.0f} hp',
             {'planet_id': g['planet_id']})
+        # Micaw 2348.05: a third party's armies on / around the planet took it after our invasion won
+        tpw = actions_war.third_party_warning(s, g['planet_id']) if g.get('planet_id') is not None else None
+        if tpw:
+            add('invasion_contested', tpw, {'planet_id': g['planet_id']}, title='Third-party armies at our invasion', priority='HIGH')
+    try:  # who ended up with the planet after an invasion we were in (invasions.json; shown for 30 game days)
+        for e in actions_war.track_invasions(s, battles):
+            bad = e['result'] in ('went_to_other', 'failed', 'never_landed')
+            add('invasion_lost' if bad else 'invasion_result', e['text'], {'planet_id': e['planet_id']},
+                title='Invasion lost' if bad else 'Invasion result')
+    except Exception:  # noqa: BLE001
+        pass
     # colonies: unemployment, low stability
     # Minister 2445: caps set on purpose while minerals are short made the same unemployment alert stop war_loop again and
     # again. With minerals scarce (stock < 1000 or net < +100), unemployment caused by our own caps is a LOW listing.

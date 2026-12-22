@@ -1966,6 +1966,32 @@ def _fleet_route(s, fid) -> dict:
             'eta': (mm.get('path') or {}).get('date'), 'path_systems': systems}
 
 
+ETA_SOURCE = ("the game's own arrival date for this journey (movement_manager.path.date, the date the fleet panel shows); "
+              "it moves if the fleet is held up in combat, re-routes or is re-ordered")
+
+
+def _arrival_row(s, fid, tgt) -> dict:
+    """campaign_plan's arrival line for one of our fleets. eta = the game's path.date, only while the fleet moves: an idle fleet
+    keeps the date and target of its last journey (minister 2392.07 / 2400.01)."""
+    from .gamestate import fleet_arrival
+    from .localisation import render
+    r = _fleet_route(s, fid)
+    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    row = {'fleet_id': int(fid), 'name': render(f.get('name')) or str(fid),
+           'at': s._system_name(r['at']) if r['at'] != '4294967295' else 'in transit'}
+    eta = fleet_arrival(s.date, f.get('movement_manager'))
+    if r['at'] == tgt:
+        row.update(status='already there', eta=s.date)
+    elif r['target'] == tgt and eta:
+        row.update(status='heading there', eta=eta, eta_source=ETA_SOURCE,
+                   path_systems_known=len(r['path_systems']))  # the game may compute the path in chunks
+    else:
+        row.update(status='NOT ordered to the target',
+                   current_target=s._system_name(r['target']) if eta and r['target'] != '4294967295' else None)
+    row['_path'] = r['path_systems']
+    return row
+
+
 @action('campaign_plan', '远征计算（只读，守战争迷雾）：对一个目标星系，一次算清：(1) 每支舰队 / 运兵舰按游戏自己的路径和到达日期（movement_manager.path.date）'
         '什么时候到，最晚到达 = 能开打的日子；没往目标走的标出来；(2) 每艘运兵舰上的陆军血量 vs 目标每个殖民地的守军血量，比值，'
         '要到 1.5 倍 / 2 倍还差几支突击陆军（每支血量取我方现有突击陆军、花费 / 工期取游戏定义）；(3) 主力舰队打目标星堡的 combat_assessment'
@@ -1976,7 +2002,6 @@ def _fleet_route(s, fid) -> dict:
 def _campaign_plan(ctx, target_system_id, fleet_ids=None, transport_fleet_ids=None, max_age_s: float = 60) -> dict:
     import math
     from . import actions_combat
-    from .localisation import render
     s = ctx.snapshot(max_age_s)
     tgt = str(int(target_system_id))
     ids = lambda v: [str(int(x)) for x in (v.split(',') if isinstance(v, str) else (v or []))]  # noqa: E731
@@ -1992,17 +2017,8 @@ def _campaign_plan(ctx, target_system_id, fleet_ids=None, transport_fleet_ids=No
         if actions_combat._fleet_owner(s, fid) != me:
             arrivals.append({'fleet_id': int(fid), 'error': 'not our fleet'})
             continue
-        r = _fleet_route(s, fid)
-        f = F.get(fid) or {}
-        row = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'role': 'warfleet' if fid in fleets else 'transport',
-               'at': s._system_name(r['at']) if r['at'] != '4294967295' else 'in transit'}
-        if r['at'] == tgt:
-            row.update(status='already there', eta=s.date)
-        elif r['target'] == tgt and r['eta']:
-            row.update(status='heading there', eta=r['eta'], path_systems_known=len(r['path_systems']))  # the game may compute the path in chunks
-        else:
-            row.update(status='NOT ordered to the target', current_target=s._system_name(r['target']) if r['target'] != '4294967295' else None)
-        row['_path'] = r['path_systems']
+        row = _arrival_row(s, fid, tgt)
+        row['role'] = 'warfleet' if fid in fleets else 'transport'
         arrivals.append(row)
     etas = [a['eta'] for a in arrivals if a.get('eta')]
     latest = max(etas, key=_date_days) if etas else None
@@ -2135,3 +2151,89 @@ def _list_occupied_colonies(ctx, max_age_s: float = 60) -> dict:
             'order': 'retake the system first (a warfleet beats the occupied starbase), then land armies',
             'note': 'land_armies {fleet_id, planet_id} to retake (our armies vs occupier_army_health). occupier_claims_system: '
                     'a status-quo peace likely cedes those systems (reading of the claim rules, not verified in game).'}
+
+
+# ---------------- Enemy targets (minister 2400.01: country / galactic_object queries are fog-denied, so no list of what we know) --
+@action('enemy_targets', '只读：交战敌国我方已知的星系（敌方持有或名义上属于敌方；在视野内，或我方探索过）- 恒星基地等级（只在视野内）、'
+        '殖民地、occupied_by_us / ours_occupied 标记，以及我方每支军用舰队 / 运输舰队到那里的跳数、航道长度和天数估计'
+        '（同 list_shipyards 的 days_est）。按最近跳数排序',
+        params={'war_id': '只看这场战争的敌国（可选）', 'country_id': '只看这个敌国（可选）'})
+def _enemy_targets(ctx, war_id=None, country_id=None) -> dict:
+    from . import actions_combat, actions_design
+    from .localisation import render
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    enemies = {}  # country id -> war ids
+    for wid, w in (s._section('war') or {}).items():
+        if not isinstance(w, dict) or (war_id is not None and str(wid) != str(int(war_id))):
+            continue
+        att = {str(x.get('country')) for x in _as_list_any(w.get('attackers')) if isinstance(x, dict)}
+        dfn = {str(x.get('country')) for x in _as_list_any(w.get('defenders')) if isinstance(x, dict)}
+        if me not in att | dfn:
+            continue
+        for cid in (dfn if me in att else att):
+            enemies.setdefault(cid, []).append(int(wid))
+    if country_id is not None:
+        enemies = {k: v for k, v in enemies.items() if k == str(int(country_id))}
+    out = {'snapshot_date': s.date,
+           'enemies': [{'country_id': int(c), 'name': render((s.countries().get(c) or {}).get('name')) or c, 'war_ids': w}
+                       for c, w in sorted(enemies.items(), key=lambda kv: int(kv[0]))],
+           'targets': []}
+    if not enemies:
+        out['note'] = ('no war of ours matches' if war_id is not None or country_id is not None else 'we are at no war') + \
+            ' in the snapshot (refresh it if a war just started); list_wars lists them'
+        return out
+    ctrl, own = _system_controllers(s), _system_owners(s)
+    vis = actions_combat._vision(s)
+    G = s._section('galactic_object') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+    F = s._section('fleet') or {}
+    _, c = s.country(me)
+    ours = [str(x.get('fleet')) for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)]
+    ours = [f for f in ours if (F.get(f) or {}).get('ship_class') in ('shipclass_military', 'shipclass_transport')]
+    at = {f: actions_combat._combat_fleet_system(s, f) for f in ours}
+    tc = actions_design.travel_calibration(s)
+    for sid, g in G.items():
+        if not isinstance(g, dict):
+            continue
+        holder, owner = ctrl.get(str(sid)), own.get(str(sid))
+        if holder not in enemies and owner not in enemies:
+            continue
+        in_sight = str(sid) in vis
+        if not in_sight and me not in {str(x) for x in _as_list_any(g.get('discovery'))}:
+            continue  # never explored and out of sight: not known to us
+        row = {'system_id': int(sid), 'system': s._system_name(sid), 'in_sight': in_sight,
+               'holder_id': int(holder) if holder is not None else None, 'owner_id': int(owner) if owner is not None else None}
+        if holder == me:
+            row['occupied_by_us'] = True
+        if owner == me and holder in enemies:
+            row['ours_occupied'] = True
+        sb = next((str(x) for x in _as_list_any(g.get('starbases')) if str(x) in sm), None)
+        if in_sight:
+            row['starbase'] = {'starbase_id': int(sb), 'level': sm[sb].get('level')} if sb else None
+        else:
+            row['starbase'] = None
+            row['starbase_note'] = 'not in sight: level unknown (system_defenses once a fleet of ours sees it)'
+        row['colonies'] = [{'planet_id': int(pid), 'planet': render((P.get(str(pid)) or {}).get('name')),
+                            'owner_id': int((P.get(str(pid)) or {}).get('owner'))}
+                           for pid in _as_list_any(g.get('planet'))
+                           if (P.get(str(pid)) or {}).get('colony') is not None
+                           and str((P.get(str(pid)) or {}).get('owner')) in enemies]
+        routes = {}
+        for f in ours:
+            src = at.get(f)
+            if src in (None, '4294967295'):
+                routes[f] = {'error': 'fleet not in a system (moving between systems or missing)'}
+                continue
+            path, blocked, _ = _route(s, src, sid)
+            routes[f] = actions_design.route_estimate(s, f, path, tc) if path is not None else {'error': 'no route', 'blocked_by': blocked}
+        row['routes'] = routes
+        j = [r['jumps'] for r in routes.values() if 'jumps' in r]
+        row['min_jumps'] = min(j) if j else None
+        out['targets'].append(row)
+    out['targets'].sort(key=lambda t: (t['min_jumps'] if t['min_jumps'] is not None else 10 ** 6, t['system_id']))
+    out['note'] = ('fewest-jumps routes (the game routes by travel time); days_est as in list_shipyards (an estimate); '
+                   'move_fleet / campaign_plan give the game ETA. Starbase level and defenders only for systems in sight: '
+                   'system_defenses {system_id}')
+    return out

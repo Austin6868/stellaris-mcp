@@ -214,6 +214,42 @@ def _calibration(s, rates: dict) -> dict | None:
         return None
 
 
+def travel_calibration(s) -> dict:
+    """Days-per-length measurements for route_estimate: our moving fleets now, else the stored calibration."""
+    trips = _journeys(s)
+    rates = {f: r for f, (r, _j) in trips.items()}
+    return {'trips': trips, 'rates': rates, 'med': median(rates.values()) if rates else None,
+            'short': {f for f, (_r, j) in trips.items() if j <= 2},
+            'cal': _calibration(s, rates)}  # stores the current one; read back when no fleet of ours is moving
+
+
+def route_estimate(s, f, path: list, tc: dict) -> dict:
+    """{jumps, length, days_est, days_basis} for fleet f along path (systems), using travel_calibration's tc."""
+    trips, rates, med, short, cal = tc['trips'], tc['rates'], tc['med'], tc['short'], tc['cal']
+    length = path_length(s, path)
+    row = {'jumps': len(path) - 1, 'length': round(length, 1) if length is not None else None}
+    if length is not None and f in rates:
+        row.update(days_est=round(length * rates[f]), days_basis="this fleet's current journey")
+        if f in short:
+            row['days_basis'] += (f' - rough: measured on a {trips[f][1]}-jump trip, where wind-up weighs heavily, so long '
+                                  'routes come out too slow; move_fleet gives the game ETA')
+    elif length is not None and med is not None:
+        row.update(days_est=round(length * med), days_basis=f'median of our {len(rates)} moving fleet(s)')
+        if rates and all(f2 in short for f2 in rates):
+            row['days_basis'] += ' - rough: every calibrating trip is 1-2 jumps (wind-up weighs heavily)'
+    elif length is not None and cal and cal.get('days_speed_per_length_median') and _fleet_speed(s, f):
+        row.update(days_est=round(length * cal['days_speed_per_length_median'] / _fleet_speed(s, f)),
+                   days_basis=f"no fleet of ours is moving now: scaled by this fleet's speed from {cal.get('n')} "
+                              f"fleet(s) measured on {cal.get('date')} - rough")
+    elif length is not None and cal and cal.get('days_per_length_median'):
+        row.update(days_est=round(length * cal['days_per_length_median']),
+                   days_basis=f"no fleet of ours is moving now: median of {cal.get('n')} fleet(s) measured on "
+                              f"{cal.get('date')}, not scaled by speed - rough")
+    else:
+        row.update(days_est=None, days_basis='no fleet of ours is moving and no earlier measurement: no calibration')
+    return row
+
+
 def _our_techs(c: dict) -> set:
     return {str(t) for t in _as_list_any((c.get('tech_status') or {}).get('technology'))}
 
@@ -348,12 +384,8 @@ def _list_shipyards(ctx, fleet_ids=None) -> dict:
         fleets = [str(f['fleet_id']) for f in s.fleets_of(me) if f.get('class') == 'shipclass_military']
     else:
         fleets = [str(int(x)) for x in (fleet_ids.split(',') if isinstance(fleet_ids, str) else _as_list_any(fleet_ids))]
-    trips = _journeys(s)
-    rates = {f: r for f, (r, _j) in trips.items()}
-    med = median(rates.values()) if rates else None
-    short = {f for f, (_r, j) in trips.items() if j <= 2}
+    tc = travel_calibration(s)
     at = {f: actions_combat._combat_fleet_system(s, f) for f in fleets}
-    cal = _calibration(s, rates)  # stores the current one; read back when no fleet of ours is moving
     yards = []
     # starbases we hold now plus our own ones an enemy occupies (flagged occupied)
     held = dict(actions_fleets._our_starbases(s))
@@ -380,28 +412,7 @@ def _list_shipyards(ctx, fleet_ids=None) -> dict:
             if path is None:
                 routes[f] = {'error': 'no route', 'blocked_by': blocked}
                 continue
-            length = path_length(s, path)
-            row = {'jumps': len(path) - 1, 'length': round(length, 1) if length is not None else None}
-            if length is not None and f in rates:
-                row.update(days_est=round(length * rates[f]), days_basis="this fleet's current journey")
-                if f in short:
-                    row['days_basis'] += (f' - rough: measured on a {trips[f][1]}-jump trip, where wind-up weighs heavily, so long '
-                                          'routes come out too slow; move_fleet gives the game ETA')
-            elif length is not None and med is not None:
-                row.update(days_est=round(length * med), days_basis=f'median of our {len(rates)} moving fleet(s)')
-                if rates and all(f2 in short for f2 in rates):
-                    row['days_basis'] += ' - rough: every calibrating trip is 1-2 jumps (wind-up weighs heavily)' 
-            elif length is not None and cal and cal.get('days_speed_per_length_median') and _fleet_speed(s, f):
-                row.update(days_est=round(length * cal['days_speed_per_length_median'] / _fleet_speed(s, f)),
-                           days_basis=f"no fleet of ours is moving now: scaled by this fleet's speed from {cal.get('n')} "
-                                      f"fleet(s) measured on {cal.get('date')} - rough")
-            elif length is not None and cal and cal.get('days_per_length_median'):
-                row.update(days_est=round(length * cal['days_per_length_median']),
-                           days_basis=f"no fleet of ours is moving now: median of {cal.get('n')} fleet(s) measured on "
-                                      f"{cal.get('date')}, not scaled by speed - rough")
-            else:
-                row.update(days_est=None, days_basis='no fleet of ours is moving and no earlier measurement: no calibration')
-            routes[f] = row
+            routes[f] = route_estimate(s, f, path, tc)
         yards.append({'starbase_id': int(sb_id), 'system_id': int(sysid), 'system': s._system_name(sysid),
                       'shipyard_modules': n, 'occupied': ctrl not in (None, me),
                       **({'occupied_by_us': True} if str(_system_owners(s).get(sysid, me)) != me else {}), 'routes': routes})

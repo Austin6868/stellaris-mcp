@@ -34,6 +34,7 @@ from stellaris_mcp.gamestate import Snapshot, fleet_arrival, missing_in_action  
 from stellaris_mcp.localisation import render  # noqa: E402
 
 ME = "0"
+TRANSIT = "4294967295"  # movement_manager origin of a fleet between two systems
 CLOSE_RATIO = 1.15  # our best / enemy below this = the enemy is within ~15% of our best fleet
 MINOR_SHARE = 0.10  # new / grown enemy fleets below this share of our best fleet are info, unless near our fleets / in our space
 
@@ -111,10 +112,12 @@ def report(s) -> list:
         if not isinstance(f, dict) or owner_of.get(fid) != ME:
             continue
         sid = loc(f)
-        seen.add(sid)
+        if sid != TRANSIT:  # a fleet between two systems is in no system (minister 2400.01: the sentinel became "our system")
+            seen.add(sid)
         cls = f.get("ship_class", "")
         if cls in ("shipclass_military", "shipclass_transport"):
-            my_sys.add(sid)
+            if sid != TRANSIT:
+                my_sys.add(sid)
             mm = f.get("movement_manager") or {}
             gone = missing_in_action(f)
             eta = gone["back_on"] if gone else fleet_arrival(s.date, mm)  # an idle fleet keeps an old path date
@@ -140,7 +143,7 @@ def report(s) -> list:
         fight = f" IN COMBAT with {icw}" if icw else ""
         arr = f" arrives {eta}" if eta and eta != "0.01.01" else ""
         hp = A.actions_combat.hp_text(A.actions_combat.hp_status(s, fid)) if cls == "shipclass_military" else ""
-        print(f"  {fid} {nm} {cls.replace('shipclass_', '')} x{n} power {p:.0f}{hp} at {sysname(sid)}({sid}){tag}{fight}{arr}")
+        print(f"  {fid} {nm} {cls.replace('shipclass_', '')} x{n} power {p:.0f}{hp} {'in hyperlane transit' if sid == TRANSIT else f'at {sysname(sid)}({sid})'}{tag}{fight}{arr}")
     sb_seen = set()
     for _fid, _cls, _n, _p, _sid, _mia, _eta, icw, _nm in mine:
         for opp in (icw or []):
@@ -167,6 +170,15 @@ def report(s) -> list:
         if own not in enemies or f.get("ship_class") != "shipclass_military":
             continue
         sid = loc(f)
+        if sid == TRANSIT:
+            # in a hyperlane jump: only the last system we saw it in is known (no destination - that would read through fog)
+            old = hist.get(fid)
+            if old and not old.get("gone") and old.get("sys") in vis:
+                any_ = True
+                seen_now[fid] = dict(old)
+                print(f"  {fid} {names.get(own, own)} {render(f.get('name'))} x{len(_ids(f.get('ships')))}"
+                      f" power {float(f.get('military_power') or 0):.0f} in hyperlane transit (last seen at {sysname(old['sys'])})")
+            continue
         if sid not in vis:
             continue
         any_ = True

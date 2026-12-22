@@ -1,0 +1,173 @@
+"""Minister 2400.01 (campaign 9, Othari war): 1) no read-only list of the enemy systems / starbases / colonies we know, with
+jumps and days from our fleets (country / galactic_object queries are fog-denied); 2) campaign_plan's eta - is it real?
+(it is the game's path.date, but an idle fleet keeps a stale one); 3) war_loop printed "moved our system: 4294967295" for an
+enemy fleet in hyperlane transit (our own in-transit fleets put the sentinel into 'our systems')."""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from stellaris_mcp import actions_combat, actions_war
+from stellaris_mcp.gamestate import Snapshot
+
+TRANSIT = '4294967295'
+
+
+class _GS:
+    index = ()
+
+    def __init__(self, data):
+        self.data = data
+
+    def section(self, key):
+        if key not in self.data:
+            raise KeyError(key)
+        return self.data[key]
+
+    def scalar(self, key):
+        return self.data.get(key)
+
+
+def _lanes(*pairs):
+    return [{'to': t, 'length': n} for t, n in pairs]
+
+
+# 1 Home (ours) - 2 Mid (nobody) - 3 Brius (Othari, in sight) - 4 Dimm (Othari, discovered, out of sight) - 5 Hidden (Othari,
+# never discovered, out of sight)
+_SYS = {'1': {'name': {'key': 'Home'}, 'starbases': ['10'], 'planet': ['51'], 'hyperlane': _lanes(('2', 40)), 'discovery': ['0']},
+        '2': {'name': {'key': 'Mid'}, 'planet': ['52'], 'hyperlane': _lanes(('1', 40), ('3', 60)), 'discovery': ['0']},
+        '3': {'name': {'key': 'Brius'}, 'starbases': ['30'], 'planet': ['53'], 'hyperlane': _lanes(('2', 60), ('4', 50)),
+              'discovery': ['0', '5']},
+        '4': {'name': {'key': 'Dimm'}, 'starbases': ['40'], 'planet': ['54'], 'hyperlane': _lanes(('3', 50), ('5', 50)),
+              'discovery': ['0', '5']},
+        '5': {'name': {'key': 'Hidden'}, 'starbases': ['50'], 'planet': ['55'], 'hyperlane': _lanes(('4', 50)), 'discovery': ['5']}}
+
+
+def _mm(origin, state='move_idle', **kw):
+    return {'coordinate': {'origin': origin}, 'state': state, **kw}
+
+
+def _snap(fleets=None, owned=None, enemy_owned=None):
+    s = Snapshot.__new__(Snapshot)
+    s.fog = False
+    planets = {'51': {'name': {'key': 'Home'}, 'controller': '0', 'owner': '0', 'colony': '901', 'coordinate': {'origin': '1'}},
+               '52': {'name': {'key': 'Mid'}, 'coordinate': {'origin': '2'}},
+               '53': {'name': {'key': 'Brius'}, 'controller': '5', 'owner': '5', 'colony': '903', 'coordinate': {'origin': '3'}},
+               '54': {'name': {'key': 'Dimm'}, 'controller': '5', 'owner': '5', 'colony': '904', 'coordinate': {'origin': '4'}},
+               '55': {'name': {'key': 'Hidden'}, 'controller': '5', 'owner': '5', 'colony': '905', 'coordinate': {'origin': '5'}}}
+    base_fleets = {'100': {'ship_class': 'shipclass_starbase', 'ships': ['1001'], 'movement_manager': _mm('1')},
+                   '300': {'ship_class': 'shipclass_starbase', 'ships': ['3001'], 'movement_manager': _mm('3')},
+                   '400': {'ship_class': 'shipclass_starbase', 'ships': ['4001'], 'movement_manager': _mm('4')},
+                   '500': {'ship_class': 'shipclass_starbase', 'ships': ['5001'], 'movement_manager': _mm('5')}}
+    base_fleets.update(fleets or {})
+    s.gs = _GS({'date': '2400.01.01', 'player': [{'name': 'x', 'country': '0'}], 'galactic_object': _SYS,
+                'country': {'0': {'type': 'default', 'name': {'key': 'UNE'},
+                                  'relations_manager': {'relation': [{'country': '5', 'wars': ['1']}]},
+                                  'fleets_manager': {'owned_fleets': [{'fleet': x} for x in ['100'] + (owned or [])]}},
+                            '5': {'type': 'default', 'name': {'key': 'Othari'},
+                                  'relations_manager': {'relation': [{'country': '0', 'wars': ['1']}]},
+                                  'fleets_manager': {'owned_fleets': [{'fleet': x} for x in ['300', '400', '500'] + (enemy_owned or [])]}}},
+                'war': {'1': {'name': {'key': 'Othari War'}, 'attackers': [{'country': '0'}], 'defenders': [{'country': '5'}]}},
+                'starbase_mgr': {'starbases': {'10': {'station': '1001', 'level': 'starbase_level_starport'},
+                                               '30': {'station': '3001', 'level': 'starbase_level_starhold'},
+                                               '40': {'station': '4001', 'level': 'starbase_level_citadel'},
+                                               '50': {'station': '5001', 'level': 'starbase_level_outpost'}}},
+                'ships': {'1001': {'fleet': '100'}, '3001': {'fleet': '300'}, '4001': {'fleet': '400'}, '5001': {'fleet': '500'}},
+                'fleet': base_fleets, 'planets': {'planet': planets}, 'army': {}})
+    return s
+
+
+# fleet 7 idle at Home; fleet 8 moving Home -> Brius (100 length in 50 days = 0.5 days per length unit)
+_OUR_FLEETS = {'7': {'name': {'key': 'Home Guard'}, 'ship_class': 'shipclass_military', 'movement_manager': _mm('1')},
+               '8': {'name': {'key': 'Strike'}, 'ship_class': 'shipclass_military', 'movement_manager': _mm(
+                   '1', 'move_galaxy', target_coordinate={'origin': '3'},
+                   path={'node': [{'coordinate': {'origin': o}} for o in ('1', '2', '3')], 'date': '2400.02.21'})}}
+
+
+class _Ctx:
+    def __init__(self, s):
+        self.s = s
+
+    def snapshot(self, *_a, **_k):
+        return self.s
+
+
+@pytest.fixture
+def vision(monkeypatch):
+    monkeypatch.setattr(actions_combat, '_vision', lambda _s: {'1', '2', '3'})
+
+
+def test_enemy_targets_lists_known_enemy_systems_only(vision):
+    r = actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])))
+    assert [e['country_id'] for e in r['enemies']] == [5]
+    ids = [t['system_id'] for t in r['targets']]
+    assert ids == [3, 4]                                   # nearest first; Hidden (never discovered, out of sight) is left out
+    brius, dimm = r['targets']
+    assert brius['system'] == 'Brius' and brius['in_sight'] is True and brius['holder_id'] == 5
+    assert brius['starbase'] == {'starbase_id': 30, 'level': 'starbase_level_starhold'}
+    assert dimm['in_sight'] is False and dimm['starbase'] is None and 'not in sight' in dimm['starbase_note']
+    assert [c['planet_id'] for c in brius['colonies']] == [53] and [c['planet_id'] for c in dimm['colonies']] == [54]
+
+
+def test_enemy_targets_gives_jumps_and_days_per_fleet(vision):
+    r = actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])))
+    brius, dimm = r['targets']
+    assert brius['routes']['7']['jumps'] == 2 and brius['routes']['7']['length'] == 100
+    assert brius['routes']['7']['days_est'] == pytest.approx(50)        # median rate 0.5 x 100
+    assert dimm['routes']['8']['jumps'] == 3 and dimm['routes']['8']['days_est'] == pytest.approx(75)
+    assert brius['min_jumps'] == 2 and dimm['min_jumps'] == 3
+
+
+def test_enemy_targets_by_war_id_and_unknown_war(vision):
+    s = _snap(_OUR_FLEETS, owned=['7', '8'])
+    assert [t['system_id'] for t in actions_war._enemy_targets(_Ctx(s), war_id=1)['targets']] == [3, 4]
+    r = actions_war._enemy_targets(_Ctx(s), war_id=99)
+    assert r['targets'] == [] and 'war' in r['note']
+
+
+def test_enemy_targets_skips_fleets_in_transit(vision):
+    fl = dict(_OUR_FLEETS)
+    fl['9'] = {'name': {'key': 'Lane'}, 'ship_class': 'shipclass_military', 'movement_manager': _mm(TRANSIT, 'move_galaxy')}
+    r = actions_war._enemy_targets(_Ctx(_snap(fl, owned=['7', '8', '9'])))
+    assert 'error' in r['targets'][0]['routes']['9']
+
+
+def test_campaign_plan_arrival_uses_the_game_path_date_and_ignores_a_stale_one():
+    moving = _snap(_OUR_FLEETS, owned=['7', '8'])
+    row = actions_war._arrival_row(moving, '8', '3')
+    assert row['status'] == 'heading there' and row['eta'] == '2400.02.21'
+    assert 'path.date' in row['eta_source']
+    # idle fleet whose last path pointed at Brius: no arrival date, not counted as heading there
+    stale = dict(_OUR_FLEETS)
+    stale['8'] = {**stale['8'], 'movement_manager': {**stale['8']['movement_manager'], 'state': 'move_idle'}}
+    row = actions_war._arrival_row(_snap(stale, owned=['7', '8']), '8', '3')
+    assert row['status'] != 'heading there' and 'eta' not in row
+
+
+def _war_watch():
+    p = Path(__file__).resolve().parents[2] / '.claude/skills/stellaris-minister/scripts/war_watch.py'
+    spec = importlib.util.spec_from_file_location('war_watch_under_test', p)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_war_watch_enemy_in_transit_is_not_in_our_system(monkeypatch, tmp_path):
+    import json
+    import tempfile
+    ww = _war_watch()
+    monkeypatch.setattr(tempfile, 'gettempdir', lambda: str(tmp_path))
+    # enemy fleet 2000 was last seen at Mid (next to our fleet 7 at Home); now it and our fleet 9 are both between systems
+    (tmp_path / 'war_watch_hist.json').write_text(json.dumps(
+        {'2000': {'ships': 3, 'power': 500.0, 'close': False, 'where': 'next to our fleets', 'sys': '2'}}), encoding='utf-8')
+    fl = {'7': _OUR_FLEETS['7'],
+          '9': {'name': {'key': 'Lane'}, 'ship_class': 'shipclass_military', 'military_power': 900,
+                'movement_manager': _mm(TRANSIT, 'move_galaxy')},
+          '2000': {'name': {'key': 'Raiders'}, 'ship_class': 'shipclass_military', 'military_power': 500, 'ships': ['1', '2', '3'],
+                   'movement_manager': _mm(TRANSIT, 'move_galaxy')}}
+    lines = '\n'.join(ww.report(_snap(fl, owned=['7', '9'], enemy_owned=['2000'])))
+    assert TRANSIT + ')' not in lines and 'our system' not in lines
+    assert 'in hyperlane transit (last seen at Mid)' in lines
+    assert 'ALERT' not in lines and 'no longer in sight' not in lines
+    hist = json.loads((tmp_path / 'war_watch_hist.json').read_text(encoding='utf-8'))
+    assert hist['2000']['sys'] == '2' and not hist['2000'].get('gone')

@@ -110,7 +110,9 @@ def components() -> dict:
         tags = [t for t in _as_list_any(b.get('tags')) if isinstance(t, str)]
         mod = b.get('modifier') if isinstance(b.get('modifier'), dict) else {}
         out[key] = {'kind': kind, 'size': b.get('size'), 'type': b.get('type'), 'tags': tags,
-                    'modifier': {k: _num(v) for k, v in mod.items() if not isinstance(v, (dict, list))}}
+                    'modifier': {k: _num(v) for k, v in mod.items() if not isinstance(v, (dict, list))},
+                    'prerequisites': [t for t in _as_list_any(b.get('prerequisites')) if isinstance(t, str)],
+                    'upgrades_to': b.get('upgrades_to') if isinstance(b.get('upgrades_to'), str) else None}
     _CACHE['components'] = out
     return out
 

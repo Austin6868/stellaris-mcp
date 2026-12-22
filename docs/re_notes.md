@@ -2961,3 +2961,14 @@ from our three other science ships. The same ship was told "There is no route" f
 - `set_fleet_stance`: fleet_id alias, top-level ok + output; empty output on a non-refused fleet = ok False.
 - `list_ground_forces`: our_transports (fleet, system, armies, health / max_health) + our_transports_total.
   Unit-tested (tests/unit/test_minister_gaps_2392.py); not yet run live.
+
+## 2026-12-22 - design_options / list_shipyards (minister gap 2392: energy weapons vs a shield-heavy enemy)
+- Built (Python, read-only, unit-tested; live check after merge): `design_options {enemy_fleet_id | shields_pct/armor_pct/hull_pct, slot}`
+  ranks the top-tier weapons our techs allow per slot by damage against the target's shields / armor / hull mix (layered
+  estimate with penetration), lists armor / shield components, and gives the `set_policy` calls for `weapon_preference` /
+  `defense_preference` (each option runs `refresh_auto_generated_ship_designs`, so auto designs follow). `list_shipyards
+  {fleet_ids}` lists our shipyard starbases with jumps / lane length / days estimate per fleet (days per length unit from
+  our moving fleets) and the nearest per fleet.
+- Component templates: `prerequisites` (all needed), `upgrades_to` (next tier) now kept by `actions_combat.components()`.
+- TODO(RE): custom ship designs. The designer command (docs/command_catalog.md, commands_designers.cpp) is not recorded;
+  needs a UI recording with the game paused and the minister's consent. Until then only the policy route exists.

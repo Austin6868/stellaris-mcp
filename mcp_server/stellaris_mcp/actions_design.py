@@ -1,0 +1,276 @@
+"""Ship design choices and refit logistics (read-only).
+
+Minister 2392 (campaign 9): our energy weapons do x0.28 against shields, the Othari fleet is 60% shields, and
+combat_assessment saw no decision in 600 days. There was no way to see which weapons our techs allow and how they rank against
+a target, nor how far each shipyard is from the front (refitting at Sol was 478-663 days away).
+
+Game files (4.6.2, checked):
+- component templates: prerequisites = { tech_... } (every one needed), upgrades_to = the next tier, tags *_slot = slot size.
+  Templates without prerequisites are monster / event / starbase parts and are left out.
+- common/policies/06_policies_fleets_and_starbases.txt: weapon_preference (weapon_preference_energy / _kinetic / _explosive /
+  _strike_craft) and defense_preference (shields_preference / balanced_defenses / armor_preference). Every option sets the AI
+  designer's ratios (set_ai_armor_ratio ...) and runs refresh_auto_generated_ship_designs = yes, so auto-generated designs
+  follow it; then list_fleet_upgrades / upgrade_fleet refit to them.
+- A custom (hand-made) design needs the ship designer's command (docs/command_catalog.md: commands_designers.cpp,
+  DESIGN_ALREADY_EXISTS / CANT_MAKE_CHANGES_AUTO_GEN). Not recorded yet: TODO(RE).
+"""
+from __future__ import annotations
+
+from statistics import median
+
+from . import actions_combat
+from .actions_core import _as_list_any, _f_float, action
+
+_SLOT_TAGS = {'s_slot': 'S', 'm_slot': 'M', 'l_slot': 'L', 'x_slot': 'X', 't_slot': 'T', 'g_slot': 'G', 'p_slot': 'P'}
+WEAPON_POLICY = {'energy': 'weapon_preference_energy', 'kinetic': 'weapon_preference_kinetic',
+                 'explosive': 'weapon_preference_explosive', 'strike_craft': 'weapon_preference_strike_craft'}
+CUSTOM_DESIGNS = ('custom designs: TODO(RE) - the ship designer command (commands_designers.cpp) is not recorded yet; '
+                  'switch the fleet policies so the game re-issues its auto-generated designs')
+
+
+def weapon_vs_mix(row: dict, mix: dict) -> float:
+    """Damage multiplier of a weapon against a target whose hit points are `mix` (shields / armor / hull, any scale).
+    Layers go shields -> armor -> hull; while a layer stands, the penetrating share hits the next one. Estimate: the
+    damage needed is the sum of each layer's hit points over the rate it is removed at."""
+    sh, ar, hu = (max(0.0, _f_float(mix.get(k))) for k in ('shields', 'armor', 'hull'))
+    total = sh + ar + hu
+    if total <= 0:
+        return 0.0
+    mh = row.get('hull_damage', 1)
+    pa = min(1.0, row.get('armor_penetration', 0))
+    ma = (1 - pa) * row.get('armor_damage', 1) + pa * mh
+    ps = min(1.0, row.get('shield_penetration', 0))
+    ms = (1 - ps) * row.get('shield_damage', 1) + ps * (ma if ar > 0 else mh)
+    need = 0.0
+    for hp, m in ((sh, ms), (ar, ma), (hu, mh)):
+        if hp > 0:
+            if m <= 0:
+                return 0.0
+            need += hp / m
+    return round(total / need, 3)
+
+
+def slot_of(key: str) -> str | None:
+    for t in (actions_combat.components().get(key) or {}).get('tags') or []:
+        if t in _SLOT_TAGS:
+            return _SLOT_TAGS[t]
+    return None
+
+
+def available_components(techs: set) -> set:
+    """Components our researched techs allow (every prerequisite researched; templates without any are left out)."""
+    out = set()
+    for k, c in actions_combat.components().items():
+        pre = c.get('prerequisites') or []
+        if pre and all(t in techs for t in pre):
+            out.add(k)
+    return out
+
+
+def top_tier(keys: set) -> set:
+    """Drop the components whose upgrade is also available."""
+    C = actions_combat.components()
+    return {k for k in keys if (C.get(k) or {}).get('upgrades_to') not in keys}
+
+
+def path_length(s, systems: list) -> float | None:
+    """Sum of the hyperlane lengths along consecutive systems; None when two of them are not linked."""
+    G = s._section('galactic_object') or {}
+    total = 0.0
+    for a, b in zip(systems, systems[1:]):
+        lane = next((h for h in _as_list_any((G.get(str(a)) or {}).get('hyperlane'))
+                     if isinstance(h, dict) and str(h.get('to')) == str(b)), None)
+        if lane is None:
+            return None
+        total += _f_float(lane.get('length'))
+    return total
+
+
+def days_per_length(s) -> dict:
+    """fleet id -> days per hyperlane length unit, from each moving fleet of ours (game path date vs the lanes left on its
+    path). Includes wind-up and in-system travel, so it is an estimate."""
+    from . import actions_war
+    from .gamestate import _days_until, fleet_arrival
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    F = s._section('fleet') or {}
+    out = {}
+    for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(x.get('fleet')) if isinstance(x, dict) else None
+        mm = (F.get(fid) or {}).get('movement_manager')
+        if not fid or not fleet_arrival(s.date, mm):
+            continue
+        r = actions_war._fleet_route(s, fid)
+        length = path_length(s, r['path_systems'])
+        days = _days_until(s.date, r['eta'])
+        if length and days:
+            out[fid] = days / length
+    return out
+
+
+def _our_techs(c: dict) -> set:
+    return {str(t) for t in _as_list_any((c.get('tech_status') or {}).get('technology'))}
+
+
+def _target_mix(s, enemy_fleet_id, shields_pct, armor_pct, hull_pct) -> tuple:
+    """(mix, source, enemy weapon types or None)."""
+    if enemy_fleet_id is not None:
+        fid = str(int(enemy_fleet_id))
+        owner = actions_combat._fleet_owner(s, fid)
+        if owner is None:
+            raise ValueError(f'fleet {fid} is unknown')
+        if actions_combat._combat_fleet_system(s, fid) not in actions_combat._vision(s):
+            raise ValueError(f'fleet {fid} is not in our vision: its hit points are unknown (give shields_pct / armor_pct / hull_pct)')
+        ok, why = actions_combat._can_see_details(s, owner)
+        if not ok:
+            raise ValueError(f'fleet {fid}: composition unknown ({why}); give shields_pct / armor_pct / hull_pct')
+        g = actions_combat.group_profile(s, actions_combat._fleet_ships(s, fid), fid)
+        mix = {'shields': g['shields_max'], 'armor': g['armor_max'], 'hull': g['hull_max']}
+        return mix, f'enemy fleet {fid} max hit points ({why})', {k: v['count'] for k, v in g['weapons_by_type'].items()}
+    if any(v is not None for v in (shields_pct, armor_pct, hull_pct)):
+        mix = {'shields': _f_float(shields_pct), 'armor': _f_float(armor_pct), 'hull': _f_float(hull_pct)}
+        return mix, 'given numbers', None
+    return {'shields': 1.0, 'armor': 1.0, 'hull': 1.0}, 'no target given: equal thirds', None
+
+
+def _defense_advice(enemy_types: dict | None) -> tuple:
+    """(recommended defense_preference option or None, reason)."""
+    if not enemy_types:
+        return None, ('enemy weapons unknown: shields stop energy weapons best, armor stops kinetic and explosive ones '
+                      '(look at the enemy with combat_assessment, then pick)')
+    energy = enemy_types.get('energy', 0)
+    rest = sum(v for k, v in enemy_types.items() if k in ('kinetic', 'explosive', 'strike_craft'))
+    if energy > rest:
+        return 'shields_preference', f'enemy weapons mostly energy ({enemy_types}): shields stop them best'
+    return 'armor_preference', f'enemy weapons mostly kinetic / explosive / strike craft ({enemy_types}): armor stops them best'
+
+
+@action('design_options', '舰船设计选项（只读）：我方科技现在能装的武器（每种槽位只给最高级），按对目标的实际伤害排序'
+        '（护盾 / 装甲 / 船体倍率和穿透，目标 = 一支看得见的敌方舰队的血量构成，或自己给百分比）；能装的装甲 / 护盾组件；'
+        '现行武器 / 防御偏好政策和改成什么的 set_policy 调用（改后游戏重新生成自动设计，再 list_fleet_upgrades / upgrade_fleet 改装）。'
+        '自定义设计还没有（TODO(RE)）',
+        params={'enemy_fleet_id': '按这支敌方舰队的护盾 / 装甲 / 船体排名（要在视野内且情报够）', 'shields_pct': '或者自己给：护盾占比',
+                'armor_pct': '装甲占比', 'hull_pct': '船体占比', 'slot': '只看这个槽位（S / M / L / X / G / T / P）'})
+def _design_options(ctx, enemy_fleet_id=None, shields_pct=None, armor_pct=None, hull_pct=None, slot=None) -> dict:
+    from .localisation import table
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    mix, source, enemy_types = _target_mix(s, enemy_fleet_id, shields_pct, armor_pct, hull_pct)
+    try:
+        loc = table()
+    except Exception:  # noqa: BLE001
+        loc = {}
+    have = top_tier(available_components(_our_techs(c)))
+    C = actions_combat.components()
+    by_slot: dict = {}
+    defenses = []
+    for k in sorted(have):
+        r = actions_combat._weapon_row(k)
+        sl = slot_of(k)
+        if r and sl:
+            if slot and sl != str(slot).upper():
+                continue
+            eff = weapon_vs_mix(r, mix)
+            by_slot.setdefault(sl, []).append({
+                'component': k, 'name': loc.get(k), 'type': r['type'], 'per_day': round(r['per_day'], 1),
+                'vs_target_mult': eff, 'vs_target_per_day': round(r['per_day'] * eff, 1), 'range': r['range'],
+                'tracking': r['tracking'], 'vs_shields': f"x{r['shield_damage']} pen {r['shield_penetration']:.0%}",
+                'vs_armor': f"x{r['armor_damage']} pen {r['armor_penetration']:.0%}", 'vs_hull': f"x{r['hull_damage']}"})
+            continue
+        mod = (C.get(k) or {}).get('modifier') or {}
+        for m, what in (('ship_armor_add', 'armor'), ('ship_shield_add', 'shields')):
+            if m in mod:
+                defenses.append({'component': k, 'name': loc.get(k), 'size': (C.get(k) or {}).get('size'), 'adds': what,
+                                 'value': mod[m]})
+    for rows in by_slot.values():
+        rows.sort(key=lambda w: -w['vs_target_per_day'])
+    defenses.sort(key=lambda d: (d['adds'], str(d['size'])))
+
+    cur = {str(p.get('policy')): (str(p.get('selected')), p.get('date')) for p in _as_list_any(c.get('active_policies'))
+           if isinstance(p, dict)}
+    # best damage type = the one whose best weapon (over all slots) does most against the target, per point of base damage
+    best_type = {}
+    for rows in by_slot.values():
+        for w in rows:
+            if w['type'] in WEAPON_POLICY:
+                best_type[w['type']] = max(best_type.get(w['type'], 0), w['vs_target_mult'])
+    want_w = WEAPON_POLICY.get(max(best_type, key=best_type.get)) if best_type else None
+    want_d, d_reason = _defense_advice(enemy_types)
+    calls = []
+    if want_w and want_w != (cur.get('weapon_preference') or (None,))[0]:
+        calls.append(f'set_policy {{"policy": "weapon_preference", "option": "{want_w}", "dry_run": true}}')
+    for opt in ([want_d] if want_d else ['armor_preference', 'shields_preference']):
+        if opt != (cur.get('defense_preference') or (None,))[0]:
+            calls.append(f'set_policy {{"policy": "defense_preference", "option": "{opt}", "dry_run": true}}')
+    pol = {p: {'current': (cur.get(p) or (None,))[0], 'changed': (cur.get(p) or (None, None))[1]}
+           for p in ('weapon_preference', 'defense_preference')}
+    pol.update({'recommended_weapon_option': want_w, 'recommended_defense_option': want_d, 'defense_reason': d_reason,
+                'switch_calls': calls,
+                'after_switching': ('the game re-issues its auto-generated designs (each option runs refresh_auto_generated_ship_designs);'
+                                    ' check ship_design_details, then list_shipyards -> list_fleet_upgrades {starbase_id} -> '
+                                    'upgrade_fleet. A changed policy is locked for a while (list_policies shows the date)')})
+    return {'snapshot_date': s.date, 'target': {'mix': mix, 'source': source, 'enemy_weapon_types': enemy_types},
+            'weapons_by_slot': by_slot, 'defenses': defenses, 'policies': pol, 'custom_designs': CUSTOM_DESIGNS,
+            'not_modelled': ['tech / tradition / commander damage bonuses (CSV base values)', 'shield / armor regeneration',
+                             'point defense / flak against missiles and strike craft', 'evasion vs tracking (see combat_assessment)']}
+
+
+@action('list_shipyards', '我方有船坞的恒星基地（只读）：在哪个星系、有几个船坞模块、星系有没有被占，以及每支舰队开过去要几跳、'
+        '航道总长、大约几天（按我方正在航行的舰队标定的估算）。去最近的船坞改装：list_fleet_upgrades {starbase_id}',
+        params={'fleet_ids': '舰队 ID 列表（默认 = 我方全部军事舰队）'})
+def _list_shipyards(ctx, fleet_ids=None) -> dict:
+    from . import actions_alerts, actions_fleets, actions_war
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    if fleet_ids is None:
+        fleets = [str(f['fleet_id']) for f in s.fleets_of(me) if f.get('class') == 'shipclass_military']
+    else:
+        fleets = [str(int(x)) for x in (fleet_ids.split(',') if isinstance(fleet_ids, str) else _as_list_any(fleet_ids))]
+    rates = days_per_length(s)
+    med = median(rates.values()) if rates else None
+    at = {f: actions_combat._combat_fleet_system(s, f) for f in fleets}
+    yards = []
+    for sb_id, e in actions_fleets._our_starbases(s).items():
+        if not actions_war.has_shipyard(e['entry']):
+            continue
+        sysid = str(e.get('system_id'))
+        ctrl = actions_alerts._system_controller(s, sysid)
+        mods = (e['entry'] or {}).get('modules') or {}
+        n = sum(1 for v in (mods.values() if isinstance(mods, dict) else _as_list_any(mods)) if v == 'shipyard')
+        routes = {}
+        for f in fleets:
+            src = at.get(f)
+            if src in (None, '4294967295'):
+                routes[f] = {'error': 'fleet not in a system (moving between systems or missing)'}
+                continue
+            path, blocked, _ = actions_war._route(s, src, sysid)
+            if path is None:
+                routes[f] = {'error': 'no route', 'blocked_by': blocked}
+                continue
+            length = path_length(s, path)
+            row = {'jumps': len(path) - 1, 'length': round(length, 1) if length is not None else None}
+            if length is not None and f in rates:
+                row.update(days_est=round(length * rates[f]), days_basis="this fleet's current journey")
+            elif length is not None and med is not None:
+                row.update(days_est=round(length * med), days_basis=f'median of our {len(rates)} moving fleet(s)')
+            else:
+                row.update(days_est=None, days_basis='no fleet of ours is moving: no calibration')
+            routes[f] = row
+        yards.append({'starbase_id': int(sb_id), 'system_id': int(sysid), 'system': s._system_name(sysid),
+                      'shipyard_modules': n, 'occupied': ctrl not in (None, me), 'routes': routes})
+
+    def key(y):
+        j = [r['jumps'] for r in y['routes'].values() if 'jumps' in r]
+        return (y['occupied'], min(j) if j else 10 ** 6, y['starbase_id'])
+    yards.sort(key=key)
+    nearest = {}
+    for f in fleets:
+        best = min((y for y in yards if not y['occupied'] and 'jumps' in y['routes'].get(f, {})),
+                   key=lambda y: (y['routes'][f]['jumps'], y['routes'][f]['length'] or 0), default=None)
+        if best:
+            nearest[f] = {'starbase_id': best['starbase_id'], 'system': best['system'], **best['routes'][f]}
+    return {'snapshot_date': s.date, 'shipyards': yards, 'nearest': nearest,
+            'next': 'list_fleet_upgrades {starbase_id} (dry run per fleet), then upgrade_fleet; a refit happens at that starbase',
+            'note': ('fewest-jumps route (the game routes by travel time); days_est = hyperlane length x days per length unit '
+                     'measured on our moving fleets (includes wind-up), an estimate - move_fleet reports the game ETA')}

@@ -3037,3 +3037,19 @@ from our three other science ships. The same ship was told "There is no route" f
 - enemy_targets: a never-explored, out-of-sight system is listed when our military intel tier >= 1 names its starbase above
   outpost (same rule as intel_report), with `known_from: military intel only (never explored)`.
 - Tests: tests/unit/test_minister_gaps_2409.py.
+
+## 2026-12-22 minister gaps 2411.01 (d91208c) - built and unit-tested only, not run live
+- Popup unrest.4055 (back a revolt on another empire's planet): desc / tooltip use `[revolt_situation.owner.GetName]` and
+  `[revolt_situation.target.GetName]`; `revolt_situation` is a saved event target pointing at a situation
+  (`situations.situations.<id>`: `country=` = owner, `target={type=planet id=..}`). Option A's tooltip ends with
+  "This may be considered an act of war" - picking it started a war against the planet owner and its pacts/federation.
+  The save's `type` string for a situation in `saved_event_target` is TODO(RE) (not seen yet): a type starting with
+  `situation`, or an unknown type whose id exists in `situations.situations`, is read as a situation.
+- answer_event now refuses an option whose text says "act of war" without accept_danger; list_popups shows
+  `act_of_war_warning` (owner, overlord, defensive pacts from `relations_manager.relation[].defensive_pact=yes`,
+  federation `members`, at_war_with_us; unmet countries stay unnamed).
+- War names: `name={key=NAME_WAR_OF_REVOLT variables={ {key=Root.Target.GetName value={key=..}} }}` - the `[...]` in the
+  loc string is the variable's key, filled from `variables`.
+- A country can vanish from `country` while a `war` still lists it (Othari 16777225): `Snapshot.country()` raised
+  KeyError in the stall hook. Use `country_or_empty` for any id that is not ours.
+- Tests: tests/unit/test_minister_gaps_2411.py.

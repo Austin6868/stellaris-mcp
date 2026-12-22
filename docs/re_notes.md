@@ -2919,3 +2919,18 @@ from our three other science ships. The same ship was told "There is no route" f
   it). Tick line `DEFICIT SITUATIONS`, alert `deficit_situation:<type>`.
 - Tests: `tests/unit/test_minister_gaps_2382.py`. Verified: unit tests only; not yet seen on a live tick.
   Still open (TODO(RE)): why order 39 was skipped with ~1,418 trade in stock.
+
+## 2026-12-22 Naval capacity: empty defence seat penalty, `naval_capacity_breakdown`
+- Minister 2390.04: cap fell 728 -> 546 with nothing in the tools saying why. Cause: the defence council seat
+  (`councilor_defense`, a commander) was empty; `00_defines` `NAVAL_CAPACITY_NO_LEADER_PENALTY = -0.25`.
+  **Verified**: the minister refilled the seat and the cap came back. Siblings `TECH_RESEARCH_NO_LEADER_PENALTY` and
+  `DIPLOMACY_WEIGHT_NO_LEADER_PENALTY` (-0.25, "for not having the relevant council position") are mapped to the
+  research (scientist) and state (official) seats: **static only**, not seen in game.
+- `list_council` vacant rows carry `empty_cost`; idle todo / alerts / tick COUNCIL VACANT carry the cost.
+  `empire_stats.naval_defense_seat` {vacant, max_if_filled_est}; tick NAVAL line + alert `naval_seat_penalty`;
+  tick delta flags a cap drop > 5% (and names the seat when it went vacant that month).
+- `naval_capacity_breakdown` (read-only): live max, used, base (`NAVAL_CAPACITY_BASE` = 50), `country_naval_cap_add`
+  total by console `check_modifier_value` probes (integer only -> ceiling; 2 probes with the remembered value, else
+  binary search over [-1000, 20000]), filled jobs x untriggered job `country_modifier.country_naval_cap_add`,
+  implied multiplier, change since the last recorded month (`%LOCALAPPDATA%\stellaris_mcp\naval_history.json`).
+  Built and unit-tested; not yet run live.

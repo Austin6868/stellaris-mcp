@@ -3,6 +3,8 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
+import functools
+
 from . import actions_diplomacy, actions_fleets
 from .actions_core import _as_list_any, _designs_of, _dlc_requirements, _f_float, _game_keys, _planet_label, _strip_fmt_any, _system_owners, _visible_systems, action
 
@@ -313,6 +315,15 @@ def _empire_stats(ctx, max_age_s: float = 60) -> dict:
         out['naval_over_cap'] = out['naval_capacity_used'] > mx
         out['naval_over_by_pct'] = round((out['naval_capacity_used'] / mx - 1) * 100, 1) if out['naval_over_cap'] else 0
     out['note'] = '上限来自游戏实时计算（sub_80e540，和顶栏一致）；提高办法：锚地模块、科技、传统、政策'
+    try:  # the empty defence council seat costs -25% of the cap (00_defines NAVAL_CAPACITY_NO_LEADER_PENALTY)
+        from . import actions_leaders
+        ds = actions_leaders._defense_seat(s)
+        if ds is not None:
+            if ds['vacant'] and mx:
+                ds['max_if_filled_est'] = round(mx / (1 + ds['penalty']))
+            out['naval_defense_seat'] = ds
+    except Exception as e:  # noqa: BLE001
+        out['naval_defense_seat'] = {'error': f'{type(e).__name__}: {e}'}
     try:  # fleet command limit (per fleet): estimate from the save; an admiral's own traits add on top per fleet
         from . import actions_fleets
         est = actions_fleets._command_limit_estimate(s)
@@ -324,6 +335,182 @@ def _empire_stats(ctx, max_age_s: float = 60) -> dict:
                     "an admiral's traits add per fleet (merge_fleets / alerts use the fleet's own estimate)"}
     except Exception as e:  # noqa: BLE001 - the live naval numbers above must still come back
         out['fleet_command_limit_est'] = {'error': f'{type(e).__name__}: {e}'}
+    return out
+
+
+# ---------------- naval capacity breakdown (minister 2390.04: the cap fell by a quarter and nothing said why) -------
+# max = (NAVAL_CAPACITY_BASE + country_naval_cap_add) * (1 + country_naval_cap_mult [+ the empty seat penalty]) * galaxy
+# setup multiplier. The add total is read from the game with `check_modifier_value` probes on our own country (integer
+# values only: the result is the ceiling); the part from jobs comes from common/pop_jobs and the save's filled jobs.
+_naval_add_cache: dict = {}
+_NAVAL_ADD_RANGE = (-1000, 20000)
+
+
+def _naval_history_path():
+    import os
+    import tempfile
+    from pathlib import Path
+    return Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()) / 'stellaris_mcp' / 'naval_history.json'
+
+
+def _naval_history_load() -> dict:
+    import json
+    try:
+        d = json.loads(_naval_history_path().read_text(encoding='utf-8'))
+        return d if isinstance(d, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _naval_history_save(d: dict) -> None:
+    import json
+    try:
+        f = _naval_history_path()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        keep = dict(sorted(d.items())[-36:])
+        f.write_text(json.dumps(keep), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def _naval_base() -> float:
+    from . import config
+    try:
+        import re
+        m = re.search(rb'NAVAL_CAPACITY_BASE\s*=\s*(-?[\d.]+)', (config.GAME_DIR / 'common' / 'defines' / '00_defines.txt').read_bytes())
+        if m:
+            return float(m.group(1))
+    except Exception:  # noqa: BLE001
+        pass
+    return 50.0
+
+
+@functools.lru_cache(maxsize=1)
+def _job_naval_values() -> dict:
+    """{job: country_naval_cap_add per filled job} from the jobs' untriggered country_modifier (common/pop_jobs)."""
+    from . import config
+    from .clausewitz import parse_script
+    out = {}
+    for f in sorted((config.GAME_DIR / 'common' / 'pop_jobs').glob('*.txt')):
+        try:
+            d = parse_script(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(d, dict):
+            continue
+        local = {k: v for k, v in d.items() if isinstance(k, str) and k.startswith('@')}
+        for job, body in d.items():
+            if not isinstance(body, dict) or str(job).startswith('@'):
+                continue
+            mods = body.get('country_modifier')
+            for m in (mods if isinstance(mods, list) else [mods]):
+                v = m.get('country_naval_cap_add') if isinstance(m, dict) else None
+                if isinstance(v, str) and v.startswith('@'):
+                    v = local.get(v)
+                try:
+                    out[job] = out.get(job, 0.0) + float(v)
+                except (TypeError, ValueError):
+                    continue
+    return out
+
+
+def _naval_add_probe(ctx, hint) -> int | str:
+    """Ceiling of our country_naval_cap_add, or a reason string. Two probes when the hint still holds."""
+    from .actions_leaders import _cap_check, _cap_trigger, _cap_true
+    mod = 'country_naval_cap_add'
+
+    def gt(k: int) -> bool:
+        return _cap_true(ctx, [_cap_trigger(_cap_check(mod, '>', k))])[0]
+    if isinstance(hint, int):
+        a, b = _cap_true(ctx, [_cap_trigger(_cap_check(mod, '>', hint - 1)), _cap_trigger(_cap_check(mod, '>', hint))])
+        if a and not b:
+            return hint
+    lo, hi = _NAVAL_ADD_RANGE
+    if not gt(lo):
+        return ('the console scope is not our country right now (something is selected in the game window); '
+                'deselect and ask again')
+    while hi - lo > 1:  # invariant: add > lo, not (add > hi)
+        mid = (lo + hi) // 2
+        if gt(mid):
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+@action('naval_capacity_breakdown', 'Naval capacity, read-only: why the cap is what it is. Live cap and used, base, '
+        'the total country_naval_cap_add read from the game (a few console trigger probes; integer ceiling), the part '
+        'from filled jobs (soldiers ...), the empty defence council seat penalty (-25%), the implied multiplier, and what '
+        'changed since the last recorded month. Cached per game month.',
+        params={'max_age_s': 'snapshot age limit for used / jobs / council, default 60'})
+def _naval_capacity_breakdown(ctx, max_age_s: float = 60) -> dict:
+    from . import actions_economy, actions_leaders
+    s = ctx.snapshot(max_age_s)
+    month = (s.date or '')[:7]
+    live = ctx.pipe().request('empire_stats')
+    mx = live.get('naval_capacity_max')
+    _, c = s.country(str(s.player_country_id()))
+    used = c.get('used_naval_capacity')
+    out = {'max': mx, 'used': float(used) if used is not None else None, 'base': _naval_base(), 'snapshot_date': s.date}
+    hist = _naval_history_load()
+    prev_month = max((m for m in hist if m < month), default=None)
+    prev = hist.get(prev_month) if prev_month else None
+    if month in _naval_add_cache:
+        add = _naval_add_cache[month]
+    else:
+        hint = (hist.get(month) or prev or {}).get('add')
+        try:
+            add = _naval_add_probe(ctx, hint if isinstance(hint, int) else None)
+        except Exception as e:  # noqa: BLE001
+            add = f'probe failed: {type(e).__name__}: {e}'
+        if isinstance(add, int):
+            _naval_add_cache.clear()
+            _naval_add_cache[month] = add
+    out['modifier_add_total'] = add if isinstance(add, int) else None
+    if not isinstance(add, int):
+        out['modifier_add_why'] = add
+    # jobs (pop_jobs.planet is the COLONY id; 100 workforce = 1 filled job)
+    per = _job_naval_values()
+    ours = {str(col_id) for _, _, col_id, _ in actions_economy._plan_colonies(s)}
+    by = {}
+    for j in (s._section('pop_jobs') or {}).values():
+        if not isinstance(j, dict) or str(j.get('planet')) not in ours or j.get('type') not in per:
+            continue
+        row = by.setdefault(j['type'], {'filled': 0.0, 'per_job': per[j['type']], 'adds': 0.0})
+        row['filled'] += float(j.get('workforce') or 0) / 100
+    for row in by.values():
+        row['filled'] = round(row['filled'], 2)
+        row['adds'] = round(row['filled'] * row['per_job'], 1)
+    jt = round(sum(r['adds'] for r in by.values()), 1)
+    out['jobs'] = {'total': jt, 'by_job': by}
+    if isinstance(add, int):
+        out['other_add_est'] = round(add - jt, 1)
+    ds = actions_leaders._defense_seat(s)
+    out['defense_seat'] = ds
+    vacant = bool(ds and ds['vacant'])
+    out['max_if_seat_filled_est'] = round(mx / (1 + ds['penalty'])) if vacant and mx else None
+    if isinstance(add, int) and mx and out['base'] + add > 0:
+        out['implied_mult'] = round(mx / (out['base'] + add) - 1, 3)
+    ex = [f"cap {mx} = (base {out['base']:g} + additions {add if isinstance(add, int) else '?'}) x (1 + multipliers) "
+          'x galaxy setup multiplier; implied_mult is everything multiplicative together']
+    if vacant:
+        ex.append(f"the defence council seat (commander, position {ds['position_id']}) is EMPTY: -25% of the cap "
+                  f"(NAVAL_CAPACITY_NO_LEADER_PENALTY); ~{out['max_if_seat_filled_est']} once filled (assign_council)")
+    elif ds is None:
+        ex.append('no defence council seat in this government')
+    else:
+        ex.append('the defence council seat is filled (no empty-seat penalty)')
+    ex.append(f"filled jobs add {jt:g} (soldiers etc.); the rest of the additions come from starbase modules / "
+              'buildings, technologies, traditions, policies, civics and the like')
+    out['explain'] = ex
+    if prev:
+        out['since_last_record'] = {'from': prev_month, 'max': [prev.get('max'), mx], 'used': [prev.get('used'), out['used']],
+                                    'modifier_add_total': [prev.get('add'), out['modifier_add_total']],
+                                    'jobs_total': [prev.get('jobs'), jt], 'defense_seat_vacant': [prev.get('seat_vacant'), vacant]}
+    hist[month] = {'max': mx, 'used': out['used'], 'add': out['modifier_add_total'], 'jobs': jt, 'seat_vacant': vacant}
+    _naval_history_save(hist)
+    out['note'] = ('read-only. max is the live game value (same as the top bar); additions are probed on our country; '
+                   'the job part is from the game files and the save')
     return out
 
 

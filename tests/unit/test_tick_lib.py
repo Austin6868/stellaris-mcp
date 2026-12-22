@@ -106,7 +106,7 @@ def test_domain_render_splits_the_mixed_lines():
     assert any('IDLE REPORT' in x and 'idle_ship' in x for x in con)
     assert not any('idle_ship' in x for x in sci)
     assert any('IDLE REPORT' in x and 'research_idle' in x for x in sci)
-    assert any(x.startswith('COUNCIL VACANT') and "(3, 'x')" in x for x in col)
+    assert any(x.startswith('COUNCIL VACANT') and "(3, 'x', " in x for x in col)
 
 
 def test_runway_and_mia_render():

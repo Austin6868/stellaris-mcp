@@ -95,6 +95,40 @@ def _is_idle(s, l: dict, council_seat, is_ruler: bool) -> bool:
     return not isinstance(l.get('location'), dict) or bool(_stale_first_contact_post(s, l.get('location'))) or _no_colony_post(s, l)
 
 
+# ---------------- what an empty council seat costs (00_defines *_NO_LEADER_PENALTY) ----------------
+# Minister 2390.04: naval capacity fell 25% and nothing said why - the defence seat (commander) was empty. The naval one is
+# confirmed (refilling the seat restored the cap); the research / diplomacy seat mapping is read from the defines'
+# comment ("for not having the relevant council position") and the seat's leader class, not yet seen in game.
+_SEAT_COSTS = (('councilor_defense', 'naval capacity -25% (NAVAL_CAPACITY_NO_LEADER_PENALTY)', -0.25),
+               ('councilor_research', 'research speed -25% (TECH_RESEARCH_NO_LEADER_PENALTY)', -0.25),
+               ('councilor_state', 'diplomatic weight -25% (DIPLOMACY_WEIGHT_NO_LEADER_PENALTY)', -0.25))
+
+
+def _seat_cost(seat_type) -> str | None:
+    """What leaving this council seat empty costs, or None when no penalty is known for it."""
+    t = str(seat_type or '')
+    for prefix, text, _ in _SEAT_COSTS:
+        if t == prefix or t.startswith(prefix + '_'):
+            return text
+    return None
+
+
+def _defense_seat(s) -> dict | None:
+    """{'position_id', 'type', 'vacant', 'penalty'} for our defence seat, None when the government has none."""
+    _, c = s.country(str(s.player_country_id()))
+    CP = s._section('council_positions') or {}
+    CP = CP.get('council_positions', CP)
+    for pos in _as_list_any((c.get('government') or {}).get('council_positions')):
+        cp = CP.get(str(pos)) or {}
+        t = str(cp.get('type') or '')
+        if t == 'councilor_defense' or t.startswith('councilor_defense_'):
+            seated = cp.get('leader') is not None or any(  # same fallback as list_council: the leader's council_location
+                isinstance(l, dict) and isinstance(l.get('council_location'), dict) and l['council_location'].get('type') == 'council_position'
+                and str(l['council_location'].get('id')) == str(pos) for l in (s._section('leaders') or {}).values())
+            return {'position_id': int(pos), 'type': t, 'vacant': not seated, 'penalty': _SEAT_COSTS[0][2]}
+    return None
+
+
 # ---------------- leader capacity (per class; the "3 / 3" on the leaders screen) ----------------
 # Not in the save. cap = leader_capacity of the class (common/leader_classes) + country_<class>_cap_add
 # + country_leader_cap_add; the two modifiers are read with console `trigger check_modifier_value` on our own country
@@ -594,6 +628,8 @@ def _list_council(ctx, max_age_s: float = 60) -> dict:
         lid = str(cp.get('leader')) if cp.get('leader') is not None else seated.get(str(pos_id))
         row = {'position_id': int(pos_id), 'type': t, 'name': render({'key': t}) if t else None,
                'classes': cls_of.get(str(t), []), 'vacant': lid is None}
+        if lid is None and _seat_cost(t):
+            row['empty_cost'] = _seat_cost(t)
         if lid is not None:
             l = mine.get(lid) or {}
             row['leader'] = {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level'),

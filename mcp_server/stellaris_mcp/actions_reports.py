@@ -470,7 +470,7 @@ def _idle_report(ctx, max_age_s: float = 60) -> dict:
         for p in (actions_leaders._list_council(ctx).get('positions') or []):
             if p.get('vacant'):
                 todo.append({'what': 'council_vacant', 'position_id': p.get('position_id'), 'type': p.get('type'), 'classes': p.get('classes'),
-                             'hint': 'assign_council'})
+                             'cost': p.get('empty_cost'), 'hint': 'assign_council'})
     except Exception as e:  # noqa: BLE001
         errors.append(f'council: {e}')
     # council agenda: launching is manual and a full agenda stops progressing (minister 2254.01: seen only by chance in peacetime)

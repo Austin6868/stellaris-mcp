@@ -423,7 +423,15 @@ def _fleet(data) -> list[str]:
             f'UNDER WAY (moving, leave alone): {way[:UNDER_WAY_SHOWN] or "none"}{more}',
             f"NO COMMANDER (military fleets): {[(f['fleet_id'], f.get('name')) for f in _no_commander(data)] or 'none'}",
             f"WARN: {[(f['fleet_id'], f['warning'][:30]) for f in _warned(data)]}",
-            f"NAVAL {st.get('naval_capacity_used')} / {st.get('naval_capacity_max')} wars {st.get('wars_in_progress')}"]
+            f"NAVAL {st.get('naval_capacity_used')} / {st.get('naval_capacity_max')}{_naval_seat_note(st)} wars {st.get('wars_in_progress')}"]
+
+
+def _naval_seat_note(st) -> str:
+    ds = st.get('naval_defense_seat') if isinstance(st.get('naval_defense_seat'), dict) else {}
+    if not ds.get('vacant'):
+        return ''
+    return (f" (commander seat EMPTY: cap -25%, ~{ds.get('max_if_filled_est')} when filled - assign_council "
+            f"position {ds.get('position_id')}; naval_capacity_breakdown for the parts)")
 
 
 def _events(data) -> list[str]:
@@ -477,7 +485,7 @@ def _diplomacy(data) -> list[str]:
 
 def _colonies(data) -> list[str]:
     L = _idle_report_line(data, 'colonies', always=True)
-    L.append(f"COUNCIL VACANT (fill now, -25% each): {[(t.get('position_id'), t.get('type')) for t in _g(data, 'idle_report').get('todo', []) if t.get('what') == 'council_vacant']}")
+    L.append(f"COUNCIL VACANT (fill now): {[(t.get('position_id'), t.get('type'), t.get('cost') or 'no known penalty') for t in _g(data, 'idle_report').get('todo', []) if t.get('what') == 'council_vacant']}")
     ct = _g(data, 'colony_targets')
     L.append(f"COLONY TARGETS: {[(t['planet_id'], t['name'], t['planet_class']) for t in ct.get('targets', [])]} need_outpost_first: {len(ct.get('need_outpost_first', []))}")
     gr = _g(data, 'growth')
@@ -607,7 +615,8 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
                           'run_action idle_report'))
         for t in _g(data, 'idle_report').get('todo', []):
             if t.get('what') == 'council_vacant':
-                out.append(_a('colonies', f"council:{t.get('position_id')}", f"council seat {t.get('type')} vacant (-25%)", 'run_action assign_council'))
+                out.append(_a('colonies', f"council:{t.get('position_id')}", f"council seat {t.get('type')} vacant: {t.get('cost') or 'no known penalty'}",
+                              'run_action assign_council'))
     for x in (_g(data, 'popups').get('popups', []) if 'popups' in data else []):
         out.append(_a('events', f"popup:{x.get('player_event_id')}", f"popup {x.get('player_event_id')} {x.get('event')}", 'run_action list_popups'))
     for x in (_awaiting(data) if 'proposals' in data else []):
@@ -623,6 +632,10 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
         used, mx = st.get('naval_capacity_used'), st.get('naval_capacity_max')
         if st.get('naval_over_cap') or (isinstance(used, (int, float)) and isinstance(mx, (int, float)) and used > mx):
             out.append(_a('fleet', 'naval_over', f'naval capacity {used} over the cap {mx}', 'run_action empire_stats'))
+        ds = st.get('naval_defense_seat') if isinstance(st.get('naval_defense_seat'), dict) else {}
+        if ds.get('vacant'):
+            out.append(_a('fleet', 'naval_seat_penalty', f"naval cap {mx} carries -25%: the defence council seat (commander) is empty, "
+                          f"~{ds.get('max_if_filled_est')} when filled", 'run_action list_council'))
     if steward_line:
         out.append(_a('steward', 'steward_unread', steward_line, 'steward_report.py show'))
     return out
@@ -682,6 +695,10 @@ def facts(data: dict) -> dict:
         f['date'], f['rank'] = e.get('date'), e.get('victory_rank')
     if 'stats' in data and 'wars_in_progress' in _g(data, 'stats'):
         f['wars'] = _g(data, 'stats').get('wars_in_progress') or 0
+    if 'stats' in data and isinstance(_g(data, 'stats').get('naval_capacity_max'), (int, float)):
+        ds = _g(data, 'stats').get('naval_defense_seat')
+        f['naval_max'] = {'max': _g(data, 'stats')['naval_capacity_max'],
+                          'seat_vacant': ds.get('vacant') if isinstance(ds, dict) else None}
     if 'countries' in data:
         cs = [c for c in _g(data, 'countries').get('countries', []) if not c.get('is_player')]
         f['countries'] = {str(c['country_id']): c.get('name') for c in cs}
@@ -738,10 +755,18 @@ def _tier_name(t):
     return t if t else '?'
 
 
+NAVAL_DROP_FLAG = 0.05   # a cap drop above this share is flagged in the delta (minister 2390.04)
+
+
 def diff_facts(old: dict, new: dict) -> list[str]:
     """Short change lines between two facts dicts; a section missing on either side is not compared."""
     L: list[str] = []
     both = lambda k: k in old and k in new  # noqa: E731
+    if both('naval_max') and old['naval_max']['max'] and new['naval_max']['max'] < old['naval_max']['max'] * (1 - NAVAL_DROP_FLAG):
+        a, b = old['naval_max'], new['naval_max']
+        why = (' - the defence council seat (commander) went empty: -25%, refill it (assign_council)'
+               if b.get('seat_vacant') and a.get('seat_vacant') is False else ' - cause: run_action naval_capacity_breakdown')
+        L.append(f"naval capacity cap fell {a['max']:g} -> {b['max']:g} ({(b['max'] / a['max'] - 1) * 100:.0f}%){why}")
     if both('rank') and old['rank'] != new['rank']:
         L.append(f"rank {old['rank']} -> {new['rank']}")
     if both('wars'):

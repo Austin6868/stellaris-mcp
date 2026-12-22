@@ -1076,7 +1076,9 @@ def _collect(ctx, s) -> list:
             elif w in ('leader_idle_paying_upkeep', 'envoy_idle'):
                 add('alert_unassigned_leader', f'{t.get("class") or "envoy"} {t.get("name")} has no post', {'leader_id': t['leader_id']})
             elif w == 'council_vacant':
-                add('alert_open_council_position', json.dumps({k: v for k, v in t.items() if k != 'what'}, ensure_ascii=False)[:160])
+                add('alert_open_council_position', ((t.get('cost') + ' until filled - ') if t.get('cost') else '')
+                    + json.dumps({k: v for k, v in t.items() if k not in ('what', 'cost')}, ensure_ascii=False)[:160],
+                    priority='HIGH' if t.get('cost') else None)
             elif w == 'tradition_adoptable':
                 add('alert_unlock_tradition', 'a tradition can be adopted', priority='MEDIUM')
             elif w == 'perk_pickable':

@@ -225,9 +225,15 @@ def group_profile(s, ship_ids: list, label: str) -> dict:
             'weapons_by_type': by_type, '_weapons': wrows}
 
 
-def _layered_fight(att: dict, dfn: dict, days: int = 600) -> dict:
+def _layered_fight(att: dict, dfn: dict, days: int = 600, retreat: dict | None = None) -> dict:
     """Day-by-day exchange: each side's weapons hit the other's pooled shields -> armor -> hull with penetration and
-    layer multipliers; firepower shrinks with the side's remaining share of its hit points (Lanchester-like)."""
+    layer multipliers; firepower shrinks with the side's remaining share of its hit points (Lanchester-like).
+    retreat = {'health': SHIP_DISENGAGE_HEALTH_THRESHOLD, 'min_days': COMBAT_BASE_DAYS_UNTIL_EMERGENCY_FTL} (from the
+    defines; None = not modelled): a side that can retreat (group 'can_retreat', default True; starbases cannot) gets
+    'disengage_from_day' when its pooled armor + hull falls below that share of max (proxy for "most ships below 50%
+    health": the game checks each ship) and 'retreat_day' = that day, but not before min_days, with both sides' left_pct
+    then. Minister 2421.03: fleets that started at 63% lost ships and went mia_emergency_ftl by themselves ~34 days in,
+    while this simulation said "we win, keep ~80%"."""
     def pools(g):
         return {'s': float(g['shields']), 'a': float(g['armor']), 'h': float(g['hull'])}
     P = {'A': pools(att), 'D': pools(dfn)}
@@ -285,19 +291,70 @@ def _layered_fight(att: dict, dfn: dict, days: int = 600) -> dict:
                 p['s'] = min(MAX[side]['s'], p['s'] + RG[side]['s'])
             p['a'] = min(MAX[side]['a'], p['a'] + RG[side]['a'])
             p['h'] = min(MAX[side]['h'], p['h'] + RG[side]['h'])
+        if retreat:
+            for side, g in (('A', att), ('D', dfn)):
+                st = strip[side]
+                if not g.get('can_retreat', True) or 'retreat_day' in st or P[side]['h'] <= 0:
+                    continue
+                ah_max = (MAX[side]['a'] + MAX[side]['h']) or 1.0
+                if 'disengage_from_day' not in st and (P[side]['a'] + P[side]['h']) / ah_max < retreat['health']:
+                    st['disengage_from_day'] = day
+                if 'disengage_from_day' in st and day >= retreat['min_days']:
+                    st['retreat_day'] = day
+                    st['left_pct_at_retreat'] = {k: round(100 * sum(P[s].values()) / start[s]) for k, s in (('ours', 'A'), ('enemy', 'D'))}
         if P['A']['h'] <= 0 or P['D']['h'] <= 0:
             break
     left = {k: round(100 * sum(v.values()) / start[k]) for k, v in P.items()}
-    return {'days_simulated': day, 'attacker': {'left_pct': left['A'], **strip['A']}, 'defender': {'left_pct': left['D'], **strip['D']}}
+    return {'days_simulated': day, 'retreat_modelled': bool(retreat),
+            'attacker': {'left_pct': left['A'], **strip['A']}, 'defender': {'left_pct': left['D'], **strip['D']}}
+
+
+SLOW_FIGHT_DAYS = 30      # a decision later than this: reinforcements, repairs and disengagement usually come first
+UNREALISTIC_FIGHT_DAYS = 100
 
 
 def _sim_verdict(sim: dict) -> str:
+    """The earliest event wins: our forced retreat, the enemy's retreat, either side destroyed. A decision after
+    SLOW_FIGHT_DAYS is flagged as not decisive (minister 2421.03: 'enemy destroyed ~day 103' read as a clear win)."""
     a, d = sim['attacker'], sim['defender']
-    if 'destroyed_day' in d and 'destroyed_day' not in a:
-        return f"we win: the enemy is destroyed around day {d['destroyed_day']}, we keep ~{a['left_pct']}% of our hit points"
-    if 'destroyed_day' in a and 'destroyed_day' not in d:
-        return f"we lose: our fleet is destroyed around day {a['destroyed_day']}, the enemy keeps ~{d['left_pct']}%"
-    return f"no decision in {sim['days_simulated']} days: we keep ~{a['left_pct']}%, the enemy ~{d['left_pct']}% (retreat / disengage likely)"
+    big = 10 ** 9
+    a_ret, d_ret = a.get('retreat_day', big), d.get('retreat_day', big)
+    a_die, d_die = a.get('destroyed_day', big), d.get('destroyed_day', big)
+    first = min(a_ret, d_ret, a_die, d_die)
+    if first == big:
+        return (f"no decision in {sim['days_simulated']} days: we keep ~{a['left_pct']}%, the enemy ~{d['left_pct']}% "
+                "(retreat / disengage likely)")
+    if first == a_ret and a_ret < d_die:
+        at = a['left_pct_at_retreat']
+        txt = (f"forced retreat: our ships fall below 50% health around day {a['disengage_from_day']} and start disengaging; "
+               f"expect the fleet to break off by emergency FTL (missing in action) around day {a_ret}, "
+               f"keeping ~{at['ours']}% while the enemy keeps ~{at['enemy']}%")
+        txt += (f" - the enemy would only be destroyed around day {d_die} if we stayed" if d_die != big
+                else f" - the enemy is not destroyed in {sim['days_simulated']} days")
+    elif first == d_ret and d_ret < a_die:
+        at = d['left_pct_at_retreat']
+        txt = (f"enemy breaks off: its ships fall below 50% health around day {d['disengage_from_day']}; expect it to "
+               f"withdraw (emergency FTL) around day {d_ret} rather than be destroyed, keeping ~{at['enemy']}%; we keep ~{at['ours']}%")
+    elif d_die <= a_die:
+        txt = f"we win: the enemy is destroyed around day {d_die}, we keep ~{a['left_pct']}% of our hit points"
+    else:
+        txt = f"we lose: our fleet is destroyed around day {a_die}, the enemy keeps ~{d['left_pct']}%"
+    if first > UNREALISTIC_FIGHT_DAYS:
+        txt += (f" - UNREALISTIC: day {first} is far beyond one battle; damage spreads unevenly, ships disengage, "
+                "reinforcements and repairs arrive first - treat this as a stalemate, not a result")
+    elif first > SLOW_FIGHT_DAYS:
+        txt += (f" - SLOW: no decision before day {first}; treat it as not decisive (disengagement, reinforcements and "
+                "repairs usually come first)")
+    return txt
+
+
+def _retreat_rules() -> dict | None:
+    """The disengage / emergency-FTL defines the simulation uses; None when the game files cannot be read (never assumed)."""
+    from .actions_design import _game_define
+    h, m = _game_define('SHIP_DISENGAGE_HEALTH_THRESHOLD'), _game_define('COMBAT_BASE_DAYS_UNTIL_EMERGENCY_FTL')
+    if h is None or m is None:
+        return None
+    return {'health': h, 'min_days': m}
 
 
 def _condition(g: dict) -> dict:
@@ -316,14 +373,14 @@ def _condition_text(c: dict) -> str:
     return ', '.join(f"{k[:-4]} {c[k]}%" for k in ('hull_pct', 'armor_pct', 'shields_pct') if k in c)
 
 
-def _repair_compare(ours: dict, enemy: dict) -> dict | None:
+def _repair_compare(ours: dict, enemy: dict, retreat: dict | None = None) -> dict | None:
     """For a damaged fleet (total < 90% or a layer < 75% of max): the same fight with our side at full hit points."""
     c = _condition(ours)
     if not c or (c.get('total_pct', 100) >= 90 and all(c[k] >= 75 for k in ('hull_pct', 'armor_pct', 'shields_pct') if k in c)):
         return None
-    now = _sim_verdict(_layered_fight(ours, enemy))
+    now = _sim_verdict(_layered_fight(ours, enemy, retreat=retreat))
     full = {**ours, **{k: ours.get(k + '_max') or ours.get(k) for k in ('hull', 'armor', 'shields')}}
-    sim = _layered_fight(full, enemy)
+    sim = _layered_fight(full, enemy, retreat=retreat)
     rv = _sim_verdict(sim)
     note = (f"we start damaged: {_condition_text(c)} of max - the simulation uses these current values; "
             f"now: {now}; at full repair: {rv}")
@@ -540,6 +597,18 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
             raise ValueError(f'舰队 {efid} 不在我方视野内（视野规则同 list_fleets_live：我方星系 +1 跳、我方舰队所在星系及相邻星系）。'
                              '这是视野问题，不是情报档；情报档不够时只会把构成标 unknown')
         add_enemy_fleet(efid)
+    if system_id is None and given:
+        # Minister 2421.03: enemy fleets at Sol were simulated without the captured starfortress next to them. When all the
+        # given fleets sit in one system with a hostile starbase, that system's defenses join the fight (as system_id would).
+        esys = {_combat_fleet_system(s, x) for x in given}
+        if len(esys) == 1 and None not in esys and '4294967295' not in esys:
+            from .actions_war import hostile_to_us
+            only = next(iter(esys))
+            sb_owner = (system_defenses(s, only).get('starbase') or {}).get('owner')
+            if sb_owner is not None and str(sb_owner) in {str(x) for x in hostile_to_us(s)}:
+                system_id = only
+                out['system_auto_included'] = (f'the enemy fleets are in {s._system_name(only)} ({only}) with a hostile starbase: '
+                                               'its starbase, platforms and any other hostile warfleets there are in the fight')
     if system_id is not None:
         ssid = str(int(system_id))
         if ssid not in vis:
@@ -559,6 +628,7 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
         g = d.pop('platforms_and_station', None)
         if g and ok:
             d['platforms_and_station'] = _strip(g)
+            g['can_retreat'] = False  # a starbase and its platforms never leave the system
             enemy_groups.append(g)
         elif g:
             d['platforms_and_station'] = {'ships': g['ships'], 'composition': 'unknown', 'visibility': why}
@@ -586,13 +656,28 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
                 m['count'] += v['count']
                 m['per_day'] += v['per_day']
         merged['evasion_avg'] = merged['evasion_avg'] / tot if tot else 0.0
-        sim = _layered_fight(ours, merged)
+        # pooled: with a starbase in the group the enemy side stays (its fleets may still withdraw - not split out)
+        merged['can_retreat'] = all(g.get('can_retreat', True) for g in enemy_groups)
+        retreat = _retreat_rules()
+        sim = _layered_fight(ours, merged, retreat=retreat)
         notes = _matchup_notes(ours, merged)
         verdict = _sim_verdict(sim)
         out['matchup'] = {'simulation': sim, 'verdict': verdict, 'why': notes}
+        if retreat:
+            out['matchup']['retreat_rules'] = {
+                'disengage_below_health': retreat['health'], 'emergency_ftl_after_days': retreat['min_days'],
+                'source': 'common/defines/00_defines.txt SHIP_DISENGAGE_HEALTH_THRESHOLD, COMBAT_BASE_DAYS_UNTIL_EMERGENCY_FTL',
+                'note': ('the game checks each ship: below 50% hull it may disengage each time it is hit (chance scales with the '
+                         'damage, SHIP_DISENGAGE_*; ship size combat_disengage_chance: corvettes / frigates more, battleships '
+                         'and titans less). A fleet whose ships have disengaged breaks off by emergency FTL (minister '
+                         '2421.03: two fleets went mia_emergency_ftl with no order). The simulation uses the pooled armor + hull '
+                         'share, so focused fire makes the first disengagements come earlier than retreat_day says.')}
+            if not merged['can_retreat']:
+                notes.append('enemy side includes a starbase / platforms: they never retreat; enemy fleets beside them may '
+                             'still withdraw (not modelled separately)')
         # Minister 2418: the simulation always started from current HP, but nothing said so, and military_power (below)
         # does not drop with damage. A damaged fleet gets the same fight at full repair next to it.
-        rep = _repair_compare(ours, merged)
+        rep = _repair_compare(ours, merged, retreat)
         if rep:
             notes.insert(0, rep['note'])
             out['matchup']['if_repaired'] = rep['if_repaired']
@@ -615,6 +700,11 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
                            "regen RATING (percent) modifiers - only the components' Daily Regen is simulated",
                            'point defense / flak interception of missiles and strike craft',
                            'approach / range closing and formation', 'combat timing assumes 10 ticks per day']
+    if enemy_groups and not out['matchup'].get('retreat_rules'):
+        out['not_modelled'].append('disengagement / forced retreat (the game defines could not be read)')
+    elif enemy_groups:
+        out['not_modelled'].append('per-ship disengage chances, friendly-territory x1.25, no-retreat doctrines / traits, '
+                                   'ships lost or damaged in the emergency jump (COMBAT_EMERGENCY_FTL_*)')
     return out
 
 

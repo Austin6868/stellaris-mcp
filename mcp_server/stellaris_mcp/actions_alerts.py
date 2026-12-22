@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import actions_economy, actions_events, actions_fleets, actions_reports, actions_war
 from .actions_core import _as_list_any, _f_float, action
-from .gamestate import missing_in_action
+from .gamestate import fleet_arrival, missing_in_action
 
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
@@ -1914,7 +1914,7 @@ def our_war_fleets(s) -> list:
                      'ships': len(_as_list_any(f.get('ships'))),
                      'system': 'in transit' if sysid == '4294967295' else s._system_name(sysid),
                      'destination': None if dest in ('4294967295', 'None', sysid) else s._system_name(dest),
-                     'arrives': gone['back_on'] if gone else (mm.get('path') or {}).get('date'), 'order': next(iter(f.get('current_order') or {}), None),
+                     'arrives': gone['back_on'] if gone else fleet_arrival(s.date, mm), 'order': next(iter(f.get('current_order') or {}), None),
                      'in_combat_with': opp,
                      'mia': gone['type'] if gone else None,
                      'hp': actions_combat.hp_status(s, fid) if f.get('ship_class') == 'shipclass_military' else None})

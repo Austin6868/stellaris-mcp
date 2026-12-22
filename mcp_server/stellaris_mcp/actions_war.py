@@ -1287,7 +1287,8 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
                 'blocked_by': [{'country_id': o, 'country': cname(o), 'systems_seen': len(v)} for o, v in blocked.items()],
                 'note': '没有不经过关闭边境的航道。办法：外交让对方开放边境（action_open_borders 由对方决定）/ 与其交战 / 走别的路'}
     out = {'reachable': True, 'jumps': len(path) - 1,
-           'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path]}
+           'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path],
+           'note': 'fewest jumps; the game routes by travel time and may take another way (move_fleet reports game_route)'}
     dst_owner = owners.get(str(to_system))
     if dst_owner and dst_owner in actions_fleets._at_war_with(s) | _hostile_owner_ids(s):
         out['destination'] = f'enemy / hostile system ({cname(dst_owner)}): reachable for warships; civilian orders there are refused'
@@ -1403,7 +1404,7 @@ def _offer_peace(ctx, country_id, dry_run: bool = False) -> dict:
 
 
 @action('list_ground_forces', '地面防御（只读）：我方每颗星球上的陆军（数量、血量、类型），已经登陆到我方星球的外国陆军，'
-        '以及载在外国舰船上的陆军（运兵舰，按所在星系，只列我方视野内）。招募用 list_army_options / recruit_army',
+        '以及载在外国舰船上的陆军（运兵舰，按所在星系，只列我方视野内）。our_transports = armies on our own transports, health per fleet. 招募用 list_army_options / recruit_army',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
     from collections import defaultdict
@@ -1417,6 +1418,7 @@ def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
     seen = _visible_systems(s, 1)
     ours = defaultdict(lambda: {'armies': 0, 'health': 0.0, 'max_health': 0.0, 'types': defaultdict(int)})
     landed, embarked = [], defaultdict(lambda: {'armies': 0, 'health': 0.0})
+    aboard = defaultdict(lambda: {'armies': 0, 'health': 0.0, 'max_health': 0.0})  # our armies on our transports, by fleet
     for aid, a in (s._section('army') or {}).items():
         if not isinstance(a, dict):
             continue
@@ -1435,6 +1437,12 @@ def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
             elif str(p.get('owner')) == me:
                 landed.append({'army_id': aid, 'owner': owner, 'type': a.get('type'), 'health': hp, 'planet_id': int(pid),
                                'planet': _planet_label(p)})
+        elif a.get('ship') is not None and owner == me:
+            # Minister 2392.04: the health of the armies on our own transports was not shown anywhere
+            o = aboard[str((ships.get(str(a.get('ship'))) or {}).get('fleet'))]
+            o['armies'] += 1
+            o['health'] += hp
+            o['max_health'] += mx
         elif a.get('ship') is not None and owner != me:
             sh = ships.get(str(a.get('ship'))) or {}
             fl = fleets.get(str(sh.get('fleet'))) or {}
@@ -1443,8 +1451,19 @@ def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
                 key = (owner, str(sh.get('fleet')), str(sysid))
                 embarked[key]['armies'] += 1
                 embarked[key]['health'] += hp
+    from .localisation import render
+    transports = []
+    for fid, o in sorted(aboard.items()):
+        fl = fleets.get(fid) or {}
+        sysid = ((fl.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
+        transports.append({'fleet_id': int(fid) if fid.isdigit() else fid, 'name': render(fl.get('name')) or fid,
+                           'system': 'in transit' if str(sysid) == '4294967295' else s._system_name(sysid),
+                           'armies': o['armies'], 'health': round(o['health']), 'max_health': round(o['max_health'])})
     return {
         'snapshot_date': s.date,
+        'our_transports': transports,
+        'our_transports_total': {'armies': sum(x['armies'] for x in transports), 'health': sum(x['health'] for x in transports),
+                                 'max_health': sum(x['max_health'] for x in transports)},
         'our_planets': [{'planet_id': int(pid), 'name': o.get('name'), 'armies': o['armies'], 'health': round(o['health']),
                          'max_health': round(o['max_health']), 'types': dict(o['types'])} for pid, o in ours.items()],
         'enemy_landed_on_our_planets': landed,

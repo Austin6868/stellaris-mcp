@@ -176,6 +176,68 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'target_planet_id': int(planet_id), 'dry_run': bool(dry_run)}
     if warnings:
         out['warnings'] = warnings
+    if out['ok'] and not dry_run and dst is not None:
+        # The game accepts a move and may drop it when its own pathing fails (minister 2392.04: Transport Fleet 17 came back
+        # ok + confirmed and sat idle at Bidiza with no order). The confirmation layer reads the fleet back (move_post_check).
+        try:
+            bfs = actions_war._route(s, src, dst)[0] if src is not None else None
+            out['post_check'] = {'check': 'move', 'fleet_id': int(fleet_id), 'dst': str(dst), 'append': bool(append),
+                                 'reasons': _move_drop_reasons(s, f, bfs), 'bfs': bfs}
+        except Exception:  # noqa: BLE001 - an extra check, never fail the order on it
+            pass
+    return out
+
+
+def _move_drop_reasons(s, f, path) -> list[str]:
+    """Likely reasons the game would drop a move order of fleet f along `path` (our BFS route), for the warning text."""
+    reasons = []
+    owners = _system_owners(s)
+    at_war = _at_war_with(s)
+    if path:
+        war_sys = [s._system_name(x) for x in path[1:] if str(owners.get(str(x))) in at_war]
+        if war_sys:
+            reasons.append(f'route passes systems of empires at war with us: {war_sys} (enemy starbases block / civilian '
+                           'pathing avoids them)')
+        try:
+            hz = actions_war._enemy_warfleets(s, {str(x) for x in path})
+        except Exception:  # noqa: BLE001
+            hz = []
+        if hz:
+            reasons.append(f'hostile fleets on the route: {[(h["name"], h["system"]) for h in hz]}')
+    icw = [x for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict)]
+    if icw:
+        reasons.append('the fleet is in combat (a move waits until the battle ends)')
+    return reasons
+
+
+def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, **_) -> dict:
+    """Read a move order back from the save: {} plus game_route / game_eta when the game holds it, order_dropped_warning when
+    the fleet has no order towards dst. Run by actions_core._with_confirmation on the snapshot taken after the order."""
+    from .gamestate import fleet_arrival
+    f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    mm = f.get('movement_manager') or {}
+    at = str((mm.get('coordinate') or {}).get('origin'))
+    nodes = (mm.get('path') or {}).get('node') if mm.get('state') not in (None, 'move_idle') else None  # idle: an old path
+    route = [str(((n.get('coordinate') or {}).get('origin'))) for n in _as_list_any(nodes) if isinstance(n, dict)]
+    targets = {str((mm.get('target_coordinate') or {}).get('origin')), str(((mm.get('target') or {}).get('coordinate') or {}).get('origin'))}
+    out = {}
+    if route:
+        out['game_route'] = [s._system_name(x) or x for x in route]
+        eta = fleet_arrival(s.date, mm)
+        if eta:
+            out['game_eta'] = eta
+        if bfs and [str(x) for x in bfs] != route:
+            out['route_note'] = (f'the game routes by travel time, find_route counts jumps: find_route said '
+                                 f'{[s._system_name(x) or x for x in bfs]}')
+    has_order = bool(f.get('current_order'))
+    kept = at == str(dst) or str(dst) in targets or (route and route[-1] == str(dst)) or (append and (has_order or bool(f.get('order'))))
+    if not kept:
+        why = list(reasons or ())
+        out['order_dropped_warning'] = (
+            'the game accepted the move but the fleet holds no order towards the target (' +
+            ('current order: ' + str(next(iter(f.get('current_order')))) if has_order else 'no current order') +
+            '). Likely: ' + ('; '.join(why) if why else 'cause unknown, TODO(RE)') +
+            '. Pick another route / clear the way and re-issue; if it moves after unpausing anyway, tell the tool maker')
     return out
 
 
@@ -215,9 +277,13 @@ _STANCES = {'passive': 0, 'aggressive': 1, 'evasive': 2}
 @action('set_fleet_stance', '【会改动游戏】设置舰队姿态——和舰队界面姿态按钮一样（游戏校验）。【坑】同一暂停里先 move_fleet 再改姿态，移动令会被取消（大臣 2410.06）——先改姿态再移动。aggressive = 主动攻击敌舰和敌方恒星基地；'
         'passive = 不主动交战（存档里不写 fleet_stance 就是它；游牧事件送的舰队默认被动）；evasive = 躲避战斗。'
         '舰队在敌方星系不开打时先检查这个',
-        params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'stance': 'aggressive / passive / evasive', 'dry_run': '只校验，默认 false',
-                'force': 'evasive 对军事舰队也照发（实测不生效，见说明），默认 false'})
-def _set_fleet_stance(ctx, fleet_ids, stance: str, dry_run: bool = False, force: bool = False) -> dict:
+        params={'fleet_ids': '舰队 ID（一个或 "a,b"）', 'fleet_id': 'same as fleet_ids (one fleet)', 'stance': 'aggressive / passive / evasive',
+                'dry_run': '只校验，默认 false', 'force': 'evasive 对军事舰队也照发（实测不生效，见说明），默认 false'})
+def _set_fleet_stance(ctx, fleet_ids=None, stance: str = None, dry_run: bool = False, force: bool = False, fleet_id=None) -> dict:
+    if fleet_ids is None:
+        fleet_ids = fleet_id  # minister 2392.04: {fleet_id} was refused as an unknown param
+    if fleet_ids is None:
+        raise ValueError('fleet_ids (or fleet_id) is required')
     if stance not in _STANCES:
         raise ValueError('stance 只能是 aggressive / passive / evasive')
     s = ctx.snapshot(120)
@@ -237,7 +303,10 @@ def _set_fleet_stance(ctx, fleet_ids, stance: str, dry_run: bool = False, force:
         r = pipe.request('fleet_stance', fleet_id=int(fid), stance=_STANCES[stance], dry_run=bool(dry_run))
         out.append({'fleet_id': fid, 'was': before, 'ok': bool(r.get('game_ok')), 'output': r.get('output'),
                     'already': before == stance})
-    res = {'results': out, 'dry_run': bool(dry_run)}
+    res = {'results': out, 'dry_run': bool(dry_run), 'ok': bool(out) and all(o.get('ok') for o in out),
+           'output': '; '.join(f"{o['fleet_id']}: {o.get('output') or '(no output)'}" for o in out)}
+    if not dry_run and any(not o.get('output') and not o.get('refused_by_tool') for o in out):
+        res['ok'] = False  # the bridge returns the game's text for every stance command; none = it did not run
     if all(o.get('already') for o in out):
         res['already_in_state'] = True  # 本来就是这个姿态：存档不会有变化，核对层别报"没变化"
     if out and all(o.get('refused_by_tool') for o in out):

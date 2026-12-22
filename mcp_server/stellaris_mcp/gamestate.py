@@ -88,6 +88,17 @@ def _days_until(now, then) -> int | None:
         return None
 
 
+def fleet_arrival(today, mm) -> str | None:
+    """Expected arrival date of a fleet (movement_manager): path.date while the fleet moves and the date lies ahead, else None.
+    An idle fleet keeps the date of its last path (minister 2392.07: Transport Fleet 17 idle at Bidiza showed "arrives 2390.09.01")."""
+    mm = mm if isinstance(mm, dict) else {}
+    if not mm.get('state') or mm.get('state') == 'move_idle':
+        return None
+    date = (mm.get('path') or {}).get('date')
+    left = _days_until(today, date)
+    return date if left is not None and left > 0 else None
+
+
 def missing_in_action(f: dict) -> dict | None:
     """{type, back_on} for a fleet that is off the map after a retreat, else None. The one place that decides this.
 

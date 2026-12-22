@@ -689,6 +689,36 @@ def _append_lost_orders(before_ids, after_snap, fleet_id) -> str | None:
             'replaced. Re-issue them and report this to the tool maker') if gone else None
 
 
+_POST_CHECKS = {'move': ('actions_fleets', 'move_post_check')}
+
+
+def _apply_post_check(ctx, res, snap=None) -> bool:
+    """Run the action's own read-back (res['post_check'] = {'check': <_POST_CHECKS key>, **args}) on the after-snapshot (a fresh
+    export when none is given) and merge its result into res. True when it reports the order as dropped (key ending in
+    '_dropped_warning'); a first miss is read again after 0.5 s (the command runs on the next frame)."""
+    spec = res.pop('post_check', None) if isinstance(res, dict) else None
+    if not isinstance(spec, dict) or spec.get('check') not in _POST_CHECKS:
+        return False
+    import importlib
+    import time
+    mod, fname = _POST_CHECKS[spec['check']]
+    check = getattr(importlib.import_module(f'{__package__}.{mod}'), fname)
+    args = {k: v for k, v in spec.items() if k != 'check'}
+    try:
+        r = check(snap if snap is not None else ctx.snapshot(0), **args)
+        if any(k.endswith('_dropped_warning') for k in r):
+            time.sleep(0.5)
+            r = check(ctx.snapshot(0), **args)
+    except Exception as e:  # noqa: BLE001 - an extra check, never fail the order on it
+        res['post_check_error'] = f'{type(e).__name__}: {e}'
+        return False
+    res.update(r)
+    dropped = any(k.endswith('_dropped_warning') for k in r)
+    if dropped:
+        res['confirmed'] = False
+    return dropped
+
+
 def _with_confirmation(fn, name, skip_verify_if=None):
     import functools
 
@@ -713,7 +743,10 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             # "confirmed", 2465) and costs two exports. Skip it and say so.
             res = fn(ctx, *args, **kwargs)
             _mark_write()  # ages the dump: see there
-            if isinstance(res, dict):
+            if isinstance(res, dict) and 'post_check' in res:
+                if not _apply_post_check(ctx, res):
+                    res['read_back_confirmed'] = res.get('read_back_confirmed') or 'the game holds the order (read back from a fresh save)'
+            if isinstance(res, dict) and 'order_dropped_warning' not in res:
                 read_back = res.pop('read_back_confirmed', None)
                 if read_back:
                     res['confirmed'] = True
@@ -734,8 +767,10 @@ def _with_confirmation(fn, name, skip_verify_if=None):
         res = fn(ctx, *args, **kwargs)
         if not isinstance(res, dict) or before is None:
             _age_dump()          # no comparison export follows: the next read must not reuse the pre-order dump
+            _apply_post_check(ctx, res)
             return res
         if res.get('refused_by_tool'):
+            res.pop('post_check', None)
             # The tool refused before sending any command (2423.07: outpost next to a fallen empire); comparing saves of a
             # running game would only show the game ticking and flag a false "it probably succeeded"
             return res
@@ -762,6 +797,8 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             if lost:
                 res['queue_replaced_warning'] = lost
         res['confirmed'] = bool(changes)
+        if _apply_post_check(ctx, res, asnap):
+            return res  # the order is gone: no "already in state" / read-back shortcut may confirm it
         read_back = res.pop('read_back_confirmed', None)
         if not changes and read_back:
             # The action read its own effect back from the game (answer_proposal: the row left the pending table)

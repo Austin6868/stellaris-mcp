@@ -30,7 +30,7 @@ except Exception:
     pass
 
 from stellaris_mcp import server  # noqa: E402
-from stellaris_mcp.gamestate import Snapshot, missing_in_action  # noqa: E402
+from stellaris_mcp.gamestate import Snapshot, fleet_arrival, missing_in_action  # noqa: E402
 from stellaris_mcp.localisation import render  # noqa: E402
 
 ME = "0"
@@ -117,7 +117,7 @@ def report(s) -> list:
             my_sys.add(sid)
             mm = f.get("movement_manager") or {}
             gone = missing_in_action(f)
-            eta = gone["back_on"] if gone else (mm.get("path") or {}).get("date")
+            eta = gone["back_on"] if gone else fleet_arrival(s.date, mm)  # an idle fleet keeps an old path date
             mine.append((fid, cls, len(_ids(f.get("ships"))), float(f.get("military_power") or 0), sid,
                          gone["type"] if gone else None, eta, combat(f), render(f.get("name"))))
     for sid, o in systems.items():
@@ -134,7 +134,7 @@ def report(s) -> list:
     # three months while at hull 1 / 40000; a siege needs the HP to show progress)
     from stellaris_mcp import actions_registry as A
     our_fighting = {str(x[0]) for x in mine if x[7]}
-    print("== our fleets ==")
+    print(f"== our fleets (hp from the save of {s.date}; it can lag the battle screen - combat_log has the game's damage log) ==")
     for fid, cls, n, p, sid, mia, eta, icw, nm in sorted(mine, key=lambda x: -x[3]):
         tag = f" MIA({mia})" if mia else ""
         fight = f" IN COMBAT with {icw}" if icw else ""

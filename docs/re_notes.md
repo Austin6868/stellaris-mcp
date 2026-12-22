@@ -3080,3 +3080,20 @@ from our three other science ships. The same ship was told "There is no route" f
   jump, against `HYPERLANE_WINDUP = 150` micro updates (15 days base): windup modifiers and in-lane time are TODO(RE).
   The trip is slow because of sublight crossings, not a slow ship. Action `fleet_travel` (actions_design.fleet_travel)
   shows this; defines are read from the game files, never assumed. Tests: tests/unit/test_minister_gaps_2418.py.
+
+## 2026-12-22 Minister gap 2418.07: fleet HP in combat_assessment, shipyard repair rule (unit-tested + run on the save)
+- combat_assessment already simulated from current hull / armor / shields; it just never said so. `ours.condition` now
+  gives hull / armor / shields / total % of max. When we start below 90% total or a layer below 75%, `why` opens with the
+  damage and `matchup.if_repaired` re-runs the simulation at full HP ("repair first" when the outcome changes). Fleet
+  1514 on the save: hull 38 / armor 2 / shields 100 / total 59%; loses ~day 32 now, ~day 63 at full repair.
+  `power_check.note`: military_power does not drop with damage.
+- Repair rule, static from the game files (localisation 4.6.2): concept_shipyard_repairs = ships "in orbit of, or docked
+  with, allied starbases and shipyards" get hull / armor regen rating +40, out of combat only; concept_regeneration =
+  1 rating point = 0.01% of max per day and +400% repair out of combat (defines OUT_OF_COMBAT_*_REGEN_MULT = 5). Hence
+  ~2% of max per day before building mults (starbase building orbit_modifier ship_repair_hull_mult 0.3). Static modifier
+  ship_orbit_repair (+0.4) is "applied when the ship is orbiting a planet where repairs are possible".
+  STARBASE_SELF_REPAIR_TIMER_DAYS = 30 is for the station itself; any delay for ships is TODO(RE).
+- Contradiction seen on the save: fleets 1514 and 727 idle in orbit of the planet our starbase orbits (1514: starhold 69,
+  Procyon A), damaged 358 days ago, still hull 38% / armor 2%. By the rule they should be full after ~50 days. Why the
+  engine does not repair them is unknown (TODO(RE)). repair_status now gives repair_expected / repair_reason /
+  expected_full_in_days and a `warning` when the HP contradicts the rule. Tests: tests/unit/test_minister_gaps_2418.py.

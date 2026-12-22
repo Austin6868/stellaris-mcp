@@ -631,7 +631,8 @@ def planet_deficit_costs(s) -> dict:
                       'planets that produce it; the rate is a galaxy setting'}
 
 
-@action('deficit_costs', '行星缺口物流费（只读）：预算里的 planet_resource_deficit（每月贸易值）按星球 / 资源拆开——某殖民地本地某资源产出 < 本地消耗，'
+@action('deficit_costs', 'Planetary Deficits budget line broken down per planet and resource (read-only): which colonies cause the '
+        'trade-value "Planetary Deficits" cost and how much each. 行星缺口物流费（只读）：预算里的 planet_resource_deficit（每月贸易值）按星球 / 资源拆开——某殖民地本地某资源产出 < 本地消耗，'
         '缺口要从帝国其他地方运来，每单位按资源收贸易值（能量 / 矿物 / 食物 0.125，消费品 0.25，合金 0.5，战略资源 1.25）',
         params={'max_age_s': '快照最大陈旧秒数，默认 120'})
 def _deficit_costs(ctx, max_age_s: float = 120) -> dict:

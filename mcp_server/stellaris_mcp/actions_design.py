@@ -479,3 +479,132 @@ def _list_shipyards(ctx, fleet_ids=None) -> dict:
             'next': 'list_fleet_upgrades {starbase_id} (dry run per fleet), then upgrade_fleet; a refit happens at that starbase',
             'note': ('fewest-jumps route (the game routes by travel time); days_est = hyperlane length x days per length unit '
                      'measured on our moving fleets (includes wind-up), an estimate - move_fleet reports the game ETA')}
+
+
+def size_max_speed() -> dict:
+    """ship size -> max_speed from common/ship_sizes (@speed_* resolved), plus its own ship_speed_mult /
+    ship_base_speed_mult (e.g. federation hulls)."""
+    if 'size_speed' in actions_combat._CACHE:
+        return actions_combat._CACHE['size_speed']
+    out = {}
+    for k, b in actions_combat._game_file_blocks('ship_sizes'):
+        if 'max_speed' not in b:
+            continue
+        mod = b.get('modifier') if isinstance(b.get('modifier'), dict) else {}
+        out[k] = {'max_speed': actions_combat._num(b.get('max_speed')),
+                  'base_mult': actions_combat._num(mod.get('ship_base_speed_mult', 0)),
+                  'speed_mult': actions_combat._num(mod.get('ship_speed_mult', 0))}
+    actions_combat._CACHE['size_speed'] = out
+    return out
+
+
+_SPEED_KEYS = ('ship_base_speed_mult', 'ship_speed_mult')
+
+
+def design_speed(s, did) -> dict:
+    """Speed estimate of one design from game files: ship size max_speed x (1 + base mults) x (1 + speed mults).
+    Only the design's own parts and hull count; empire-wide modifiers (techs, traditions, auras) are left out."""
+    comps, size = actions_combat._design_components(actions_combat._design(s, did))
+    sz = size_max_speed().get(size) or {}
+    base = sz.get('max_speed')
+    parts = {}
+    bm, sm = sz.get('base_mult', 0.0), sz.get('speed_mult', 0.0)
+    for c in comps:
+        mod = (actions_combat.components().get(c) or {}).get('modifier') or {}
+        hit = {k: mod[k] for k in _SPEED_KEYS if mod.get(k)}
+        if hit:
+            p = parts.setdefault(c, {**hit, 'count': 0})
+            p['count'] += 1
+            bm += hit.get('ship_base_speed_mult', 0.0)
+            sm += hit.get('ship_speed_mult', 0.0)
+    est = round(base * (1 + bm) * (1 + sm), 1) if base is not None else None
+    return {'ship_size': size, 'size_max_speed': base, 'speed_parts': parts, 'base_speed_mult': round(bm, 3),
+            'speed_mult': round(sm, 3), 'speed_est': est}
+
+
+def fleet_speed_breakdown(s, fid) -> dict:
+    from .localisation import render
+    fl = (s._section('fleet') or {}).get(str(fid)) or {}
+    SH = s._section('ships') or {}
+    groups: dict = {}
+    for sid in _as_list_any(fl.get('ships')):
+        sh = SH.get(str(sid))
+        if not isinstance(sh, dict):
+            continue
+        impl = sh.get('ship_design_implementation') or {}
+        did = impl.get('design')
+        up = impl.get('upgrade')
+        if up is not None and str(up) not in ('4294967295', 'None') and actions_combat._design(s, up):
+            did = up
+        g = groups.get(str(did))
+        if g is None:
+            d = actions_combat._design(s, did)
+            g = groups[str(did)] = {'design_id': int(did) if str(did).isdigit() else did, 'design': render(d.get('name')),
+                                    **design_speed(s, did), 'count': 0, 'ship_ids': [], 'save_speeds': []}
+        g['count'] += 1
+        g['ship_ids'].append(int(sid))
+        if _f_float(sh.get('speed')) > 0:
+            g['save_speeds'].append(round(_f_float(sh.get('speed')), 3))
+    rows = sorted(groups.values(), key=lambda g: (g['speed_est'] is None, g['speed_est'] or 0))
+    for g in rows:
+        g['save_speeds'] = sorted(set(g['save_speeds']))[:5]
+        if not g['save_speeds']:
+            del g['save_speeds']
+    known = [g for g in rows if g['speed_est'] is not None]
+    out = {'fleet_id': int(fid), 'name': render(fl.get('name')), 'ships': sum(g['count'] for g in rows), 'groups': rows}
+    from .gamestate import missing_in_action
+    gone = missing_in_action(fl)
+    if gone:
+        from .actions_alerts import MIA_ALARM
+        out['mia'] = {'type': gone['type'], 'what': MIA_ALARM.get(gone['type'], gone['type']), 'return_date': gone['back_on'],
+                      'note': ('the save marks this fleet missing in action: the game moves it home by itself until '
+                               'return_date; its pace does not follow the design speeds (MIA travel speed TODO(RE)), and '
+                               'split_fleet / refit wait until it is back')}
+    if known:
+        cap = known[0]['speed_est']
+        slow = [g for g in known if g['speed_est'] == cap]
+        rest = [g for g in known if g['speed_est'] > cap]
+        out['speed_est'] = cap
+        out['slowest'] = [{'design': g['design'], 'design_id': g['design_id'], 'ship_size': g['ship_size'],
+                           'count': g['count'], 'speed_est': cap} for g in slow]
+        if rest:
+            nxt = rest[0]['speed_est']
+            fb = round(nxt / cap, 2) if cap else None
+            n = sum(g['count'] for g in slow)
+            ids = [i for g in slow for i in g['ship_ids']]
+            out['without_slowest'] = {'speed_est': nxt, 'faster_by': fb, 'ships_left': sum(g['count'] for g in rest)}
+            if fb is not None and fb < 1.1:
+                out['verdict'] = (f'no design holds this fleet back: removing the slowest {n} ship(s) gains only x{fb}; '
+                                  'the cause of slow travel is elsewhere' + (' (see mia)' if gone else
+                                                                            ' (move_fleet game_eta / route_note, fleet_arrival)'))
+            else:
+                out['verdict'] = f'{n} ship(s) cap the fleet; without them it moves ~x{fb}'
+                out['levers'] = [f"split_fleet: move ship_ids {ids[:12]}{' ...' if len(ids) > 12 else ''} into their own fleet",
+                                 'refit (list_fleet_upgrades / upgrade_fleet) to a design with a better thruster, if design_options shows one']
+        else:
+            out['verdict'] = 'every design in this fleet has the same speed estimate: no design holds it back'
+    return out
+
+
+@action('fleet_speed', 'Fleet speed breakdown (read-only): why a fleet is slow. Per fleet of ours, ships grouped by design with ship '
+        'size, base max speed (game files), thruster / afterburner speed modifiers and a relative speed estimate; the slowest '
+        'group caps the fleet (a fleet moves at its slowest ship), with the speed without it and the levers (split_fleet, refit). '
+        '舰队航速分解：哪种船拖慢了舰队',
+        params={'fleet_id': 'one fleet (default = all our military fleets)'})
+def _fleet_speed_action(ctx, fleet_id=None) -> dict:
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    if fleet_id is None:
+        fleets = [str(f['fleet_id']) for f in s.fleets_of(me) if f.get('class') == 'shipclass_military']
+    else:
+        fleets = [str(int(fleet_id))]
+        if fleets[0] not in {str(f['fleet_id']) for f in s.fleets_of(me)}:
+            return {'error': f'fleet {fleet_id} is not one of ours'}
+    rows = [fleet_speed_breakdown(s, f) for f in fleets]
+    rows.sort(key=lambda r: ('without_slowest' not in r, -(r.get('without_slowest') or {}).get('faster_by', 0)))
+    return {'snapshot_date': s.date, 'fleets': rows,
+            'note': ('speed_est = ship size max_speed x (1 + ship_base_speed_mult) x (1 + ship_speed_mult) from the design\'s '
+                     'own parts and hull - a relative estimate: empire-wide speed modifiers (techs, traditions, edicts, auras, '
+                     'size-specific modifiers) are not counted and apply to every ship; how the game stacks the two mults is '
+                     'TODO(RE), unverified. save_speeds = the save\'s current sublight speed while moving (ramps up after wind-up), '
+                     'not the top speed. A fleet moves at its slowest ship.')}

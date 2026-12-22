@@ -278,6 +278,12 @@ class Snapshot:
             raise KeyError(f'没有 id={cid} 的国家')
         return cid, c
 
+    def country_or_empty(self, cid) -> dict:
+        """The block of another country, {} when the save no longer has it: a country that died or was absorbed stays
+        in war participant lists and stored records (minister 2411: Othari 16777225 vanished, the stall hook raised)."""
+        c = self.countries().get(str(cid)) if cid is not None else None
+        return c if isinstance(c, dict) else {}
+
     def _relations(self, cid: str) -> list[dict]:
         _, c = self.country(cid)
         return [r for r in _as_list((c.get('relations_manager') or {}).get('relation')) if isinstance(r, dict)]

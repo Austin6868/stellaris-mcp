@@ -2014,7 +2014,7 @@ def track_sightings(s) -> dict:
     vis = actions_combat._vision(s)
     F = s._section('fleet') or {}
     for cid in actions_fleets._at_war_with(s):
-        _, c = s.country(cid)
+        c = s.country_or_empty(cid)
         for x in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
             fid = str(x.get('fleet')) if isinstance(x, dict) else None
             f = F.get(fid) or {}
@@ -2043,7 +2043,7 @@ def entry_points(s, top: int = 5) -> list:
             g['since'] = r['date']
         if _days(r['date']) > _days(g['last']):
             g['last'] = r['date']
-    rows = [{'country': render((s.country(c)[1] or {}).get('name')) or c, 'system': s._system_name(sy),
+    rows = [{'country': render(s.country_or_empty(c).get('name')) or c,'system': s._system_name(sy),
              'system_id': int(sy) if sy.isdigit() else sy, 'sightings': g['n'], 'since': g['since'], 'last': g['last'],
              'ships_typical': sorted(g['ships'])[len(g['ships']) // 2]}
             for (c, sy), g in groups.items()]

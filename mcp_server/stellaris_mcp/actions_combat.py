@@ -359,7 +359,7 @@ def _vision(s) -> set:
 
 def _can_see_details(s, owner: str) -> tuple:
     """(composition visible?, reason). Empires: military intel tier >= 2; other country types have no intel system."""
-    _, c = s.country(owner)
+    c = s.country_or_empty(owner)
     if (c or {}).get('type') not in ('default', 'fallen_empire', 'awakened_fallen_empire'):
         return True, 'non-empire (no intel system): visible when in sight'
     val = actions_diplomacy._intel_on(s, owner)
@@ -407,7 +407,7 @@ def system_defenses(s, sid: str, owner_hint: str | None = None) -> dict:
     for fid in station_fleets:
         ships += _fleet_ships(s, fid)
     for o in dict.fromkeys(x for x in (owner, (out.get('starbase') or {}).get('save_owner')) if x):
-        _, oc = s.country(o)
+        oc = s.country_or_empty(o)
         for x in _as_list_any(((oc or {}).get('fleets_manager') or {}).get('owned_fleets')):
             fid = str(x.get('fleet')) if isinstance(x, dict) else None
             f = F.get(fid) or {}
@@ -480,7 +480,7 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
         esys = _combat_fleet_system(s, efid)
         ok, why = _can_see_details(s, owner) if owner else (False, 'unknown owner')
         f = F.get(efid) or {}
-        base = {'fleet_id': int(efid), 'owner': owner, 'owner_name': render((s.country(owner)[1] or {}).get('name')) if owner else None,
+        base = {'fleet_id': int(efid), 'owner': owner, 'owner_name': render(s.country_or_empty(owner).get('name')) if owner else None,
                 'system': s._system_name(esys), 'ships': len(_fleet_ships(s, efid)), 'military_power': round(_f_float(f.get('military_power'))),
                 **(extra or {})}
         if ok:

@@ -586,8 +586,15 @@ _LEADER = '#leader'       # our own marker for a leader reached through `ruler`;
 _PLANET = '#planet'       # the same for a planet reached through `capital` (the save's scope type for planets: not seen yet)
 _CONTACT = '#contact'     # the other side of a first contact of ours before we have met: it has only the contact's name
 _FIRST_CONTACT = 'first_contact'   # scope type seen in the save of 2224 (first_contact.5010: { type=first_contact id=5 })
+# A saved target that is a situation (unrest.4055 `revolt_situation`, minister 2411). The save's type string for a
+# situation has never been seen (no save held such a popup): a type starting with 'situation', or one we do not know
+# whose id is a situation of the save's `situations` section, is read as one. TODO(RE): confirm the type string.
+_SITUATION = '#situation'
+_SAVE_TYPES = frozenset(('country', 'ship', 'fleet', 'galactic_object', 'planet', 'colony', _FIRST_CONTACT, 'pop',
+                         'leader', 'species', 'army', 'starbase', 'megastructure', 'war', 'federation', 'sector',
+                         'design', 'archaeological_site', 'espionage_operation', 'agreement', 'deposit', 'pop_group'))
 _KIND_OF = {'country': 'country', 'ship': 'ship', 'fleet': 'fleet', 'galactic_object': 'system', _LEADER: 'leader',
-            _PLANET: 'planet', _CONTACT: 'first contact', 'planet': 'planet', 'colony': 'planet'}
+            _PLANET: 'planet', _CONTACT: 'first contact', 'planet': 'planet', 'colony': 'planet', _SITUATION: 'situation'}
 # gendered words of a leader, (male, female), English only; the game's word for any other gender: not known, not guessed
 _PRONOUNS = {'gethisher': ('his', 'her'), 'getherhis': ('his', 'her'), 'getshehe': ('he', 'she'),
              'gethimher': ('him', 'her'), 'getherhim': ('him', 'her'),
@@ -723,7 +730,7 @@ class TextScope:
         self.location = location.lower().split('.') if isinstance(location, str) else []
         self.facts, self.event_type = facts if isinstance(facts, dict) else None, event_type
         self.me = str(snap.player_country_id())
-        self.this = self._obj(self.scope) or ('', '')     # ('', '') = a scope whose kind we do not know
+        self.this = self._as_situation(self._obj(self.scope)) or ('', '')   # ('', '') = a scope whose kind we do not know
         self.notes: dict[str, str] = {}
         self._fleets: set[str] | None = None
         self._known: set[str] | None = None
@@ -737,7 +744,7 @@ class TextScope:
         node, depth = self.scope, 0
         while isinstance(node, dict) and depth < 8:       # the top level first: it is the innermost scope
             for t in _listed(node.get('saved_event_target')):
-                o = self._obj(t)
+                o = self._as_situation(self._obj(t))
                 if o and isinstance(t.get('name'), str):
                     self.targets.setdefault(t['name'].lower(), o)
             node, depth = node.get('from'), depth + 1
@@ -747,6 +754,38 @@ class TextScope:
         if isinstance(node, dict) and isinstance(node.get('type'), str) and node.get('id') is not None:
             return node['type'], str(node['id'])
         return None
+
+    def situation(self, sid: str) -> dict | None:
+        v = ((self.snap._section('situations') or {}).get('situations') or {}).get(str(sid))
+        return v if isinstance(v, dict) else None
+
+    def _as_situation(self, o: tuple[str, str] | None) -> tuple[str, str] | None:
+        if o is None or o[0] == _SITUATION:
+            return o
+        t, i = o
+        if (t.startswith('situation') or t not in _SAVE_TYPES) and self.situation(i) is not None:
+            return _SITUATION, i
+        return o
+
+    def situation_parties(self) -> list[str]:
+        """Country ids the popup's situations are about besides us: each saved situation's owner and the owner of the
+        planet it targets (the revolt's victim). For act-of-war warnings; the window names them."""
+        out: list[str] = []
+        for t, i in [self.this, *self.targets.values()]:
+            sit = self.situation(i) if t == _SITUATION else None
+            if sit is None:
+                continue
+            cands = [sit.get('country')]
+            tg = self._obj(sit.get('target'))
+            if tg and tg[0] == 'planet':
+                pl = (self.snap._section('planets').get('planet') or {}).get(tg[1])
+                cands.append(pl.get('owner') if isinstance(pl, dict) else None)
+            elif tg and tg[0] == 'country':
+                cands.append(tg[1])
+            for c in cands:
+                if c is not None and str(c) not in (self.me, _NULL_ID) and str(c) not in out:
+                    out.append(str(c))
+        return out
 
     def _ours(self) -> set[str]:
         if self._fleets is None:
@@ -790,6 +829,23 @@ class TextScope:
             if link == 'fleet':
                 return 'fleet', fid
             t, i = 'fleet', fid                            # owner / solar_system of a ship = those of its fleet
+        if t == _SITUATION:
+            # situations.situations[id] = { type country target={ type=planet id=658 } ... } (2411.07 save). The window
+            # names the situation's owner and its target, so they are named whether met or ours, like the `from` country.
+            sit = self.situation(i)
+            if sit is None:
+                return None
+            if link == 'owner' and sit.get('country') is not None:
+                self._from_countries.add(str(sit['country']))
+                return 'country', str(sit['country'])
+            tg = self._obj(sit.get('target'))
+            if link == 'target' and tg:
+                if tg[0] == 'planet':
+                    return _PLANET, tg[1]
+                if tg[0] == 'country':
+                    self._from_countries.add(tg[1])
+                    return tg
+            return None
         if t == _FIRST_CONTACT:
             # first_contacts.contacts[id] = { owner country name leader ... }; only our own study is ours to read
             fc = self._contact(i)
@@ -818,7 +874,7 @@ class TextScope:
             f = self.snap._section('fleet').get(i)
             origin = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin') if isinstance(f, dict) else None
             return ('galactic_object', str(origin)) if origin is not None else None
-        if link in _SYSTEM_LINKS and t == _PLANET:      # only reached through a capital we may name
+        if link in _SYSTEM_LINKS and t == _PLANET:      # only reached through a capital we may name / a situation's target
             pl = (self.snap._section('planets').get('planet') or {}).get(i)
             origin = (pl.get('coordinate') or {}).get('origin') if isinstance(pl, dict) else None
             return ('galactic_object', str(origin)) if origin is not None else None
@@ -887,7 +943,7 @@ class TextScope:
         if t == _CONTACT:     # the name the First Contact panel lists it under ("Lambda Aliens"), not the country's
             fc = self._contact(i)
             return (render(fc.get('name')) or None) if fc else None
-        if t == _PLANET:      # only reached through our own capital
+        if t == _PLANET:      # only reached through a capital we may name or the target of a situation the window names
             pl = (self.snap._section('planets').get('planet') or {}).get(i)
             return (render(pl.get('name')) or None) if isinstance(pl, dict) else None
         return None

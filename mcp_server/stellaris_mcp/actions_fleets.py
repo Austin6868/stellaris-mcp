@@ -254,7 +254,9 @@ def _at_war_with(s) -> set:
             out.update(dfn)
         elif me in dfn:
             out.update(att)
-    return out
+    # a participant that died or was absorbed stays listed in the war block (minister 2411: Othari 16777225)
+    alive = s.countries()
+    return {c for c in out if c in alive}
 
 
 @action('park_fleet', '【会改动游戏】把舰队（多用于运兵舰）停到某颗星球轨道并设为被动姿态——不追敌、不逃跑（躲避姿态的运兵舰会往敌方出口跳点跑，大臣 2411 报）',

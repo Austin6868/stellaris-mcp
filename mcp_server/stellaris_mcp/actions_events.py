@@ -49,6 +49,67 @@ def _snap_at_hand(ctx):
         return None
 
 
+_ACT_OF_WAR = 'act of war'     # unrest.4055.A.tooltip "This may be considered an act of war." (English text only)
+
+
+def _act_of_war_party(s, cid: str, war: set) -> dict:
+    """What backing a revolt against country `cid` can pull us into: whether we are at war with it already, its overlord,
+    defensive pacts and federation. Relations only for a country we have met (the diplomacy screen shows them); an unmet
+    one gets its name only (the window names it)."""
+    from .localisation import render
+    me, known = str(s.player_country_id()), {str(x) for x in s.known_country_ids()}
+    c = s.country_or_empty(cid)
+    row = {'country_id': int(cid), 'name': render(c.get('name')) or None, 'at_war_with_us': cid in war}
+    if cid not in known:
+        row['relations'] = 'not met: unknown'
+        return row
+
+    def name(x):
+        x = str(x)
+        if x == me:
+            return 'us'
+        return (render(s.country_or_empty(x).get('name')) or None) if x in known else 'a country we have not met'
+    rels = (c.get('relations_manager') or {}).get('relation')
+    rels = rels if isinstance(rels, list) else [rels] if isinstance(rels, dict) else []
+    lord = c.get('overlord')
+    if lord is not None and str(lord) != '4294967295':
+        row['overlord'] = {'country_id': int(lord), 'name': name(lord), 'at_war_with_us': str(lord) in war}
+    row['defensive_pacts'] = [{'country_id': int(r['country']), 'name': name(r['country']),
+                               'at_war_with_us': str(r['country']) in war}
+                              for r in rels if isinstance(r, dict) and r.get('defensive_pact') == 'yes' and r.get('country') is not None]
+    fed = (s._section('federation') or {}).get(str(c.get('federation'))) if c.get('federation') is not None else None
+    if isinstance(fed, dict):
+        mem = fed.get('members')
+        mem = mem if isinstance(mem, list) else [mem] if mem is not None else []
+        row['federation'] = {'name': render(fed.get('name')) or None,
+                             'members': [{'country_id': int(m), 'name': name(m), 'at_war_with_us': str(m) in war}
+                                         for m in mem if str(m) != str(cid)]}
+    return row
+
+
+def _act_of_war_warning(snap, ts, opts: list) -> dict | None:
+    """Minister 2411: backing a revolt (unrest.4055 option A, tooltip 'This may be considered an act of war') started a war
+    against the planet's owner and everyone bound to it. Marks such options `act_of_war` and names who is on the other side."""
+    hits = [o for o in opts if any(_ACT_OF_WAR in str(t).lower() for t in (o.get('tooltip') or []))]
+    if not hits:
+        return None
+    for o in hits:
+        o['act_of_war'] = True
+    out = {'options': [o['index'] for o in hits],
+           'text': 'choosing this may start a war against the parties below and whoever is bound to them; '
+                   'answer_event refuses it unless accept_danger=true'}
+    if snap is None or ts is None:
+        out['against'] = 'unknown: no snapshot that holds this popup'
+        return out
+    try:
+        from .actions_fleets import _at_war_with
+        war = _at_war_with(snap)
+        out['against'] = [_act_of_war_party(snap, c, war) for c in ts.situation_parties()] or 'unknown: the popup names no situation'
+    except Exception as e:  # noqa: BLE001
+        out['against'] = f'unknown: {type(e).__name__}: {e}'
+    return out
+
+
 def _popup_view(p: dict, facts: dict | str | None = None, snap=None, keep_hidden: bool = False) -> dict:
     """One list_popups row. `facts` = events_db.country_facts of our country (picks the description variant, feeds the
     scripted-loc commands); `snap` = a snapshot that holds this popup: the [Scope.Function] commands of the text are then
@@ -130,6 +191,9 @@ def _popup_view(p: dict, facts: dict | str | None = None, snap=None, keep_hidden
         out['options'] = opts
         if ts.notes:        # a command left as written whose scope can still be named
             out['scopes'] = dict(ts.notes)
+    aow = _act_of_war_warning(snap, ts, out['options'])
+    if aow:
+        out['act_of_war_warning'] = aow
     left = events_db.unresolved_commands(
         out.get('title'), out.get('desc'), [v.get('text') for v in out.get('desc_variants') or []],
         [[o.get('text'), o.get('tooltip'), [v.get('text') for v in o.get('name_variants') or []]] for o in out['options']])
@@ -206,7 +270,10 @@ def auto_answer_notification(ctx, popup: dict) -> dict:
         'left out). [Scope.GetName]-style commands of the text are resolved in the popup\'s own scope (names of our objects, '
         'of systems, of countries we have met; scripted loc for our country); one that cannot be resolved stays as '
         'written, `scopes` then names what it talks about when that is known, and `unresolved` lists every command still raw '
-        '(a planet that is not ours is never named). Needs a snapshot that holds the popup: one '
+        '(a planet that is not ours is never named, except the target of a situation the window names). '
+        'act_of_war_warning: options whose tooltip says they may be an act of war, and who is on the other side (the '
+        'situation owner / target owner, at war with us already, overlord, defensive pacts, federation). '
+        'Needs a snapshot that holds the popup: one '
         'export when the snapshot at hand predates a popup whose text has such commands. '
         'Options: the game reports which ones its window shows (shown_source "game"). Without that list (first-contact '
         'windows) they come from the event script\'s own trigger / allow for our country (shown_source "script"): hidden '
@@ -250,7 +317,8 @@ def _list_popups(ctx) -> dict:
         params={'player_event_id': 'list_popups 返回的 player_event_id',
                 'option': '选项 index（整数），或选项内部名 / 文本里的一段（必须唯一匹配）',
                 'force': 'skip the shown-in-the-window check (the game\'s own validation still applies), default false',
-                'accept_danger': '选项带 DANGER（如接受机械堕落帝国的接种）时工具默认拒绝；true = 皇帝明确要选它',
+                'accept_danger': '选项带 DANGER（如接受机械堕落帝国的接种）或 act_of_war（tooltip says it may be an act of war: '
+                                 'backing a revolt, see act_of_war_warning）时工具默认拒绝；true = 皇帝明确要选它',
                 'resume': 'the caller\'s explicit request to continue the game after the answer (same as calling unpause afterwards): '
                           'unpauses only when the answer worked, no popup is left open and the game is paused. Default false: a game '
                           'that was paused stays paused (see paused_after / open_popups_after in the result)'})
@@ -289,6 +357,11 @@ def _answer_event(ctx, player_event_id: int, option, force: bool = False, accept
             raise ValueError(f'选项 "{option}" 匹配到 {len(hits)} 个：{[(o["index"], o["key"]) for o in hits]}；请用 index')
         idx = hits[0]['index']
     pick = next((o for o in all_opts if o['index'] == idx), None)
+    if pick and pick.get('act_of_war') and not accept_danger:
+        return {'ok': False, 'refused_by_tool': True, 'event': view['event'], 'option': pick,
+                'act_of_war_warning': view.get('act_of_war_warning'),
+                'output': 'refused: this option may be taken as an act of war (see act_of_war_warning)',
+                'hint': 'pick another option, or accept_danger=true if the emperor wants the war with everyone listed'}
     if pick and pick.get('DANGER') and not accept_danger:
         # force only skips the "shown in the UI" check; a dangerous option needs its own explicit flag
         return {'ok': False, 'refused_by_tool': True, 'event': view['event'], 'option': pick,

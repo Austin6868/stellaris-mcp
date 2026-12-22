@@ -10,6 +10,7 @@ from . import config
 # last quote that is followed by nothing or by a comment, so quotes and '#' inside the text survive.
 _LINE = re.compile(r'^\s*([^\s#":]+):\d*\s*"(.*)"\s*(?:#.*)?$')
 _VAR = re.compile(r'\$([A-Za-z0-9_|]+)\$')
+_BRACKET = re.compile(r'\[([A-Za-z0-9_:.]+)\]')
 
 
 @lru_cache(maxsize=4)
@@ -152,6 +153,19 @@ def _render_node(obj, depth, R) -> str:
         return m.group(0)
 
     text = _VAR.sub(sub, text)
+    if vs and '[' in text:
+        # a name made in script stores its bracket commands as variables: war 150994944 (2411.08) name = { key =
+        # NAME_WAR_OF_REVOLT "The [Root.Target.GetName] Uprising" variables = { { key = "Root.Target.GetName" value = {
+        # key = HUMAN2_PLANET_Euterpe } } } }; matched case-insensitively, as the game reads scope names
+        low = {k.lower(): k for k in vs}
+
+        def bsub(m):
+            name = m.group(1) if m.group(1) in vs else low.get(m.group(1).lower())
+            if name is None:
+                return m.group(0)
+            used.add(name)
+            return R(vs[name], depth + 1)
+        text = _BRACKET.sub(bsub, text)
     for _ in range(_MAX_DEPTH):  # "$OTHER_KEY$" left over = a reference to another localisation line
         followed = _VAR.sub(_follow, text)
         if followed == text:

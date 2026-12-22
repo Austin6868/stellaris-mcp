@@ -2934,3 +2934,14 @@ from our three other science ships. The same ship was told "There is no route" f
   binary search over [-1000, 20000]), filled jobs x untriggered job `country_modifier.country_naval_cap_add`,
   implied multiplier, change since the last recorded month (`%LOCALAPPDATA%\stellaris_mcp\naval_history.json`).
   Built and unit-tested; not yet run live.
+
+## 2026-12-22 naval_capacity_breakdown: named "other" sources (static, save + game files)
+- `other_sources` / `other_sources_total` / `other_sources_unresolved` / `unexplained` split the probed additions beyond
+  jobs. Game files: every definition under technology, traditions, ascension_perks, governments/civics, starbase_modules,
+  starbase_buildings, megastructures, traits, relics, static_modifiers holding `country_naval_cap_add`, split into fixed
+  blocks and triggered ones (a block with potential / trigger or named triggered_*; the definition's own top-level potential
+  is a build condition and does not count). Save: tech_status technology/level are parallel lists (repeatable level x
+  per-level value; whether `level` counts finished levels only is not verified), traditions, ascension_perks, civics +
+  origin, seated councillors' traits (councilor_modifier only), our starbases' modules / buildings (has_starbase_building
+  conditions checked on the same starbase, e.g. anchorage +3 with naval_logistics_office), owned megastructures by type,
+  relics, timed modifiers. Other conditions are listed, not evaluated. Unit-tested; ran on a 2390 dump without errors.

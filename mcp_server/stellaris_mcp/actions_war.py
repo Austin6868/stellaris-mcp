@@ -414,6 +414,192 @@ def _job_naval_values() -> dict:
     return out
 
 
+# Where country_naval_cap_add comes from besides jobs (game files, 4.6.2 survey). category -> common/ subfolder.
+_NAVAL_SOURCE_DIRS = {
+    'technology': 'technology', 'traditions': 'traditions', 'ascension_perks': 'ascension_perks',
+    'civics': 'governments/civics', 'starbase_modules': 'starbase_modules', 'starbase_buildings': 'starbase_buildings',
+    'megastructures': 'megastructures', 'traits': 'traits', 'relics': 'relics', 'static_modifiers': 'static_modifiers',
+}
+_NAVAL_COND_KEYS = ('potential', 'trigger', 'triggered_modifier', 'triggered_country_modifier')
+
+
+def _naval_potential(cond) -> dict:
+    """A triggered block's condition -> {'starbase_building': X} when it is only has_starbase_building (resolvable from
+    the save), else {'condition': short text}."""
+    if isinstance(cond, dict):
+        rest = {k: v for k, v in cond.items() if not (k == 'is_scope_valid' and v == 'yes')}
+        if list(rest) == ['has_starbase_building'] and isinstance(rest['has_starbase_building'], str):
+            return {'starbase_building': rest['has_starbase_building']}
+        return {'condition': ', '.join(sorted(str(k) for k in rest))[:120] or '?'}
+    return {'condition': str(cond)[:120]}
+
+
+def _naval_walk(body, local: dict):
+    """(fixed {block: value}, triggered [{'value', ...condition}]) for country_naval_cap_add anywhere in one definition.
+    A value inside a block that has a potential / trigger, or whose block name starts with 'triggered', is triggered."""
+    from .actions_fleets import _svar_num
+    fixed: dict = {}
+    trig: list = []
+    stack = [(body, None, None)]  # (node, top block name, condition or None)
+    while stack:
+        node, block, cond = stack.pop()
+        if isinstance(node, list):
+            stack.extend((x, block, cond) for x in node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        here = cond
+        if here is None and block is not None:  # the definition's own potential is a build / adopt condition
+            for ck in ('potential', 'trigger'):
+                if ck in node:
+                    here = _naval_potential(node[ck])
+                    break
+        for k, v in node.items():
+            if k == 'country_naval_cap_add':
+                for one in (v if isinstance(v, list) else [v]):
+                    x = _svar_num(local.get(one, one)) if isinstance(one, str) else _svar_num(one)
+                    if x is None:
+                        continue
+                    if here is None and not str(block or '').startswith('triggered'):
+                        fixed[block or '(top)'] = fixed.get(block or '(top)', 0.0) + x
+                    else:
+                        trig.append({'value': x, 'block': block or '(top)', **(here or {'condition': block or '?'})})
+            elif isinstance(v, (dict, list)) and k not in ('potential', 'trigger', 'allow', 'possible', 'prerequisites'):
+                stack.append((v, block if block is not None else k, here))
+    return fixed, trig
+
+
+@functools.lru_cache(maxsize=1)
+def _naval_source_defs() -> dict:
+    """{category: {key: {'fixed': {block: value}, 'triggered': [...]}}} for every definition that touches
+    country_naval_cap_add (game files only)."""
+    from . import config
+    from .clausewitz import parse_script
+    out: dict = {}
+    for cat, sub in _NAVAL_SOURCE_DIRS.items():
+        for f in sorted((config.GAME_DIR / 'common' / sub).glob('*.txt')):
+            try:
+                raw = f.read_bytes()
+                if b'country_naval_cap_add' not in raw:
+                    continue
+                d = parse_script(raw)
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(d, dict):
+                continue
+            local = {k: v for k, v in d.items() if isinstance(k, str) and k.startswith('@')}
+            for key, body in d.items():
+                if str(key).startswith('@') or not isinstance(body, (dict, list)):
+                    continue
+                fixed, trig = _naval_walk(body, local)
+                if fixed or trig:
+                    out.setdefault(cat, {})[str(key)] = {'fixed': fixed, 'triggered': trig}
+    return out
+
+
+def _naval_add_sources(s) -> dict:
+    """Additions to naval capacity we can name from the save + game files (jobs excluded: the breakdown has them).
+    {'sources': [{source, category, count, each, adds}], 'total', 'unresolved': [...]}. An estimate, not the game's
+    own sum: conditions other than has_starbase_building are listed, not evaluated."""
+    defs = _naval_source_defs()
+    _, c = s.country(str(s.player_country_id()))
+    rows: list = []
+    unres: list = []
+
+    def add(cat, key, count=1, level=None, only=None, sb_buildings=None):
+        d = (defs.get(cat) or {}).get(key)
+        if not d or not count:
+            return
+        each = sum(v for b, v in d['fixed'].items() if only is None or b == only)
+        mult = level if level else 1
+        for t in d['triggered']:
+            if only is not None and t['block'] != only:
+                continue
+            b = t.get('starbase_building')
+            if b is not None and sb_buildings is not None:
+                n = sum(1 for bs in sb_buildings if b in bs)
+                if n:
+                    rows.append({'source': f'{key} with {b}', 'category': cat, 'count': n, 'each': t['value'],
+                                 'adds': round(n * t['value'], 1)})
+            else:
+                unres.append({'source': key, 'category': cat, 'value_if_active': t['value'], 'count': count,
+                              'condition': t.get('condition') or f'has_starbase_building = {b}'})
+        if each:
+            row = {'source': key, 'category': cat, 'count': count, 'each': each, 'adds': round(count * mult * each, 1)}
+            if level:
+                row['level'] = level
+            rows.append(row)
+
+    ts = c.get('tech_status') or {}
+    techs = [str(x) for x in _as_list_any(ts.get('technology'))]
+    levels = _as_list_any(ts.get('level'))
+    for i, t in enumerate(techs):
+        lv = None
+        if 'repeatable' in t and len(levels) == len(techs):
+            try:
+                lv = int(levels[i])
+            except (TypeError, ValueError):
+                lv = None
+        add('technology', t, level=lv)
+    for x in _as_list_any(c.get('traditions')):
+        add('traditions', str(x))
+    for x in _as_list_any(c.get('ascension_perks')):
+        add('ascension_perks', str(x))
+    gov = c.get('government') or {}
+    for x in [*_as_list_any(gov.get('civics')), *([gov['origin']] if gov.get('origin') else [])]:
+        add('civics', str(x))
+    # Seated councillors: a trait's councilor_modifier applies while the leader sits on the council.
+    CP = s._section('council_positions') or {}
+    CP = CP.get('council_positions', CP)
+    pos = {str(p) for p in _as_list_any(gov.get('council_positions'))}
+    seated = {str((CP.get(p) or {}).get('leader')) for p in pos if (CP.get(p) or {}).get('leader') is not None}
+    L = s._section('leaders') or {}
+    for lid, ld in L.items():
+        if not isinstance(ld, dict):
+            continue
+        cl = ld.get('council_location')
+        if str(lid) in seated or (isinstance(cl, dict) and cl.get('type') == 'council_position' and str(cl.get('id')) in pos):
+            for tr in _as_list_any(ld.get('traits')):
+                add('traits', str(tr), only='councilor_modifier')
+    # Our starbases: modules and buildings, with the has_starbase_building conditions checked per starbase.
+    sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+    go = s._section('galactic_object') or {}
+    mods: dict = {}
+    blds: dict = {}
+    per_sb_mods: dict = {}
+    for sysid in s.owned_system_ids():
+        for sb in _as_list_any((go.get(sysid) or {}).get('starbases')):
+            e = sm.get(str(sb))
+            if not isinstance(e, dict):
+                continue
+            ms = [str(v) for v in ((e.get('modules') or {}).values() if isinstance(e.get('modules'), dict) else [])]
+            bs = {str(v) for v in ((e.get('buildings') or {}).values() if isinstance(e.get('buildings'), dict) else [])}
+            for m in ms:
+                mods[m] = mods.get(m, 0) + 1
+                per_sb_mods.setdefault(m, []).append(bs)
+            for b in bs:
+                blds[b] = blds.get(b, 0) + 1
+    for m, n in mods.items():
+        add('starbase_modules', m, count=n, sb_buildings=per_sb_mods[m])
+    for b, n in blds.items():
+        add('starbase_buildings', b, count=n)
+    MS = s._section('megastructures') or {}
+    types: dict = {}
+    for mid in _as_list_any(c.get('owned_megastructures')):
+        t = (MS.get(str(mid)) or {}).get('type')
+        if t:
+            types[str(t)] = types.get(str(t), 0) + 1
+    for t, n in types.items():
+        add('megastructures', t, count=n)
+    for x in _as_list_any(c.get('relics') or c.get('owned_relics')):
+        add('relics', str(x))
+    tm = [str(it.get('modifier')) for it in _as_list_any((c.get('timed_modifier') or {}).get('items')) if isinstance(it, dict)]
+    for x in tm:
+        add('static_modifiers', x)
+    rows.sort(key=lambda r: -abs(r['adds']))
+    return {'sources': rows, 'total': round(sum(r['adds'] for r in rows), 1), 'unresolved': unres}
+
+
 def _naval_add_probe(ctx, hint) -> int | str:
     """Ceiling of our country_naval_cap_add, or a reason string. Two probes when the hint still holds."""
     from .actions_leaders import _cap_check, _cap_trigger, _cap_true
@@ -485,6 +671,16 @@ def _naval_capacity_breakdown(ctx, max_age_s: float = 60) -> dict:
     out['jobs'] = {'total': jt, 'by_job': by}
     if isinstance(add, int):
         out['other_add_est'] = round(add - jt, 1)
+    try:
+        src = _naval_add_sources(s)
+        out['other_sources'] = src['sources']
+        out['other_sources_total'] = src['total']
+        out['other_sources_unresolved'] = src['unresolved']
+        if isinstance(add, int):
+            out['unexplained'] = round(add - jt - src['total'], 1)
+    except Exception as e:  # noqa: BLE001 - the probed numbers above must still come back
+        out['other_sources'] = {'error': f'{type(e).__name__}: {e}'}
+        src = None
     ds = actions_leaders._defense_seat(s)
     out['defense_seat'] = ds
     vacant = bool(ds and ds['vacant'])
@@ -500,8 +696,13 @@ def _naval_capacity_breakdown(ctx, max_age_s: float = 60) -> dict:
         ex.append('no defence council seat in this government')
     else:
         ex.append('the defence council seat is filled (no empty-seat penalty)')
-    ex.append(f"filled jobs add {jt:g} (soldiers etc.); the rest of the additions come from starbase modules / "
-              'buildings, technologies, traditions, policies, civics and the like')
+    ex.append(f"filled jobs add {jt:g} (soldiers etc.)")
+    if src:
+        top = ', '.join(f"{r['source']} {r['adds']:+g}" for r in src['sources'][:6])
+        ex.append(f"named other sources add {src['total']:g} (estimate from the save + game files): {top or 'none'}")
+        if 'unexplained' in out:
+            ex.append(f"unexplained {out['unexplained']:+g}: conditional bonuses (other_sources_unresolved), federation "
+                      'perks, resolutions, events and job extras the save does not name')
     out['explain'] = ex
     if prev:
         out['since_last_record'] = {'from': prev_month, 'max': [prev.get('max'), mx], 'used': [prev.get('used'), out['used']],

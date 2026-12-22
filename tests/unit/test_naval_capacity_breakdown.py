@@ -158,3 +158,84 @@ def test_breakdown_lists_the_parts_and_the_seat_penalty(monkeypatch, tmp_path):
     r2 = actions_war._naval_capacity_breakdown(_Ctx(snap2, 678.4))
     ch = r2['since_last_record']
     assert ch['from'] == '2390.04' and ch['max'] == [546, 728] and ch['defense_seat_vacant'] == [True, False]
+
+
+# ---------------------------------------------------------------- (e) minister 2390.04: split "other" into named sources
+def _naval_files(tmp_path):
+    c = tmp_path / 'common'
+    for sub, txt in {
+        'technology': 'tech_navy_1 = { potential = { always = yes } modifier = { country_naval_cap_add = 25 } }\n'
+                      'tech_repeatable_naval_cap = { modifier = { country_naval_cap_add = 20 } }\n',
+        'traditions': 'tr_supremacy_adopt = { modifier = { country_naval_cap_add = 20 } }\n',
+        'starbase_modules': '@a = 5\nanchorage = { potential = { is_scope_valid = yes } country_modifier = { country_naval_cap_add = @a }\n'
+                            '  triggered_country_modifier = { potential = { is_scope_valid = yes has_starbase_building = '
+                            'naval_logistics_office } country_naval_cap_add = 3 } }\n',
+        'starbase_buildings': 'mercenary_garrison = { triggered_country_modifier = { potential = { exists = owner } '
+                              'country_naval_cap_add = 5 } }\n',
+        'traits': 'leader_trait_crew_trainer = { modifier = { country_naval_cap_add = 99 } councilor_modifier = { '
+                  'country_naval_cap_add = 25 } }\n',
+    }.items():
+        (c / sub).mkdir(parents=True)
+        (c / sub / 'x.txt').write_text(txt, encoding='utf-8')
+
+
+class _SrcSnap(_Snap):
+    def owned_system_ids(self):
+        return ['7']
+
+    def country(self, _cid):
+        return '0', {'government': {'council_positions': [11]}, 'used_naval_capacity': 460.0,
+                     'tech_status': {'technology': ['tech_navy_1', 'tech_repeatable_naval_cap', 'tech_other'],
+                                     'level': [1, 3, 1]},
+                     'traditions': ['tr_supremacy_adopt']}
+
+    def _section(self, name):
+        if name == 'galactic_object':
+            return {'7': {'starbases': [70, 71]}}
+        if name == 'starbase_mgr':
+            return {'starbases': {'70': {'modules': {'0': 'anchorage', '1': 'anchorage'}, 'buildings': {'0': 'naval_logistics_office'}},
+                                  '71': {'modules': {'0': 'anchorage'}, 'buildings': {'0': 'mercenary_garrison'}}}}
+        if name == 'leaders':
+            return {'3': {'traits': ['leader_trait_crew_trainer']}, '4': {'traits': ['leader_trait_crew_trainer']}}
+        return super()._section(name)
+
+
+def test_other_sources_are_named_from_the_save_and_game_files(monkeypatch, tmp_path):
+    from stellaris_mcp import config
+    _naval_files(tmp_path)
+    monkeypatch.setattr(config, 'GAME_DIR', tmp_path)
+    actions_war._naval_source_defs.cache_clear()
+    try:
+        r = actions_war._naval_add_sources(_SrcSnap(leader=3))
+    finally:
+        actions_war._naval_source_defs.cache_clear()
+    by = {x['source']: x for x in r['sources']}
+    assert by['tech_navy_1']['adds'] == 25  # the tech's own potential is not a condition on the bonus
+    assert by['tech_repeatable_naval_cap']['adds'] == 60 and by['tech_repeatable_naval_cap']['level'] == 3
+    assert by['tr_supremacy_adopt']['adds'] == 20
+    assert by['anchorage']['count'] == 3 and by['anchorage']['adds'] == 15  # @variable resolved
+    # the logistics-office bonus counts only on the starbase that has the office (2 anchorages there)
+    assert by['anchorage with naval_logistics_office']['adds'] == 6
+    # councillor trait: only the seated leader (3), only councilor_modifier
+    assert by['leader_trait_crew_trainer']['adds'] == 25 and by['leader_trait_crew_trainer']['count'] == 1
+    assert r['total'] == 25 + 60 + 20 + 15 + 6 + 25
+    # an unevaluated condition is listed, not counted
+    assert [u['source'] for u in r['unresolved']] == ['mercenary_garrison']
+
+
+def test_breakdown_reports_unexplained_after_named_sources(monkeypatch, tmp_path):
+    from stellaris_mcp import config
+    _naval_files(tmp_path)
+    monkeypatch.setattr(config, 'GAME_DIR', tmp_path)
+    monkeypatch.setattr(actions_war, '_naval_history_path', lambda: tmp_path / 'naval_history.json')
+    monkeypatch.setattr(actions_war, '_job_naval_values', lambda: {})
+    actions_war._naval_add_cache.clear()
+    actions_war._naval_source_defs.cache_clear()
+    try:
+        r = actions_war._naval_capacity_breakdown(_Ctx(_SrcSnap(leader=3), 199.5))
+    finally:
+        actions_war._naval_source_defs.cache_clear()
+        actions_war._naval_add_cache.clear()
+    assert r['modifier_add_total'] == 200 and r['other_sources_total'] == 151
+    assert r['unexplained'] == 49
+    assert any('named other sources add 151' in x for x in r['explain'])

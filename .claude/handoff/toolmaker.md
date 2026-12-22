@@ -1,6 +1,6 @@
 # Tool maker handoff (update at every milestone)
 
-Last updated: 2026-12-22 (minister gaps 2382)
+Last updated: 2026-12-22 (naval capacity breakdown)
 
 ## Standing instructions from the user (2026-12-14)
 - Goal: win Stellaris. I am the tool maker; the prime-minister session plays (campaign 9, started with `new_game`).
@@ -15,6 +15,7 @@ Last updated: 2026-12-22 (minister gaps 2382)
   `GetCursorPos` hook and anything outside fair play still need an explicit yes.
 
 ## State (merged into main, nothing in flight)
+- 2026-12-22 (af02dd7) naval capacity: council seat costs (empty_cost; defence -25% naval cap verified by the minister's refill, research / state static only), empire_stats.naval_defense_seat, tick NAVAL note + alert naval_seat_penalty, delta flag on a cap drop > 5%, action naval_capacity_breakdown (probed add total, jobs part, history in LOCALAPPDATA naval_history.json). Not run live yet; minister told. User rule: never check game numbers for the minister - build tools it uses itself.
 - 2026-12-22 (094e84d) minister gaps 2382: tick VICTORY line keeps computed_last_month / saved_minus_last_month / years left; list_monthly_trades skipped_last_month (grace 76 d) + buy_budget (inferred from trade_order_prices.json) -> tick SKIPPED LAST MONTH / TRADE SHORT + alerts; all non-zero resource lines; list_situations stage_effects (triggered_modifier, applies via _CountryTriggers) + approaches=false -> DEFICIT SITUATIONS line / alert deficit_situation:<type>. Tests: tests/unit/test_minister_gaps_2382.py.
 - 2026-12-21 (370874b) minister gaps 2366: deficit_costs.by_planet + tick PLANET DEFICITS line / alert planet_deficits; economy breakdown computed_last_month (score lags a month); unfilled buy covered by stock -> "cause unknown TODO(RE)" + local unexplained_trade_skips.jsonl; science no-target alert science_no_target:<ids>, no re-automate advice. Tests: tests/unit/test_minister_gaps_2366.py. Open RE: why order 39 skipped with 1,418 trade.
 - 2026-12-20 (85d6599) invasions: third_party_armies / warning in land_armies, list_invasion_targets, ground_combat, alert invasion_contested; outcomes in local invasions.json -> ground_combat.finished + alerts invasion_lost / invasion_result. Tests: tests/unit/test_invasion_third_party.py. User: tool fixes need no approval ("dont ask next time").

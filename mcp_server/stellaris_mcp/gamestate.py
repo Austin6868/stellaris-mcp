@@ -164,6 +164,12 @@ def missing_in_action(f: dict) -> dict | None:
     return {'type': f['mia_type'], 'back_on': f.get('return_date')}
 
 
+def stale_mia_record(f: dict) -> str | None:
+    """The mia_type a fleet still carries although it is back on the map (missing_in_action says no), else None.
+    Common and normally harmless; repair_status lists it as one candidate when a fleet does not repair."""
+    return f.get('mia_type') if f.get('mia_type') and missing_in_action(f) is None else None
+
+
 def research_queue(c: dict) -> dict:
     """What each research field of a country is working on, front first; None = nothing chosen (the key is absent then).
     tech_status.<area>_queue items are { technology="tech_x" progress= date= } (verified 2026-11-29) or

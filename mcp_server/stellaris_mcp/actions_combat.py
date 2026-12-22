@@ -807,6 +807,36 @@ def _repair_expectation(row: dict) -> dict:
                           f'{since} days ago, ~{days} days of repair needed) but it is still at hull {row.get("hull_pct")}% / armor '
                           f'{row.get("armor_pct")}%: something stops repairs here. Check repairing in the history after a few days; '
                           'try another starbase or a shipyard. Why: engine code, TODO(RE)')
+        if row.get('possible_blockers'):  # only listed when the HP already contradicts the rule
+            out['warning'] += ('. Conditions here that the documented rule does not mention (candidates, none verified): '
+                               + '; '.join(b['kind'] for b in row['possible_blockers'])
+                               + '. To tell them apart change one at a time and recheck a few days later: '
+                               + ' / '.join(b['test'] for b in row['possible_blockers']))
+    return out
+
+
+def _possible_repair_blockers(f: dict, sysid: str, me: str, GO: dict, P: dict, render) -> list[dict]:
+    """Conditions at a fleet that the documented repair rule does not mention, seen around fleets that did not repair
+    (campaign 9, Procyon 2418: both damaged fleets had both; the undamaged one there gives no contrast). Unverified."""
+    from .gamestate import stale_mia_record
+    out = []
+    mia = stale_mia_record(f)
+    if mia:
+        out.append({'kind': 'stale_mia_record', 'record': mia,
+                    'detail': f'the fleet is back on the map but still carries the retreat record {mia} (common and '
+                              'normally harmless; some fleets with it did repair elsewhere)',
+                    'test': 'merge_fleets the ships into a fleet without the record, or split_fleet them into a new one'})
+    pl = (GO.get(sysid) or {}).get('planet')
+    pl = pl if isinstance(pl, list) else ([pl] if pl is not None else [])
+    occ = [(str(q), str((P.get(str(q)) or {}).get('controller'))) for q in pl
+           if str((P.get(str(q)) or {}).get('owner')) == me and (P.get(str(q)) or {}).get('controller') is not None
+           and str((P.get(str(q)) or {}).get('controller')) != me]
+    if occ:
+        out.append({'kind': 'enemy_occupied_colony_in_system',
+                    'planets': [{'planet_id': int(q), 'name': render((P.get(q) or {}).get('name')), 'controller': c} for q, c in occ],
+                    'detail': 'a planet of ours in this system is controlled by another country (the starbase itself '
+                              'still repaired at Procyon 2418.07 - 2419.01)',
+                    'test': 'retake the planet with armies, or move the fleet to a starbase with no occupied planet'})
     return out
 
 
@@ -893,6 +923,8 @@ def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: fl
                'our_starbase_here': sb}
         if sb:
             row['at_our_starbase'] = bool(opid and sb.get('station_orbits_planet') == opid) if not moving else False
+            if row['at_our_starbase'] and (damaged or fleet_id is not None):
+                row['possible_blockers'] = _possible_repair_blockers(f, sysid, me, GO, P, render)
         row.update(_repair_expectation(row))
         rows.append(row)
     hist = _repair_history_update(rows, s.date)

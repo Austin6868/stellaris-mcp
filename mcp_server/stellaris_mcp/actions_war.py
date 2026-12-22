@@ -214,9 +214,119 @@ def _war_occupation(s, me: str, enemies: set, occ: dict) -> dict:
             cols_we.append({'planet_id': int(pid), 'system_id': int(sysid)})
         elif o == me and c != me:
             cols_they.append({'planet_id': int(pid), 'system_id': int(sysid), 'controller': c})
+    known = set(map(str, s.known_country_ids()))
+    for row in they_hold:
+        cb = _claims_by_others(G.get(str(row['system_id'])) or {}, me, known)
+        row['claimed_by'] = [x['country_id'] for x in cb]
+        row['controller_claims_it'] = row['controller'] in row['claimed_by']
     return {'systems_we_occupy': we_hold, 'colonies_we_occupy': cols_we,
             'our_systems_enemy_occupies': they_hold, 'our_colonies_enemy_occupies': cols_they,
             'our_claims_in_enemy_territory': claims}
+
+
+def _claims_by_others(g: dict, me: str, known: set) -> list[dict]:
+    """星系上别国（我方已接触的）的宣称：[{country_id, claims, date}]。"""
+    cl = g.get('claims') if isinstance(g, dict) else None
+    cl = cl if isinstance(cl, list) else ([cl] if cl is not None else [])
+    out = []
+    for x in cl:
+        if not isinstance(x, dict):
+            continue
+        o = str(x.get('owner'))
+        if o == me or o not in known:
+            continue
+        try:
+            n = int(float(x.get('claims')))
+        except (TypeError, ValueError):
+            n = None
+        out.append({'country_id': o, 'claims': n, 'date': x.get('date')})
+    return out
+
+
+@action('list_claims_on_us', '我方星系上的他国宣称（只读，地图宣称提示同款数据）：每个被宣称 / 被占领的我方星系，'
+        '谁宣称（宣称次数、日期）、现在谁控制、星系里的殖民地由谁控制，以及维持现状议和时可能被割走的星系'
+        '（控制方 = 宣称方 且与我交战）。现状议和前先看这里。',
+        params={'war_id': '只看这场战争的敌方（list_wars 的 war_id）；省略 = 我方所有战争的敌方',
+                'only_occupied': 'true = 只列被敌方占领的星系，默认 false',
+                'max_age_s': '快照最大陈旧秒数，默认 60'})
+def _list_claims_on_us(ctx, war_id=None, only_occupied: bool = False, max_age_s: float = 60) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    countries = s.countries()
+
+    def cname(cid):
+        c = countries.get(str(cid))
+        return render(c.get('name')) if isinstance(c, dict) else str(cid)
+
+    enemies: dict[str, list] = {}
+    our_wars = []
+    for wid, w in (s._section('war') or {}).items():
+        if not isinstance(w, dict):
+            continue
+        att = {str(x.get('country')) for x in (w.get('attackers') or []) if isinstance(x, dict)}
+        dfn = {str(x.get('country')) for x in (w.get('defenders') or []) if isinstance(x, dict)}
+        if me not in att and me not in dfn:
+            continue
+        our_wars.append(str(wid))
+        if war_id is not None and str(wid) != str(war_id):
+            continue
+        for e in (dfn if me in att else att):
+            enemies.setdefault(e, []).append(str(wid))
+    if war_id is not None and str(war_id) not in our_wars:
+        return {'error': f'war {war_id} 不是我方参与的战争', 'our_wars': our_wars}
+
+    occ = _occupation_ctx(s, me)
+    G, P, owners, ctrl = occ['G'], occ['P'], occ['owners'], occ['ctrl']
+    known = set(map(str, s.known_country_ids()))
+    rows = []
+    for sysid, g in G.items():
+        if not isinstance(g, dict) or owners.get(str(sysid)) != me:
+            continue
+        cb = _claims_by_others(g, me, known)
+        c = ctrl.get(str(sysid))
+        occupied = c is not None and c != me
+        if only_occupied and not occupied:
+            continue
+        if not cb and not occupied:
+            continue
+        claimants = {x['country_id'] for x in cb}
+        pl = g.get('planet')
+        pl = pl if isinstance(pl, list) else ([pl] if pl is not None else [])
+        cols = []
+        for q in pl:
+            p = P.get(str(q)) or {}
+            if p.get('colony') is None:
+                continue
+            pc = str(p.get('controller', p.get('owner')))
+            cols.append({'planet_id': int(q), 'name': render(p.get('name')), 'owner': str(p.get('owner')),
+                         'controller': pc, 'controller_name': cname(pc)})
+        rows.append({
+            'system_id': int(sysid), 'system': s._system_name(sysid),
+            'controller': c, 'controller_name': cname(c) if c is not None else None,
+            'occupied_by_enemy': occupied,
+            'claimed_by': [{**x, 'name': cname(x['country_id']), 'at_war_with_us': x['country_id'] in enemies}
+                           for x in sorted(cb, key=lambda x: -(x['claims'] or 0))],
+            'colonies': cols,
+            'occupied_by_claimant': occupied and c in claimants,
+            'lost_in_status_quo': occupied and c in claimants and c in enemies,
+        })
+    rows.sort(key=lambda r: (not r['lost_in_status_quo'], not r['occupied_by_enemy'], r['system_id']))
+    lost = [r for r in rows if r['lost_in_status_quo']]
+    return {
+        'snapshot_date': s.date, 'war_id': war_id, 'enemies': {e: cname(e) for e in enemies},
+        'systems': rows,
+        'summary': {'claimed_or_occupied_systems': len(rows),
+                    'occupied_by_enemy': sum(r['occupied_by_enemy'] for r in rows),
+                    'lost_in_status_quo': [{'system_id': r['system_id'], 'system': r['system'],
+                                            'to': r['controller_name'],
+                                            'colonies': [q['planet_id'] for q in r['colonies']]} for r in lost]},
+        'note': '数据 = 存档 galactic_object.claims（地图宣称提示的来源），只列我方已接触国家的宣称。'
+                '维持现状议和：游戏本地化 WAROVERVIEW_STATUS_QUO_DESC 原话"无视战争目标，双方夺取已占领的宣称"，'
+                '所以 lost_in_status_quo = 敌方占领着且宣称过的我方星系（与我交战的国家）。'
+                '星系里殖民地是否一起割让、只占恒星基地不占殖民地时怎样，本工具未在游戏里核实。'
+                '要保住一个星系：夺回它（打瘫敌方在该星系的占领 / 陆军收复殖民地）后再议和。',
+    }
 
 
 def _split_acceptance(msg: str) -> tuple[str, dict | None]:

@@ -2230,20 +2230,25 @@ def _enemy_targets(ctx, war_id=None, country_id=None) -> dict:
         if holder not in enemies and owner not in enemies:
             continue
         in_sight = str(sid) in vis
+        sb = next((str(x) for x in _as_list_any(g.get('starbases')) if str(x) in sm), None)
+        lvl = sm[sb].get('level') if sb else None
+        # Minister 2409.11: war 134217728 gave targets [] while intel_report (military tier >= 1) named the enemy's
+        # starbases above outpost (Aphris starfortress, Nomotar, Aslund) - those systems are known to us through intel
+        by_intel = bool(sb and tiers.get(owner, 0) >= 1 and lvl and lvl != 'starbase_level_outpost')
         # Minister 2408.04: Aphris / Hauer were left out - visited by our ships (visited_objects) but not in 'discovery'
-        if not in_sight and str(sid) not in known:
-            continue  # never explored and out of sight: not known to us
+        if not in_sight and str(sid) not in known and not by_intel:
+            continue  # never explored, out of sight, not named by our intel: not known to us
         row = {'system_id': int(sid), 'system': s._system_name(sid), 'in_sight': in_sight,
                'holder_id': int(holder) if holder is not None else None, 'owner_id': int(owner) if owner is not None else None}
+        if not in_sight and str(sid) not in known:
+            row['known_from'] = 'military intel only (never explored)'
         if holder == me:
             row['occupied_by_us'] = True
         if owner == me and holder in enemies:
             row['ours_occupied'] = True
-        sb = next((str(x) for x in _as_list_any(g.get('starbases')) if str(x) in sm), None)
-        lvl = sm[sb].get('level') if sb else None
         if in_sight:
             row['starbase'] = {'starbase_id': int(sb), 'level': lvl} if sb else None
-        elif sb and tiers.get(owner, 0) >= 1 and lvl and lvl != 'starbase_level_outpost':
+        elif by_intel:
             # military intel tier >= 1 shows the enemy's starbases above outpost (intel_report, the diplomacy intel page)
             row['starbase'] = {'starbase_id': int(sb), 'level': lvl, 'source': 'military intel (not in sight: defenders unknown)'}
         else:

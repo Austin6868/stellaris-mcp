@@ -156,10 +156,10 @@ def days_per_length(s) -> dict:
     return {f: r for f, (r, _j) in _journeys(s).items()}
 
 
-def _journeys(s, stalled: dict | None = None) -> dict:
+def _journeys(s, stalled: dict | None = None, skipped: dict | None = None) -> dict:
     """fleet id -> (days per length unit, jumps of the journey it was measured on). A fleet whose move has stalled
     (gamestate.move_stall) is no sample: minister 2408.04, two stuck fleets made every days_est ~100x too slow; they go
-    into `stalled` {fid: why} when given."""
+    into `stalled` {fid: why} when given. Partial stored paths and implausible rates go into `skipped` {fid: why}."""
     from . import actions_war
     from .gamestate import _days_until, fleet_arrival, move_stall
     me = str(s.player_country_id())
@@ -179,9 +179,34 @@ def _journeys(s, stalled: dict | None = None) -> dict:
         r = actions_war._fleet_route(s, fid)
         length = path_length(s, r['path_systems'])
         days = _days_until(s.date, r['eta'])
-        if length and days:
-            out[fid] = (days / length, len(r['path_systems']) - 1)
+        if not (length and days):
+            continue
+        # Minister 2409.11: days_est ~10x too slow. The game may store only the first chunk of a long path, so the lanes
+        # summed here can be a fraction of the trip path.date counts to: no sample unless the path reaches the target.
+        if r['path_systems'][-1:] != [r['target']]:
+            if skipped is not None:
+                skipped[fid] = 'stored path stops short of the target (the game keeps a long path in chunks)'
+            continue
+        if not plausible_rate(days / length):
+            if skipped is not None:
+                skipped[fid] = f'implausible: {days} days for {round(length)} lane length ({len(r["path_systems"]) - 1} jumps)'
+            continue
+        out[fid] = (days / length, len(r['path_systems']) - 1)
     return out
+
+
+# Sanity bound for a measured rate. Healthy journeys in campaign 9's autosaves 2410.07 / 2411.07 measured 1.6-1.8 days per
+# lane length unit (lanes 10-63, median 28); gamestate.move_stall only calls a fleet stalled above 10 and with >= 120 days
+# left, so a slow-but-not-stalled sample could still slip in. The calibration stored on 2408.11 (two stuck fleets, before
+# move_stall existed) said 65.8 and made days_est ~1800 days per jump (minister 2409.11).
+MAX_DAYS_PER_LENGTH = 4.0
+
+
+def plausible_rate(days_per_length) -> bool:
+    try:
+        return 0 < float(days_per_length) <= MAX_DAYS_PER_LENGTH
+    except (TypeError, ValueError):
+        return False
 
 
 def _calibration_path():
@@ -216,17 +241,20 @@ def _calibration(s, rates: dict) -> dict | None:
             pass
         return cal
     try:
-        return json.loads(f.read_text(encoding='utf-8'))
+        cal = json.loads(f.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
+    # a measurement stored before the plausibility check (2408.11: 65.8 days per unit) is no calibration
+    return cal if isinstance(cal, dict) and plausible_rate(cal.get('days_per_length_median')) else None
 
 
 def travel_calibration(s) -> dict:
     """Days-per-length measurements for route_estimate: our moving fleets now, else the stored calibration."""
-    stalled = {}
-    trips = _journeys(s, stalled)
+    stalled, skipped = {}, {}
+    trips = _journeys(s, stalled, skipped)
     rates = {f: r for f, (r, _j) in trips.items()}
     return {'trips': trips, 'rates': rates, 'med': median(rates.values()) if rates else None, 'stalled': stalled,
+            'skipped': skipped,
             'short': {f for f, (_r, j) in trips.items() if j <= 2},
             'cal': _calibration(s, rates)}  # stores the current one; read back when no fleet of ours is moving
 
@@ -254,7 +282,9 @@ def route_estimate(s, f, path: list, tc: dict) -> dict:
                    days_basis=f"no fleet of ours is moving now: median of {cal.get('n')} fleet(s) measured on "
                               f"{cal.get('date')}, not scaled by speed - rough")
     else:
-        row.update(days_est=None, days_basis='no fleet of ours is moving and no earlier measurement: no calibration')
+        why = ('no usable measurement: ' + '; '.join(f'fleet {k} {v}' for k, v in tc['skipped'].items())
+               if tc.get('skipped') else 'no fleet of ours is moving and no plausible earlier measurement')
+        row.update(days_est=None, days_basis=why + ' - no calibration; move_fleet gives the game ETA')
     if f in (tc.get('stalled') or {}):
         row['move_stalled'] = tc['stalled'][f] + ' - re-issue the move (move_fleet), the days here assume it moves'
     return row

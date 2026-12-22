@@ -80,6 +80,35 @@ def _quotes(ctx, resources) -> dict:
     return out
 
 
+def price_calibration(st: dict, current: list, quotes: dict) -> dict:
+    """Scale the one-lot spot quotes by what the game charged on the 1st for the standing orders (minister 2409.11: the plan
+    priced buys at quotes, planned net -0.0, but the game's budget charged -1040/month against +717 income: execution
+    moves the price beyond the spot quote). buy factor = budget trade_expenses.monthly_trades.trade / sum(buy amount x buy
+    quote); sell factor = trade_income.monthly_trades.trade / sum(sell amount x sell quote). Conservative: a buy never
+    cheaper, a sale never dearer than the spot quote. The game's price-impact rule is TODO(RE): one factor per side, measured
+    at the current volume, so a much bigger order still costs more than this."""
+    b = st.get('budget') or {}
+
+    def spent(key):
+        return _f_float(((b.get(key) or {}).get('monthly_trades') or {}).get('trade', 0))
+
+    def est(side):
+        return sum((t['amount'] or 0) * ((quotes.get(t['resource']) or {}).get(side) or 0)
+                   for t in current if t['side'] == side)
+    out = {}
+    for side, key, clamp in (('buy', 'trade_expenses', max), ('sell', 'trade_income', min)):
+        e, a = est(side), spent(key)
+        if e > 1 and a > 1:
+            out[side] = {'factor': round(clamp(1.0, a / e), 3), 'game_charged': round(a), 'at_spot_quotes': round(e)}
+        else:
+            out[side] = {'factor': 1.0, 'game_charged': round(a), 'at_spot_quotes': round(e),
+                         'note': f'no executed {side} orders to measure: spot quotes (first month will differ)'}
+    adj = {r: {'buy': q['buy'] * out['buy']['factor'] if q.get('buy') is not None else None,
+               'sell': q['sell'] * out['sell']['factor'] if q.get('sell') is not None else None}
+           for r, q in quotes.items() if q}
+    return {'factors': out, 'quotes': adj}
+
+
 def _floor(r, exp, floors) -> float:
     if r in floors:
         return float(floors[r])
@@ -489,8 +518,11 @@ def _economy_plan(ctx, months_target: float = 12, floors: dict | None = None, ap
     s = ctx.snapshot(60)
     st = economy_state(s)
     q = _quotes(ctx, BASIC + STRATEGIC)
-    plan = plan_trades(st, q, float(months_target), floors or {})
     current, _ = actions_market._monthly_trades(s)
+    cal = price_calibration(st, current, q)
+    plan = plan_trades(st, cal['quotes'], float(months_target), floors or {})
+    plan['priced_at'] = ('spot quotes x what the game charged for the standing orders on the 1st (price_calibration); '
+                         'rerun after the next 1st - a changed volume moves prices again')
     # calibration: what our quotes say the current trades cost vs what the game's budget says they cost
     est = sum((t['amount'] or 0) * ((q.get(t['resource']) or {}).get('buy' if t['side'] == 'buy' else 'sell') or 0) *
               (-1 if t['side'] == 'buy' else 1) for t in current)
@@ -501,6 +533,7 @@ def _economy_plan(ctx, months_target: float = 12, floors: dict | None = None, ap
                               'net': round(st['net'].get(r, 0.0), 1), 'stock': round(st['stock'].get(r, 0.0))}
                           for r in BASIC + STRATEGIC + ('trade',)},
            'prices_trade_per_unit': q,
+           'price_calibration': cal['factors'],
            'current_monthly_trades': current,
            'current_trades_trade_per_month': {'game_budget': actual, 'estimated_from_quotes': round(est),
                                               'note': 'game_budget = what executed on the 1st; quotes are one-lot spot prices now, after the orders of this month already moved the market (2492.10: -2626 vs -950). Per-order prices: game_alerts monthly_trade_price_drift'},

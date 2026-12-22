@@ -151,3 +151,37 @@ def test_list_shipyards_gives_jumps_length_and_days_estimate(monkeypatch):
     assert r['nearest']['8']['starbase_id'] == 0
     assert r['shipyards'][0]['shipyard_modules'] == 2
     assert 'list_fleet_upgrades' in r['next']
+
+
+def test_parts_the_ui_would_not_offer_are_left_out(monkeypatch):
+    """Live 2393.11: the list carried Biogenesis parts (country_uses_bio_ships) and galvanic-only armor; the designer hides them."""
+    comps = dict(_COMPS)
+    comps['BIO_SMALL_GUN'] = dict(_COMPS['SMALL_MASS_DRIVER_1'], potential={'is_arkship_ship': 'no',
+                                                                            'from': {'country_uses_bio_ships': 'yes'}})
+    comps['SMALL_LM_ARMOR_1'] = dict(_COMPS['SMALL_ARMOR_1'], potential={
+        'from': {'is_galvanic_empire': 'yes', 'country_uses_bio_ships': 'no'}})
+    comps['SMALL_ARMOR_1'] = dict(_COMPS['SMALL_ARMOR_1'], potential={'from': {'country_uses_bio_ships': 'no'}})
+    monkeypatch.setitem(actions_combat._CACHE, 'components', comps)
+    monkeypatch.setitem(actions_combat._CACHE, 'weapons', dict(_W, BIO_SMALL_GUN=_W['SMALL_MASS_DRIVER_1']))
+    monkeypatch.setitem(actions_combat._CACHE, 'culture_ship_kinds', {'humanoid_01': ['military', 'civilian'],
+                                                                      'bio_01': ['bio_ship']})
+    s = _snap()
+    s.gs.data['country']['0']['graphical_culture'] = 'humanoid_01'
+    have = actions_design.usable_components(s, actions_design.available_components(
+        {'tech_mass_drivers_1', 'tech_ship_armor_1'}))
+    assert 'BIO_SMALL_GUN' not in have and 'SMALL_LM_ARMOR_1' not in have
+    assert {'SMALL_MASS_DRIVER_1', 'SMALL_ARMOR_1'} <= have
+    s.gs.data['country']['0']['graphical_culture'] = 'bio_01'
+    have = actions_design.usable_components(s, actions_design.available_components({'tech_mass_drivers_1', 'tech_ship_armor_1'}))
+    assert 'BIO_SMALL_GUN' in have and 'SMALL_ARMOR_1' not in have
+
+
+def test_defenses_keep_the_strongest_part_per_size_and_kind(monkeypatch):
+    comps = dict(_COMPS, SMALL_PLATE_WEAK=dict(_COMPS['SMALL_ARMOR_1'], modifier={'ship_armor_add': 10.0}))
+    monkeypatch.setitem(actions_combat._CACHE, 'components', comps)
+
+    class Ctx:
+        def snapshot(self, *_a, **_k):
+            return _snap()
+    r = actions_design._design_options(Ctx())
+    assert [d['component'] for d in r['defenses'] if d['adds'] == 'armor'] == ['SMALL_ARMOR_1']

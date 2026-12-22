@@ -11,6 +11,10 @@ Game files (4.6.2, checked):
   _strike_craft) and defense_preference (shields_preference / balanced_defenses / armor_preference). Every option sets the AI
   designer's ratios (set_ai_armor_ratio ...) and runs refresh_auto_generated_ship_designs = yes, so auto-generated designs
   follow it; then list_fleet_upgrades / upgrade_fleet refit to them.
+- potential = { from = { ... } } is the empire check of a part (the designer hides it otherwise): 473 parts need
+  country_uses_bio_ships (scripted trigger: uses_ship_category = bio_ship, i.e. bio_ship in the ship_kinds of the country's
+  graphical_culture, common/graphical_culture), 32 need is_galvanic_empire (a *galvanic_symbiosis civic), 1 has_origin.
+  The other potential keys (is_arkship_ship, ship_uses_*, is_ship_size ...) pick the hull, not the empire.
 - A custom (hand-made) design needs the ship designer's command (docs/command_catalog.md: commands_designers.cpp,
   DESIGN_ALREADY_EXISTS / CANT_MAKE_CHANGES_AUTO_GEN). Not recorded yet: TODO(RE).
 """
@@ -20,6 +24,7 @@ from statistics import median
 
 from . import actions_combat
 from .actions_core import _as_list_any, _f_float, action
+from .actions_government import _CountryTriggers
 
 _SLOT_TAGS = {'s_slot': 'S', 'm_slot': 'M', 'l_slot': 'L', 'x_slot': 'X', 't_slot': 'T', 'g_slot': 'G', 'p_slot': 'P'}
 WEAPON_POLICY = {'energy': 'weapon_preference_energy', 'kinetic': 'weapon_preference_kinetic',
@@ -67,6 +72,65 @@ def available_components(techs: set) -> set:
     return out
 
 
+def culture_ship_kinds() -> dict:
+    """graphical culture -> ship kinds (common/graphical_culture)."""
+    C = actions_combat._CACHE
+    if 'culture_ship_kinds' not in C:
+        out = {}
+        for k, b in actions_combat._game_file_blocks('graphical_culture'):
+            sk = b.get('ship_kinds')
+            out[k] = [str(x) for x in (sk.keys() if isinstance(sk, dict) else _as_list_any(sk))]
+        C['culture_ship_kinds'] = out
+    return C['culture_ship_kinds']
+
+
+class _PartTriggers(_CountryTriggers):
+    def __init__(self, s):
+        super().__init__(s)
+        self.culture = str(self.c.get('graphical_culture') or '')
+
+    def atom(self, k, v):
+        yes = str(v) == 'yes'
+        k0 = k.rstrip('?')
+        if k0 == 'country_uses_bio_ships':
+            kinds = culture_ship_kinds().get(self.culture)
+            return None if kinds is None else (('bio_ship' in kinds) == yes)
+        if k0 == 'is_galvanic_empire':
+            return any('galvanic_symbiosis' in str(x) for x in self.civics) == yes
+        return super().atom(k, v)
+
+
+def part_allowed(potential, trig) -> bool | None:
+    """The empire part of a component's potential: its from = { ... } blocks (True / False / None = not understood)."""
+    out = True
+    for blk in (potential if isinstance(potential, list) else [potential]):
+        if not isinstance(blk, dict):
+            continue
+        for f in _as_list_any(blk.get('from')):
+            r = trig.block(f) if isinstance(f, dict) else None
+            if r is False:
+                return False
+            if r is None:
+                out = None
+    return out
+
+
+def usable_components(s, keys: set, unchecked: set | None = None) -> set:
+    """Drop the parts the designer hides from our empire (potential from = {...} false). Parts whose check is not
+    understood stay and go into `unchecked`."""
+    trig = _PartTriggers(s)
+    C = actions_combat.components()
+    out = set()
+    for k in keys:
+        r = part_allowed((C.get(k) or {}).get('potential'), trig)
+        if r is False:
+            continue
+        if r is None and unchecked is not None:
+            unchecked.add(k)
+        out.add(k)
+    return out
+
+
 def top_tier(keys: set) -> set:
     """Drop the components whose upgrade is also available."""
     C = actions_combat.components()
@@ -89,6 +153,11 @@ def path_length(s, systems: list) -> float | None:
 def days_per_length(s) -> dict:
     """fleet id -> days per hyperlane length unit, from each moving fleet of ours (game path date vs the lanes left on its
     path). Includes wind-up and in-system travel, so it is an estimate."""
+    return {f: r for f, (r, _j) in _journeys(s).items()}
+
+
+def _journeys(s) -> dict:
+    """fleet id -> (days per length unit, jumps of the journey it was measured on)."""
     from . import actions_war
     from .gamestate import _days_until, fleet_arrival
     me = str(s.player_country_id())
@@ -104,7 +173,7 @@ def days_per_length(s) -> dict:
         length = path_length(s, r['path_systems'])
         days = _days_until(s.date, r['eta'])
         if length and days:
-            out[fid] = days / length
+            out[fid] = (days / length, len(r['path_systems']) - 1)
     return out
 
 
@@ -161,7 +230,8 @@ def _design_options(ctx, enemy_fleet_id=None, shields_pct=None, armor_pct=None, 
         loc = table()
     except Exception:  # noqa: BLE001
         loc = {}
-    have = top_tier(available_components(_our_techs(c)))
+    unchecked: set = set()
+    have = top_tier(usable_components(s, available_components(_our_techs(c)), unchecked))
     C = actions_combat.components()
     by_slot: dict = {}
     defenses = []
@@ -175,7 +245,7 @@ def _design_options(ctx, enemy_fleet_id=None, shields_pct=None, armor_pct=None, 
             by_slot.setdefault(sl, []).append({
                 'component': k, 'name': loc.get(k), 'type': r['type'], 'per_day': round(r['per_day'], 1),
                 'vs_target_mult': eff, 'vs_target_per_day': round(r['per_day'] * eff, 1), 'range': r['range'],
-                'tracking': r['tracking'], 'vs_shields': f"x{r['shield_damage']} pen {r['shield_penetration']:.0%}",
+                'tracking': r['tracking'], **({'potential': 'unchecked'} if k in unchecked else {}), 'vs_shields': f"x{r['shield_damage']} pen {r['shield_penetration']:.0%}",
                 'vs_armor': f"x{r['armor_damage']} pen {r['armor_penetration']:.0%}", 'vs_hull': f"x{r['hull_damage']}"})
             continue
         mod = (C.get(k) or {}).get('modifier') or {}
@@ -185,16 +255,24 @@ def _design_options(ctx, enemy_fleet_id=None, shields_pct=None, armor_pct=None, 
                                  'value': mod[m]})
     for rows in by_slot.values():
         rows.sort(key=lambda w: -w['vs_target_per_day'])
-    defenses.sort(key=lambda d: (d['adds'], str(d['size'])))
+    best_def: dict = {}
+    for d in defenses:   # the strongest part per (adds, size)
+        key = (d['adds'], str(d['size']))
+        if key not in best_def or d['value'] > best_def[key]['value']:
+            best_def[key] = d
+    defenses = sorted(best_def.values(), key=lambda d: (d['adds'], str(d['size'])))
 
     cur = {str(p.get('policy')): (str(p.get('selected')), p.get('date')) for p in _as_list_any(c.get('active_policies'))
            if isinstance(p, dict)}
-    # best damage type = the one whose best weapon (over all slots) does most against the target, per point of base damage
-    best_type = {}
+    # best damage type = the largest sum, over the slots, of that type's best weapon damage per day against the target
+    best_type: dict = {}
     for rows in by_slot.values():
+        top: dict = {}
         for w in rows:
             if w['type'] in WEAPON_POLICY:
-                best_type[w['type']] = max(best_type.get(w['type'], 0), w['vs_target_mult'])
+                top[w['type']] = max(top.get(w['type'], 0), w['vs_target_per_day'])
+        for ty, v in top.items():
+            best_type[ty] = best_type.get(ty, 0) + v
     want_w = WEAPON_POLICY.get(max(best_type, key=best_type.get)) if best_type else None
     want_d, d_reason = _defense_advice(enemy_types)
     calls = []
@@ -227,8 +305,10 @@ def _list_shipyards(ctx, fleet_ids=None) -> dict:
         fleets = [str(f['fleet_id']) for f in s.fleets_of(me) if f.get('class') == 'shipclass_military']
     else:
         fleets = [str(int(x)) for x in (fleet_ids.split(',') if isinstance(fleet_ids, str) else _as_list_any(fleet_ids))]
-    rates = days_per_length(s)
+    trips = _journeys(s)
+    rates = {f: r for f, (r, _j) in trips.items()}
     med = median(rates.values()) if rates else None
+    short = {f for f, (_r, j) in trips.items() if j <= 2}
     at = {f: actions_combat._combat_fleet_system(s, f) for f in fleets}
     yards = []
     for sb_id, e in actions_fleets._our_starbases(s).items():
@@ -252,8 +332,13 @@ def _list_shipyards(ctx, fleet_ids=None) -> dict:
             row = {'jumps': len(path) - 1, 'length': round(length, 1) if length is not None else None}
             if length is not None and f in rates:
                 row.update(days_est=round(length * rates[f]), days_basis="this fleet's current journey")
+                if f in short:
+                    row['days_basis'] += (f' - rough: measured on a {trips[f][1]}-jump trip, where wind-up weighs heavily, so long '
+                                          'routes come out too slow; move_fleet gives the game ETA')
             elif length is not None and med is not None:
                 row.update(days_est=round(length * med), days_basis=f'median of our {len(rates)} moving fleet(s)')
+                if rates and all(f2 in short for f2 in rates):
+                    row['days_basis'] += ' - rough: every calibrating trip is 1-2 jumps (wind-up weighs heavily)' 
             else:
                 row.update(days_est=None, days_basis='no fleet of ours is moving: no calibration')
             routes[f] = row

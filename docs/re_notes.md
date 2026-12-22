@@ -2972,3 +2972,13 @@ from our three other science ships. The same ship was told "There is no route" f
 - Component templates: `prerequisites` (all needed), `upgrades_to` (next tier) now kept by `actions_combat.components()`.
 - TODO(RE): custom ship designs. The designer command (docs/command_catalog.md, commands_designers.cpp) is not recorded;
   needs a UI recording with the game paused and the minister's consent. Until then only the policy route exists.
+
+### 2026-12-22 design_options: part potential filter (static, game files 4.6.2)
+- Component `potential = { from = { ... } }` is the empire check the designer applies: 473 parts need
+  `country_uses_bio_ships` (= `uses_ship_category = bio_ship`: `bio_ship` in the `ship_kinds` of the country's
+  `graphical_culture`, save key `country.N.graphical_culture`, e.g. "humanoid_01"; bio cultures = biogenesis_01 / _02 /
+  _01_fallen_empire), 32 need `is_galvanic_empire` (a `*galvanic_symbiosis` civic), 1 `has_origin`. Other potential keys
+  (is_arkship_ship, ship_uses_*, is_ship_size) pick the hull, not the empire. `actions_design.usable_components` drops parts
+  whose `from` block is false; not-understood ones stay, marked `potential: unchecked`.
+- Weapon type advice = largest sum over slots of each type's best vs_target_per_day (best multiplier alone picked explosive
+  live). Defenses: strongest part per (adds, size). list_shipyards flags days_est as rough when calibrated on a 1-2 jump trip.

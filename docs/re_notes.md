@@ -3067,3 +3067,16 @@ from our three other science ships. The same ship was told "There is no route" f
   mia_type alone (test_fleet_mia pitfall check caught a first draft that did).
 - `deficit_costs` already split the "Planetary Deficits" budget line per planet; its description was Chinese only, so
   list_actions "planetary deficits" missed it. English first words added. Tests: tests/unit/test_minister_gaps_2416.py.
+
+## 2026-12-22 Minister gap 2418.07: fleet_travel (unit-tested + run on the 2418.07.01 save)
+- `fleet.<id>.movement_manager`: `state` (move_system / move_idle / move_wind_up ...), `coordinate {x y origin}`,
+  `path.node[]` = `coordinate {x y origin}` + `ftl` (only `jump_hyperlane` / `jump_bypass` seen), `last_ftl_jump {from
+  {coordinate}, to, jump_method, bypass_*}`. Consecutive nodes in the same `origin` system = an in-system sublight leg;
+  an origin change = a jump.
+- Verified on the save: `ships.<id>.speed` = current units/day = speed x defines `SHIP_SPEED_SCALE = 0.045` (fleets at
+  3.60 = 80 x 0.045, science ships too, 40+ ships within 10%).
+- Transport Fleet 17 (40 Cowpens, 14.09 units/day = effective 313 >= design 280): 14 jumps, 5294 sublight units left
+  (~378 per system, Elissa 756) = ~376 days at full speed. The game's arrives_in_days 516 leaves ~140 days = ~10 days a
+  jump, against `HYPERLANE_WINDUP = 150` micro updates (15 days base): windup modifiers and in-lane time are TODO(RE).
+  The trip is slow because of sublight crossings, not a slow ship. Action `fleet_travel` (actions_design.fleet_travel)
+  shows this; defines are read from the game files, never assumed. Tests: tests/unit/test_minister_gaps_2418.py.

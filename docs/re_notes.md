@@ -3053,3 +3053,17 @@ from our three other science ships. The same ship was told "There is no route" f
 - A country can vanish from `country` while a `war` still lists it (Othari 16777225): `Snapshot.country()` raised
   KeyError in the stall hook. Use `country_or_empty` for any id that is not ours.
 - Tests: tests/unit/test_minister_gaps_2411.py.
+
+## 2026-12-22 Minister gaps 2416: fleet_speed, deficit_costs discoverability (unit-tested + run on the 2412.01 save)
+- Ships have no top-speed field. `ships.<id>.speed` exists only while moving and is the current sublight speed (~0.11
+  in move_wind_up), not the top speed. Top speed estimate from game files: `common/ship_sizes` `max_speed = @speed_*`
+  (scripted_variables 03: very_slow 80, slow 100, default 120, fast 140, very_fast 160; corvette very_fast, frigate /
+  destroyer fast, cruiser default, battleship / titan slow) x (1 + `ship_base_speed_mult` of the parts: thrusters 0.25 /
+  0.5 / 0.75 / 1.25) x (1 + `ship_speed_mult`: afterburners 0.1 / 0.2, some size modifiers). How the game stacks the two
+  mults and the empire-wide speed modifiers are TODO(RE), not checked in game.
+- Design: `ship_design_implementation.upgrade` (if not 4294967295 and in ship_design) is used before `design`.
+- 2412.01 save: 3rd Fleet 1514 = Adder corvettes 280, Actium battleship 280, Swansea destroyers 294 -> no design holds
+  it back (x1.05). Its `mia_type = mia_return_home` is stale (origin 117): use `gamestate.missing_in_action`, never
+  mia_type alone (test_fleet_mia pitfall check caught a first draft that did).
+- `deficit_costs` already split the "Planetary Deficits" budget line per planet; its description was Chinese only, so
+  list_actions "planetary deficits" missed it. English first words added. Tests: tests/unit/test_minister_gaps_2416.py.

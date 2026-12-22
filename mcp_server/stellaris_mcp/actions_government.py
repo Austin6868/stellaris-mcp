@@ -358,6 +358,45 @@ def _progress_modifiers(mp) -> list:
     return out
 
 
+def _mod_values(m: dict, svars: dict) -> dict:
+    """A modifier block with `@var` values resolved from the file's top level and numbers as floats."""
+    out = {}
+    for k, v in m.items():
+        if isinstance(v, str) and v.startswith('@'):
+            v = svars.get(v, v)
+        n = _sit_num(v)
+        out[k] = n if isinstance(n, float) else v
+    return out
+
+
+def _triggered_modifiers(stage: dict, svars: dict) -> list:
+    """A stage's `triggered_modifier` blocks: [{potential, modifier}]. Two spellings in 4.6 (02_deficit_situations.txt):
+    a `modifier = {...}` block next to `potential`, or the modifier keys written inline next to it (energy deficit).
+    Minister 2382.09: artisans slowed while minerals stood at 0 and no tool said why - these blocks are the reason."""
+    out = []
+    for t in _as_list_any(stage.get('triggered_modifier')):
+        if not isinstance(t, dict):
+            continue
+        m = t.get('modifier') if isinstance(t.get('modifier'), dict) else {k: v for k, v in t.items() if k not in ('potential', 'modifier')}
+        if m:
+            out.append({'potential': t.get('potential'), 'modifier': _mod_values(m, svars)})
+    return out
+
+
+def _stage_effects(stage: dict, ct) -> list:
+    """What a stage does to us: the plain stage modifier, then each triggered_modifier with applies = True / False / None
+    (its potential decided for our country by `_CountryTriggers`; None = it asks something not decided here)."""
+    from .events_db import _script
+    out = []
+    if isinstance(stage.get('modifier'), dict) and stage['modifier']:
+        out.append({'modifier': _mod_values(stage['modifier'], {}), 'applies': True, 'when': None})
+    for t in stage.get('triggered') or []:
+        pot = t.get('potential')
+        out.append({'modifier': t['modifier'], 'applies': True if pot is None else (ct.block(pot) if ct else None),
+                    'when': _script(pot) if isinstance(pot, dict) else None})
+    return out
+
+
 def _situation_defs() -> dict:
     """common/situations: {type: {'approaches': [...], 'stages': [...], 'progress': [...], 'on_fail': [tooltip keys],
     'on_complete': [tooltip keys]}}. Only what the situation window shows is kept: names, modifiers, resource blocks,
@@ -372,6 +411,7 @@ def _situation_defs() -> dict:
             d = parse_script(f.read_bytes())
         except Exception:  # noqa: BLE001
             continue
+        svars = {k: v for k, v in d.items() if isinstance(k, str) and k.startswith('@')} if isinstance(d, dict) else {}
         for k, v in (d.items() if isinstance(d, dict) else []):
             if not isinstance(v, dict):
                 continue
@@ -390,7 +430,8 @@ def _situation_defs() -> dict:
                                    'tooltips': _tooltip_keys(a.get('on_select'))})
             _SITUATION_DEFS[k] = {
                 'approaches': approaches,
-                'stages': [{'stage': sk, 'end': sv.get('end'), 'modifier': sv.get('modifier'), 'tooltips': _tooltip_keys(sv)}
+                'stages': [{'stage': sk, 'end': sv.get('end'), 'modifier': sv.get('modifier'), 'tooltips': _tooltip_keys(sv),
+                            'triggered': _triggered_modifiers(sv, svars)}
                            for sk, sv in st.items() if isinstance(sv, dict)],
                 'progress': _progress_modifiers(v.get('monthly_progress')),
                 'on_fail': _tooltip_keys(v.get('on_fail')), 'on_complete': _tooltip_keys(v.get('on_progress_complete'))}
@@ -473,9 +514,12 @@ def _situation_target(s, v: dict, me: str) -> dict | None:
         'not), progress, last month\'s change, stage (penalty, tooltip, where it ends), current approach. Per approach: offered '
         '(the window lists it), available (the game accepts it), tooltip, upkeep that applies now (monthly), monthly_progress '
         'it adds, modifier. Outcomes the window does not show are not shown here either. Deficit situations: progress falls 5 a '
-        'month only with a monthly income >= 0 of that resource; a stock with a negative income gives -1',
-        params={'max_age_s': 'max snapshot age in seconds, default 30'})
-def _list_situations(ctx, max_age_s: float = 30) -> dict:
+        'month only with a monthly income >= 0 of that resource; a stock with a negative income gives -1. stage_effects = what '
+        'the current stage does to us: its modifier and each triggered_modifier with applies true / false / null (e.g. the '
+        'mineral deficit cuts artisan / foundry workforce)',
+        params={'max_age_s': 'max snapshot age in seconds, default 30',
+                'approaches': 'false = skip the per-approach game checks (faster; the tick uses it), default true'})
+def _list_situations(ctx, max_age_s: float = 30, approaches: bool = True) -> dict:
     from .events_db import _script
     from .gamestate import _f
     from .localisation import table
@@ -487,7 +531,12 @@ def _list_situations(ctx, max_age_s: float = 30) -> dict:
         return [_strip_fmt_any(loc.get(k)) or k for k in keys]
 
     defs = _situation_defs()
-    pipe = ctx.pipe()
+    want_aps = str(approaches).lower() not in ('false', '0', 'no')
+    pipe = ctx.pipe() if want_aps else None
+    try:
+        ct = _CountryTriggers(s)
+    except Exception:  # noqa: BLE001 - a snapshot without our country still lists its situations
+        ct = None
     out = []
     for sid, v in ((s._section('situations') or {}).get('situations') or {}).items():
         if not isinstance(v, dict) or str(v.get('country')) != me:
@@ -500,7 +549,7 @@ def _list_situations(ctx, max_age_s: float = 30) -> dict:
         cur = stages[stage] if stage is not None and 0 <= stage < len(stages) else None
         prog = d.get('progress') or []
         aps = []
-        for a in d.get('approaches') or []:
+        for a in (d.get('approaches') or []) if want_aps else []:
             name = a['name']
             offered = _approach_offered(a, flags)
             row = {'approach': name, 'name': _strip_fmt_any(loc.get(name)), 'current': name == v.get('approach'), 'offered': offered}
@@ -541,7 +590,8 @@ def _list_situations(ctx, max_age_s: float = 30) -> dict:
                'stage_key': cur['stage'] if cur else None, 'stage_ends_at': _f(cur['end']) if cur else None,
                'stage_penalty': cur['modifier'] if cur else None,
                'stage_tooltip': ' '.join(texts(cur['tooltips'])) or None if cur else None,
-               'approach': v.get('approach'), 'approaches': aps}
+               'stage_effects': _stage_effects(cur, ct) if cur else [],
+               'approach': v.get('approach'), 'approaches': aps if want_aps else 'not checked (approaches=false)'}
         for key, name in (('on_fail', 'on_fail_tooltip'), ('on_complete', 'on_complete_tooltip')):
             if d.get(key):
                 one[name] = texts(d[key])
@@ -626,6 +676,15 @@ class _CountryTriggers:
         tm = c.get('timed_modifier') or {}
         self.modifiers = {str(x.get('modifier')) for x in _as_list_any(tm.get('items')) if isinstance(x, dict)}
 
+    def _consumer_goods_upkeep(self) -> float:
+        ex = (((self.c.get('budget') or {}).get('current_month') or {}).get('expenses') or {})
+        total = 0.0
+        for cat in ex.values():
+            if isinstance(cat, dict):
+                n = _f_or_none(cat.get('consumer_goods'))
+                total += n or 0.0
+        return total
+
     def _ethic(self, name):
         return f'ethic_{name}' in self.ethics or f'ethic_fanatic_{name}' in self.ethics
 
@@ -652,6 +711,11 @@ class _CountryTriggers:
             # 本局人类民主国家都不是；这些都有专门的起源 / 公民性，见到就看不懂
             special = any(x for x in self.civics | {self.origin or ''} if any(t in x for t in ('machine', 'nomad', 'consortium', 'wilderness', 'natural_design')))
             return None if special else b(False)
+        if k0 == 'is_catalytic_empire':  # common/scripted_triggers: has_valid_civic one of the four catalytic civics
+            return b(any('catalytic_processing' in x for x in self.civics))
+        if k0 == 'country_uses_consumer_goods':
+            # The scripted trigger is an AI heuristic over pop jobs; the budget says it directly: something pays consumer goods.
+            return b(self._consumer_goods_upkeep() > 0)
         if k0 == 'is_homicidal':
             return b(bool(self.civics & {'civic_fanatic_purifiers', 'civic_machine_terminator', 'civic_hive_devouring_swarm'}))
         if k0.startswith('is_') and k0[3:] in ('pacifist', 'militarist', 'xenophile', 'xenophobe', 'egalitarian', 'authoritarian',
@@ -706,7 +770,8 @@ class _CountryTriggers:
                         continue
                     elif isinstance(one, dict):
                         # ideology? = {is_pacifist = yes} 这类子作用域：只认 ideology（= 本国理念）
-                        items.append(self.block(one, 'AND') if k.rstrip('?') == 'ideology' else None)
+                        # owner = {...}: in a situation's potential the owner is our country (situations are ours only)
+                        items.append(self.block(one, 'AND') if k.rstrip('?') in ('ideology', 'owner') else None)
                     else:
                         items.append(self.atom(k, one))
         else:

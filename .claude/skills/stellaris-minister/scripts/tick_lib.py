@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -41,6 +42,7 @@ CALLS = {
     'trades': ('run_action', {'name': 'list_monthly_trades', 'params': {'max_age_s': 60}}),
     'growth': ('run_action', {'name': 'growth_report', 'params': {}}),
     'deficits': ('run_action', {'name': 'deficit_costs', 'params': {}}),
+    'situations': ('run_action', {'name': 'list_situations', 'params': {'approaches': False}}),
     'research': ('get_research', {'max_age_s': 60}),
     'traditions': ('run_action', {'name': 'get_traditions', 'params': {'max_age_s': 60}}),
     'fleet_orders': ('run_action', {'name': 'fleet_orders', 'params': {}}),
@@ -57,7 +59,7 @@ CALLS = {
 }
 DOMAIN_CALLS = {
     'header': ['summary', 'lifecycle', 'stats'],
-    'economy': ['trades', 'growth', 'deficits'],
+    'economy': ['trades', 'growth', 'deficits', 'situations'],
     'science': ['research', 'traditions', 'fleet_orders', 'idle_report'],
     'constructors': ['fleet_orders', 'outposts', 'stations', 'idle_report'],
     'colonies': ['idle_report', 'colony_targets', 'growth'],
@@ -279,7 +281,12 @@ def _economy(data) -> list[str]:
              f"pops {e.get('pops_internal')} planets {e.get('num_planets')}")
     st, own, mt = e.get('stockpile', {}) or {}, e.get('monthly_balance', {}) or {}, e.get('monthly_trades', {}) or {}
     mb = _net(e)
-    for k in ['energy', 'minerals', 'food', 'consumer_goods', 'alloys', 'unity', 'influence', 'trade']:
+    basic = ['energy', 'minerals', 'food', 'consumer_goods', 'alloys', 'unity', 'influence', 'trade']
+    # strategic and any other resource we hold or make (minister 2382.09: they were missing), zero rows left out
+    extra = sorted(k for k in set(st) | set(mb) if k not in basic and k not in RESEARCH_KEYS
+                   and isinstance(st.get(k, 0), (int, float)) and isinstance(mb.get(k, 0), (int, float))
+                   and (st.get(k) or mb.get(k)))
+    for k in basic + extra:
         split = f' = own {own.get(k, 0):+} and monthly trades {mt[k]:+}' if mt.get(k) else ''
         L.append(f'  {k}: {round(st.get(k, 0))} ({mb.get(k, 0):+}/mo{split})')
     L.append(f"  research/mo {mb.get('physics_research')} {mb.get('society_research')} {mb.get('engineering_research')}")
@@ -289,13 +296,55 @@ def _economy(data) -> list[str]:
     L.append(f"MONTHLY ORDERS: {[(t['id'], t['side'], t['resource'], t['amount']) for t in lt.get('trades', [])]}")
     for u in lt.get('unfilled', []):
         L.append(f"  NOT FILLED: {u.get('text')}")
+    for u in lt.get('skipped_last_month', []):
+        L.append(f"  SKIPPED LAST MONTH: {u.get('text')}")
+    bb = lt.get('buy_budget') or {}
+    if bb.get('short'):
+        L.append(f"  TRADE SHORT: {_trade_short_text(bb)}")
     L.append(f"STOCKPILE >12mo income (spend it): {[(x['resource'], x['stock']) for x in _stock12(data)]}")
     d = _g(data, 'deficits')
     if d.get('total_trade_per_month'):
         top = [(q['planet'], q['trade_per_month'], max(q['resources'], key=q['resources'].get)) for q in d.get('by_planet', [])[:4]]
         L.append(f"PLANET DEFICITS {d['total_trade_per_month']} trade/mo on {d.get('planets_paying')} planets "
                  f"(produce it where it is consumed; run_action deficit_costs): {top}")
+    ds = _deficit_situations(data)
+    if ds:
+        L.append('DEFICIT SITUATIONS: ' + ' | '.join(_deficit_text(x) for x in ds))
     return L
+
+
+def _trade_short_text(bb: dict) -> str:
+    unp = f" (no unit price yet for orders {bb['unpriced_ids']}: at least this month's spend)" if bb.get('unpriced_ids') else ''
+    return (f"trade value {_n(bb.get('trade_stock'))} is under the monthly buys ~{_n(bb.get('buys_cost_est'))}{unp}: on the "
+            f"1st the game skips an order - raise trade value, shrink / drop a buy, or add a sell")
+
+
+def _mod_label(k: str, v) -> str:
+    m = re.fullmatch(r'pop_(\w+?)_bonus_workforce_mult', k)
+    if m and isinstance(v, (int, float)):
+        return f"{m.group(1).split('_')[-1]} workforce {v * 100:+.0f}%"
+    if k.endswith('_mult') and isinstance(v, (int, float)):
+        return f'{k} {v * 100:+.0f}%'
+    return f'{k} {_n(v)}'
+
+
+def _deficit_situations(data) -> list[dict]:
+    return [x for x in _g(data, 'situations').get('situations', []) or [] if 'deficit' in str(x.get('type') or '')]
+
+
+def _deficit_text(x: dict) -> str:
+    on, maybe = [], []
+    for e in x.get('stage_effects') or []:
+        labels = [_mod_label(k, v) for k, v in (e.get('modifier') or {}).items()]
+        (on if e.get('applies') else maybe if e.get('applies') is None else []).extend(labels)
+    eff = ', '.join(on) or 'no penalty that applies to us'
+    if maybe:
+        eff += f" (unknown whether it applies: {', '.join(maybe)})"
+    name = str(x.get('type') or '').removeprefix('situation_').replace('_', ' ')
+    ch = x.get('last_month_change')
+    return (f"{name} progress {_n(x.get('progress'))}" + (f" ({ch:+g} last month)" if isinstance(ch, (int, float)) else '')
+            + f", stage {x.get('stage_key') or x.get('stage')}" + (f" until {_n(x['stage_ends_at'])}" if x.get('stage_ends_at') is not None else '')
+            + f": now {eff}. Progress falls 5/mo only with income >= 0, 1/mo with a stock and negative income")
 
 
 def _civil_line(data, cls) -> str:
@@ -381,6 +430,34 @@ def _events(data) -> list[str]:
     return [f"POPUPS {[(x['player_event_id'], x['event']) for x in _g(data, 'popups').get('popups', [])]}"]
 
 
+def _n(v):
+    return f'{v:.1f}'.rstrip('0').rstrip('.') if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+def _victory_line(vs: dict) -> str:
+    """Our own numbers first and in full (minister 2382.09: the 400-character cut dropped computed_last_month /
+    saved_minus_last_month and years_left), then the rest of victory_status, cut."""
+    us = vs.get('us') or {}
+    eb = us.get('economy_breakdown') or {}
+    pts = {k: round(v) if isinstance(v, (int, float)) else v for k, v in (us.get('points') or {}).items()}
+    parts = [f"rank {us.get('rank')}"]
+    if us.get('rank_among_regular_empires') is not None:
+        parts.append(f"rank_among_regular_empires {us['rank_among_regular_empires']}")
+    parts.append(f"score {_n(us.get('score'))}")
+    if 'years_left' in vs:
+        parts.append(f"years_left {_n(vs['years_left'])}")
+    parts.append(f'points {pts}')
+    eco = [f'{k} {_n(eb[k])}' for k in ('saved_economy_power', 'computed', 'computed_last_month', 'saved_minus_last_month')
+           if k in eb]
+    if eco:
+        parts.append('economy ' + ' '.join(eco))
+    since = (us.get('history') or {}).get('since_previous')
+    if since:
+        parts.append(f'since_previous {since}')
+    rest = {k: v for k, v in vs.items() if k not in ('note', 'formula', 'us', 'years_left')}
+    return f"VICTORY: {', '.join(parts)} | {json.dumps(rest, ensure_ascii=False)[:300]}"
+
+
 def _diplomacy(data) -> list[str]:
     pend = _g(data, 'proposals').get('pending') or []
     # only the ones waiting for OUR answer; anything else in our tables is shown apart and is not answerable
@@ -391,7 +468,7 @@ def _diplomacy(data) -> list[str]:
     ct = _g(data, 'countries')
     L.append(f"COUNTRIES: {[(c['country_id'], c['name'][:20], c.get('military_power_vs_us')) for c in ct.get('countries', []) if not c.get('is_player')]}")
     vs = _g(data, 'victory')
-    L.append(f"VICTORY: {json.dumps({k: v for k, v in vs.items() if k not in ('note', 'formula')}, ensure_ascii=False)[:400]}")
+    L.append(_victory_line(vs))
     gc = _g(data, 'galcom')
     L.append(f"GALCOM voting: {[(v.get('resolution_id'), v.get('type'), 'our_vote', v.get('our_vote')) for v in (gc.get('voting') or [])]} "
              f"passed: {gc.get('passed')} proposed: {[(p.get('resolution_id'), p.get('type'), p.get('our_stance')) for p in (gc.get('proposed') or [])][:6]}")
@@ -446,6 +523,17 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
         for u in _g(data, 'trades').get('unfilled', []):
             out.append(_a('economy', f"order_unfilled:{u.get('resource') or u.get('text')}", f"monthly order not filled: {u.get('text')}",
                           'run_action list_monthly_trades'))
+        st = e.get('stockpile', {}) or {}
+        for u in _g(data, 'trades').get('skipped_last_month', []):
+            r = u.get('resource')
+            have = f' (stock now: {r} {round(st[r])})' if r in st and isinstance(st[r], (int, float)) else ''
+            out.append(_a('economy', f"order_skipped_last_month:{r or u.get('text')}",
+                          f"monthly order skipped last month: {u.get('text')}{have}", 'run_action list_monthly_trades'))
+        bb = _g(data, 'trades').get('buy_budget') or {}
+        if bb.get('short'):
+            out.append(_a('economy', 'trade_short_for_buys', _trade_short_text(bb), 'run_action list_monthly_trades'))
+    for x in _deficit_situations(data) if 'situations' in data else []:
+        out.append(_a('economy', f"deficit_situation:{x.get('type')}", _deficit_text(x), 'run_action list_situations'))
     d = _g(data, 'deficits') if 'deficits' in data else {}
     if (d.get('total_trade_per_month') or 0) >= DEFICIT_ALERT:
         top = ', '.join(f"{q['planet']} {q['trade_per_month']}" for q in d.get('by_planet', [])[:3])
@@ -634,6 +722,8 @@ def facts(data: dict) -> dict:
     if 'trades' in data:
         f['trades'] = sorted(f"{t.get('side')} {t.get('resource')} {t.get('amount'):g}" if isinstance(t.get('amount'), (int, float))
                              else f"{t.get('side')} {t.get('resource')} {t.get('amount')}" for t in _g(data, 'trades').get('trades', []))
+        f['trade_skips'] = sorted(str(u.get('resource')) for u in _g(data, 'trades').get('skipped_last_month', []) or [])
+        f['trade_short'] = bool((_g(data, 'trades').get('buy_budget') or {}).get('short'))
     if 'galcom' in data:
         gc = _g(data, 'galcom')
         f['galcom_voting'] = sorted(str(v.get('resolution_id')) for v in (gc.get('voting') or []))
@@ -751,6 +841,11 @@ def diff_facts(old: dict, new: dict) -> list[str]:
     if both('trades') and old['trades'] != new['trades']:
         gone, added = sorted(set(old['trades']) - set(new['trades'])), sorted(set(new['trades']) - set(old['trades']))
         L.append('monthly trades changed: ' + '; '.join([f'-{x}' for x in gone] + [f'+{x}' for x in added]))
+    if both('trade_skips'):
+        for r in sorted(set(new['trade_skips']) - set(old['trade_skips'])):
+            L.append(f'monthly order skipped last month: {r}')
+    if both('trade_short') and old['trade_short'] != new['trade_short']:
+        L.append('trade value under the monthly buys' if new['trade_short'] else 'trade value covers the monthly buys again')
     if both('galcom_voting'):
         for r in sorted(set(new['galcom_voting']) - set(old['galcom_voting'])):
             L.append(f'galactic community: new vote {r}')

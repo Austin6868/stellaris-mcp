@@ -140,6 +140,63 @@ def unfilled_monthly_trades(s) -> list:
     return out
 
 
+LAST_MONTH_GRACE_DAYS = 76  # an order must have stood over a whole previous month before "skipped last month" means anything
+
+
+def skipped_last_month_trades(s) -> list:
+    """Standing orders the game skipped LAST month although they ran this month (unfilled_monthly_trades reports this
+    month's skips). Minister 2382.09: the minerals buy was skipped 2382.05-07 and no tick said so, because the order ran
+    again on 2382.08.01 and only this month's fills were compared. Orders younger than LAST_MONTH_GRACE_DAYS are left out."""
+    from . import actions_alerts
+    try:
+        fresh = actions_alerts.new_trade_order_ids(s, grace_days=LAST_MONTH_GRACE_DAYS)
+    except Exception:  # noqa: BLE001
+        fresh = set()
+    out = []
+    for f in monthly_trade_fills(s):
+        want = abs(f['ordered'] or 0)
+        if not want or abs(f['last_month']) >= 0.95 * want or abs(f['this_month']) < 0.95 * want:
+            continue
+        if fresh & {str(i) for i in f['ids']}:
+            continue
+        side = 'buy' if f['ordered'] > 0 else 'sell'
+        out.append({'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'last_month': f['last_month'],
+                    'this_month': f['this_month'],
+                    'text': f"{side} {want:.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
+                            f"{f['last_month']:+.0f} last month and {f['this_month']:+.0f} this month: the game skipped it last "
+                            f"month (the inferred cause: the trade value at the 1st did not cover every buy, see buy_budget)"})
+    return out
+
+
+def monthly_buy_budget(s) -> dict:
+    """Does the trade value in stock cover next month's buys? The buys are paid on the 1st from the trade value as it stands
+    then (inferred, see unfilled_monthly_trades); the stock does not grow between two 1sts except by one-off trades, so the
+    stock now is next tick's start value. Cost per buy order = amount x the unit price recorded in trade_order_prices.json;
+    without a price for every buy, at least this month's actual buy spend (trade_expenses.monthly_trades.trade)."""
+    from . import actions_alerts, actions_economy
+    st = actions_economy.economy_state(s)
+    stock = float(st['stock'].get('trade', 0.0) or 0.0)
+    spent = float(((st['budget'].get('trade_expenses') or {}).get('monthly_trades') or {}).get('trade', 0) or 0)
+    try:
+        prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        prices = {}
+    priced, unpriced = 0.0, []
+    for t in _monthly_trades(s)[0]:
+        if t['side'] != 'buy':
+            continue
+        unit = (prices.get(str(t['id'])) or {}).get('unit')
+        if unit:
+            priced += (t['amount'] or 0) * float(unit)
+        else:
+            unpriced.append(t['id'])
+    cost = max(priced, spent) if unpriced else priced
+    return {'trade_stock': round(stock, 1), 'buys_cost_est': round(cost, 1), 'unpriced_ids': unpriced,
+            'short': stock < cost,
+            'note': 'short = the trade value now is under the monthly buys: on the 1st the game skips an order (inferred) - '
+                    'raise trade value, shrink / drop a buy, or add a sell'}
+
+
 UNEXPLAINED_SKIPS = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'unexplained_trade_skips.jsonl'
 
 
@@ -163,6 +220,7 @@ def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
     s = ctx.snapshot(max_age_s)
     trades, nxt = _monthly_trades(s)
     return {'trades': trades, 'next_item_id': nxt, 'executed': monthly_trade_fills(s), 'unfilled': unfilled_monthly_trades(s),
+            'skipped_last_month': skipped_last_month_trades(s), 'buy_budget': monthly_buy_budget(s),
             'note': '加 / 改 / 删：run_action set_monthly_trade {action: add|update|remove, resource, side: buy|sell, amount, item_id?}。'
                     '编号从 0 开始按新建顺序递增（删掉不回收）；改 / 删要给现有交易的编号'}
 

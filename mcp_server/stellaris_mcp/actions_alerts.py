@@ -117,7 +117,7 @@ TRADE_ORDERS_SEEN = ROSTER.parent / 'trade_orders_seen.json'
 NEW_ORDER_GRACE_DAYS = 45  # a new monthly order first executes on the next 1st of the month
 
 
-def new_trade_order_ids(s) -> set:
+def new_trade_order_ids(s, grace_days=None) -> set:
     """Monthly trade order ids first seen less than NEW_ORDER_GRACE_DAYS ago (first-seen dates in trade_orders_seen.json).
     2476.09: a just re-added energy buy was reported as 'not filled' and stopped war_loop."""
     from . import actions_market
@@ -134,7 +134,7 @@ def new_trade_order_ids(s) -> set:
             TRADE_ORDERS_SEEN.write_text(json.dumps(cur), encoding='utf-8')
         except OSError:
             pass
-    return {i for i, d in cur.items() if now - _days(d) < NEW_ORDER_GRACE_DAYS}
+    return {i for i, d in cur.items() if now - _days(d) < (grace_days or NEW_ORDER_GRACE_DAYS)}
 TRADE_ORDER_PRICES = ROSTER.parent / 'trade_order_prices.json'
 PRICE_DRIFT = 0.5  # report an order whose unit price moved more than 50% from the first price we saw for it
 

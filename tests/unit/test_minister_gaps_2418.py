@@ -184,3 +184,32 @@ def test_combat_assessment_surfaces_condition_and_power_caveat():
     body = src.split('def _combat_assessment', 1)[1].split('\n@action', 1)[0]
     assert "_condition(ours)" in body and '_repair_compare(' in body
     assert 'does not drop with damage' in body
+
+
+# repair_status: the game's shipyard-repair rule (orbit of our starbase, ~2% of max per day out of combat) and a warning when
+# the HP contradicts it (minister gap 2418: fleet 1514 idle at our starbase for ~a year, still at hull 38% / armor 2%).
+def _rrow(**kw):
+    base = {'hull_pct': 40.0, 'armor_pct': 10.0, 'moving': False, 'our_starbase_here': {'starbase_id': 1},
+            'at_our_starbase': True, 'days_since_damage': 5}
+    base.update(kw)
+    return base
+
+
+def test_repair_expected_at_our_starbase():
+    from stellaris_mcp.actions_combat import _repair_expectation
+    r = _repair_expectation(_rrow())
+    assert r['repair_expected'] is True and r['expected_full_in_days'] == 45 and 'warning' not in r
+
+
+def test_repair_warning_when_hp_contradicts_rule():
+    from stellaris_mcp.actions_combat import _repair_expectation
+    r = _repair_expectation(_rrow(days_since_damage=358))
+    assert 'warning' in r and 'TODO(RE)' in r['warning']
+
+
+def test_repair_not_expected_reasons():
+    from stellaris_mcp.actions_combat import _repair_expectation
+    assert _repair_expectation(_rrow(moving=True))['repair_expected'] is False
+    assert _repair_expectation(_rrow(our_starbase_here=None))['repair_expected'] is False
+    assert 'planet' in _repair_expectation(_rrow(at_our_starbase=False))['repair_reason']
+    assert _repair_expectation(_rrow(hull_pct=100.0, armor_pct=100.0)) == {}

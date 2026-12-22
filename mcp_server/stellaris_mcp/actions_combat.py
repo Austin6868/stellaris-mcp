@@ -24,6 +24,8 @@ and are shown when in sight.
 """
 from __future__ import annotations
 
+import math
+
 from . import actions_diplomacy
 from .actions_core import _as_list_any, _f_float, _system_controller, _visible_systems, action
 
@@ -752,6 +754,10 @@ def _combat_log(ctx, fleet_id, max_age_s: float = 30) -> dict:
 # where repairs are possible"; starbase buildings give orbit_modifier ship_repair_hull_mult / armor_mult. Which orbits count
 # as "repairs possible" is engine code: TODO(RE). The history kept here shows whether hp actually rises.
 REPAIR_HISTORY_KEEP = 8
+# localisation concept_shipyard_repairs (4.6.2): ships "in orbit of, or docked with, allied starbases and shipyards" get hull /
+# armor regen +40, out of combat only, so always with the x5 out-of-combat bonus (defines OUT_OF_COMBAT_*_REGEN_MULT = 5).
+# concept_regeneration: 1 regen point = 0.01% of max per day -> 40 * 0.01% * 5 = 2% of max per day, before building mults.
+ORBIT_REPAIR_PCT_PER_DAY = 2.0
 
 
 def _repair_history_path():
@@ -779,6 +785,29 @@ def _repair_history_update(rows: list, date: str) -> dict:
     except OSError:
         pass
     return h
+
+
+def _repair_expectation(row: dict) -> dict:
+    """What the game's own repair rule predicts for this fleet, and a warning when the HP contradicts it."""
+    low = min(x for x in (row.get('hull_pct'), row.get('armor_pct'), 100.0) if x is not None)
+    if low >= 99.5:
+        return {}
+    if row.get('moving'):
+        return {'repair_expected': False, 'repair_reason': 'moving: shipyard repairs need the fleet in orbit'}
+    if not row.get('our_starbase_here'):
+        return {'repair_expected': False, 'repair_reason': 'no starbase of ours in this system (component Daily Regen only)'}
+    if not row.get('at_our_starbase'):
+        return {'repair_expected': False, 'repair_reason': "not orbiting the planet our starbase orbits: move to the starbase's planet"}
+    days = math.ceil((100 - low) / ORBIT_REPAIR_PCT_PER_DAY)
+    out = {'repair_expected': True, 'repair_reason': f'orbiting our starbase: at least {ORBIT_REPAIR_PCT_PER_DAY:g}% of max '
+                                                       'hull / armor per day out of combat', 'expected_full_in_days': days}
+    since = row.get('days_since_damage')
+    if since is not None and since > days + 30:
+        out['warning'] = (f'by the game rule this fleet should have been fully repaired about {since - days} days ago (damaged '
+                          f'{since} days ago, ~{days} days of repair needed) but it is still at hull {row.get("hull_pct")}% / armor '
+                          f'{row.get("armor_pct")}%: something stops repairs here. Check repairing in the history after a few days; '
+                          'try another starbase or a shipyard. Why: engine code, TODO(RE)')
+    return out
 
 
 def _repair_date_days(d) -> int | None:
@@ -864,6 +893,7 @@ def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: fl
                'our_starbase_here': sb}
         if sb:
             row['at_our_starbase'] = bool(opid and sb.get('station_orbits_planet') == opid) if not moving else False
+        row.update(_repair_expectation(row))
         rows.append(row)
     hist = _repair_history_update(rows, s.date)
     for r in rows:
@@ -877,7 +907,9 @@ def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: fl
             r['repairing'] = (r['hull_change'] > 0 or r['armor_change'] > 0) if (r['hull_pct'] or 0) < 100 or (r['armor_pct'] or 0) < 100 else None
     rows.sort(key=lambda r: (r['hull_pct'] if r['hull_pct'] is not None else 100))
     return {'snapshot_date': s.date, 'fleets': rows,
-            'note': 'game files: ship_orbit_repair (+40% hull / armor regen) applies "when the ship is orbiting a planet where '
-                    'repairs are possible"; starbase buildings add ship_repair_hull_mult / armor_mult in orbit. Which orbits '
-                    'qualify, and any delay after damage, is engine code (TODO(RE)). repairing / hull_change compare with the '
-                    'previous call of this tool (history kept locally); call it again a few days later to see whether hp rises'}
+            'note': 'game rule (localisation concept_shipyard_repairs / concept_regeneration, 4.6.2): ships in orbit of, or docked '
+                    'with, allied starbases and shipyards get hull / armor regen +40 out of combat, x5 out-of-combat bonus = about '
+                    f'{ORBIT_REPAIR_PCT_PER_DAY:g}% of max per day; starbase buildings add ship_repair_hull_mult / armor_mult. '
+                    'repair_expected / expected_full_in_days apply that rule; a warning means the HP contradicts it. Engine details '
+                    '(which orbits count, any delay after damage) are TODO(RE). repairing / hull_change compare with the previous '
+                    'call of this tool (history kept locally); call it again a few days later to see whether hp rises'}

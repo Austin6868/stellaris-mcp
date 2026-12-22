@@ -3003,3 +3003,22 @@ from our three other science ships. The same ship was told "There is no route" f
 - war_watch: sentinel 4294967295 (hyperlane transit) no longer counts as one of our systems; an enemy fleet in transit
   keeps its last-seen system ("in hyperlane transit (last seen at X)") instead of "moved our system: 4294967295".
 - Tests: tests/unit/test_minister_gaps_2400.py.
+
+## 2026-12-22 minister gaps 2408 (Othari war) - built, unit-tested; only repair_status checked on a real dump
+- `enemy_targets`: also lists systems our country has visited (discovery) and enemy starbases known through military intel
+  (intel tier >= 1); co_belligerents named; fleets whose move stalled are listed in `stalled_moves`.
+- run_action: an unexpected exception inside an action becomes ValueError "internal tool error in <name>: ..." (cause kept)
+  and goes to LOCALAPPDATA/stellaris_mcp/action_errors.jsonl; batch (`raw`) uses the same wrapper.
+- `gamestate.move_stall`: a fleet with a move order whose position has not changed while the path date passed counts as
+  stalled. campaign_plan `_arrival_row` shows "MOVE STALLED", plus target_warning / move_stalled; speed calibration
+  (`actions_design._journeys`) skips stalled journeys (`stalled_note`); war_watch prints "ALERT move stalled" once per fleet.
+  Why the game stalls a move is TODO(RE).
+- war_watch report / report_live and war_loop name where positions come from (save date vs live read).
+- war_loop / fleet_in_combat report the starbase apart from fleets; `_combat_assessment` adds hostile fleets found in the
+  system (`found_in_system: True`).
+- New actions `find_system {name}` (known systems by name, fog-filtered) and `repair_status` (hull / armor per fleet with a
+  trend from LOCALAPPDATA repair_history.json). Verified offline on the 2410.10.18 dump: fleet 1514 hull 70% / armor 58.7%.
+  The game's repair rule (rate, where it applies) is TODO(RE): the tool only reports observed trends.
+- Alert `planet_gained` (actions_alerts `colony_changes`): colonies gained since the last baseline, shown for 30 days;
+  baseline resets on a campaign switch.
+- Tests: tests/unit/test_minister_gaps_2408.py.

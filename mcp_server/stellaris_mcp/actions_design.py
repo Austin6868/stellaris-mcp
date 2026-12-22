@@ -249,6 +249,8 @@ def _design_options(ctx, enemy_fleet_id=None, shields_pct=None, armor_pct=None, 
                 'vs_armor': f"x{r['armor_damage']} pen {r['armor_penetration']:.0%}", 'vs_hull': f"x{r['hull_damage']}"})
             continue
         mod = (C.get(k) or {}).get('modifier') or {}
+        if (C.get(k) or {}).get('size') not in ('small', 'medium', 'large'):
+            continue   # extra_large utility parts (Grand Archive mutations) fit tamed space fauna only
         for m, what in (('ship_armor_add', 'armor'), ('ship_shield_add', 'shields')):
             if m in mod:
                 defenses.append({'component': k, 'name': loc.get(k), 'size': (C.get(k) or {}).get('size'), 'adds': what,
@@ -264,9 +266,12 @@ def _design_options(ctx, enemy_fleet_id=None, shields_pct=None, armor_pct=None, 
 
     cur = {str(p.get('policy')): (str(p.get('selected')), p.get('date')) for p in _as_list_any(c.get('active_policies'))
            if isinstance(p, dict)}
-    # best damage type = the largest sum, over the slots, of that type's best weapon damage per day against the target
+    # best damage type = the largest sum, over the S / M / L slots, of that type's best weapon damage per day against the
+    # target (X / G / T slots are on few hulls; one titan-size lance must not pick the type for every ship)
     best_type: dict = {}
-    for rows in by_slot.values():
+    for sl, rows in by_slot.items():
+        if sl not in ('S', 'M', 'L'):
+            continue
         top: dict = {}
         for w in rows:
             if w['type'] in WEAPON_POLICY:
@@ -283,7 +288,7 @@ def _design_options(ctx, enemy_fleet_id=None, shields_pct=None, armor_pct=None, 
             calls.append(f'set_policy {{"policy": "defense_preference", "option": "{opt}", "dry_run": true}}')
     pol = {p: {'current': (cur.get(p) or (None,))[0], 'changed': (cur.get(p) or (None, None))[1]}
            for p in ('weapon_preference', 'defense_preference')}
-    pol.update({'recommended_weapon_option': want_w, 'recommended_defense_option': want_d, 'defense_reason': d_reason,
+    pol.update({'recommended_weapon_option': want_w, 'weapon_type_scores_sml': {k: round(v, 1) for k, v in best_type.items()}, 'recommended_defense_option': want_d, 'defense_reason': d_reason,
                 'switch_calls': calls,
                 'after_switching': ('the game re-issues its auto-generated designs (each option runs refresh_auto_generated_ship_designs);'
                                     ' check ship_design_details, then list_shipyards -> list_fleet_upgrades {starbase_id} -> '
@@ -291,7 +296,8 @@ def _design_options(ctx, enemy_fleet_id=None, shields_pct=None, armor_pct=None, 
     return {'snapshot_date': s.date, 'target': {'mix': mix, 'source': source, 'enemy_weapon_types': enemy_types},
             'weapons_by_slot': by_slot, 'defenses': defenses, 'policies': pol, 'custom_designs': CUSTOM_DESIGNS,
             'not_modelled': ['tech / tradition / commander damage bonuses (CSV base values)', 'shield / armor regeneration',
-                             'point defense / flak against missiles and strike craft', 'evasion vs tracking (see combat_assessment)']}
+                             'point defense / flak against missiles and strike craft', 'evasion vs tracking (see combat_assessment)',
+                             'extra-large utility parts (Grand Archive mutations, tamed space fauna only) are left out']}
 
 
 @action('list_shipyards', '我方有船坞的恒星基地（只读）：在哪个星系、有几个船坞模块、星系有没有被占，以及每支舰队开过去要几跳、'

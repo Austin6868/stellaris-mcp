@@ -185,3 +185,20 @@ def test_defenses_keep_the_strongest_part_per_size_and_kind(monkeypatch):
             return _snap()
     r = actions_design._design_options(Ctx())
     assert [d['component'] for d in r['defenses'] if d['adds'] == 'armor'] == ['SMALL_ARMOR_1']
+
+
+def test_one_huge_x_slot_weapon_does_not_pick_the_weapon_type(monkeypatch):
+    """Live 2394.06: the Tachyon Lance (X slot, 95/day) outweighed kinetic S+M+L (99 vs energy 37 without it) and the tool
+    recommended energy. X / G / T slots are on few hulls: the type follows S / M / L. Extra-large utility parts (Grand
+    Archive mutation carapaces) fit only tamed space fauna and are left out of defenses."""
+    comps = dict(_COMPS, LANCE=dict(_COMPS['SMALL_LASER_2'], tags=['weapon_type_energy', 'x_slot'], prerequisites=['tech_lasers_2']),
+                 FAUNA_CARAPACE_XL=dict(_COMPS['SMALL_ARMOR_1'], size='extra_large', modifier={'ship_armor_add': 999.0}))
+    monkeypatch.setitem(actions_combat._CACHE, 'components', comps)
+    monkeypatch.setitem(actions_combat._CACHE, 'weapons', dict(_W, LANCE=dict(_W['SMALL_LASER_2'], min_damage=500, max_damage=500)))
+
+    class Ctx:
+        def snapshot(self, *_a, **_k):
+            return _snap()
+    r = actions_design._design_options(Ctx(), shields_pct=60, armor_pct=10, hull_pct=30)
+    assert r['policies']['recommended_weapon_option'] == 'weapon_preference_kinetic'
+    assert 'FAUNA_CARAPACE_XL' not in {d['component'] for d in r['defenses']}

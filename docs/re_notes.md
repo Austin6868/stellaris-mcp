@@ -2982,3 +2982,6 @@ from our three other science ships. The same ship was told "There is no route" f
   whose `from` block is false; not-understood ones stay, marked `potential: unchecked`.
 - Weapon type advice = largest sum over slots of each type's best vs_target_per_day (best multiplier alone picked explosive
   live). Defenses: strongest part per (adds, size). list_shipyards flags days_est as rough when calibrated on a 1-2 jump trip.
+- Same day, live 2394.06: the Tachyon Lance (X slot) made energy win the summed score; type advice now sums S / M / L
+  only (weapon_type_scores_sml). Extra-large utility parts (01_mutation_utilities_components.txt, Grand Archive, no
+  potential, tamed space fauna hulls) are left out of defenses.

@@ -69,6 +69,9 @@ class _Game:
             return {'starbases': {'252': {'level': 'starbase_level_outpost'}, '47': {'level': 'starbase_level_starport'}}}
         return None
 
+    def countries(self):
+        return {}
+
     def owned_system_ids(self):
         return ['10', '11']
 

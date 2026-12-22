@@ -4,7 +4,7 @@ Split out of actions_registry.py (2026-12-02); see actions_registry.py for how t
 from __future__ import annotations
 
 from . import actions_reports, actions_war
-from .actions_core import _as_list_any, _designs_of, _f_float, _system_owners, _visible_systems, action
+from .actions_core import _as_list_any, _designs_of, _f_float, _system_controller, _system_controllers, _visible_systems, action
 
 
 @action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令；带领袖。科学船没有科学家时标 warning（不会勘测 / 自动化不动）',
@@ -169,7 +169,7 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
         me = str(s.player_country_id())
         escort = [x for x in s.fleets_of(me, _skip_fog=True) if x.get('class') == 'shipclass_military'
                   and str(((s._section('fleet').get(str(x['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')) == str(dst)]
-        if not escort and str(_system_owners(s).get(str(dst))) != me:
+        if not escort and str(_system_controllers(s).get(str(dst))) != me:
             warnings.append('目的地不是我方星系、现在也没有我方军舰：运兵舰会独自在那里（入侵前先让舰队清场；停靠用 park_fleet）')
     r = ctx.pipe().request('fleet_move', fleet_id=int(fleet_id), target_id=int(planet_id), target_type=1,
                            append=bool(append), dry_run=bool(dry_run))
@@ -191,7 +191,7 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
 def _move_drop_reasons(s, f, path) -> list[str]:
     """Likely reasons the game would drop a move order of fleet f along `path` (our BFS route), for the warning text."""
     reasons = []
-    owners = _system_owners(s)
+    owners = _system_controllers(s)  # occupied systems count for the occupier (minister 2394.06)
     at_war = _at_war_with(s)
     if path:
         war_sys = [s._system_name(x) for x in path[1:] if str(owners.get(str(x))) in at_war]
@@ -489,11 +489,16 @@ def _starbase_defs() -> dict:
 
 
 def _our_starbases(s) -> dict:
-    """我方恒星基地：{starbase_id: {system_id, 存档条目}}（我方星系 → galactic_object.starbases）。"""
+    """我方恒星基地：{starbase_id: {system_id, 存档条目}}: starbases in systems we hold now (star controller), so occupied
+    enemy starbases count and our occupied ones do not (minister 2394.06: Brius / Twaxdar missing). Whether the game lets us
+    build there is the game's call (dry run)."""
     go = s._section('galactic_object')
     sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+    me = str(s.player_country_id())
+    held = {str(x) for x in s.owned_system_ids() if _system_controller(s, x) in (None, me)}
+    held |= {k for k, v in _system_controllers(s).items() if str(v) == me}
     out = {}
-    for sysid in s.owned_system_ids():
+    for sysid in sorted(held):
         for sb in (go.get(sysid) or {}).get('starbases') or []:
             if str(sb) in sm:
                 out[str(sb)] = {'system_id': sysid, 'entry': sm[str(sb)]}
@@ -1135,7 +1140,7 @@ def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
     known = {str(x) for x in s.known_country_ids()}
     pre = s.pre_communications_ids()
     at_war = _at_war_with(s)
-    sysowner = _system_owners(s)
+    sysowner = _system_controllers(s)  # occupied systems are enemy_held for the occupier (minister 2394.06)
 
     def pos(f):
         co = (f.get('movement_manager') or {}).get('coordinate') or {}

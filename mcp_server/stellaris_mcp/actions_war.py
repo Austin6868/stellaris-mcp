@@ -6,7 +6,7 @@ from __future__ import annotations
 import functools
 
 from . import actions_diplomacy, actions_fleets
-from .actions_core import _as_list_any, _designs_of, _dlc_requirements, _f_float, _game_keys, _planet_label, _strip_fmt_any, _system_owners, _visible_systems, action
+from .actions_core import _as_list_any, _designs_of, _dlc_requirements, _f_float, _game_keys, _planet_label, _strip_fmt_any, _system_controllers, _system_owners, _visible_systems, action
 
 
 # ---------------- 战争（只读）+ 外交提案（命令层，和外交界面发提案一样：游戏校验、对方决定） ----------------
@@ -1211,7 +1211,7 @@ def _route(s, src, dst):
     from collections import deque
     me = str(s.player_country_id())
     G = s._section('galactic_object')
-    owners = _system_owners(s)
+    owners = _system_controllers(s)  # who holds it now: occupation flips passability (minister 2394.06)
     closed, war = set(), set()
     for cid, c in s.countries().items():
         if not isinstance(c, dict):

@@ -2985,3 +2985,10 @@ from our three other science ships. The same ship was told "There is no route" f
 - Same day, live 2394.06: the Tachyon Lance (X slot) made energy win the summed score; type advice now sums S / M / L
   only (weapon_type_scores_sml). Extra-large utility parts (01_mutation_utilities_components.txt, Grand Archive, no
   potential, tamed space fauna hulls) are left out of defenses.
+
+- 2026-12-22 (verified on saves 2394.07.02 and 2394.10.03) Occupied starbases in wartime: the save's country
+  `owned_fleets` (and so `owned_system_ids`) keeps the de-jure owner of an occupied starbase; the system star planet's
+  `controller` is the live holder and matches `list_fleets_live`. Saphiban 113: owner 0, controller 16777225; Brius 140 /
+  Twaxdar 481: owner enemy, controller 0. Tools now use `actions_core._system_controllers` for our starbases
+  (list_starbase_options / list_shipyards), system_defenses owner (+ save_owner / occupied), move-drop reasons and
+  war routes. Whether the game lets the occupier build at an occupied starbase is left to the build dry run.

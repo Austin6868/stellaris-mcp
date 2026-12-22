@@ -932,6 +932,38 @@ def _system_owners(s) -> dict:
     return out
 
 
+def _system_controller(s, sid) -> str | None:
+    """Controller of a system = controller of its first body (the star); None if unknown. Occupation shows here: in wartime
+    the save's owned_fleets keeps the de-jure owner of an occupied starbase (minister 2394.06: Saphiban occupied by the Othari
+    still read as ours; verified 2394.07.02 against list_fleets_live, whose owner is the controller)."""
+    g = (s._section('galactic_object') or {}).get(str(sid)) or {}
+    pl = _as_list_any(g.get('planet'))
+    if not pl:
+        return None
+    star = ((s._section('planets') or {}).get('planet') or {}).get(str(pl[0])) or {}
+    c = star.get('controller')
+    return str(c) if c is not None else None
+
+
+def _system_controllers(s) -> dict:
+    """System -> country that holds it now: the star's controller where the save has one, else the starbase owner
+    (_system_owners). Use this for 'whose system is it' in war / route / starbase checks; _system_owners is the de-jure owner.
+    Cached on the snapshot."""
+    cached = getattr(s, '_sys_controller_cache', None)
+    if cached is not None:
+        return cached
+    out = dict(_system_owners(s))
+    for sid in list(out):
+        c = _system_controller(s, sid)
+        if c is not None:
+            out[sid] = c
+    try:
+        s._sys_controller_cache = out
+    except AttributeError:
+        pass
+    return out
+
+
 def _as_list_any(x) -> list:
     if x is None:
         return []

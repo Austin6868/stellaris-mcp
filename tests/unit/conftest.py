@@ -23,6 +23,13 @@ def pytest_collection_modifyitems(items):
 
 
 @pytest.fixture(autouse=True)
+def _no_local_state(monkeypatch, tmp_path):
+    """Local state files (LOCALAPPDATA/stellaris_mcp: naval history, speed calibration, ...) go to a per-test folder, never
+    the user's."""
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'localappdata'))
+
+
+@pytest.fixture(autouse=True)
 def _game_folder(request, monkeypatch, tmp_path_factory):
     if request.node.get_closest_marker('game_files') is None:
         hidden = tmp_path_factory.getbasetemp() / 'no-game-installed'

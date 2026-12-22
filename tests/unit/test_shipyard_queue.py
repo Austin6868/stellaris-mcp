@@ -38,6 +38,12 @@ class _Snap:
                 'galactic_object': {'10': {'starbases': ['5', '6', '8']}, '99': {'starbases': ['4']}},
                 'starbase_mgr': {'starbases': STARBASES}, 'ship_design': DESIGNS}.get(name)
 
+    def countries(self):
+        return {}
+
+    def player_country_id(self):
+        return '0'
+
     def owned_system_ids(self):
         return ['10']          # starbase 4 sits in a system that is not ours
 

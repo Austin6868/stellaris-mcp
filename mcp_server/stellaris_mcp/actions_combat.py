@@ -25,7 +25,7 @@ and are shown when in sight.
 from __future__ import annotations
 
 from . import actions_diplomacy
-from .actions_core import _as_list_any, _f_float, _visible_systems, action
+from .actions_core import _as_list_any, _f_float, _system_controller, _visible_systems, action
 
 _CACHE: dict = {}
 TICKS_PER_DAY = 10.0
@@ -393,16 +393,21 @@ def system_defenses(s, sid: str, owner_hint: str | None = None) -> dict:
             continue
         st = S.get(str(b.get('station'))) or {}
         if _combat_fleet_system(s, st.get('fleet')) == sid:
-            out['starbase'] = {'starbase_id': int(k), 'level': b.get('level'), 'owner': _fleet_owner(s, st.get('fleet')),
+            save_owner = _fleet_owner(s, st.get('fleet'))
+            ctrl = _system_controller(s, sid) or save_owner
+            out['starbase'] = {'starbase_id': int(k), 'level': b.get('level'), 'owner': ctrl,
                                'modules': [m for m in (b.get('modules') or {}).values()] if isinstance(b.get('modules'), dict) else [],
                                'buildings': [m for m in (b.get('buildings') or {}).values()] if isinstance(b.get('buildings'), dict) else []}
+            if save_owner is not None and str(save_owner) != str(ctrl):
+                # wartime occupation: the save's owned_fleets keeps the de-jure owner (minister 2394.06)
+                out['starbase'].update({'save_owner': save_owner, 'occupied': True})
             station_fleets.append(str(st.get('fleet')))
     owner = (out.get('starbase') or {}).get('owner') or owner_hint
     ships = []
     for fid in station_fleets:
         ships += _fleet_ships(s, fid)
-    if owner:
-        _, oc = s.country(owner)
+    for o in dict.fromkeys(x for x in (owner, (out.get('starbase') or {}).get('save_owner')) if x):
+        _, oc = s.country(o)
         for x in _as_list_any(((oc or {}).get('fleets_manager') or {}).get('owned_fleets')):
             fid = str(x.get('fleet')) if isinstance(x, dict) else None
             f = F.get(fid) or {}

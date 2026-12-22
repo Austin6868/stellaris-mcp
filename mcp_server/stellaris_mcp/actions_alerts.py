@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 
 from . import actions_economy, actions_events, actions_fleets, actions_reports, actions_war
-from .actions_core import _as_list_any, _f_float, action
+from .actions_core import _as_list_any, _f_float, _system_controller, action
 from .gamestate import fleet_arrival, missing_in_action
 
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
@@ -241,18 +241,6 @@ def empty_zones(s) -> list:
         if zones:
             out.append({'planet_id': int(pid), 'planet': render(p.get('name')) or str(pid), 'zones': zones})
     return out
-
-
-def _system_controller(s, sid) -> str | None:
-    """Controller of a system = controller of its first body (the star); None if unknown. Occupation shows here (see
-    list_wars occupation)."""
-    g = (s._section('galactic_object') or {}).get(str(sid)) or {}
-    pl = _as_list_any(g.get('planet'))
-    if not pl:
-        return None
-    star = ((s._section('planets') or {}).get('planet') or {}).get(str(pl[0])) or {}
-    c = star.get('controller')
-    return str(c) if c is not None else None
 
 
 def _snap_ctx(s):

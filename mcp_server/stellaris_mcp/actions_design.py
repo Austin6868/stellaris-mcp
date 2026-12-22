@@ -23,7 +23,7 @@ from __future__ import annotations
 from statistics import median
 
 from . import actions_combat
-from .actions_core import _as_list_any, _f_float, action
+from .actions_core import _as_list_any, _f_float, _system_owners, action
 from .actions_government import _CountryTriggers
 
 _SLOT_TAGS = {'s_slot': 'S', 'm_slot': 'M', 'l_slot': 'L', 'x_slot': 'X', 't_slot': 'T', 'g_slot': 'G', 'p_slot': 'P'}
@@ -177,6 +177,43 @@ def _journeys(s) -> dict:
     return out
 
 
+def _calibration_path():
+    import os
+    import tempfile
+    from pathlib import Path
+    return Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()) / 'stellaris_mcp' / 'fleet_speed_calibration.json'
+
+
+def _fleet_speed(s, fid) -> float | None:
+    """Slowest ship's speed in the save (the fleet moves at it); None when the save gives none."""
+    SH = s._section('ships') or {}
+    sp = [_f_float((SH.get(str(x)) or {}).get('speed')) for x in _as_list_any(((s._section('fleet') or {}).get(str(fid)) or {}).get('ships'))]
+    sp = [v for v in sp if v > 0]
+    return min(sp) if sp else None
+
+
+def _calibration(s, rates: dict) -> dict | None:
+    """Days per length unit measured now (rates non-empty: also stored locally) or the last stored measurement (minister
+    2394.06: days_est was null while our only moving fleet sat in a battle). k = days x speed / length, so a slower fleet
+    gets more days."""
+    import json
+    f = _calibration_path()
+    if rates:
+        ks = [r * sp for fid, r in rates.items() if (sp := _fleet_speed(s, fid))]
+        cal = {'date': s.date, 'days_per_length_median': median(rates.values()), 'n': len(rates),
+               'days_speed_per_length_median': median(ks) if ks else None}
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(cal), encoding='utf-8')
+        except OSError:
+            pass
+        return cal
+    try:
+        return json.loads(f.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
 def _our_techs(c: dict) -> set:
     return {str(t) for t in _as_list_any((c.get('tech_status') or {}).get('technology'))}
 
@@ -316,8 +353,17 @@ def _list_shipyards(ctx, fleet_ids=None) -> dict:
     med = median(rates.values()) if rates else None
     short = {f for f, (_r, j) in trips.items() if j <= 2}
     at = {f: actions_combat._combat_fleet_system(s, f) for f in fleets}
+    cal = _calibration(s, rates)  # stores the current one; read back when no fleet of ours is moving
     yards = []
-    for sb_id, e in actions_fleets._our_starbases(s).items():
+    # starbases we hold now plus our own ones an enemy occupies (flagged occupied)
+    held = dict(actions_fleets._our_starbases(s))
+    go = s._section('galactic_object') or {}
+    sm = (s._section('starbase_mgr') or {}).get('starbases') or {}
+    for sysid in s.owned_system_ids():
+        for sb in _as_list_any((go.get(sysid) or {}).get('starbases')):
+            if str(sb) in sm and str(sb) not in held:
+                held[str(sb)] = {'system_id': sysid, 'entry': sm[str(sb)]}
+    for sb_id, e in held.items():
         if not actions_war.has_shipyard(e['entry']):
             continue
         sysid = str(e.get('system_id'))
@@ -345,11 +391,20 @@ def _list_shipyards(ctx, fleet_ids=None) -> dict:
                 row.update(days_est=round(length * med), days_basis=f'median of our {len(rates)} moving fleet(s)')
                 if rates and all(f2 in short for f2 in rates):
                     row['days_basis'] += ' - rough: every calibrating trip is 1-2 jumps (wind-up weighs heavily)' 
+            elif length is not None and cal and cal.get('days_speed_per_length_median') and _fleet_speed(s, f):
+                row.update(days_est=round(length * cal['days_speed_per_length_median'] / _fleet_speed(s, f)),
+                           days_basis=f"no fleet of ours is moving now: scaled by this fleet's speed from {cal.get('n')} "
+                                      f"fleet(s) measured on {cal.get('date')} - rough")
+            elif length is not None and cal and cal.get('days_per_length_median'):
+                row.update(days_est=round(length * cal['days_per_length_median']),
+                           days_basis=f"no fleet of ours is moving now: median of {cal.get('n')} fleet(s) measured on "
+                                      f"{cal.get('date')}, not scaled by speed - rough")
             else:
-                row.update(days_est=None, days_basis='no fleet of ours is moving: no calibration')
+                row.update(days_est=None, days_basis='no fleet of ours is moving and no earlier measurement: no calibration')
             routes[f] = row
         yards.append({'starbase_id': int(sb_id), 'system_id': int(sysid), 'system': s._system_name(sysid),
-                      'shipyard_modules': n, 'occupied': ctrl not in (None, me), 'routes': routes})
+                      'shipyard_modules': n, 'occupied': ctrl not in (None, me),
+                      **({'occupied_by_us': True} if str(_system_owners(s).get(sysid, me)) != me else {}), 'routes': routes})
 
     def key(y):
         j = [r['jumps'] for r in y['routes'].values() if 'jumps' in r]

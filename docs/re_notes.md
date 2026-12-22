@@ -2945,3 +2945,19 @@ from our three other science ships. The same ship was told "There is no route" f
   origin, seated councillors' traits (councilor_modifier only), our starbases' modules / buildings (has_starbase_building
   conditions checked on the same starbase, e.g. anchorage +3 with naval_logistics_office), owned megastructures by type,
   relics, timed modifiers. Other conditions are listed, not evaluated. Unit-tested; ran on a 2390 dump without errors.
+
+## 2026-12-22 Minister gaps 2392 (move read-back, stance output, own transports, idle ETA)
+- `move_fleet` (and every internal caller through the raw dict) adds a `post_check` spec; `actions_core._apply_post_check`
+  re-reads the fleet after the command (once more after 0.5 s if it looks dropped). Kept = at dst, dst in
+  target_coordinate / target.coordinate, route ends at dst, or (append) any current order / queue. Else
+  `order_dropped_warning` + confirmed=False, with likely reasons (war systems on the route, hostile fleets, in combat).
+  Seen live: Transport Fleet 17 idle at Bidiza with no order after an accepted move; cause TODO(RE).
+  Also game_route (names), game_eta, route_note when the game's route differs from our BFS (BFS = fewest jumps, the
+  game routes by travel time - find_route says so).
+- Idle fleets keep an old `path.date` in the save: `gamestate.fleet_arrival` returns it only when not move_idle and in the
+  future (alerts our_war_fleets, war_watch).
+- War hp lines name the save date; the save can lag the battle screen (starbase 100% vs 42% not reproduced; a live hull
+  read is TODO(RE)).
+- `set_fleet_stance`: fleet_id alias, top-level ok + output; empty output on a non-refused fleet = ok False.
+- `list_ground_forces`: our_transports (fleet, system, armies, health / max_health) + our_transports_total.
+  Unit-tested (tests/unit/test_minister_gaps_2392.py); not yet run live.

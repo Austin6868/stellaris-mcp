@@ -800,7 +800,9 @@ def _set_job_limit(ctx, planet_id, job, jobs, dry_run: bool = False) -> dict:
 
 # ---------------- 收藏岗位（2026-12-02，大臣：Thinis 让出来的人先去填了殖民者岗位，采矿排最后） ----------------
 @action('set_favorite_job', '【会改动游戏】收藏 / 取消收藏星球某类岗位——和星球界面点岗位的收藏星标一样。收藏 = 该阶层"最高优先"，'
-        '新人口先填它（defines FAVORITE_JOB_WEIGHT_MULT ×10）；每个阶层一个，收藏别的会替换。游戏命令是切换，工具先读存档判断当前状态',
+        '新人口先填它（defines FAVORITE_JOB_WEIGHT_MULT ×10）；每个阶层一个，收藏别的会替换。游戏命令是切换，工具先读存档判断当前状态。'
+        'Favourite only steers NEW / unemployed pops: employed workers stay where they are. To move workers now, cap the competing '
+        'job (set_job_limit; list_job_limits shows the caps) so they are freed and refill the favourite',
         params={'planet_id': '星球 ID', 'job': '岗位类型（如 miner）或 job_id', 'on': '收藏 true / 取消 false，默认 true', 'dry_run': '只校验，默认 false'})
 def _set_favorite_job(ctx, planet_id, job, on: bool = True, dry_run: bool = False) -> dict:
     s = ctx.snapshot(0)
@@ -849,20 +851,42 @@ _ECON_W = {'energy': 1, 'minerals': 1, 'food': 1, 'consumer_goods': 2, 'alloys':
            'sr_living_metal': 20, 'sr_zro': 20, 'sr_dark_matter': 20}
 
 
-def _econ_power_parts(c: dict) -> dict:
-    cm = (c.get('budget') or {}).get('current_month') or {}
+def _econ_month(cm: dict) -> tuple:
+    """(gross income per weighted resource, executed monthly-market buys) of one budget month."""
     gross = {}
     for _cat, v in (cm.get('income') or {}).items():
         if isinstance(v, dict):
             for r, x in v.items():
                 if r in _ECON_W:
                     gross[r] = gross.get(r, 0.0) + _f_float(x)
-    pts = {r: round(g * _ECON_W[r], 1) for r, g in gross.items()}
+    mt = ((cm.get('trade_balance') or {}).get('monthly_trades') or {})
+    return gross, {r: _f_float(x) for r, x in mt.items() if r in _ECON_W and _f_float(x) > 0}
+
+
+def _econ_points(gross: dict, buys: dict) -> float:
+    return round(sum(g * _ECON_W[r] for r, g in gross.items()) + sum(v * _ECON_W[r] for r, v in buys.items()), 1)
+
+
+def _econ_power_parts(c: dict) -> dict:
+    """Breakdown of the economy score. The saved economy_power is refreshed from the PREVIOUS month's budget (minister
+    2366.10: the breakdown of the current month did not add up to the saved score; it matched last month's), so
+    `computed_last_month` is the number to compare with `saved_economy_power`; `computed` is where the score is heading."""
+    out = _econ_power_parts_month((c.get('budget') or {}).get('current_month') or {}, c)
+    lg, lb = _econ_month((c.get('budget') or {}).get('last_month') or {})
+    out['computed_last_month'] = _econ_points(lg, lb) if lg or lb else None
+    if out['computed_last_month'] is not None:
+        out['saved_minus_last_month'] = round(out['saved_economy_power'] - out['computed_last_month'], 1)
+    out['compare'] = ('saved_economy_power lags one month: compare it with computed_last_month; computed (this month) is '
+                      'what the next refresh should show')
+    return out
+
+
+def _econ_power_parts_month(cm: dict, c: dict) -> dict:
     # Monthly market BUYS count as gross income at the same weights; sells are not deducted. Checked on 8 saves
     # (2436-2478): saved economy_power - production points = weighted executed buys of budget.trade_balance.monthly_trades
     # within ~25 (2450.01: gap 957.3 vs buys 960; 2478.07: 710.6 vs 650 - economy_power is not refreshed every month).
-    mt = ((cm.get('trade_balance') or {}).get('monthly_trades') or {})
-    buys = {r: _f_float(x) for r, x in mt.items() if r in _ECON_W and _f_float(x) > 0}
+    gross, buys = _econ_month(cm)
+    pts = {r: round(g * _ECON_W[r], 1) for r, g in gross.items()}
     buy_pts = round(sum(v * _ECON_W[r] for r, v in buys.items()), 1)
     return {'gross_income': {r: round(g, 2) for r, g in gross.items()}, 'weight': _ECON_W, 'points': pts,
             'market_buys': buys, 'market_buy_points': buy_pts,

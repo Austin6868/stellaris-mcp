@@ -31,6 +31,7 @@ RESEARCH_KEYS = ('physics_research', 'society_research', 'engineering_research')
 HISTORY_CAP = 16
 RUNWAY_MONTHS = 24
 UNEMPLOYED_LIMIT = 200
+DEFICIT_ALERT = 150   # trade/mo on the planet_resource_deficit budget line (minister 2366.10: 456 went unnoticed)
 
 # name -> (tool, args)
 CALLS = {
@@ -39,6 +40,7 @@ CALLS = {
     'stats': ('run_action', {'name': 'empire_stats', 'params': {}}),
     'trades': ('run_action', {'name': 'list_monthly_trades', 'params': {'max_age_s': 60}}),
     'growth': ('run_action', {'name': 'growth_report', 'params': {}}),
+    'deficits': ('run_action', {'name': 'deficit_costs', 'params': {}}),
     'research': ('get_research', {'max_age_s': 60}),
     'traditions': ('run_action', {'name': 'get_traditions', 'params': {'max_age_s': 60}}),
     'fleet_orders': ('run_action', {'name': 'fleet_orders', 'params': {}}),
@@ -55,7 +57,7 @@ CALLS = {
 }
 DOMAIN_CALLS = {
     'header': ['summary', 'lifecycle', 'stats'],
-    'economy': ['trades', 'growth'],
+    'economy': ['trades', 'growth', 'deficits'],
     'science': ['research', 'traditions', 'fleet_orders', 'idle_report'],
     'constructors': ['fleet_orders', 'outposts', 'stations', 'idle_report'],
     'colonies': ['idle_report', 'colony_targets', 'growth'],
@@ -288,6 +290,11 @@ def _economy(data) -> list[str]:
     for u in lt.get('unfilled', []):
         L.append(f"  NOT FILLED: {u.get('text')}")
     L.append(f"STOCKPILE >12mo income (spend it): {[(x['resource'], x['stock']) for x in _stock12(data)]}")
+    d = _g(data, 'deficits')
+    if d.get('total_trade_per_month'):
+        top = [(q['planet'], q['trade_per_month'], max(q['resources'], key=q['resources'].get)) for q in d.get('by_planet', [])[:4]]
+        L.append(f"PLANET DEFICITS {d['total_trade_per_month']} trade/mo on {d.get('planets_paying')} planets "
+                 f"(produce it where it is consumed; run_action deficit_costs): {top}")
     return L
 
 
@@ -313,7 +320,10 @@ def _science(data) -> list[str]:
     L.append(f"TRADITION unity {round(tr.get('unity', 0))} next {tr.get('next_tradition_cost')} avail "
              f"{[a['key'] for a in tr.get('available_now', [])][:12]}")
     L.append(_civil_line(data, 'shipclass_science_ship'))
-    L.append(f"SCIENCE stuck (automated, no sub-order: re-automate): {_stuck(data, 'shipclass_science_ship')}")
+    # Automated with no sub-order = the game's auto-survey found nothing in reach (minister 2366: 5 ships flagged right
+    # after re-automating). Re-automating does not help; give a survey_system order or move / reassign the ship.
+    L.append(f"SCIENCE stuck (automated, no target: auto-survey has nothing in reach, re-automating does not help - "
+             f"survey_system a specific system, move or reassign): {_stuck(data, 'shipclass_science_ship')}")
     return L + _idle_report_line(data, 'science')
 
 
@@ -436,6 +446,11 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
         for u in _g(data, 'trades').get('unfilled', []):
             out.append(_a('economy', f"order_unfilled:{u.get('resource') or u.get('text')}", f"monthly order not filled: {u.get('text')}",
                           'run_action list_monthly_trades'))
+    d = _g(data, 'deficits') if 'deficits' in data else {}
+    if (d.get('total_trade_per_month') or 0) >= DEFICIT_ALERT:
+        top = ', '.join(f"{q['planet']} {q['trade_per_month']}" for q in d.get('by_planet', [])[:3])
+        out.append(_a('economy', 'planet_deficits', f"planet deficits cost {d['total_trade_per_month']} trade/mo (top: {top})",
+                      'run_action deficit_costs'))
     if 'growth' in data:
         s12 = _stock12(data)
         if s12:
@@ -459,8 +474,11 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
             out.append(_a('constructors', f"idle_ship:{f['fleet_id']}", f"constructor {f['fleet_id']} idle", 'run_action fleet_orders'))
         for f in _idle_civil(data, 'shipclass_science_ship'):
             out.append(_a('science', f"idle_ship:{f['fleet_id']}", f"science ship {f['fleet_id']} idle", 'run_action fleet_orders'))
-        for i in _stuck(data, 'shipclass_science_ship'):
-            out.append(_a('science', f'science_stuck:{i}', f'science ship {i} automated but has no sub-order (re-automate)', 'run_action fleet_orders'))
+        st = sorted(_stuck(data, 'shipclass_science_ship'))
+        if st:
+            out.append(_a('science', 'science_no_target:' + ','.join(str(i) for i in st),
+                          f'{len(st)} automated science ship(s) {st} have no target: auto-survey found nothing in reach, '
+                          're-automating does not help - survey_system a specific system, move or reassign', 'run_action survey_system'))
         for i in _stuck(data, 'shipclass_constructor'):
             out.append(_a('constructors', f'constructor_stalled:{i}', f'constructor {i} automation stalled (give manual orders)', 'run_action fleet_orders'))
         # a ship missing in action takes no orders until it is back: no alert

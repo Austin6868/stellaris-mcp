@@ -578,11 +578,21 @@ def planet_deficit_costs(s) -> dict:
                 rows.append({'planet_id': pid, 'planet': render(p.get('name')), 'resource': r, 'local_deficit': round(-v, 1),
                              'trade_per_month': round(cost, 1)})
     rows.sort(key=lambda x: -x['trade_per_month'])
+    # Per planet (minister 2366.10: 456 trade/mo on this line and no idea which colonies to fix first)
+    per = {}
+    for x in rows:
+        q = per.setdefault(x['planet_id'], {'planet_id': x['planet_id'], 'planet': x['planet'], 'trade_per_month': 0.0, 'resources': {}})
+        q['trade_per_month'] += x['trade_per_month']
+        q['resources'][x['resource']] = x['trade_per_month']
+    by_planet = sorted(per.values(), key=lambda q: -q['trade_per_month'])
+    for q in by_planet:
+        q['trade_per_month'] = round(q['trade_per_month'], 1)
     _, c = s.country(None)
     budget = _f_float((((c.get('budget') or {}).get('current_month') or {}).get('expenses') or {}).get('planet_resource_deficit', {}).get('trade'))
     return {'total_trade_per_month': round(sum(by_res.values()), 1), 'budget_line': round(budget, 1),
             'by_resource': {r: round(v, 1) for r, v in sorted(by_res.items(), key=lambda x: -x[1])},
-            'rate_per_unit': {r: rate[r] for r in by_res}, 'top': rows[:12],
+            'rate_per_unit': {r: rate[r] for r in by_res}, 'by_planet': by_planet[:12], 'planets_paying': len(by_planet),
+            'top': rows[:12],
             'levers': 'produce the resource on the planet that consumes it (strategic resources cost 1.25 trade per unit short - '
                       'refineries / mining stations feed the empire stock, not the planet), or move the consuming buildings / jobs to '
                       'planets that produce it; the rate is a galaxy setting'}

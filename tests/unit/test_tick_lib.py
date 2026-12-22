@@ -147,7 +147,7 @@ def test_every_alert_has_a_drill():
     assert al and all(a['drill'] and a['text'] and a['key'] and a['domain'] for a in al)
     k = keys(al)
     for want in ('runway:energy', 'floor:minerals', 'order_unfilled:food', 'research_idle:physics', 'tradition', 'idle_ship:1', 'idle_ship:2',
-                 'science_stuck:3', 'constructor_stalled:4', 'fleet_warn:5', 'outposts_ready', 'idle:envoy_idle', 'council:1', 'popup:193',
+                 'science_no_target:3', 'constructor_stalled:4', 'fleet_warn:5', 'outposts_ready', 'idle:envoy_idle', 'council:1', 'popup:193',
                  'proposal:p1', 'galcom_vote:9', 'war', 'naval_over', 'unemployed:1', 'stockpile12', 'steward_unread'):
         assert want in k, want
     assert [a['drill'] for a in al if a['key'] == 'war'] == ['warsum.py']

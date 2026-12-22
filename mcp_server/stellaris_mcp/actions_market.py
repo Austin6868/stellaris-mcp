@@ -3,6 +3,9 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from .actions_core import _as_list_any, _f_or_none, action
 
 
@@ -103,21 +106,55 @@ def unfilled_monthly_trades(s) -> list:
     eff = st['monthly_trades_effect'].get('trade', 0.0)
     spent = float(((b.get('trade_expenses') or {}).get('monthly_trades') or {}).get('trade', 0) or 0)
     start = st['stock'].get('trade', 0.0) - st['net'].get('trade', 0.0) - eff
+    try:
+        prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        prices = {}
     out = []
     for f in monthly_trade_fills(s):
         if not f['ordered'] or abs(f['this_month']) >= 0.95 * abs(f['ordered']) or fresh & {str(i) for i in f['ids']}:
             continue
         side = 'buy' if f['ordered'] > 0 else 'sell'
-        out.append({'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'this_month': f['this_month'],
-                    'last_month': f['last_month'], 'orders_standing': len(trades), 'trade_at_tick_start_est': round(start, 1),
-                    'executed_buys_cost_trade': round(spent, 1),
-                    'text': f"{side} {abs(f['ordered']):.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
-                            f"{f['this_month']:+.0f} this month, {f['last_month']:+.0f} last month. Trade value at the start of the "
-                            f"tick ~{start:.0f} (before income and sale proceeds), the other buys cost {spent:.0f}; "
-                            f"{len(trades)} orders stand. An order is skipped when that start value does not cover every buy "
-                            '(inferred from saves, not confirmed in the game code) - keep more trade value in stock, '
-                            'shrink / drop another order, or buy the amount one-off (market)'})
+        units = [(prices.get(str(i)) or {}).get('unit') for i in f['ids']]
+        cost = abs(f['ordered']) * units[0] if side == 'buy' and units and units[0] else None
+        # Does the inferred cause fit? Minister 2354.02: a consumer-goods buy was skipped with ~1,418 trade in stock.
+        covered = (start >= spent + cost) if cost is not None else (True if start >= 5 * spent + 500 else None)
+        head = (f"{side} {abs(f['ordered']):.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
+                f"{f['this_month']:+.0f} this month, {f['last_month']:+.0f} last month. Trade value at the start of the "
+                f"tick ~{start:.0f} (before income and sale proceeds), the other buys cost {spent:.0f}"
+                + (f", this one ~{cost:.0f}" if cost is not None else '') + f"; {len(trades)} orders stand. ")
+        if covered:
+            tail = ('That start value covered every buy, so the known cause (not enough trade value at the tick) does NOT fit '
+                    'here: cause unknown (TODO(RE), the row is logged for the tool maker). Check next month whether it runs; '
+                    'if it stays skipped, remove and re-add the order or buy the amount one-off (market)')
+        else:
+            tail = ('An order is skipped when that start value does not cover every buy (inferred from saves, not confirmed in '
+                    'the game code) - keep more trade value in stock, shrink / drop another order, or buy the amount one-off (market)')
+        row = {'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'this_month': f['this_month'],
+               'last_month': f['last_month'], 'orders_standing': len(trades), 'trade_at_tick_start_est': round(start, 1),
+               'executed_buys_cost_trade': round(spent, 1), 'order_cost_est': None if cost is None else round(cost, 1),
+               'start_covered_buys': covered, 'text': head + tail}
+        out.append(row)
+        if covered:
+            _log_unexplained_skip(s, row, trades)
     return out
+
+
+UNEXPLAINED_SKIPS = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'unexplained_trade_skips.jsonl'
+
+
+def _log_unexplained_skip(s, row: dict, trades: list) -> None:
+    """One line per (date, order) the known cause cannot explain, for reverse engineering; local skill state, not tracked."""
+    key = f"{s.date}|{','.join(str(i) for i in row['ids'])}"
+    try:
+        old = UNEXPLAINED_SKIPS.read_text(encoding='utf-8') if UNEXPLAINED_SKIPS.exists() else ''
+        if key in old:
+            return
+        with UNEXPLAINED_SKIPS.open('a', encoding='utf-8') as fh:
+            fh.write(json.dumps({'key': key, 'date': s.date, **{k: v for k, v in row.items() if k != 'text'},
+                                 'orders': trades}, ensure_ascii=False) + '\n')
+    except OSError:
+        pass
 
 
 @action('list_monthly_trades', '每月自动市场交易（只读）：现有的每月交易（存档原样）和下一个编号',

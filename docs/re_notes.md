@@ -3022,3 +3022,18 @@ from our three other science ships. The same ship was told "There is no route" f
 - Alert `planet_gained` (actions_alerts `colony_changes`): colonies gained since the last baseline, shown for 30 days;
   baseline resets on a campaign switch.
 - Tests: tests/unit/test_minister_gaps_2408.py.
+
+## 2026-12-22 minister gaps 2409.11 (6495601) - built and unit-tested only, not run live
+- economy_plan `price_calibration`: spot quotes are one-lot prices; the game charged -1040/month for orders the plan priced at
+  net 0 (+717 income). Factor per side = budget `trade_expenses` / `trade_income` `.monthly_trades.trade` over the sum of
+  standing amount x spot quote; buy factor >= 1, sell factor <= 1 (conservative); no executed orders -> factor 1 + note.
+  The game's price-impact rule (how volume moves the price) is TODO(RE): one factor at the current volume, so a much bigger
+  order still costs more than planned. Rerun after the 1st.
+- days_est ~10x too slow: the stored calibration (LOCALAPPDATA fleet_speed_calibration.json, 2408.11.14) said 65.8 days per
+  lane length unit, measured on two stuck fleets before move_stall existed. Campaign 9 autosaves 2410.07 / 2411.07: healthy
+  journeys 1.6-1.8 days per unit; lanes 10-63 long (median 28); ships carry no `speed` key in the save (speed scaling never
+  applies). Now: a sample needs the stored path to end at the target (the game may store only a chunk of a long path) and a
+  rate in (0, 4]; a stored calibration outside that is ignored; route_estimate names the skipped samples.
+- enemy_targets: a never-explored, out-of-sight system is listed when our military intel tier >= 1 names its starbase above
+  outpost (same rule as intel_report), with `known_from: military intel only (never explored)`.
+- Tests: tests/unit/test_minister_gaps_2409.py.

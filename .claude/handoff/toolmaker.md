@@ -1,6 +1,6 @@
 # Tool maker handoff (update at every milestone)
 
-Last updated: 2026-12-19 (shorter answers and name hints; see the last entry)
+Last updated: 2026-12-21 (minister gaps 2366)
 
 ## Standing instructions from the user (2026-12-14)
 - Goal: win Stellaris. I am the tool maker; the prime-minister session plays (campaign 9, started with `new_game`).
@@ -15,6 +15,7 @@ Last updated: 2026-12-19 (shorter answers and name hints; see the last entry)
   `GetCursorPos` hook and anything outside fair play still need an explicit yes.
 
 ## State (merged into main, nothing in flight)
+- 2026-12-21 (370874b) minister gaps 2366: deficit_costs.by_planet + tick PLANET DEFICITS line / alert planet_deficits; economy breakdown computed_last_month (score lags a month); unfilled buy covered by stock -> "cause unknown TODO(RE)" + local unexplained_trade_skips.jsonl; science no-target alert science_no_target:<ids>, no re-automate advice. Tests: tests/unit/test_minister_gaps_2366.py. Open RE: why order 39 skipped with 1,418 trade.
 - 2026-12-20 (85d6599) invasions: third_party_armies / warning in land_armies, list_invasion_targets, ground_combat, alert invasion_contested; outcomes in local invasions.json -> ground_combat.finished + alerts invasion_lost / invasion_result. Tests: tests/unit/test_invasion_third_party.py. User: tool fixes need no approval ("dont ask next time").
 - 2026-12-20 merge rule (minister relaying the emperor): hook line 【⚠ 可合并舰队 / MERGE FLEETS】 repeats every prompt (watchlist _LOUD) with the exact merge_fleets call; merge_exempt {fleet_ids, note, remove}; transit hint for transports; empire_stats.fleet_command_limit_est. Tests: tests/unit/test_fleet_merge_rule.py.
 - Game v4.6.2 in campaign 9 (UNE, started 2026-12-14 ~03:41), windowed 2000x1392, caption stripped, docked to the

@@ -2881,3 +2881,21 @@ from our three other science ships. The same ship was told "There is no route" f
 - Static check: `test_parked_mouse_hovers_nothing`.
 - **Verified live (2351.01.02, hot reload, health 47/0/0):** a PrintWindow grab after the reload shows no map tooltip
   and no top-bar tooltip at the park point.
+
+## 2026-12-21 Minister gaps at 2366.10 (370874b)
+- **Planet deficits:** `deficit_costs` now has `by_planet` (cost per colony, per resource) and `planets_paying`. The
+  tick economy domain calls it, prints `PLANET DEFICITS <total> trade/mo on N planets` with the top four colonies and
+  each one's costliest resource, and raises alert `planet_deficits` at >= 150 trade/mo (`DEFICIT_ALERT`).
+- **Economy score lag:** the saved `economy_power` matched the previous month's budget, not the current one (minister
+  2366.10, one save; static fit, the refresh code is not reversed). `_econ_power_parts` adds `computed_last_month`,
+  `saved_minus_last_month` and a `compare` note; `computed` stays the current month (the econ track still uses it).
+- **Unfilled monthly buy with a big stock:** order 39 (60 consumer goods) was skipped at 2354.02 with ~1,418 trade
+  in stock, so the inferred cause (start-of-tick trade value short of every buy) does not explain it. Now the
+  skipped order's cost is estimated from `trade_order_prices.json`; when the start value covers the other buys plus
+  that cost, the text says the cause is unknown (TODO(RE)) and the row goes to local
+  `.claude/skills/stellaris-minister/unexplained_trade_skips.jsonl` (gitignored) for later reverse engineering.
+  Without a stored price the old text stays unless the start value is >= 5x the buys + 500.
+- **Science ships "stuck":** automated with no sub-order = the auto-survey found nothing in reach. Re-automating does
+  not help (5 ships flagged again right after it). The tick line and SKILL.md now say survey_system / move /
+  reassign; the alert is one per set, key `science_no_target:<sorted ids>`.
+- Tests: `tests/unit/test_minister_gaps_2366.py`. Verified: unit tests only; not yet seen on a live tick.

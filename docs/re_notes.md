@@ -2992,3 +2992,14 @@ from our three other science ships. The same ship was told "There is no route" f
   Twaxdar 481: owner enemy, controller 0. Tools now use `actions_core._system_controllers` for our starbases
   (list_starbase_options / list_shipyards), system_defenses owner (+ save_owner / occupied), move-drop reasons and
   war routes. Whether the game lets the occupier build at an occupied starbase is left to the build dry run.
+
+## 2026-12-22 minister gaps 2400 (Othari war) - built, unit-tested, not run live yet
+- `enemy_targets {war_id?, country_id?}` (actions_war): enemy systems = star controller or de-jure owner is a war enemy; kept
+  when in `_vision` or our country is in the system's `discovery`. Starbase level only in sight; colonies = enemy-owned planets
+  with a colony; per military / transport fleet: `_route` jumps, `path_length`, days_est via `actions_design.route_estimate`
+  (shared with list_shipyards: `travel_calibration` + `route_estimate`).
+- campaign_plan arrivals (`_arrival_row`): eta = `gamestate.fleet_arrival` (path.date only while state != move_idle and the
+  date lies ahead) with `eta_source`; an idle fleet with a stale path to the target is "NOT ordered to the target".
+- war_watch: sentinel 4294967295 (hyperlane transit) no longer counts as one of our systems; an enemy fleet in transit
+  keeps its last-seen system ("in hyperlane transit (last seen at X)") instead of "moved our system: 4294967295".
+- Tests: tests/unit/test_minister_gaps_2400.py.

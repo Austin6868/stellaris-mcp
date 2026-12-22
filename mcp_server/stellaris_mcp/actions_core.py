@@ -362,9 +362,46 @@ def _with_arg_check(orig, f, name, description=''):
                     and sig.parameters[p].kind not in (inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)]
             told = '; '.join(f'{p} = {act.params[p]}' for p in need if act and p in act.params)
             raise ValueError(f'{name} 参数不对：{e}；可用参数：{names}' + (f'；{told}' if told else '')) from None
-        res = f(ctx, *a, **kw)
+        try:
+            res = f(ctx, *a, **kw)
+        except _PASS_THROUGH:
+            raise
+        except Exception as e:
+            if type(e).__name__ in _PASS_THROUGH_NAMES:
+                raise  # FogError / ConsoleError / BridgeError: the server reports them itself
+            raise ValueError(_internal_error(name, kw, e)) from e
         return shape_output(res, fields, where) if fields or where else res
     return w
+
+
+# Exceptions server._guard passes to the model as they are; anything else used to reach it as a bare "Error executing tool"
+# (minister 2408.04: campaign_plan failed with no message).
+_PASS_THROUGH = (ValueError, KeyError, OSError)
+_PASS_THROUGH_NAMES = {'FogError', 'ConsoleError', 'BridgeError'}
+
+
+def _internal_error(name: str, kw: dict, e: BaseException) -> str:
+    """Message for an unexpected exception inside an action; the traceback goes to LOCALAPPDATA/stellaris_mcp/action_errors.jsonl."""
+    import json
+    import os
+    import tempfile
+    import time
+    import traceback
+    from pathlib import Path
+    tb = traceback.extract_tb(e.__traceback__)
+    last = tb[-1] if tb else None
+    where = f'{Path(last.filename).name}:{last.lineno}' if last else '?'
+    try:
+        p = Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()) / 'stellaris_mcp' / 'action_errors.jsonl'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open('a', encoding='utf-8') as fh:
+            fh.write(json.dumps({'time': time.strftime('%Y-%m-%d %H:%M:%S'), 'action': name, 'args': {k: repr(v) for k, v in kw.items()},
+                                 'error': f'{type(e).__name__}: {e}', 'traceback': traceback.format_exception(e)},
+                                ensure_ascii=False) + '\n')
+    except OSError:
+        pass
+    return (f'internal tool error in {name}: {type(e).__name__}: {e} (at {where}) - a tool bug, not a game refusal; '
+            'report it to the tool maker (traceback in action_errors.jsonl)')
 
 
 # Fact groups a write action can change (speed, 2464: computing every group parses ~3.6 s of the save, twice per write).

@@ -99,6 +99,56 @@ def fleet_arrival(today, mm) -> str | None:
     return date if left is not None and left > 0 else None
 
 
+STALL_DAYS_PER_LENGTH = 10.0  # healthy journeys measure ~0.5-3 days per lane length unit, wind-up included
+STALL_MIN_DAYS = 120
+
+
+def move_stall(s, fid) -> dict | None:
+    """{why, days_left, length, path_end, target} when one of our fleets holds a move order the game is not carrying out, else None.
+
+    Minister 2408.04: fleets 727 / 1514 sat at Feggor for 5 months in state move_wind_up; path.date lay 4 years ahead for a
+    path of lane length 22 (65.9 days per unit; healthy trips measure 0.5-3), the path ended at Furud while the target was
+    Nomotar, and every days_est calibrated on them came out ~100x too slow. The game's reason is not known (TODO(RE))."""
+    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    mm = f.get('movement_manager') or {}
+    if not mm.get('state') or mm.get('state') == 'move_idle':
+        return None
+    left = _days_until(s.date, (mm.get('path') or {}).get('date'))
+    if left is None or left < STALL_MIN_DAYS:
+        return None
+    at = str((mm.get('coordinate') or {}).get('origin'))
+    nodes = [str((n.get('coordinate') or {}).get('origin')) for n in _as_list((mm.get('path') or {}).get('node')) if isinstance(n, dict)]
+    systems = []
+    for o in [at] + nodes:
+        if o not in systems and o not in ('4294967295', 'None'):
+            systems.append(o)
+    G = s._section('galactic_object') or {}
+    length = 0.0
+    for a, b in zip(systems, systems[1:]):
+        lane = next((h for h in _as_list((G.get(a) or {}).get('hyperlane')) if isinstance(h, dict) and str(h.get('to')) == b), None)
+        if lane is None:
+            length = None
+            break
+        try:
+            length += float(lane.get('length') or 0)
+        except (TypeError, ValueError):
+            length = None
+            break
+    target = str((mm.get('target_coordinate') or {}).get('origin'))
+    rate = left / length if length else None
+    if rate is not None and rate <= STALL_DAYS_PER_LENGTH:
+        return None
+    if rate is None and left < 720:
+        return None  # lanes unknown: only a two-year eta counts as stalled
+    why = (f"the game's arrival date is {left} days away for {length:.0f} lane length ({rate:.0f} days per unit, healthy "
+           f"journeys take 0.5-3)" if rate is not None else f"the game's arrival date is {left} days away")
+    end = systems[-1] if systems else None
+    if end and target not in ('4294967295', 'None') and end != target:
+        why += f'; its path ends at {s._system_name(end) or end}, not at the target {s._system_name(target) or target}'
+    why += f" (state {mm.get('state')})"
+    return {'why': why, 'days_left': left, 'length': length, 'path_end': end, 'target': target}
+
+
 def missing_in_action(f: dict) -> dict | None:
     """{type, back_on} for a fleet that is off the map after a retreat, else None. The one place that decides this.
 

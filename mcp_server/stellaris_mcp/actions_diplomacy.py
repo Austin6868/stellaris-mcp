@@ -649,6 +649,16 @@ def _intel_on(s, cid: str) -> int:
     return 0
 
 
+def military_intel_tier(s, cid) -> int:
+    """Our military intel category tier on country `cid` (0 when no level is reached or the game files are not at hand)."""
+    try:
+        val = _intel_on(s, str(cid))
+        lv = next((x for x in _intel_levels() if x['min'] <= val <= x['max']), None)
+    except OSError:
+        return 0
+    return int((lv or {}).get('military') or 0)
+
+
 @action('intel_report', '我方对某国的情报（只读，按情报等级解锁，等同外交界面情报页）：情报值 / 等级 / 各类别档位、我方间谍网（使节、实力）；'
         '军事档 >=1 给相对舰队实力档位和对方恒星基地，>=2 给舰队构成，>=3 给全部军用舰队位置和战力。没解锁的不给',
         params={'country_id': '对方国家 ID', 'max_age_s': '快照最大陈旧秒数，默认 60'})

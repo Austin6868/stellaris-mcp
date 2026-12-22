@@ -38,8 +38,11 @@ def test_typeerror_inside_body_is_not_misreported():
     @actions_core.action('zz_body_typeerror', 'read', params={'x': 'x'})
     def _impl(ctx, x=1):
         return 1 + 'a'
-    with pytest.raises(TypeError) as e:
+    # 2408.04: a bug inside a tool body is reported as an internal tool error naming the exception (not as a bad parameter)
+    with pytest.raises(ValueError) as e:
         actions_core.REGISTRY['zz_body_typeerror'].fn(object(), x=1)
-    assert 'unsupported operand' in str(e.value)
-    with pytest.raises(TypeError):
+    assert 'internal tool error in zz_body_typeerror' in str(e.value) and 'unsupported operand' in str(e.value)
+    assert '参数不对' not in str(e.value) and isinstance(e.value.__cause__, TypeError)
+    with pytest.raises(ValueError, match='internal tool error') as e:     # batch's path: the same message
         actions_core.REGISTRY['zz_body_typeerror'].raw(object())
+    assert isinstance(e.value.__cause__, TypeError)

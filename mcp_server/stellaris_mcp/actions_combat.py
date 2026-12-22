@@ -475,16 +475,14 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
     unknown = []
     eraw = [] if enemy_fleet_id is None else (enemy_fleet_id if isinstance(enemy_fleet_id, (list, tuple))
                                             else str(enemy_fleet_id).replace(' ', '').split(','))
-    for efid in [str(int(x)) for x in eraw if str(x).strip()]:
+    def add_enemy_fleet(efid, extra=None):
         owner = _fleet_owner(s, efid)
         esys = _combat_fleet_system(s, efid)
-        if esys not in vis:
-            raise ValueError(f'舰队 {efid} 不在我方视野内（视野规则同 list_fleets_live：我方星系 +1 跳、我方舰队所在星系及相邻星系）。'
-                             '这是视野问题，不是情报档；情报档不够时只会把构成标 unknown')
         ok, why = _can_see_details(s, owner) if owner else (False, 'unknown owner')
         f = F.get(efid) or {}
         base = {'fleet_id': int(efid), 'owner': owner, 'owner_name': render((s.country(owner)[1] or {}).get('name')) if owner else None,
-                'system': s._system_name(esys), 'ships': len(_fleet_ships(s, efid)), 'military_power': round(_f_float(f.get('military_power')))}
+                'system': s._system_name(esys), 'ships': len(_fleet_ships(s, efid)), 'military_power': round(_f_float(f.get('military_power'))),
+                **(extra or {})}
         if ok:
             g = group_profile(s, _fleet_ships(s, efid), f'enemy fleet {efid}')
             out.setdefault('enemy_fleets', []).append({**base, **_strip(g), 'stance': f.get('fleet_stance') or 'passive', 'visibility': why})
@@ -492,10 +490,26 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
         else:
             out.setdefault('enemy_fleets', []).append({**base, 'composition': 'unknown', 'visibility': why})
             unknown.append(f'enemy fleet {efid} composition / weapons ({why})')
+
+    given = [str(int(x)) for x in eraw if str(x).strip()]
+    for efid in given:
+        if _combat_fleet_system(s, efid) not in vis:
+            raise ValueError(f'舰队 {efid} 不在我方视野内（视野规则同 list_fleets_live：我方星系 +1 跳、我方舰队所在星系及相邻星系）。'
+                             '这是视野问题，不是情报档；情报档不够时只会把构成标 unknown')
+        add_enemy_fleet(efid)
     if system_id is not None:
         ssid = str(int(system_id))
         if ssid not in vis:
             raise ValueError(f'星系 {ssid} 不在我方视野内（视野规则同 list_fleets_live：我方星系 +1 跳、我方舰队所在星系及相邻星系）')
+        # Minister 2408.04: system_id simulated the starbase alone while enemy fleets sat in the system. Hostile warfleets
+        # there (in sight: the system is) join the fight; the starbase stays a separate group in system_defenses.
+        from .actions_war import hostile_to_us
+        hostile = {str(x) for x in hostile_to_us(s)}
+        for efid, f in (F.items() if isinstance(F, dict) else ()):
+            if efid in given or not isinstance(f, dict) or f.get('ship_class') not in (None, 'shipclass_military'):
+                continue
+            if _combat_fleet_system(s, efid) == ssid and _f_float(f.get('military_power')) > 0 and _fleet_owner(s, efid) in hostile:
+                add_enemy_fleet(efid, {'found_in_system': True})
         d = system_defenses(s, ssid)
         owner = (d.get('starbase') or {}).get('owner')
         ok, why = _can_see_details(s, owner) if owner and owner != me else (True, 'ours')
@@ -687,3 +701,139 @@ def _combat_log(ctx, fleet_id, max_age_s: float = 30) -> dict:
             'enemy_hp_now': opp_hp,
             'note': 'the game keeps the latest combat of this fleet; enemy_index ties weapons to the enemies list. '
                     'military_power does not drop with damage - watch hull / armor / shield %'}
+
+
+# Repair (minister gap 2408.04: fleet 1514 at Saphiban, starbase 28, H70% / A59% did not repair).
+# Game files 4.6.2: static modifier ship_orbit_repair (hull / armor regen +40%) is "Applied when the ship is orbiting a planet
+# where repairs are possible"; starbase buildings give orbit_modifier ship_repair_hull_mult / armor_mult. Which orbits count
+# as "repairs possible" is engine code: TODO(RE). The history kept here shows whether hp actually rises.
+REPAIR_HISTORY_KEEP = 8
+
+
+def _repair_history_path():
+    import os
+    import tempfile
+    from pathlib import Path
+    return Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()) / 'stellaris_mcp' / 'repair_history.json'
+
+
+def _repair_history_update(rows: list, date: str) -> dict:
+    import json
+    p = _repair_history_path()
+    try:
+        h = json.loads(p.read_text(encoding='utf-8'))
+        h = h if isinstance(h, dict) else {}
+    except Exception:  # noqa: BLE001
+        h = {}
+    for r in rows:
+        lst = [x for x in h.get(str(r['fleet_id'])) or [] if isinstance(x, list) and len(x) == 3 and x[0] != date]
+        lst.append([date, r['hull_pct'], r['armor_pct']])
+        h[str(r['fleet_id'])] = lst[-REPAIR_HISTORY_KEEP:]
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(h), encoding='utf-8')
+    except OSError:
+        pass
+    return h
+
+
+def _repair_date_days(d) -> int | None:
+    try:
+        y, m, dd = (int(x) for x in str(d).split('.'))
+        return y * 360 + (m - 1) * 30 + (dd - 1)
+    except (TypeError, ValueError):
+        return None
+
+
+@action('repair_status', 'Fleet repair (read-only): per military fleet of ours, hull / armor / shields % of max, damaged ships, days since '
+        'the last damage and the last combat, where it is (moving or orbiting what), whether that system has a starbase of ours '
+        '(level, repair-type buildings) and whether the fleet orbits the starbase, plus the hull / armor % history of earlier '
+        'calls (repairing = rising). The exact rule for when the game repairs is not known (TODO(RE)); the history is the evidence',
+        params={'fleet_id': 'optional: one fleet of ours; default all damaged military fleets',
+                'include_full': 'also list undamaged fleets (default false)', 'max_age_s': 'max snapshot age in seconds, default 30'})
+def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: float = 30) -> dict:
+    from .actions_fleets import _our_starbases
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    F = s._section('fleet') or {}
+    S = s._section('ships') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    GO = s._section('galactic_object') or {}
+    SBB = s._section('starbase_buildings') or {}
+    _, mc = s.country(me)
+    ours = [str(x.get('fleet')) for x in _as_list_any(((mc or {}).get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)]
+    if fleet_id is not None:
+        fid = str(int(fleet_id))
+        if fid not in ours:
+            raise ValueError(f'fleet {fid} is not one of ours')
+        ours = [fid]
+    today = _repair_date_days(s.date)
+    # our starbases by system: level, buildings, the planet the station orbits
+    sb_by_sys = {}
+    for sbid, d in _our_starbases(s).items():
+        e = d['entry'] if isinstance(d.get('entry'), dict) else {}
+        st_ship = S.get(str(e.get('station'))) or {}
+        st_orbit = (((F.get(str(st_ship.get('fleet'))) or {}).get('movement_manager') or {}).get('orbit') or {})
+        st_planet = (st_orbit.get('orbitable') or {}).get('planet') if isinstance(st_orbit, dict) else None
+        blds = []
+        for b in (e.get('buildings') or {}).values() if isinstance(e.get('buildings'), dict) else _as_list_any(e.get('buildings')):
+            blds.append((SBB.get(str(b)) or {}).get('type') if str(b).isdigit() and SBB else b)
+        sb_by_sys[d['system_id']] = {'starbase_id': int(sbid), 'level': e.get('level'), 'buildings': [b for b in blds if b],
+                                     'station_orbits_planet': str(st_planet) if st_planet is not None else None}
+    rows = []
+    for fid in ours:
+        f = F.get(fid) or {}
+        if f.get('ship_class') != 'shipclass_military':
+            continue
+        ships = [S.get(x) for x in _fleet_ships(s, fid)]
+        ships = [x for x in ships if isinstance(x, dict)]
+        if not ships:
+            continue
+        tot = {k: sum(_f_float(x.get(k)) for x in ships) for k in ('hitpoints', 'max_hitpoints', 'armor_hitpoints', 'max_armor_hitpoints',
+                                                                    'shield_hitpoints', 'max_shield_hitpoints')}
+        pct = lambda a, b, tot=tot: round(100 * tot[a] / tot[b], 1) if tot[b] else None  # noqa: E731
+        damaged = sum(1 for x in ships if _f_float(x.get('hitpoints')) < _f_float(x.get('max_hitpoints')) - 0.5
+                      or _f_float(x.get('armor_hitpoints')) < _f_float(x.get('max_armor_hitpoints')) - 0.5)
+        if not damaged and not include_full and fleet_id is None:
+            continue
+        last_dmg = max((x.get('last_damage') for x in ships if x.get('last_damage')), default=None, key=lambda d: _repair_date_days(d) or 0)
+        last_cmb = max((x.get('last_combat_activity') for x in ships if x.get('last_combat_activity')), default=None,
+                       key=lambda d: _repair_date_days(d) or 0)
+        mm = f.get('movement_manager') or {}
+        sysid = str((mm.get('coordinate') or {}).get('origin'))
+        orb = mm.get('orbit') or {}
+        opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
+        opid = str(opid) if opid is not None else None
+        sb = sb_by_sys.get(sysid)
+        moving = mm.get('state') not in (None, 'move_idle')
+        row = {'fleet_id': int(fid), 'name': render(f.get('name')), 'ships': len(ships), 'damaged_ships': damaged,
+               'hull_pct': pct('hitpoints', 'max_hitpoints'), 'armor_pct': pct('armor_hitpoints', 'max_armor_hitpoints'),
+               'shields_pct': pct('shield_hitpoints', 'max_shield_hitpoints'),
+               'last_damage': last_dmg, 'days_since_damage': (today - _repair_date_days(last_dmg)) if today is not None and _repair_date_days(last_dmg) is not None else None,
+               'last_combat': last_cmb, 'days_since_combat': (today - _repair_date_days(last_cmb)) if today is not None and _repair_date_days(last_cmb) is not None else None,
+               'system_id': int(sysid) if sysid.isdigit() and sysid != '4294967295' else None,
+               'system': render((GO.get(sysid) or {}).get('name')) if sysid in GO else None,
+               'movement': mm.get('state'), 'moving': moving,
+               'orbiting_planet_id': int(opid) if opid and opid.isdigit() else None,
+               'orbiting': render((P.get(opid) or {}).get('name')) if opid and opid in P else None,
+               'our_starbase_here': sb}
+        if sb:
+            row['at_our_starbase'] = bool(opid and sb.get('station_orbits_planet') == opid) if not moving else False
+        rows.append(row)
+    hist = _repair_history_update(rows, s.date)
+    for r in rows:
+        h = hist.get(str(r['fleet_id'])) or []
+        r['history'] = h
+        prev = h[-2] if len(h) >= 2 else None
+        if prev:
+            r['trend_since'] = prev[0]
+            r['hull_change'] = round((r['hull_pct'] or 0) - (prev[1] or 0), 1)
+            r['armor_change'] = round((r['armor_pct'] or 0) - (prev[2] or 0), 1)
+            r['repairing'] = (r['hull_change'] > 0 or r['armor_change'] > 0) if (r['hull_pct'] or 0) < 100 or (r['armor_pct'] or 0) < 100 else None
+    rows.sort(key=lambda r: (r['hull_pct'] if r['hull_pct'] is not None else 100))
+    return {'snapshot_date': s.date, 'fleets': rows,
+            'note': 'game files: ship_orbit_repair (+40% hull / armor regen) applies "when the ship is orbiting a planet where '
+                    'repairs are possible"; starbase buildings add ship_repair_hull_mult / armor_mult in orbit. Which orbits '
+                    'qualify, and any delay after damage, is engine code (TODO(RE)). repairing / hull_change compare with the '
+                    'previous call of this tool (history kept locally); call it again a few days later to see whether hp rises'}

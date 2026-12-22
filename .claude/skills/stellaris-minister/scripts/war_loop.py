@@ -210,6 +210,7 @@ def main():
     def check_combat_live(d, live):
         me = str(base.player_country_id())
         power = {str(f["id"]): f["power"] for f in live["fleets"]}
+        cls_of = {str(f["id"]): f.get("class") for f in live["fleets"]}
         now, reasons = {}, []
         ours_fighting = [f for f in live["fleets"] if str(f["owner"]) == me and f.get("combat")]
         owner_of = {str(f["id"]): (f.get("owner_name") or str(f["owner"]), f.get("name")) for f in live["fleets"]}
@@ -246,13 +247,25 @@ def main():
                     reasons.append(f"our {f.get('class')} {f.get('name') or f['id']} ({f['id']}) attacked at system {f['system']}: {who}")
                 continue
             key = f"{f['id']}:" + ",".join(str(x) for x in sorted(f["combat"]))
-            theirs = sum(power.get(str(x), 0.0) for x in f["combat"])
+            # Minister 2408.04: the starbase's power was added to the enemy fleets. Fleets and starbase are named apart; the
+            # 1.2x check uses the fleets (the starbase only counts when no fleet is in the fight).
+            sb_ids = [x for x in f["combat"] if cls_of.get(str(x)) == "shipclass_starbase"]
+            fl_ids = [x for x in f["combat"] if x not in sb_ids]
+            theirs_fleets = sum(power.get(str(x), 0.0) for x in fl_ids)
+            theirs_sb = sum(power.get(str(x), 0.0) for x in sb_ids)
+            theirs = theirs_fleets if fl_ids else theirs_sb
             # all our fleets fighting any of the same opponents count together (2437: 1st + 3rd Fleet vs one enemy fleet)
             ours = sum(g["power"] for g in ours_fighting if set(g["combat"]) & set(f["combat"]))
             rec = combat_seen.get(key) or {"start": ours, "danger": False, "halved": False}
             now[key] = rec
+            vs = []
+            if fl_ids:
+                vs.append(f"fleets {theirs_fleets:.0f} ({', '.join(str(x) for x in fl_ids)})")
+            if sb_ids:
+                vs.append(f"starbase {theirs_sb:.0f} ({', '.join(str(x) for x in sb_ids)})"
+                          + (" - not in the 1.2x check" if fl_ids else ""))
             line = (f"combat (live {d}): our fleet {f.get('name') or f['id']} ({f['id']}), our side power {ours:.0f} (start {rec['start']:.0f}) "
-                    f"vs {theirs:.0f} ({', '.join(str(x) for x in f['combat'])})")
+                    f"vs " + " + ".join(vs))
             print(line)
             if key not in combat_seen:
                 reasons.append("fleet combat started: " + line)
@@ -425,7 +438,7 @@ def main():
         s = base = ctx.snapshot(0)  # the step's only dump; taken while the game runs (battles, leashes, vision refresh)
         lr = A._enforce_pursuit_leashes(ctx)
         for a in lr.get("actions") or []:
-            print(f"leash: fleet {a.get('fleet_id')} at {a.get('at')} heading {a.get('heading')} -> back to "
+            print(f"leash (save {s.date}): fleet {a.get('fleet_id')} at {a.get('at')} heading {a.get('heading')} -> back to "
                   f"{a.get('leash_system')}: {a.get('output') or a.get('status') or a.get('error')}")
         # new game alerts since the last step (leader lost, hostile fleet in our space, unemployment, idle construction ship ...)
         try:

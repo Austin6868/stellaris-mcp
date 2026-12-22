@@ -156,10 +156,12 @@ def days_per_length(s) -> dict:
     return {f: r for f, (r, _j) in _journeys(s).items()}
 
 
-def _journeys(s) -> dict:
-    """fleet id -> (days per length unit, jumps of the journey it was measured on)."""
+def _journeys(s, stalled: dict | None = None) -> dict:
+    """fleet id -> (days per length unit, jumps of the journey it was measured on). A fleet whose move has stalled
+    (gamestate.move_stall) is no sample: minister 2408.04, two stuck fleets made every days_est ~100x too slow; they go
+    into `stalled` {fid: why} when given."""
     from . import actions_war
-    from .gamestate import _days_until, fleet_arrival
+    from .gamestate import _days_until, fleet_arrival, move_stall
     me = str(s.player_country_id())
     _, c = s.country(me)
     F = s._section('fleet') or {}
@@ -168,6 +170,11 @@ def _journeys(s) -> dict:
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
         mm = (F.get(fid) or {}).get('movement_manager')
         if not fid or not fleet_arrival(s.date, mm):
+            continue
+        st = move_stall(s, fid)
+        if st:
+            if stalled is not None:
+                stalled[fid] = st['why']
             continue
         r = actions_war._fleet_route(s, fid)
         length = path_length(s, r['path_systems'])
@@ -216,9 +223,10 @@ def _calibration(s, rates: dict) -> dict | None:
 
 def travel_calibration(s) -> dict:
     """Days-per-length measurements for route_estimate: our moving fleets now, else the stored calibration."""
-    trips = _journeys(s)
+    stalled = {}
+    trips = _journeys(s, stalled)
     rates = {f: r for f, (r, _j) in trips.items()}
-    return {'trips': trips, 'rates': rates, 'med': median(rates.values()) if rates else None,
+    return {'trips': trips, 'rates': rates, 'med': median(rates.values()) if rates else None, 'stalled': stalled,
             'short': {f for f, (_r, j) in trips.items() if j <= 2},
             'cal': _calibration(s, rates)}  # stores the current one; read back when no fleet of ours is moving
 
@@ -247,7 +255,14 @@ def route_estimate(s, f, path: list, tc: dict) -> dict:
                               f"{cal.get('date')}, not scaled by speed - rough")
     else:
         row.update(days_est=None, days_basis='no fleet of ours is moving and no earlier measurement: no calibration')
+    if f in (tc.get('stalled') or {}):
+        row['move_stalled'] = tc['stalled'][f] + ' - re-issue the move (move_fleet), the days here assume it moves'
     return row
+
+
+def stalled_note(tc: dict) -> dict | None:
+    """{fleet id: why} of our fleets whose move order stalled (left out of the days calibration), for an action's answer."""
+    return {int(k): v for k, v in (tc.get('stalled') or {}).items()} or None
 
 
 def _our_techs(c: dict) -> set:
@@ -427,7 +442,10 @@ def _list_shipyards(ctx, fleet_ids=None) -> dict:
                    key=lambda y: (y['routes'][f]['jumps'], y['routes'][f]['length'] or 0), default=None)
         if best:
             nearest[f] = {'starbase_id': best['starbase_id'], 'system': best['system'], **best['routes'][f]}
-    return {'snapshot_date': s.date, 'shipyards': yards, 'nearest': nearest,
+    out = {'snapshot_date': s.date, 'shipyards': yards, 'nearest': nearest}
+    if stalled_note(tc):
+        out['stalled_moves'] = stalled_note(tc)
+    return {**out,
             'next': 'list_fleet_upgrades {starbase_id} (dry run per fleet), then upgrade_fleet; a refit happens at that starbase',
             'note': ('fewest-jumps route (the game routes by travel time); days_est = hyperlane length x days per length unit '
                      'measured on our moving fleets (includes wind-up), an estimate - move_fleet reports the game ETA')}

@@ -11,6 +11,7 @@ ALERT lines (war_loop.py stops on them):
   - new enemy fleet in sight / enemy fleet grew (merge, reinforcement)
   - an enemy fleet's power crossed 85% of our best fleet (ratio threshold, reported once per crossing)
   - an enemy fleet entered a system where we have a fleet, or a neighbouring system (once per arrival)
+  - a move of ours stalled: the game's eta lies far beyond the path's length (once per fleet and journey)
 Plain "info" lines: fleets in combat, enemy fleets that left sight.
 
 Owned by the tools session (2026-12-02; first version written by the minister session).
@@ -30,7 +31,7 @@ except Exception:
     pass
 
 from stellaris_mcp import server  # noqa: E402
-from stellaris_mcp.gamestate import Snapshot, fleet_arrival, missing_in_action  # noqa: E402
+from stellaris_mcp.gamestate import Snapshot, fleet_arrival, missing_in_action, move_stall  # noqa: E402
 from stellaris_mcp.localisation import render  # noqa: E402
 
 ME = "0"
@@ -65,6 +66,8 @@ def report(s) -> list:
     """Build the report lines from a snapshot (war_loop.py passes its own, already-dumped snapshot)."""
     out = []
     print = out.append  # noqa: A001 - collect lines instead of printing
+    # Minister 2408.04: "at <system>" lines lagged the live position. Say where every position below comes from.
+    print(f"positions below: from the save dump of {s.date} (fleets move after the dump; war_loop's 'live' lines are newer)")
     countries = s._section("country")
     fleets = s._section("fleet")
     systems = s._section("galactic_object")
@@ -144,6 +147,26 @@ def report(s) -> list:
         arr = f" arrives {eta}" if eta and eta != "0.01.01" else ""
         hp = A.actions_combat.hp_text(A.actions_combat.hp_status(s, fid)) if cls == "shipclass_military" else ""
         print(f"  {fid} {nm} {cls.replace('shipclass_', '')} x{n} power {p:.0f}{hp} {'in hyperlane transit' if sid == TRANSIT else f'at {sysname(sid)}({sid})'}{tag}{fight}{arr}")
+    # Moves the game is not carrying out (minister 2408.04: 727 / 1514 sat at Feggor 5 months, eta 4 years out). ALERT once per
+    # fleet and journey (war_loop stops on ALERT), a reminder line afterwards.
+    stall_path = os.path.join(tempfile.gettempdir(), "war_watch_stalls.json")
+    try:
+        told = json.load(open(stall_path, encoding="utf-8"))
+    except (OSError, ValueError):
+        told = {}
+    now_stalled = {}
+    for fid, _cls, _n, _p, _sid, mia, _eta, _icw, nm in mine:
+        st = None if mia else move_stall(s, fid)
+        if not st:
+            continue
+        key = f"{st['target']}@{((fleets.get(fid) or {}).get('movement_manager') or {}).get('path', {}).get('date')}"
+        now_stalled[fid] = key
+        lead = "ALERT move stalled" if told.get(fid) != key else "move still stalled (reported)"
+        print(f"  {lead}: {fid} {nm}: {st['why']} - re-issue move_fleet")
+    try:
+        json.dump(now_stalled, open(stall_path, "w", encoding="utf-8"))
+    except OSError:
+        pass
     sb_seen = set()
     for _fid, _cls, _n, _p, _sid, _mia, _eta, icw, _nm in mine:
         for opp in (icw or []):
@@ -240,6 +263,7 @@ def report_live(ctx, base) -> list:
     live = A.fleets_live(ctx, base)
     enemies = A._LIVE_CACHE.get("at_war") or A._at_war_with(base)
     systems = base._section("galactic_object") or {}
+    print("positions below: live game memory (now); names / lanes from the save dump of " + str(base.date))
 
     def sysname(sid):
         if sid is None:

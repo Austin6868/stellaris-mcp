@@ -26,7 +26,7 @@ from .gamestate import fleet_arrival, missing_in_action
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
 # Alerts we re-derive (key = alerts.txt key where one exists; custom keys for messages the bar shows as icons)
-IMPORTANT = {'leader_lost', 'invasion_contested', 'invasion_lost', 'colony_lost', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
+IMPORTANT = {'leader_lost', 'invasion_contested', 'invasion_lost', 'colony_lost', 'planet_gained', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'fleets_mergeable', 'monthly_sell_drains',
              'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
@@ -182,10 +182,33 @@ CAPPED_SINCE = ROSTER.parent / 'capped_since.json'
 COLONY_ROSTER = ROSTER.parent / 'colony_roster.json'  # our colonies + pops at the last check (cleared by load_game)
 
 
-def colony_changes(s) -> tuple[list, list]:
+GAINED_SHOW_DAYS = 30  # a gained planet stays in the alerts this many game days
+
+
+def _gained_row(pid: str, p: dict, name: str, our_id, date, prev_date) -> dict:
+    """How a planet that was not ours at the last check became ours. Save fields: planet.original_owner (the first owner),
+    planet.colonize_date. A colonize_date after the last check = we settled it; otherwise it changed hands (captured in a war /
+    ceded / integrated - the save does not say which, war state does)."""
+    orig = p.get('original_owner')
+    col_date = str(p.get('colonize_date') or '')
+    if col_date and prev_date and col_date > str(prev_date):
+        how = 'colonized'
+    elif orig is not None and our_id is not None and str(orig) != str(our_id):
+        how = 'changed hands (captured / ceded)'
+    else:
+        how = 'became ours again'
+    return {'planet_id': int(pid), 'name': name, 'how': how, 'original_owner': orig, 'colonize_date': col_date or None,
+            'system_id': (p.get('coordinate') or {}).get('origin') if isinstance(p.get('coordinate'), dict) else None,
+            'seen': str(date), 'since': str(prev_date)}
+
+
+def colony_changes(s, gained_out: list | None = None) -> tuple[list, list]:
     """(lost, shrinking). lost: colonies of ours in the roster that are no longer ours (campaign 8, 2271: Al-Karak, a tomb world
     colonized in the 2250s, died out at ~100 pops and became an empty pc_nuked planet - nothing reported it).
-    shrinking: small colonies (< 500 pops) whose pops fell since the last check."""
+    shrinking: small colonies (< 500 pops) whose pops fell since the last check.
+    gained_out (optional list): filled with colonies that became ours since an earlier check and were seen at most
+    GAINED_SHOW_DAYS ago (campaign 9, 2408: Lirchi's Nest was captured and no alert said so). The first check, a date that went
+    backwards or a roster that shares under half its colonies with now (campaign switch) only records a baseline."""
     from .localisation import render
     now = {}
     for pid, p, _cid, col in actions_economy._plan_colonies(s):
@@ -195,7 +218,23 @@ def colony_changes(s) -> tuple[list, list]:
     except (OSError, ValueError):
         old = {}
     lost, shrinking = [], []
-    if old.get('colonies') and old.get('date') and str(old['date']) <= str(s.date):
+    gained = [g for g in (old.get('gained') or []) if isinstance(g, dict)]
+    same_campaign = bool(old.get('colonies')) and bool(old.get('date')) and str(old['date']) <= str(s.date) and \
+        len(set(old['colonies']) & set(now)) * 2 >= min(len(old['colonies']), len(now) or 1)
+    if not same_campaign:
+        gained = []
+    elif str(old['date']) < str(s.date):
+        P = (s._section('planets') or {}).get('planet') or {}
+        our_id = s.player_country_id() if hasattr(s, 'player_country_id') else None
+        known = {str(g.get('planet_id')) for g in gained}
+        for pid in now:
+            if pid not in old['colonies'] and pid not in known:
+                gained.append(_gained_row(pid, P.get(pid) or {}, now[pid]['name'], our_id, s.date, old['date']))
+    gained = [g for g in gained if str(g.get('planet_id')) in now and g.get('seen') and
+              0 <= _days_between(g['seen'], s.date) <= GAINED_SHOW_DAYS]
+    if gained_out is not None:
+        gained_out.extend(gained)
+    if same_campaign:
         P = (s._section('planets') or {}).get('planet') or {}
         for pid, d in old['colonies'].items():
             if pid in now:
@@ -207,7 +246,8 @@ def colony_changes(s) -> tuple[list, list]:
             lost.append({'planet_id': int(pid), 'name': d['name'], 'pops_last': d['pops'], 'owner_now': p.get('owner'),
                          'controller_now': p.get('controller'), 'class_now': p.get('planet_class')})
     COLONY_ROSTER.parent.mkdir(parents=True, exist_ok=True)
-    COLONY_ROSTER.write_text(json.dumps({'date': s.date, 'colonies': now}, ensure_ascii=False, indent=1), encoding='utf-8')
+    COLONY_ROSTER.write_text(json.dumps({'date': s.date, 'colonies': now, 'gained': gained}, ensure_ascii=False, indent=1),
+                             encoding='utf-8')
     return lost, shrinking
 
 
@@ -719,7 +759,13 @@ def _collect(ctx, s) -> list:
         add('fleet_stalled', f"{r['name']} ({r['fleet_id']}) stuck at {r['system']} since {r['since']} ({r['days']} days), "
             f"order {r['order']}; should move: {'; '.join(r['why_it_should_move'])}", {'fleet_id': r['fleet_id']}, title='Fleet stalled')
     try:
-        lost, shrinking = colony_changes(s)
+        gained: list = []
+        lost, shrinking = colony_changes(s, gained)
+        for d in gained:
+            add('planet_gained', f"planet {d['name']} ({d['planet_id']}) is ours since the check of {d['since']} "
+                f"(seen {d['seen']}): {d['how']}; original owner {d['original_owner']}, colonize_date {d['colonize_date']} - "
+                "check its stability / unrest and garrison (get_planet), and whether a war goal still needs it",
+                {'planet_id': d['planet_id']}, title='Planet gained', priority='HIGH')
         for d in lost:
             add('colony_lost', f"colony {d['name']} ({d['planet_id']}, {d['pops_last']:.0f} pops at the last check) is no longer ours: "
                 f"owner {d['owner_now']}, controller {d['controller_now']}, class {d['class_now']} (died out / ceded / destroyed) - -50 score",
@@ -779,11 +825,19 @@ def _collect(ctx, s) -> list:
             # Minister 2437.06: 1st Fleet fought at Jolderuun for months (8207 -> 4466 power vs 4869) and nothing stopped:
             # war.battles only records finished battles. Opponents in combat with us are visible, so their power is fair.
             ids = [str(o.get('fleet') if isinstance(o, dict) else o) for o in opp]
-            theirs = sum(_f_float((F.get(i) or {}).get('military_power')) for i in ids)
+            # Minister 2408.04: the starbase's power was added to the enemy fleets. Named apart; the 1.2x check uses the
+            # fleets, the starbase only when no fleet is in the fight.
+            sb_ids = [i for i in ids if (F.get(i) or {}).get('ship_class') == 'shipclass_starbase']
+            fl_ids = [i for i in ids if i not in sb_ids]
+            theirs_fl = sum(_f_float((F.get(i) or {}).get('military_power')) for i in fl_ids)
+            theirs_sb = sum(_f_float((F.get(i) or {}).get('military_power')) for i in sb_ids)
+            theirs = theirs_fl if fl_ids else theirs_sb
             # all our fleets fighting any of the same opponents count together
             ours = sum(_f_float((F.get(k) or {}).get('military_power')) for k, v in fighting.items() if v & set(ids))
             danger = theirs > 0 and ours < 1.2 * theirs
-            add('fleet_in_combat', f'{render(f.get("name")) or fid} in combat with {", ".join(ids)}: our side {ours:.0f} vs {theirs:.0f}'
+            vs = ([f'fleets {theirs_fl:.0f} ({", ".join(fl_ids)})'] if fl_ids else []) + \
+                 ([f'starbase {theirs_sb:.0f} ({", ".join(sb_ids)})' + (' - not in the 1.2x check' if fl_ids else '')] if sb_ids else [])
+            add('fleet_in_combat', f'{render(f.get("name")) or fid} in combat: our side {ours:.0f} vs ' + ' + '.join(vs)
                 + (' - DANGER: less than 1.2x theirs (emergency_retreat / reinforce?)' if danger else ''),
                 {'fleet_id': int(fid), 'against': sorted(ids)}, title='Fleet in combat', priority='HIGH')
     # civilian ships under attack (minister 2450: science ships kept doing emergency FTL; the save keeps no attacker record

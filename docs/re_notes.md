@@ -3097,3 +3097,17 @@ from our three other science ships. The same ship was told "There is no route" f
   Procyon A), damaged 358 days ago, still hull 38% / armor 2%. By the rule they should be full after ~50 days. Why the
   engine does not repair them is unknown (TODO(RE)). repair_status now gives repair_expected / repair_reason /
   expected_full_in_days and a `warning` when the HP contradicts the rule. Tests: tests/unit/test_minister_gaps_2418.py.
+
+## 2026-12-22 Minister gap 2419.01: claims on our systems, repair blocker candidates (f887323; unit-tested + run on the 2418.07 and 2419.01 saves)
+- `list_claims_on_us {war_id?, only_occupied?}`: for each of our systems claimed by another met country, it lists the claimants
+  (claim count, date, at war with us), the controller, our colonies there with their controllers, `occupied_by_claimant`
+  and `lost_in_status_quo`. `list_wars` rows in `our_systems_enemy_occupies` now carry `claimed_by` / `controller_claims_it`.
+  Rule source: WAROVERVIEW_STATUS_QUO_DESC (an occupier keeps the occupied systems it claims). **Verified** on the 2419.01
+  save (claims data, 6 systems that would go to country 12). **Unverified**: whether colonies in such a system change owner too.
+- repair_status `possible_blockers`, set when a fleet sits at our starbase and is damaged: `stale_mia_record` (the fleet is back on the
+  map but still carries `mia_type`; `gamestate.stale_mia_record`) and `enemy_occupied_colony_in_system`. Each has a `test`
+  (merge or split the fleet; retake the planet, or use another starbase). The HP-contradiction warning lists them.
+  Evidence from Procyon (355) at 2418.07: fleets 1514 and 727 were idle at our starhold 69 (no shipyard) for 104 and 357 days
+  after combat without repairing. Both had a stale MIA record, and colony 409 was held by country 1. The starbase itself
+  repaired. Across all countries, some fleets with a stale MIA record did repair, so the correlation is weak. Both
+  candidates are **TODO(RE)**, neither is verified.

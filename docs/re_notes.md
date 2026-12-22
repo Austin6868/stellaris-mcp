@@ -3111,3 +3111,22 @@ from our three other science ships. The same ship was told "There is no route" f
   after combat without repairing. Both had a stale MIA record, and colony 409 was held by country 1. The starbase itself
   repaired. Across all countries, some fleets with a stale MIA record did repair, so the correlation is weak. Both
   candidates are **TODO(RE)**, neither is verified.
+
+### 2026-12-22 minister gap 2421: forced retreat and slow fights in combat_assessment (a99c868; unit-tested only)
+- Case: the verdict said "we win, enemy destroyed ~day 103, keep ~80%". Fleets 727 and 1514 started at 63% condition,
+  lost ships, and went `mia_emergency_ftl` with no order about 34 days into the battle at Sol. The enemy had fleets
+  there plus the captured starfortress.
+- Defines (**verified** in common/defines): SHIP_DISENGAGE_HEALTH_THRESHOLD 0.5, SHIP_DISENGAGE_BASE_CHANCE 0.75,
+  SHIP_DISENGAGE_MAX 0.5, SHIP_DISENGAGE_FRIENDLY_TERRITORY_MULT 1.25, COMBAT_BASE_DAYS_UNTIL_EMERGENCY_FTL 14,
+  EMERGENCY_FTL_LOST_RISK 0.05 / DAMAGE_RISK 0.25 / DAMAGE_AMOUNT 0.75, TRANSPORT_RETREAT_HEALTH_THRESHOLD 0.75.
+- Model: `_layered_fight(..., retreat={'health','min_days'})`. A side whose groups can all retreat disengages on
+  the first day its pooled (armor+hull)/(armor_max+hull_max) is below the threshold, and leaves on that day but
+  not before min_days. Starbases have `can_retreat=False`. The pooled ratio stands in for per-ship disengage rolls.
+  **Inferred, not documented**: a fleet auto-FTLs once its ships disengage (from the minister's observation).
+- `_sim_verdict` names the earliest event: "forced retreat" / "enemy breaks off" / "we win" / "we lose" /
+  "no decision". It appends SLOW after day 30 and UNREALISTIC after day 100 (constants in actions_combat).
+- `_combat_assessment` with no system_id: when all given enemy fleets sit in one system (not MIA) whose starbase
+  owner is hostile to us, that starbase joins the enemy side (`system_auto_included`).
+- Not modelled: the per-ship chances, the friendly territory x1.25, the no_retreat doctrine / trait, FTL losses.
+- No ROE or retreat-threshold setting exists. The closest controls are `set_fleet_stance` (evasive / passive) and
+  the manual `emergency_retreat` action.

@@ -592,6 +592,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `cmp ecx,1` 后显示 DEMANDING_SURRENDER；2 / 3 校验也过，含义未知）。之后照界面：vtbl[0x58] 校验 → 投克隆（vtbl[0x78]）→ 删原件。
   战争 ID 从我方国家战争列表（+0x3030 指针，+0x303c 条数）读，是完整 ID（16777217，不是存档 war 段里看到的小编号）。
   **【坑】校验不查对方是否参战**：对无关的 1 号国家也"通过"——Python 层只允许对主战国。MCP `offer_peace {country_id}` 只开放维持现状。
+  (Corrected 2026-12-22, see "Peace terms" below: 1 = surrender, 2 = demand surrender; the DEMANDING_SURRENDER read was the AI's viewpoint.)
   【已验证】dry-run 后导出存档，游戏正常。**实投未测**。
 - **地面防御（只读）** `list_ground_forces`：存档 army 段，`colony` = 所在殖民地、`ship` = 所在运兵船。2233：只有地球有 5 支防御陆军。
 - **招募陆军（2026-11-30 做通，录制 + 静态分析）**：旧写法 `sub_bd5c40(…, 陆军类型, 区划类型)` 是错的（校验时 0x4cdc62 访问冲突，SEH 兜住）。
@@ -3130,3 +3131,20 @@ from our three other science ships. The same ship was told "There is no route" f
 - Not modelled: the per-ship chances, the friendly territory x1.25, the no_retreat doctrine / trait, FTL losses.
 - No ROE or retreat-threshold setting exists. The closest controls are `set_fleet_stance` (evasive / passive) and
   the manual `emergency_retreat` action.
+
+## Peace terms and hostile bombardment (2026-12-22, minister gap 2421.07)
+- Peace terms, static RE only (v4.6.2): the war overview's term index 1 / 2 / 3 means force demands / status quo /
+  surrender. The peace action ctor maps it to +0x64 = 2 / 0 / 1; 4 means none. So `+0x64` 0 = status quo,
+  1 = we surrender, 2 = we demand their surrender. The old "1 = DEMANDING_SURRENDER" line above was the AI reading
+  the offer it receives. `offer_peace` now takes `term` (status_quo / surrender / demand_surrender). A real surrender
+  needs `accept_losses=true`. Verified: unit tests only; dry runs in game still to do.
+- What a term hands over comes from `common/war_goals`. `cede_claims` is absent (all eligible claims), `occupied_only`
+  or `no`. `surrender_acceptance` is the AI modifier. The `on_accept` custom_tooltips word the effect.
+  wg_humiliation: surrender_acceptance -25; the winner gets +100 influence and the loser gets `humiliated` for 3600 days.
+  Which claims count as "eligible" is TODO(RE).
+- Bombardment save fields on a planet: `last_bombardment` (0.01.01 = never), `orbital_devastation`, `bombardment_damage`,
+  `orbital_bombardment_damage_armies` / `_pops`. `colony.pop_to_kill_from_devastation` is a pop group ID, not a count.
+  An attacking fleet shows in `movement_manager.orbit.orbitable.planet` and has a `ground_support_stance`.
+  Checked on the 2421.07.01 save: Earth showed devastation 69.04 with Thari "Raging Sea" in orbit.
+  `bombardment_status.our_planets_bombarded` and the HIGH alert `planet_bombarded` list these planets, with a history in
+  `bombarded_planets.json`.

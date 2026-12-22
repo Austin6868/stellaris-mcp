@@ -1495,22 +1495,111 @@ def _build_defense_platform(ctx, starbase_id, ship_size: str = 'military_station
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'design_id': ds[-1], 'dry_run': bool(dry_run)}
 
 
+# War overview peace terms -> peace action +0x64 (v4.6.2 static RE: UI index 1/2/3 = force demands / status quo /
+# surrender, mapped by the peace ctor to 2 / 0 / 1; 4 = none). See docs/re_notes.md "peace terms".
+_PEACE_TERMS = {'status_quo': 0, 'surrender': 1, 'demand_surrender': 2}
+_PEACE_TERM_TEXT = {  # the game's own WAROVERVIEW_*_DESC wording
+    'status_quo': 'War Goals are disregarded and both sides seize occupied Claims.',
+    'surrender': 'Allow the enemy to enforce all of their War Goal demands and seize all eligible Claims. '
+                 'Ends the war at once; the enemy gets 6 months to dictate terms.',
+    'demand_surrender': 'We enforce all of our War Goal demands and seize all eligible Claims (they must accept).',
+}
+
+
+def _war_goal_effect(key) -> dict | None:
+    """A war goal's on_accept as the game words it, plus its AI surrender modifier and claim ceding rule."""
+    from .localisation import _lookup
+    if not key:
+        return None
+    d = _war_goal_defs().get(str(key)) or {}
+    tips = d.get('accept_tooltips') or []
+    return {'war_goal': key, 'name': _lookup(str(key)) or key,
+            'on_accept': [{'key': t, 'text': _lookup(t)} for t in tips] or None,
+            'cede_claims': d.get('cede_claims'),
+            'surrender_acceptance': d.get('surrender_acceptance'),
+            'note': 'on_accept lists every branch of the script (e.g. a fallen-empire variant); the winner gets the non-FE '
+                    'branch unless the loser is a fallen empire'}
+
+
+def _peace_costs(ctx, war: dict, term: str) -> dict:
+    """What each peace term would hand over, from the save (fog-safe: our systems + what list_wars already shows)."""
+    me_side = war['our_side']
+    our_wg = war['attacker_war_goal'] if me_side == 'attacker' else war['defender_war_goal']
+    their_wg = war['defender_war_goal'] if me_side == 'attacker' else war['attacker_war_goal']
+    claims = _list_claims_on_us(ctx, war_id=war['war_id'], max_age_s=300)
+    rows = claims.get('systems') or []
+    occ = war.get('occupation') or {}
+
+    def sysrow(r):
+        return {'system_id': r['system_id'], 'system': r['system'],
+                'to': [x['country_id'] for x in r['claimed_by'] if x['at_war_with_us']],
+                'occupied_by_enemy': r['occupied_by_enemy'], 'colonies': [q['planet_id'] for q in r['colonies']]}
+
+    enemy_claimed = [sysrow(r) for r in rows if any(x['at_war_with_us'] for x in r['claimed_by'])]
+    our_claims = occ.get('our_claims_in_enemy_territory') or []
+    if term == 'status_quo':
+        return {'we_lose_systems': (claims.get('summary') or {}).get('lost_in_status_quo') or [],
+                'we_gain_systems': [c for c in our_claims if c.get('occupied_by_us')],
+                'war_goals': 'none enforced (both sides)'}
+    if term == 'surrender':
+        eff = _war_goal_effect(their_wg)
+        rule = (eff or {}).get('cede_claims') or 'yes'
+        lose = [] if rule == 'no' else [r for r in enemy_claimed if rule != 'occupied_only' or r['occupied_by_enemy']]
+        return {'we_lose_systems': lose, 'we_gain_systems': [], 'enemy_war_goal_enforced': eff,
+                'claims_rule': f'cede_claims = {rule}; which claims count as "eligible" is TODO(RE) - listed: every our '
+                               'system an enemy in this war claims' + (' and occupies' if rule == 'occupied_only' else '')}
+    eff = _war_goal_effect(our_wg)
+    rule = (eff or {}).get('cede_claims') or 'yes'
+    gain = [] if rule == 'no' else [c for c in our_claims if rule != 'occupied_only' or c.get('occupied_by_us')]
+    return {'we_lose_systems': [], 'we_gain_systems': gain, 'our_war_goal_enforced': eff,
+            'claims_rule': f'cede_claims = {rule}; "eligible" rule TODO(RE)'}
+
+
 @action('offer_peace', '【会改动游戏】向交战主国求和——和战争界面"发送和谈提议"一样（游戏校验，对方 AI 决定接不接受）。'
-        '目前只开放"维持现状"（status quo）；投降类条款含义还没核实（可能等于接受对方战争目标），先不开放',
-        params={'country_id': '对方主战国 ID（list_wars 里 role=primary 的那个）', 'dry_run': '只校验，默认 false'})
-def _offer_peace(ctx, country_id, dry_run: bool = False) -> dict:
+        'term: status_quo（维持现状，默认）/ surrender（我方投降：对方执行它的战争目标并拿走宣称，战争立即结束）/ '
+        'demand_surrender（要求对方投降：我方执行战争目标）。返回 costs：这个条款会割让 / 得到哪些星系、执行哪方战争目标。'
+        '先 dry_run 看 costs；真投降要 accept_losses=true',
+        params={'country_id': '对方主战国 ID（list_wars 里 role=primary 的那个）',
+                'term': 'status_quo（默认）/ surrender / demand_surrender',
+                'war_id': 'list_wars 的 war_id；对方是我方多场战争的主战国时必填',
+                'accept_losses': '真投降（surrender 且 dry_run=false）必须为 true',
+                'dry_run': '只校验并给出 costs，默认 false'})
+def _offer_peace(ctx, country_id, term: str = 'status_quo', war_id=None, accept_losses: bool = False,
+                 dry_run: bool = False) -> dict:
+    term = str(term or 'status_quo').strip().lower()
+    if term not in _PEACE_TERMS:
+        raise ValueError(f'term must be one of {sorted(_PEACE_TERMS)}')
     wars = _list_wars(ctx, 300).get('wars') or []
-    cid = str(int(country_id))
-    ok_targets = set()
-    for w in wars:
-        enemy = w['defenders'] if w['our_side'] == 'attacker' else w['attackers']
-        ok_targets |= {str(x['country_id']) for x in enemy if x.get('role') == 'primary'}
     if not wars:
         raise ValueError('快照里我方没有战争（如果刚开战，先刷新快照）')
+    cid = str(int(country_id))
+    ok_targets, matching = set(), []
+    for w in wars:
+        enemy = w['defenders'] if w['our_side'] == 'attacker' else w['attackers']
+        prim = {str(x['country_id']) for x in enemy if x.get('role') == 'primary'}
+        ok_targets |= prim
+        if cid in prim and (war_id is None or str(w['war_id']) == str(war_id)):
+            matching.append(w)
     if cid not in ok_targets:
         raise ValueError(f'只能向交战的对方主战国求和：{sorted(ok_targets)}')
-    r = ctx.pipe().request('offer_peace', target_country=int(cid), term=0, dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'term': 'status_quo', 'dry_run': bool(dry_run)}
+    if not matching:
+        raise ValueError(f'war {war_id} is not a war where {cid} is the enemy primary; '
+                         f'wars with {cid}: {[w["war_id"] for w in wars if cid in {str(x["country_id"]) for x in w["attackers"] + w["defenders"]}]}')
+    if len(matching) > 1:
+        raise ValueError(f'{cid} is the enemy primary in several wars {[w["war_id"] for w in matching]}: pass war_id')
+    war = matching[0]
+    if term == 'surrender' and not dry_run and not accept_losses:
+        raise ValueError('surrender hands the enemy its war goal and claims and ends the war at once: '
+                         'run with dry_run=true to see costs, then pass accept_losses=true')
+    costs = _peace_costs(ctx, war, term)
+    r = ctx.pipe().request('offer_peace', target_country=int(cid), war_id=int(war['war_id']),
+                           term=_PEACE_TERMS[term], dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'term': term, 'term_text': _PEACE_TERM_TEXT[term],
+            'war_id': war['war_id'], 'war': war.get('name'), 'costs': costs, 'dry_run': bool(dry_run),
+            'note': 'costs come from the save and the war goal scripts; the game applies the terms itself. status_quo and '
+                    'demand_surrender change the game only if the AI accepts. surrender: SEND_SURRENDER_DESC says an '
+                    'unconditional surrender ends the war at once (whether this offer path is that unconditional one: '
+                    'not verified in game).'}
 
 
 @action('list_ground_forces', '地面防御（只读）：我方每颗星球上的陆军（数量、血量、类型），已经登陆到我方星球的外国陆军，'
@@ -1704,9 +1793,35 @@ def _war_goal_defs() -> dict:
         for k, v in (d.items() if isinstance(d, dict) else []):
             if isinstance(v, dict) and k.startswith('wg_'):
                 req = _dlc_requirements(v.get('potential')) + _dlc_requirements(v.get('possible'))
+                try:
+                    sa = float(v.get('surrender_acceptance'))
+                except (TypeError, ValueError):
+                    sa = None
                 _WAR_GOAL_DEFS[k] = {'requires_dlc': sorted(set(req)) or None,
-                                     'dlc_ok': (not req) or any(actions_diplomacy._dlc_trigger_installed(t) for t in req)}
+                                     'dlc_ok': (not req) or any(actions_diplomacy._dlc_trigger_installed(t) for t in req),
+                                     'surrender_acceptance': sa,
+                                     # default (field absent) = all eligible claims; occupied_only / no in some goals
+                                     'cede_claims': str(v.get('cede_claims') or 'yes'),
+                                     'accept_tooltips': _custom_tooltips(v.get('on_accept'))}
     return _WAR_GOAL_DEFS
+
+
+def _custom_tooltips(node) -> list[str]:
+    """custom_tooltip keys inside an on_accept block, in file order (iterative walk, no recursion)."""
+    out, stack = [], [node]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, list):
+            stack.extend(reversed(n))
+        elif isinstance(n, dict):
+            for k, v in reversed(list(n.items())):
+                if k == 'custom_tooltip':
+                    for t in (v if isinstance(v, list) else [v]):
+                        if isinstance(t, str) and t not in out:
+                            out.append(t)
+                else:
+                    stack.append(v)
+    return out
 
 
 @action('list_defender_war_goals', '防守方能设的战争目标（只读）：对全部战争目标类型逐个让游戏 dry-run（和宣战对话框 "Set War Goal" 同一条命令），'

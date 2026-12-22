@@ -30,7 +30,7 @@ IMPORTANT = {'leader_lost', 'invasion_contested', 'invasion_lost', 'colony_lost'
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'fleets_mergeable', 'monthly_sell_drains',
              'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
-             'civilian_under_attack',
+             'civilian_under_attack', 'planet_bombarded',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
              'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
@@ -1016,6 +1016,18 @@ def _collect(ctx, s) -> list:
                     title='Colony occupied', priority='HIGH')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'occupation check failed: {type(e).__name__}: {e}', priority='LOW')
+    # Our planets under hostile orbital bombardment (minister 2421.07: Earth was bombarded and nothing said so)
+    try:
+        for r in hostile_bombardment(s):
+            who = ', '.join(f"{x['name']} ({x['fleet_id']}, {x['owner_name'] or x['owner']}, {x['stance']}, power {x['military_power']})"
+                            for x in r['hostile_fleets_in_orbit']) or 'no hostile fleet in orbit now'
+            c = r['change_since_last']
+            ch = f"; since {c['from']}: pops_internal {c['pops_internal']:+}, devastation {c['devastation']:+}" if c else ''
+            add('planet_bombarded', f"{r['planet']} ({r['planet_id']}) is being bombarded (last {r['last_bombardment']}): {who}; "
+                f"devastation {r['orbital_devastation']}{ch} - bombardment_status our_planets_bombarded, combat_assessment to drive "
+                'them off, or offer_peace', {'planet_id': r['planet_id']}, title='Planet bombarded', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'bombardment check failed: {type(e).__name__}: {e}', priority='LOW')
     # Council agenda finished but not launched: launching is manual and the agenda stops progressing once full
     # (campaign 8: Infinite Opportunities sat finished for 26 years; 2240.01 the next one was full again, unnoticed).
     try:
@@ -2167,6 +2179,83 @@ def invasion_text(s) -> str:
     return '\n'.join(lines)
 
 
+# ---------------- Our planets under hostile bombardment (minister 2421.07: Earth was bombarded and no tool said so) ----------------
+BOMBARDED = ROSTER.parent / 'bombarded_planets.json'
+BOMBARD_RECENT_DAYS = 30  # last_bombardment within this many days counts as "being bombarded" even with no fleet in orbit now
+_NEVER = '0.01.01'
+
+
+def hostile_bombardment(s) -> list:
+    """Our colonies with a hostile warfleet in orbit, or bombarded within BOMBARD_RECENT_DAYS (planet.last_bombardment).
+    Per planet: the hostile fleets in orbit (owner, ground_support_stance, military_power), the save's bombardment fields
+    (orbital_devastation, bombardment_damage, orbital_bombardment_damage_armies / _pops; colony.pop_to_kill_from_devastation is a
+    pop group ID, not a count, so it is left out),
+    pops now and the change since the last record (bombarded_planets.json). Our own planets are always in vision."""
+    from .localisation import render
+    me = str(s.player_country_id())
+    hostile = actions_war.hostile_to_us(s)
+    F = s._section('fleet') or {}
+    names = {str(k): v.get('name') for k, v in s.countries().items() if isinstance(v, dict)}
+    owner_of = {}
+    for cid, c in s.countries().items():
+        if str(cid) in hostile and isinstance(c, dict):
+            for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+                if isinstance(x, dict) and x.get('fleet') is not None:
+                    owner_of[str(x['fleet'])] = str(cid)
+    orbiting: dict = {}
+    for fid, cid in owner_of.items():
+        f = F.get(fid) or {}
+        if not isinstance(f, dict) or f.get('ship_class') not in (None, 'shipclass_military'):
+            continue
+        orb = (f.get('movement_manager') or {}).get('orbit') or {}
+        pid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
+        if pid is not None:
+            orbiting.setdefault(str(pid), []).append({
+                'fleet_id': int(fid), 'name': render(f.get('name')), 'owner': int(cid), 'owner_name': render(names.get(cid)),
+                'stance': f.get('ground_support_stance') or 'selective', 'military_power': round(_f_float(f.get('military_power')))})
+    try:
+        hist = json.loads(BOMBARDED.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        hist = {}
+    if not isinstance(hist, dict) or _days(s.date) < _days(hist.get('_date')):
+        hist = {}
+    hist['_date'] = s.date
+    out = []
+    for pid, p, _cid, col in actions_economy._plan_colonies(s):
+        pid = str(pid)
+        last = str(p.get('last_bombardment') or _NEVER)
+        recent = last != _NEVER and 0 <= _days(s.date) - _days(last) <= BOMBARD_RECENT_DAYS
+        fleets = orbiting.get(pid) or []
+        if not fleets and not recent:
+            continue
+        pops = _f_float(col.get('num_pops'))
+        rec = hist.setdefault(pid, [])
+        if not rec or rec[-1][0] != s.date:
+            rec.append([s.date, round(pops, 1), round(_f_float(p.get('orbital_devastation')), 2)])
+        prev = rec[-2] if len(rec) >= 2 else None
+        ctrl = p.get('controller')
+        out.append({
+            'planet_id': int(pid), 'planet': render(p.get('name')), 'system': s._system_name(str((p.get('coordinate') or {}).get('origin'))),
+            'hostile_fleets_in_orbit': fleets, 'enemy_power_in_orbit': sum(x['military_power'] for x in fleets),
+            'last_bombardment': None if last == _NEVER else last,
+            'orbital_devastation': round(_f_float(p.get('orbital_devastation')), 2),
+            'bombardment_damage': round(_f_float(p.get('bombardment_damage')), 2),
+            'damage_armies': round(_f_float(p.get('orbital_bombardment_damage_armies')), 2),
+            'damage_pops': round(_f_float(p.get('orbital_bombardment_damage_pops')), 2),
+            'pops_internal': round(pops, 1),
+            'change_since_last': {'from': prev[0], 'pops_internal': round(pops - prev[1], 1),
+                                  'devastation': round(_f_float(p.get('orbital_devastation')) - prev[2], 2)} if prev else None,
+            'occupied_by': int(ctrl) if ctrl is not None and str(ctrl) != me else None,
+            'note': 'pops_internal is the save number (not the UI pop count); devastation raises with every bombardment day and '
+                    'cuts output - drive the fleets off (combat_assessment / move_fleet) or end the war (offer_peace)'})
+    for k in [k for k in hist if k != '_date' and k not in {str(r['planet_id']) for r in out}]:
+        if hist[k] and _days(s.date) - _days(hist[k][-1][0]) > 360:
+            del hist[k]  # a planet no longer bombarded for a year: drop its history
+    BOMBARDED.parent.mkdir(parents=True, exist_ok=True)
+    BOMBARDED.write_text(json.dumps(hist), encoding='utf-8')
+    return out
+
+
 @action('bombardment_status', '轨道轰炸（只读）：4.x 的轰炸姿态是帝国政策 orbital_bombardment（selective / indiscriminate / …），'
         '不是舰队按钮——改用 set_policy {policy: "orbital_bombardment", option: "orbital_bombardment_indiscriminate"}（list_policies 看能选哪些）。'
         '这里给：当前政策选项、各姿态对陆军 / 星球的伤害倍率（common/bombardment_stances）、我方每支军舰正在环绕的星球、入侵目标守军趋势',
@@ -2192,7 +2281,8 @@ def _bombardment_status(ctx) -> dict:
                 if isinstance(x, dict) and x.get('policy') == 'orbital_bombardment'), None)
     return {'snapshot_date': s.date, 'policy_orbital_bombardment': pol,
             'change_with': 'set_policy {policy: orbital_bombardment, option: orbital_bombardment_<stance>} (empire policy, not per fleet)',
-            'fleets': rows, 'stances': bombard_stances(), 'targets': invasion_targets(s)}
+            'fleets': rows, 'stances': bombard_stances(), 'targets': invasion_targets(s),
+            'our_planets_bombarded': hostile_bombardment(s)}
 
 
 # ---------------- Scattered fleets (emperor 2429: eight one-ship fleets sat at Barnard's Star for years, nothing alerted) ----------------

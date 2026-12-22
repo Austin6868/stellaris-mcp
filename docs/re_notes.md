@@ -2899,3 +2899,23 @@ from our three other science ships. The same ship was told "There is no route" f
   not help (5 ships flagged again right after it). The tick line and SKILL.md now say survey_system / move /
   reassign; the alert is one per set, key `science_no_target:<sorted ids>`.
 - Tests: `tests/unit/test_minister_gaps_2366.py`. Verified: unit tests only; not yet seen on a live tick.
+
+## 2026-12-22 Minister gaps 2382 (tick feedback)
+- **VICTORY line:** the tick now keeps the economy breakdown's `computed_last_month` and `saved_minus_last_month`
+  (the saved score lags a month, see 2366) and years left to the victory year.
+- **Last month's skipped buys:** `list_monthly_trades` returns `skipped_last_month` = orders that ran this month
+  but not last month. Orders younger than `LAST_MONTH_GRACE_DAYS = 76` (`new_trade_order_ids(s, grace_days=76)`)
+  are left out: they did not exist at last month's tick. Tick line `SKIPPED LAST MONTH`, alert
+  `order_skipped_last_month:<res>` (with the current stock).
+- **Buy budget (inferred, not read from the game):** `buy_budget` = {trade_stock, buys_cost_est, unpriced_ids,
+  short, note}. Cost = amount x unit price from local `trade_order_prices.json`; when a buy has no stored price
+  the estimate is max(priced sum, this month's trade spend). Tick line `TRADE SHORT`, alert `trade_short_for_buys`.
+- **Strategic resources:** the tick balance prints every non-zero resource line, not only the basic ones.
+- **Deficit situations:** a stage's `triggered_modifier` blocks (e.g. job output penalties on artisans / foundry
+  workers in the consumer-goods / alloys deficit situations) are now in `list_situations` rows as `stage_effects`
+  [{modifier, applies, when}]. `applies` = the potential evaluated for our country by `_CountryTriggers` (new atoms
+  `is_catalytic_empire`, `country_uses_consumer_goods`, `owner` unwrap); None = not decided here (also when the
+  snapshot has no country). `list_situations approaches=false` skips the pipe check of approaches (the tick uses
+  it). Tick line `DEFICIT SITUATIONS`, alert `deficit_situation:<type>`.
+- Tests: `tests/unit/test_minister_gaps_2382.py`. Verified: unit tests only; not yet seen on a live tick.
+  Still open (TODO(RE)): why order 39 was skipped with ~1,418 trade in stock.

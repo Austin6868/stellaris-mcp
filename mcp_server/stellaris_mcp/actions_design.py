@@ -576,7 +576,7 @@ def fleet_speed_breakdown(s, fid) -> dict:
             if fb is not None and fb < 1.1:
                 out['verdict'] = (f'no design holds this fleet back: removing the slowest {n} ship(s) gains only x{fb}; '
                                   'the cause of slow travel is elsewhere' + (' (see mia)' if gone else
-                                                                            ' (move_fleet game_eta / route_note, fleet_arrival)'))
+                                                                            ' (fleet_travel: sublight crossings, jumps, current speed)'))
             else:
                 out['verdict'] = f'{n} ship(s) cap the fleet; without them it moves ~x{fb}'
                 out['levers'] = [f"split_fleet: move ship_ids {ids[:12]}{' ...' if len(ids) > 12 else ''} into their own fleet",
@@ -608,3 +608,151 @@ def _fleet_speed_action(ctx, fleet_id=None) -> dict:
                      'size-specific modifiers) are not counted and apply to every ship; how the game stacks the two mults is '
                      'TODO(RE), unverified. save_speeds = the save\'s current sublight speed while moving (ramps up after wind-up), '
                      'not the top speed. A fleet moves at its slowest ship.')}
+
+
+def _game_define(name: str) -> float | None:
+    """A number from common/defines/00_defines.txt (cached with the other game-file reads). Never assumed: None when
+    the file or the name is missing."""
+    key = 'define:' + name
+    if key not in actions_combat._CACHE:
+        import re
+
+        from . import config
+        val = None
+        try:
+            txt = (config.GAME_DIR / 'common' / 'defines' / '00_defines.txt').read_text(encoding='utf-8-sig', errors='replace')
+            m = re.search(r'^\s*' + name + r'\s*=\s*([0-9.]+)', txt, re.M)
+            val = float(m.group(1)) if m else None
+        except (OSError, ValueError):
+            val = None
+        actions_combat._CACHE[key] = val
+    return actions_combat._CACHE[key]
+
+
+def _xy(c) -> tuple | None:
+    if not isinstance(c, dict):
+        return None
+    try:
+        return str(c.get('origin')), float(c.get('x')), float(c.get('y'))
+    except (TypeError, ValueError):
+        return None
+
+
+def fleet_travel(s, fid) -> dict:
+    """Where a moving fleet's travel time goes, from its stored path: in-system sublight distance per system, the
+    hyperlane jumps, the ships' current speed (save `speed` = units/day) against the game's SHIP_SPEED_SCALE, and the
+    base jump windup (HYPERLANE_WINDUP micro updates, 10 a day)."""
+    from math import hypot
+
+    from .localisation import render
+    fl = (s._section('fleet') or {}).get(str(fid)) or {}
+    mm = fl.get('movement_manager') if isinstance(fl.get('movement_manager'), dict) else {}
+    name = lambda sid: s._system_name(sid) or f'system {sid}'  # noqa: E731
+    out = {'fleet_id': int(fid), 'name': render(fl.get('name')), 'state': mm.get('state')}
+    lj = mm.get('last_ftl_jump')
+    if isinstance(lj, dict) and lj.get('to') is not None:
+        fr = _xy(lj.get('from'))
+        out['last_jump'] = {'from': name(fr[0]) if fr else None, 'to': name(lj.get('to')), 'method': lj.get('jump_method')}
+    nodes = [n for n in _as_list_any((mm.get('path') or {}).get('node')) if isinstance(n, dict)]
+    here = _xy(mm.get('coordinate'))
+    if not nodes or here is None or mm.get('state') in (None, 'move_idle'):
+        out['verdict'] = 'not moving (no stored path in the save)'
+        return out
+    pts = [here] + [p for p in (_xy(n.get('coordinate')) for n in nodes) if p]
+    ftl: dict = {}
+    crossings: list = []
+    jumps = 0
+    for a, b in zip(pts, pts[1:]):
+        if a[0] == b[0]:
+            if not crossings or crossings[-1]['system_id'] != int(a[0]) or crossings[-1].get('_closed'):
+                crossings.append({'system_id': int(a[0]), 'system': name(a[0]), 'units': 0.0})
+            crossings[-1]['units'] += hypot(a[1] - b[1], a[2] - b[2])
+        else:
+            jumps += 1
+            if crossings:
+                crossings[-1]['_closed'] = True
+    # jump types: the node a jump leaves from carries the method
+    for i, (a, b) in enumerate(zip(pts, pts[1:])):
+        if a[0] != b[0] and i >= 1:
+            m = nodes[i - 1].get('ftl') or 'unknown'
+            ftl[m] = ftl.get(m, 0) + 1
+    ftl = {k: v for k, v in ftl.items() if v}
+    for c in crossings:
+        c.pop('_closed', None)
+        c['units'] = round(c['units'])
+    sub = sum(c['units'] for c in crossings)
+    out.update(jumps_left=jumps, ftl_types=ftl, sublight_units_left=sub)
+    seen: dict = {}
+    for c in crossings:
+        seen[c['system_id']] = seen.get(c['system_id'], 0) + 1
+    twice = [{'system': name(k), 'system_id': k, 'times': v} for k, v in seen.items() if v > 1]
+    if twice:
+        out['revisits'] = twice
+    SH = s._section('ships') or {}
+    speeds = [_f_float(SH[str(i)].get('speed')) for i in _as_list_any(fl.get('ships'))
+              if isinstance(SH.get(str(i)), dict) and _f_float(SH[str(i)].get('speed')) > 0]
+    scale = _game_define('SHIP_SPEED_SCALE')
+    windup = _game_define('HYPERLANE_WINDUP')
+    sp: dict = {'units_per_day': round(min(speeds), 3) if speeds else None, 'speed_scale': scale}
+    try:
+        top = fleet_speed_breakdown(s, fid).get('speed_est')
+    except Exception:  # noqa: BLE001 - a design the files do not describe must not hide the route
+        top = None
+    sp['design_speed_est'] = top
+    if speeds and scale:
+        sp['effective_speed'] = round(min(speeds) / scale, 1)
+        if top:
+            sp['below_top_speed'] = min(speeds) < 0.8 * top * scale
+    out['speed'] = sp
+    longest = sorted(crossings, key=lambda c: -c['units'])[:3]
+    out['crossings'] = crossings if len(crossings) <= 20 else crossings[:20]
+    out['longest_crossings'] = longest
+    if not speeds:
+        out['verdict'] = ('no ship has a current speed in the save (winding up or between updates): sublight days unknown; '
+                          f'{sub} units of in-system travel and {jumps} jumps left')
+        return out
+    v = min(speeds)
+    est = {'sublight_days': round(sub / v)}
+    if windup is not None:
+        est['windup_days_per_jump'] = windup / 10
+        est['jump_days'] = round(jumps * windup / 10)
+        est['eta_days'] = est['sublight_days'] + est['jump_days']
+        est['sublight_share'] = round(est['sublight_days'] / est['eta_days'], 2) if est['eta_days'] else None
+    else:
+        est['eta_days'] = None
+    out['estimate'] = est
+    n = len(crossings) or 1
+    parts = [f'{sub} units of in-system sublight across {len(crossings)} system(s) (avg {sub // n}) at {v:.2f} units/day'
+             f' = ~{est["sublight_days"]} days']
+    if windup is not None:
+        parts.append(f'{jumps} jump(s) x {windup / 10:g} days base windup = ~{est["jump_days"]} days; '
+                     f'~{round(100 * (est["sublight_share"] or 0))}% of the trip is sublight inside systems')
+    if sp.get('below_top_speed'):
+        parts.append(f'ships are below their top speed ({v:.2f} < 0.8 x {top} x {scale}): accelerating after a jump, '
+                     'or slowed by a modifier')
+    if twice:
+        parts.append('the path crosses ' + ', '.join(t['system'] for t in twice) + ' twice: re-issue move_fleet and compare')
+    out['verdict'] = '; '.join(parts)
+    return out
+
+
+@action('fleet_travel', 'Fleet travel time breakdown (read-only): where a moving fleet\'s days go. From the save\'s stored '
+        'path: in-system sublight distance per system, jumps left and FTL type, the ships\' current speed (units/day) '
+        'against the game\'s SHIP_SPEED_SCALE, base hyperlane windup per jump, an ETA estimate, systems the path crosses '
+        'twice. 舰队航程时间分解',
+        params={'fleet_id': 'one fleet (default = all our fleets that are moving)'})
+def _fleet_travel_action(ctx, fleet_id=None) -> dict:
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    ours = [str(f['fleet_id']) for f in s.fleets_of(me)]
+    if fleet_id is not None:
+        if str(int(fleet_id)) not in ours:
+            return {'error': f'fleet {fleet_id} is not one of ours'}
+        rows = [fleet_travel(s, int(fleet_id))]
+    else:
+        rows = [r for r in (fleet_travel(s, f) for f in ours) if 'jumps_left' in r]
+    return {'snapshot_date': s.date, 'fleets': rows,
+            'note': ('save speed = units/day now (SHIP_SPEED_SCALE x speed; empire modifiers included); effective_speed = the '
+                     'speed the UI would show. design_speed_est leaves empire modifiers out, so effective above it is normal. '
+                     'Jump time = HYPERLANE_WINDUP base: windup modifiers and the in-lane travel are TODO(RE). The game\'s '
+                     'own ETA is fleet_orders arrives_in_days; the save is the last autosave / dump.')}

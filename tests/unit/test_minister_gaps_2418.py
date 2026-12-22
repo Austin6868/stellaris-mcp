@@ -142,3 +142,45 @@ def test_action_lists_moving_fleets_and_refuses_others(game):
 def test_fleet_speed_points_at_fleet_travel():
     src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'actions_design.py').read_text(encoding='utf-8')
     assert 'fleet_travel' in src.split('def fleet_speed_breakdown', 1)[1].split('\n@action', 1)[0]
+
+
+# --- gap: combat_assessment and current HP (the simulation starts from current HP, but the output never said so;
+#     military_power does not drop with damage) ---
+
+def _grp(hull, hull_max, armor, armor_max, shields, shields_max, dmg=100.0):
+    w = {'type': 'kinetic', 'per_day': dmg, 'accuracy': 1.0, 'tracking': 1.0, 'hull_damage': 1, 'shield_damage': 1,
+         'armor_damage': 1, 'shield_penetration': 0, 'armor_penetration': 0, 'missile': False, 'range': 60}
+    return {'label': 'x', 'ships': 1, 'hull': hull, 'hull_max': hull_max, 'armor': armor, 'armor_max': armor_max,
+            'shields': shields, 'shields_max': shields_max, 'evasion_avg': 0.0,
+            'regen_per_day': {'shield': 0.0, 'armor': 0.0, 'hull': 0.0}, 'weapons_by_type': {}, '_weapons': [w]}
+
+
+def test_condition_percentages():
+    from stellaris_mcp import actions_combat as ac
+    c = ac._condition(_grp(7710, 20540, 192, 11480, 27140, 27140))
+    assert c == {'hull_pct': 38, 'armor_pct': 2, 'shields_pct': 100, 'total_pct': 59}
+    assert ac._condition(_grp(0, 0, 0, 0, 0, 0)) == {}
+
+
+def test_damaged_fleet_gets_repaired_comparison():
+    from stellaris_mcp import actions_combat as ac
+    ours = _grp(1000, 5000, 0, 3000, 2000, 2000)
+    enemy = _grp(4000, 4000, 0, 0, 0, 0, dmg=150.0)
+    rep = ac._repair_compare(ours, enemy)
+    assert rep is not None
+    assert 'hull 20%' in rep['note'] and 'armor 0%' in rep['note'] and 'current' in rep['note']
+    assert rep['if_repaired']['verdict'].startswith('we win')
+    assert rep['verdict_now'].startswith('we lose')
+    assert 'repair' in rep['note']
+
+
+def test_healthy_fleet_has_no_repair_comparison():
+    from stellaris_mcp import actions_combat as ac
+    assert ac._repair_compare(_grp(4900, 5000, 3000, 3000, 2000, 2000), _grp(4000, 4000, 0, 0, 0, 0)) is None
+
+
+def test_combat_assessment_surfaces_condition_and_power_caveat():
+    src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'actions_combat.py').read_text(encoding='utf-8')
+    body = src.split('def _combat_assessment', 1)[1].split('\n@action', 1)[0]
+    assert "_condition(ours)" in body and '_repair_compare(' in body
+    assert 'does not drop with damage' in body

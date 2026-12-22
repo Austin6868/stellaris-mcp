@@ -289,6 +289,47 @@ def _layered_fight(att: dict, dfn: dict, days: int = 600) -> dict:
     return {'days_simulated': day, 'attacker': {'left_pct': left['A'], **strip['A']}, 'defender': {'left_pct': left['D'], **strip['D']}}
 
 
+def _sim_verdict(sim: dict) -> str:
+    a, d = sim['attacker'], sim['defender']
+    if 'destroyed_day' in d and 'destroyed_day' not in a:
+        return f"we win: the enemy is destroyed around day {d['destroyed_day']}, we keep ~{a['left_pct']}% of our hit points"
+    if 'destroyed_day' in a and 'destroyed_day' not in d:
+        return f"we lose: our fleet is destroyed around day {a['destroyed_day']}, the enemy keeps ~{d['left_pct']}%"
+    return f"no decision in {sim['days_simulated']} days: we keep ~{a['left_pct']}%, the enemy ~{d['left_pct']}% (retreat / disengage likely)"
+
+
+def _condition(g: dict) -> dict:
+    """Current / max hit points of a group as percentages per layer (layers with no max left out) and in total."""
+    out = {}
+    for k in ('hull', 'armor', 'shields'):
+        if g.get(k + '_max'):
+            out[k + '_pct'] = round(100 * g[k] / g[k + '_max'])
+    mx = sum(g.get(k + '_max') or 0 for k in ('hull', 'armor', 'shields'))
+    if mx:
+        out['total_pct'] = round(100 * sum(g.get(k) or 0 for k in ('hull', 'armor', 'shields')) / mx)
+    return out
+
+
+def _condition_text(c: dict) -> str:
+    return ', '.join(f"{k[:-4]} {c[k]}%" for k in ('hull_pct', 'armor_pct', 'shields_pct') if k in c)
+
+
+def _repair_compare(ours: dict, enemy: dict) -> dict | None:
+    """For a damaged fleet (total < 90% or a layer < 75% of max): the same fight with our side at full hit points."""
+    c = _condition(ours)
+    if not c or (c.get('total_pct', 100) >= 90 and all(c[k] >= 75 for k in ('hull_pct', 'armor_pct', 'shields_pct') if k in c)):
+        return None
+    now = _sim_verdict(_layered_fight(ours, enemy))
+    full = {**ours, **{k: ours.get(k + '_max') or ours.get(k) for k in ('hull', 'armor', 'shields')}}
+    sim = _layered_fight(full, enemy)
+    rv = _sim_verdict(sim)
+    note = (f"we start damaged: {_condition_text(c)} of max - the simulation uses these current values; "
+            f"now: {now}; at full repair: {rv}")
+    if rv.split(':')[0] != now.split(':')[0]:
+        note += ' - repair first (repair_status shows where and how fast)'
+    return {'note': note, 'verdict_now': now, 'if_repaired': {'simulation': sim, 'verdict': rv}}
+
+
 def _matchup_notes(a: dict, b: dict) -> list:
     """Why one side's weapons suit the other's defenses (from the CSV multipliers, not hard rules)."""
     notes = []
@@ -467,7 +508,7 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
     label = 'our ' + ' + '.join(render(F.get(ofid, {}).get('name')) or ofid for ofid in ofids)
     ours = group_profile(s, ships, label)
     ofid = ofids[0]
-    out = {'snapshot_date': s.date, 'ours': {**_strip(ours), 'fleet_ids': [int(x) for x in ofids],
+    out = {'snapshot_date': s.date, 'ours': {**_strip(ours), 'condition': _condition(ours), 'fleet_ids': [int(x) for x in ofids],
                                              'stance': {int(x): F.get(x, {}).get('fleet_stance') or 'passive' for x in ofids},
                                              'commander': _commander(s, _fleet_ships(s, ofid))}}
     vis = _vision(s)
@@ -545,21 +586,24 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
         merged['evasion_avg'] = merged['evasion_avg'] / tot if tot else 0.0
         sim = _layered_fight(ours, merged)
         notes = _matchup_notes(ours, merged)
-        a, d = sim['attacker'], sim['defender']
-        if 'destroyed_day' in d and 'destroyed_day' not in a:
-            verdict = f"we win: the enemy is destroyed around day {d['destroyed_day']}, we keep ~{a['left_pct']}% of our hit points"
-        elif 'destroyed_day' in a and 'destroyed_day' not in d:
-            verdict = f"we lose: our fleet is destroyed around day {a['destroyed_day']}, the enemy keeps ~{d['left_pct']}%"
-        else:
-            verdict = f"no decision in {sim['days_simulated']} days: we keep ~{a['left_pct']}%, the enemy ~{d['left_pct']}% (retreat / disengage likely)"
+        verdict = _sim_verdict(sim)
         out['matchup'] = {'simulation': sim, 'verdict': verdict, 'why': notes}
+        # Minister 2418: the simulation always started from current HP, but nothing said so, and military_power (below)
+        # does not drop with damage. A damaged fleet gets the same fight at full repair next to it.
+        rep = _repair_compare(ours, merged)
+        if rep:
+            notes.insert(0, rep['note'])
+            out['matchup']['if_repaired'] = rep['if_repaired']
+        if _condition(merged).get('total_pct', 100) < 90:
+            notes.insert(0, 'the enemy starts damaged: ' + _condition_text(_condition(merged)))
         # Cross-check with the game's own military power (it includes tech / tradition / crisis modifiers the simulation
         # leaves out). 2453.02: the sim said we beat a 72k Contingency fleet with 25k power and keep 97%.
         our_pw = sum(_f_float(F.get(x, {}).get('military_power')) for x in ofids)
         en_pw = sum(_f_float(e.get('military_power')) for e in out.get('enemy_fleets') or [])
         if our_pw and en_pw:
             ratio = en_pw / our_pw
-            check = {'our_military_power': round(our_pw), 'enemy_military_power': round(en_pw), 'enemy_to_us': round(ratio, 2)}
+            check = {'our_military_power': round(our_pw), 'enemy_military_power': round(en_pw), 'enemy_to_us': round(ratio, 2),
+                     'note': 'military_power does not drop with damage: a damaged fleet is weaker than this ratio says'}
             if (ratio >= 1.5 and verdict.startswith('we win')) or (ratio <= 0.67 and verdict.startswith('we lose')):
                 check['WARNING'] = ('the simulation disagrees with the game military power, which includes damage / fire-rate / '
                                     'crisis modifiers the simulation ignores - trust the power ratio over the simulated verdict')

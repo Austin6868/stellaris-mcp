@@ -3318,3 +3318,6 @@ here is verified in game yet.
   next snapshot and warns if the order is still there) and `upgrade_fleet replace=true` (dry run: the move's dry run +
   new_targets with the current auto-design and its gross cost estimate; live: move, then retry the upgrade order up to
   3 s while the old order ends; a refusal then says the fleet has no refit order). Unit-tested only; not run in game.
+- Verified in game 2378.07.14 (campaign 9, fleet 727): `cancel_fleet_upgrade` after the in-shipyard ship had finished;
+  the post_check read the refit order back as gone. The remaining upgrade_waiting ship (no build item) stayed
+  unrefitted. Still open: what happens to a ship that holds a build item when its order is replaced (refund).

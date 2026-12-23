@@ -3141,6 +3141,33 @@ def _jumps_from(G: dict, start) -> dict:
     return dist
 
 
+def _fleet_at(f):
+    """System a fleet is in; between two systems: the next node of its path (what it is on the lane towards)."""
+    mm = f.get('movement_manager') or {}
+    at = str((mm.get('coordinate') or {}).get('origin'))
+    if at in ('4294967295', 'None'):
+        nodes = [str((n.get('coordinate') or {}).get('origin')) for n in _as_list_any((mm.get('path') or {}).get('node'))
+                 if isinstance(n, dict)]
+        at = next((n for n in nodes if n not in ('4294967295', 'None')), None)
+    return at
+
+
+def _fleet_in_transit(f) -> bool:
+    return str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')) in ('4294967295', 'None')
+
+
+def _fleet_dest(f):
+    mm = f.get('movement_manager') or {}
+    if not mm.get('state') or mm.get('state') == 'move_idle':
+        return None
+    d = str((mm.get('target_coordinate') or (mm.get('target') or {}).get('coordinate') or {}).get('origin'))
+    return None if d in ('4294967295', 'None') else d
+
+
+def _fleet_in_combat(f) -> bool:
+    return bool(_as_list_any((f.get('combat') or {}).get('in_combat_with')))
+
+
 def war_guard_of(s, ws: dict | None = None, leashes: dict | None = None) -> dict:
     """Deterministic wartime checks on one save (war_loop stops on every ALERT line; warsum prints them).
 
@@ -3180,24 +3207,7 @@ def war_guard_of(s, ws: dict | None = None, leashes: dict | None = None) -> dict
         return {str(h.get('to')) for h in _as_list_any((G.get(str(sid)) or {}).get('hyperlane'))
                 if isinstance(h, dict) and h.get('to') is not None}
 
-    def loc(f):
-        mm = f.get('movement_manager') or {}
-        at = str((mm.get('coordinate') or {}).get('origin'))
-        if at in ('4294967295', 'None'):  # between two systems: the next node of the path
-            nodes = [str((n.get('coordinate') or {}).get('origin')) for n in _as_list_any((mm.get('path') or {}).get('node'))
-                     if isinstance(n, dict)]
-            at = next((n for n in nodes if n not in ('4294967295', 'None')), None)
-        return at
-
-    def dest(f):
-        mm = f.get('movement_manager') or {}
-        if not mm.get('state') or mm.get('state') == 'move_idle':
-            return None
-        d = str((mm.get('target_coordinate') or (mm.get('target') or {}).get('coordinate') or {}).get('origin'))
-        return None if d in ('4294967295', 'None') else d
-
-    def in_combat(f):
-        return bool(_as_list_any((f.get('combat') or {}).get('in_combat_with')))
+    loc, dest, in_combat = _fleet_at, _fleet_dest, _fleet_in_combat
 
     def military(fid):
         f = F.get(str(fid))
@@ -3302,3 +3312,314 @@ def _war_guard(ctx, max_age_s: float = 60) -> dict:
     g = war_guard_of(ctx.snapshot(max_age_s))
     g['lines'] = war_guard_lines(g)
     return g
+
+
+# ---------------- War map (minister 2449: one call for threats, what moved, our strong fleets, suggested orders) ----------------
+WAR_MAP_REACH = 3      # hostile fleets within this many jumps of our territory are listed
+WAR_MAP_MARGIN = 1.5   # a threat is answered by fleets with power >= margin x its visible power
+
+
+def _war_map_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'war_map_last.json'
+
+
+def _war_map_load() -> dict:
+    import json
+    try:
+        v = json.loads(_war_map_path().read_text('utf-8'))
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _war_map_save(d: dict) -> None:
+    import json
+    p = _war_map_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(d, ensure_ascii=False, indent=1), 'utf-8')
+    except OSError:
+        pass
+
+
+def _war_map_memory(mem: dict, date: str, cur: dict) -> tuple[dict, dict, str | None]:
+    """(new memory, previous positions, previous date). Keyed by snapshot date: a new date shifts cur to prev; the same
+    date compares with the same prev again, so the hook, war_loop and repeated calls on one snapshot agree."""
+    mem = mem if isinstance(mem, dict) else {}
+    if mem.get('date') == date:
+        prev, prev_date = mem.get('prev') or {}, mem.get('prev_date')
+    else:
+        prev, prev_date = mem.get('cur') or {}, mem.get('date')
+    new = dict(mem, date=date, cur=cur, prev=prev, prev_date=prev_date)
+    return new, prev, prev_date
+
+
+def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: dict | None = None) -> dict:
+    """Wartime map from one save. Pure: memory (war_map_last.json content) goes in, out['_memory'] is what to store.
+
+    threats: visible hostile military fleets and transports in our territory or <= WAR_MAP_REACH jumps of it, with system,
+    owner, power, moved since the last snapshot (and from where), the lane it is on when in transit (that much the map
+    shows; the final destination is not given: the UI does not show it either), jumps from each strong fleet of ours.
+    strong: our fleets >= GUARD_STRONG: where, order, destination, ETA, foreign territory, idle / stalled since.
+    assignments: per threatened system (visible hostile power summed; our territory first, then power) the nearest unused,
+    unleashed fleet of ours not in combat with power >= WAR_MAP_MARGIN x ('send'; equal jumps: the weakest that wins);
+    fleets already in it or ordered to it or a neighbour that reach it are 'answered'. Otherwise the nearest fleets that
+    together reach it ('combine'), else 'outmatched' / 'no_free_fleet'.
+    holdings: our occupied systems / colonies with the nearest hostile fleet and the nearest strong fleet of ours.
+    Jumps are hyperlane counts over every lane (closed borders not considered: check find_route)."""
+    from collections import deque
+
+    from . import actions_combat
+    from .gamestate import fleet_arrival, missing_in_action, move_stall
+    from .localisation import render
+    ws = ws if isinstance(ws, dict) else war_status_of(s)
+    leashes = actions_fleets._load_leashes() if leashes is None else leashes
+    me = str(s.player_country_id())
+    G = s._section('galactic_object') or {}
+    F = s._section('fleet') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    countries = s.countries()
+    owners = {str(k): str(v) for k, v in _system_owners(s).items()}
+    hostile = {str(x) for x in hostile_to_us(s)}
+    at_war = bool(ws.get('wars'))
+    out = {'snapshot_date': s.date, 'at_war': at_war, 'threats': [], 'strong': [], 'assignments': [], 'holdings': [],
+           'assignment_signature': '', 'positions_from': 'snapshot (save dump), not live memory'}
+    if not at_war:
+        out['_memory'] = memory if isinstance(memory, dict) else {}
+        return out
+
+    def name(sid):
+        return f"{s._system_name(sid)}({sid})" if sid else '?'
+
+    def cname(cid):
+        c = countries.get(str(cid))
+        return (render(c.get('name')) if isinstance(c, dict) else None) or str(cid)
+
+    def nbrs(sid):
+        return {str(h.get('to')) for h in _as_list_any((G.get(str(sid)) or {}).get('hyperlane'))
+                if isinstance(h, dict) and h.get('to') is not None}
+
+    def days_between(a, b):
+        return max(0, _date_days(b) - _date_days(a)) if a and b else None
+
+    _, c = s.country(me)
+    mine = []
+    for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+        f = F.get(fid) if fid else None
+        if not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military' or missing_in_action(f):
+            continue
+        p = _f_float(f.get('military_power'))
+        if p <= 0:
+            continue
+        mine.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': p, 'at': _fleet_at(f), 'dest': _fleet_dest(f),
+                     'combat': _fleet_in_combat(f), 'leashed': fid in leashes, 'f': f})
+    dist = {m['id']: _jumps_from(G, m['at']) if m['at'] else {} for m in mine}
+    strong = [m for m in mine if m['power'] >= GUARD_STRONG]
+
+    ours = {sid for sid, o in owners.items() if o == me}
+    near = {sid: 0 for sid in ours}  # multi-source BFS: jumps from our territory, up to WAR_MAP_REACH
+    q = deque(ours)
+    while q:
+        a = q.popleft()
+        if near[a] >= WAR_MAP_REACH:
+            continue
+        for b in nbrs(a):
+            if b not in near:
+                near[b] = near[a] + 1
+                q.append(b)
+
+    vis = actions_combat._vision(s)
+    cur_pos, seen = {}, []
+    for owner in sorted(hostile):
+        for ref in _as_list_any(((countries.get(owner) or {}).get('fleets_manager') or {}).get('owned_fleets')):
+            fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+            f = F.get(fid) if fid else None
+            if not isinstance(f, dict) or missing_in_action(f):
+                continue
+            kind = {'shipclass_military': 'military', 'shipclass_transport': 'transport'}.get(f.get('ship_class'))
+            sid = _fleet_at(f)
+            if not kind or sid not in vis or sid not in near:
+                continue
+            cur_pos[fid] = sid
+            seen.append((fid, owner, kind, sid, f))
+
+    mem = memory if isinstance(memory, dict) else {}
+    ours_now = {m['id']: m['at'] for m in strong}
+    new_mem, prev, prev_date = _war_map_memory(mem, s.date, cur_pos)
+    idle_since = dict(mem.get('idle_since') or {})
+    stall_since = dict(mem.get('stall_since') or {})
+
+    for fid, owner, kind, sid, f in seen:
+        p = _f_float(f.get('military_power'))
+        was = prev.get(fid)
+        moved = None if not prev_date else ('new in sight' if was is None else (False if was == sid else was))
+        row = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'country_id': owner, 'country': cname(owner),
+               'kind': kind, 'power': round(p), 'system_id': int(sid), 'system': s._system_name(sid),
+               'system_owner': cname(owners[sid]) if owners.get(sid) else None,
+               'where': 'our territory' if sid in ours else f"{near[sid]} jump(s) from our territory",
+               'in_transit_to': name(sid) if _fleet_in_transit(f) else None,
+               'moved_since_last': moved if moved in (None, False, 'new in sight') else True,
+               'moved_from': name(was) if moved not in (None, False, 'new in sight') else None,
+               'jumps_from_strong': {m['id']: dist[m['id']].get(sid) for m in strong}}
+        out['threats'].append(row)
+    out['threats'].sort(key=lambda r: (r['system_id'] not in {int(x) for x in ours}, -r['power']))
+    out['memory'] = {'compared_with': prev_date, 'note': 'moved = position differs from the previous snapshot date seen by '
+                     'war_map (war_map_last.json); the same date compares with the same earlier one again'}
+
+    for m in strong:
+        f = m['f']
+        stall = move_stall(s, m['id'])
+        key = f"{m['id']}@{m['at']}"
+        if m['dest'] is None and not m['combat']:
+            idle_since[m['id']] = idle_since.get(m['id']) if str(idle_since.get(m['id'], '')).startswith(key + '|') else f"{key}|{s.date}"
+        else:
+            idle_since.pop(m['id'], None)
+        if stall:
+            stall_since.setdefault(m['id'], s.date)
+        else:
+            stall_since.pop(m['id'], None)
+        idle_from = str(idle_since.get(m['id']) or '').split('|')[-1] or None
+        o = owners.get(m['at'])
+        out['strong'].append({
+            'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']), 'at': name(m['at']),
+            'order': (f.get('movement_manager') or {}).get('state') or 'move_idle', 'destination': name(m['dest']) if m['dest'] else None,
+            'eta': fleet_arrival(s.date, f.get('movement_manager')), 'in_combat': m['combat'], 'leashed': m['leashed'],
+            'territory': 'ours' if o == me else (cname(o) if o else 'unclaimed'), 'foreign_territory': o not in (None, me),
+            'idle_since': idle_from, 'idle_days': days_between(idle_from, s.date) if idle_from else None,
+            'stalled': stall['why'] if stall else None, 'stalled_since': stall_since.get(m['id']),
+            'stalled_days': days_between(stall_since.get(m['id']), s.date) if stall else None})
+    new_mem['idle_since'] = {k: v for k, v in idle_since.items() if k in ours_now}
+    new_mem['stall_since'] = {k: v for k, v in stall_since.items() if k in ours_now}
+
+    groups = {}
+    for r in out['threats']:
+        g = groups.setdefault(str(r['system_id']), {'power': 0, 'fleets': [], 'transports': 0})
+        g['fleets'].append(r['fleet_id'])
+        if r['kind'] == 'military':
+            g['power'] += r['power']
+        else:
+            g['transports'] += 1
+    order = sorted(groups, key=lambda sid: (sid not in ours, -groups[sid]['power']))
+    used, sig = set(), []
+    for sid in order:
+        g = groups[sid]
+        need = max(WAR_MAP_MARGIN * g['power'], 1)
+        free = [m for m in mine if m['id'] not in used and not m['leashed'] and not m['combat'] and m['at']
+                and dist[m['id']].get(sid) is not None]
+        reach = {sid} | nbrs(sid)
+        heading = [m for m in free if m['at'] == sid or m['dest'] in reach]
+        rest = sorted((m for m in free if m not in heading), key=lambda m: (dist[m['id']][sid], -m['power']))
+        # one fleet alone: the nearest; on equal jumps the weakest that still wins (keeps the big stacks free)
+        solo = sorted((m for m in rest if m['power'] >= need), key=lambda m: (dist[m['id']][sid], m['power']))
+        a = {'system_id': int(sid), 'system': s._system_name(sid), 'in_our_territory': sid in ours,
+             'hostile_power': g['power'], 'hostile_fleets': g['fleets'], 'transports': g['transports'], 'need_power': round(need)}
+        have = sum(m['power'] for m in heading)
+        pick, status = [], None
+        if heading and have >= need:
+            pick, status = heading, 'answered'
+        else:
+            one = solo[0] if solo else None
+            if one:  # one fleet alone beats it: send it and leave the weaker ones already on the way free
+                pick, status = [one], 'send'
+            else:
+                pick, tot = list(heading), have
+                for m in rest:
+                    if tot >= need:
+                        break
+                    pick.append(m)
+                    tot += m['power']
+                status = 'combine' if tot >= need else ('outmatched' if free else 'no_free_fleet')
+        used.update(m['id'] for m in pick)
+        a.update(status=status, our_power=round(sum(m['power'] for m in pick)),
+                 fleets=[{'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']), 'at': name(m['at']),
+                          'jumps': dist[m['id']].get(sid), 'already_there_or_ordered': m in heading} for m in pick],
+                 move_fleet=[{'fleet_id': int(m['id']), 'system_id': int(sid)} for m in pick if m not in heading])
+        if status == 'no_free_fleet':
+            a['note'] = 'every fleet of ours is busy (assigned above, in combat or leashed)'
+        elif status == 'outmatched':
+            a['note'] = (f"all free fleets together {a['our_power']} < {round(need)}: combine them, defend at a starbase, "
+                         "or leave it")
+        out['assignments'].append(a)
+        sig.append(f"{sid}:{status}:" + ','.join(sorted(m['id'] for m in pick)))
+    out['assignment_signature'] = ';'.join(sig)
+
+    hostile_at = {}
+    for r in out['threats']:
+        if r['kind'] == 'military':
+            hostile_at.setdefault(str(r['system_id']), []).append(r)
+    held = [('system', str(o['system_id']), o.get('system') or s._system_name(o['system_id']), o.get('controller_name')) for o in ws.get('occupied_systems') or []]
+    for col in ws.get('occupied_colonies') or []:
+        sid = str(((P.get(str(col['planet_id'])) or {}).get('coordinate') or {}).get('origin'))
+        held.append(('colony', sid, col.get('planet'), col.get('controller_name')))
+    for kind, sid, label, by in held:
+        d = _jumps_from(G, sid)
+        h = min(hostile_at, key=lambda x: (d.get(x, 10 ** 6), x), default=None)
+        best = min(strong, key=lambda m: (dist[m['id']].get(sid, 10 ** 6), -m['power']), default=None)
+        out['holdings'].append({
+            'kind': kind, 'what': label, 'system': name(sid), 'held_by': by,
+            'nearest_hostile': (f"{sum(r['power'] for r in hostile_at[h])} power at {name(h)}, {d.get(h)} jumps" if h else None),
+            'nearest_strong': (f"{best['id']} {best['name']} ({best['power']:.0f}) at {name(best['at'])}, "
+                               f"{dist[best['id']].get(sid, '?')} jumps" if best else None)})
+    out['_memory'] = new_mem
+    return out
+
+
+def war_map_lines(m: dict, limit: int = 10) -> list:
+    """About ten lines for the prompt hook and war_loop: suggested orders first, then threats and what moved, then idle /
+    stalled strong fleets."""
+    if not m.get('at_war'):
+        return []
+    lines = []
+    for a in m.get('assignments') or []:
+        where = f"{a['system']}({a['system_id']}) {'[ours]' if a['in_our_territory'] else '[near]'} hostile {a['hostile_power']}"
+        where += f" +{a['transports']} transport(s)" if a['transports'] else ''
+        fl = ', '.join(f"{x['fleet_id']}({x['power']}, {x['jumps']}j)" for x in a['fleets']) or 'none free'
+        orders = ' '.join(f"move_fleet {{fleet_id:{o['fleet_id']}, system_id:{o['system_id']}}}" for o in a['move_fleet'])
+        lines.append(f"{a['status'].upper()} {where}: {fl}" + (f" -> {orders}" if orders else ''))
+    moved = [t for t in m.get('threats') or [] if t.get('moved_since_last')]
+    for t in moved[:4]:
+        frm = f" from {t['moved_from']}" if t.get('moved_from') else ' (new in sight)'
+        lines.append(f"moved: {t['country']} {t['kind']} {t['fleet_id']} ({t['power']}) now {t['system']}({t['system_id']}){frm}")
+    for x in m.get('strong') or []:
+        if x['leashed'] or x['in_combat']:
+            continue
+        if x.get('stalled'):
+            lines.append(f"STALLED {x['fleet_id']} {x['name']} ({x['power']}) at {x['at']} since {x['stalled_since']}: re-issue move_fleet")
+        elif x.get('destination') is None and m.get('assignments') and not any(
+                x['fleet_id'] in [f['fleet_id'] for f in a['fleets']] for a in m['assignments']):
+            lines.append(f"idle {x['fleet_id']} {x['name']} ({x['power']}) at {x['at']} for {x.get('idle_days') or 0} days")
+    return lines[:limit]
+
+
+@action('war_map', 'War map (read-only on the game, one save read; move memory 只记在本地文件 war_map_last.json): visible hostile '
+        'warfleets and transports in our territory or within 3 jumps, with power, owner of their system, moved since the last '
+        'snapshot (and from where), the lane they are on when in transit, jumps from each fleet of ours >= 2000; our strong '
+        'fleets with location, order, destination, ETA, foreign territory, idle / stalled since; a deterministic suggested '
+        'assignment per threatened system (nearest fleet >= 1.5x the hostile power, or the fleets to combine) with move_fleet '
+        'params ready to send; our occupied systems / colonies with the nearest hostile and strong fleet. war_loop.py stops '
+        'when assignment_signature changes; the prompt hook shows its lines every turn while at war',
+        params={'max_age_s': 'max snapshot age in seconds, default 60'})
+def _war_map(ctx, max_age_s: float = 60) -> dict:
+    m = war_map_of(ctx.snapshot(max_age_s), memory=_war_map_load())
+    _war_map_save(m.pop('_memory'))
+    m['lines'] = war_map_lines(m)
+    return m
+
+
+WAR_MAP_HEADER = '【WAR MAP】'
+
+
+def war_map_hook_text(s, limit: int = 10) -> str:
+    """The prompt hook's war block ('' at peace): header + indented war_map lines, never empty while at war. The move memory
+    is saved (keyed by snapshot date, so repeated prompts on the same dump compare with the same previous snapshot)."""
+    if s is None:
+        return ''
+    m = war_map_of(s, memory=_war_map_load())
+    _war_map_save(m.pop('_memory'))
+    if not m.get('at_war'):
+        return ''
+    lines = war_map_lines(m, limit=limit) or ['no visible hostile fleet in or within 3 jumps of our territory']
+    return (f"{WAR_MAP_HEADER} snapshot {m['snapshot_date']} - suggested orders (1.5x margin), what moved, idle strong fleets; "
+            'run_action war_map for the full map' + '\n' + '\n'.join('  ' + x for x in lines))

@@ -3387,3 +3387,19 @@ here is verified in game yet.
   exempt a fleet from the idle / abroad checks. Hostile power counts fleets only (no starbases). Jumps ignore closed borders.
 - Verified read-only on the dump 2448.12.09: 4 held systems, 2 answered by Storm Surge -> Eltheen; Iswyria / Bidiza and
   raids at Saphiban (10740), Zoldiore (16191) unanswered; 1st / 2nd Fleet idle at Brius 2 jumps from Saphiban flagged.
+
+## 2026-12-23 war_map (minister gap 2449: one wartime picture, orders ready to send)
+- `run_action war_map` (actions_war.war_map_of, pure; read-only on the game, one save read). Threats = visible hostile military
+  fleets + transports in our territory or <= 3 jumps of it (hyperlane BFS, closed borders ignored), power, system owner,
+  moved since the last snapshot. Strong = our fleets >= 2000 with order / destination / ETA / idle / stalled since.
+  Assignments per threatened system (summed hostile power; our territory first): nearest free unleashed fleet not in combat
+  with >= 1.5x ('send'; on equal jumps the weakest that wins) / already there or heading there or to a neighbour ('answered') /
+  nearest fleets that together reach it ('combine') / 'outmatched' / 'no_free_fleet'. Holdings = occupied systems/colonies.
+- Hostile destinations are NOT reported (the UI does not show them): only the lane a hostile fleet in transit is on.
+- Move memory: `.claude/skills/stellaris-minister/war_map_last.json` (gitignored), keyed by snapshot date: a new date shifts cur
+  to prev, the same date compares with the same prev again, so the hook and war_loop can both call it on one dump.
+- war_loop.py: prints the lines each step ("map: ..."), stops at war when `assignment_signature` (sid:status:ids;...) differs
+  from the previous step / the start. Prompt hook (tools/watchlist.py): `【WAR MAP】` block first while at war, a loud kind
+  (repeats every prompt, never folded into "unchanged").
+- Verified on dump 2448.12.09 (static: no game command sent): 10 threats, 6 strong, 6 assignments, 4 holdings; block 3.6 s per
+  new dump (cached by dump mtime). Known: 'combine' may pull fleets 11-26 jumps away (nearest available, no distance cap).

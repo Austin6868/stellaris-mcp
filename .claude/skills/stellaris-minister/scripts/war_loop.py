@@ -21,6 +21,10 @@ N days of game time):
     a fleet >= 2000 power idle or with a stalled move while something of ours is held / raided; such a fleet in
     foreign territory while a system of ours is unanswered. Leashed fleets are exempt. Threat lines (hostile fleets
     in / next to our territory, jumps from each strong fleet) are printed only
+  - war_map on that dump (actions_war.war_map_of, move memory in war_map_last.json): its lines are printed (SEND /
+    COMBINE / OUTMATCHED orders with move_fleet params, what moved, idle / stalled strong fleets); while at war a change
+    of assignment_signature against the previous step (or the start) stops - a new threatened system, a different
+    suggested fleet, or a status change - so the orders get re-issued
   - notification-only popups (kind notification / likely_notification with <= 1 option) are answered
     (option 0); if a popup had paused the game, it is unpaused again
 The game is paused only when the loop stops:
@@ -51,6 +55,7 @@ from stellaris_mcp import actions_registry as A  # noqa: E402
 from stellaris_mcp import server  # noqa: E402
 import war_watch  # noqa: E402
 from tick_lib import war_lines, war_state as tick_war_state, war_state_changes  # noqa: E402
+from stellaris_mcp import actions_war  # noqa: E402
 
 STEPS = int(sys.argv[1]) if len(sys.argv) > 1 else 6
 STEP = sys.argv[2] if len(sys.argv) > 2 else "1"
@@ -111,6 +116,25 @@ def handle_popups(ctx):
     if decision:
         return "decision popup: " + str([(p.get("player_event_id"), p.get("title")) for p in decision])
     return None
+
+
+def war_map_step(s, ws=None):
+    """war_map on this dump, move memory saved; None (with a printed reason) when it fails - never kills the loop."""
+    try:
+        m = actions_war.war_map_of(s, ws, memory=actions_war._war_map_load())
+        actions_war._war_map_save(m.pop('_memory'))
+        return m
+    except Exception as e:  # noqa: BLE001
+        print(f"war_map failed: {type(e).__name__}: {e}")
+        return None
+
+
+def assignment_changed(prev_sig, m):
+    """The stop reason when the suggested assignment changed while at war, else None. prev_sig None = no baseline yet."""
+    if not m or not m.get('at_war') or prev_sig is None or m.get('assignment_signature') == prev_sig:
+        return None
+    return ("war_map assignment changed (re-issue orders):\n" + "\n".join(actions_war.war_map_lines(m))
+            + f"\nwas: {prev_sig or '(none)'}\nnow: {m.get('assignment_signature') or '(none)'}")
 
 
 def main():
@@ -397,6 +421,8 @@ def main():
     base = ctx.snapshot(0)
     seen_battles, _ = battles(REUSE)
     war_prev = war_state_of(base)
+    m0 = war_map_step(base)
+    map_sig = m0.get('assignment_signature') if m0 else None
     # game alerts (actions_alerts: the top alert bar, reconstructed): list what is active at the start, no stop for those
     try:
         _new, active = A.actions_alerts.new_alerts(ctx, base)
@@ -527,6 +553,14 @@ def main():
             guard_alerts = list(g.get("alerts") or [])
         except Exception as e:  # a guard bug must not kill the war loop
             print(f"war_guard failed: {type(e).__name__}: {e}")
+        wm = war_map_step(s, ws)
+        if wm:
+            for line in actions_war.war_map_lines(wm):
+                print("map: " + line)
+            why = assignment_changed(map_sig, wm)
+            map_sig = wm.get('assignment_signature')
+            if why:
+                return stop(why)
         important = []
         for k in sorted(set(b) - set(seen_battles), key=lambda x: str(x[0])):
             bi = b[k]

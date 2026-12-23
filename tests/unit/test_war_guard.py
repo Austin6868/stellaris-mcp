@@ -22,7 +22,7 @@ def fleet(at, power, dest=None, ship_class='shipclass_military'):
     return {'ship_class': ship_class, 'military_power': power, 'movement_manager': mm}
 
 
-def snap(fleets, enemy_fleets=('21',)):
+def snap(fleets, enemy_fleets=('21', '22')):
     F = dict(fleets)
     F['21'] = fleet(3, 5000)  # enemy raid in our system 3
     countries = {ME: {'name': 'Us', 'fleets_manager': {'owned_fleets': [{'fleet': int(k)} for k in fleets]}},
@@ -118,3 +118,126 @@ def test_war_loop_stops_on_a_newly_held_system_or_colony(monkeypatch):
     assert not war_loop.newly_held(T.war_state_changes(old, freed))
     assert war_loop.newly_held(T.war_state_changes(old, dict(old, occupied_colonies=['20'])))
     assert not war_loop.newly_held(T.war_state_changes(old, dict(old, armies_landed_on=['20'])))
+
+
+# ---------------- war_map (minister 2449) ----------------
+def wmap(fleets, ws=WAR, leashes=None, memory=None, date='2448.12.09', enemy=None):
+    s = snap(fleets)
+    s.date = date
+    if enemy:
+        s._section('fleet').update(enemy)
+    return actions_war.war_map_of(s, ws, leashes or {}, memory)
+
+
+def test_war_map_sends_the_nearest_single_fleet_that_beats_the_threat():
+    m = wmap(BASE)
+    assert m['at_war'] and [t['fleet_id'] for t in m['threats']] == [21]
+    t = m['threats'][0]
+    assert t['where'] == 'our territory' and t['power'] == 5000 and t['moved_since_last'] is None
+    assert t['jumps_from_strong'] == {'11': 2, '12': 2}
+    a = m['assignments'][0]
+    # 12 (3000, heading to the neighbour 2) is too weak for 1.5 x 5000; 11 (10000) alone is enough
+    assert a['status'] == 'send' and a['need_power'] == 7500 and a['move_fleet'] == [{'fleet_id': 11, 'system_id': 3}]
+    assert m['assignment_signature'] == '3:send:11'
+    lines = actions_war.war_map_lines(m)
+    assert lines[0].startswith('SEND Sys3(3) [ours] hostile 5000: 11(10000, 2j) -> move_fleet {fleet_id:11, system_id:3}')
+    assert [h['kind'] for h in m['holdings']] == ['system'] and 'Sys3(3), 1 jumps' in m['holdings'][0]['nearest_hostile']
+
+
+def test_war_map_combines_when_no_single_fleet_is_enough_and_flags_outmatched():
+    m = wmap({'11': fleet(5, 4000), '12': fleet(1, 4000)})
+    a = m['assignments'][0]
+    assert a['status'] == 'combine' and {f['fleet_id'] for f in a['fleets']} == {11, 12} and a['our_power'] == 8000
+    m = wmap({'11': fleet(5, 2000), '12': fleet(1, 2000)})
+    assert m['assignments'][0]['status'] == 'outmatched' and 'note' in m['assignments'][0]
+
+
+def test_war_map_counts_a_strong_enough_fleet_already_on_the_way_and_skips_leashed_and_combat():
+    m = wmap({'11': fleet(5, 10000, dest=4), '12': fleet(1, 9000)})
+    a = m['assignments'][0]
+    assert a['status'] == 'answered' and a['move_fleet'] == [] and [f['fleet_id'] for f in a['fleets']] == [11]
+    busy = fleet(1, 9000)
+    busy['combat'] = {'in_combat_with': [{'fleet': 99}]}
+    m = wmap({'11': fleet(5, 10000), '12': busy}, leashes={'11': 5})
+    assert m['assignments'][0]['status'] == 'no_free_fleet'
+
+
+def test_war_map_remembers_positions_by_snapshot_date():
+    m1 = wmap(BASE, memory={})
+    mem = m1['_memory']
+    assert mem['cur'] == {'21': '3'} and m1['threats'][0]['moved_since_last'] is None
+    moved = {'21': fleet(2, 5000)}
+    m2 = wmap(BASE, memory=mem, date='2448.12.19', enemy=moved)
+    t = m2['threats'][0]
+    assert t['moved_since_last'] is True and t['moved_from'] == 'Sys3(3)' and m2['memory']['compared_with'] == '2448.12.09'
+    m3 = wmap(BASE, memory=m2['_memory'], date='2448.12.19', enemy=moved)  # same date again: same answer
+    assert m3['threats'][0]['moved_from'] == 'Sys3(3)'
+    assert any(x.startswith('moved: CoM military 21 (5000) now Sys2(2) from Sys3(3)') for x in actions_war.war_map_lines(m3))
+
+
+def test_war_map_idle_since_and_lists_far_and_transport_fleets():
+    m1 = wmap(BASE, memory={})
+    m2 = wmap(BASE, memory=m1['_memory'], date='2449.01.09',
+              enemy={'22': fleet(7, 0, ship_class='shipclass_transport')})
+    s11 = next(x for x in m2['strong'] if x['fleet_id'] == 11)
+    assert s11['idle_since'] == '2448.12.09' and s11['idle_days'] == 30 and s11['foreign_territory']
+    # 7 is 4 jumps from our territory (3-4-5-6-7): outside WAR_MAP_REACH, so only 21 is listed
+    assert [t['fleet_id'] for t in m2['threats']] == [21]
+
+
+def test_war_map_at_peace_is_empty():
+    m = wmap(BASE, ws={'wars': []}, memory={'cur': {'1': '2'}})
+    assert not m['at_war'] and m['threats'] == [] and m['_memory'] == {'cur': {'1': '2'}}
+    assert actions_war.war_map_lines(m) == []
+
+
+def test_war_map_prefers_the_weakest_winner_on_equal_jumps_and_names_no_free_fleet():
+    m = wmap({'11': fleet(1, 30000), '12': fleet(1, 8000)})  # both 2 jumps from 3; 8000 >= 7500 is enough
+    assert m['assignments'][0]['move_fleet'] == [{'fleet_id': 12, 'system_id': 3}]
+    m = wmap({'11': fleet(1, 8000)}, enemy={'22': fleet(2, 0, ship_class='shipclass_transport')})
+    m['assignments'].sort(key=lambda a: a['system_id'])
+    # our territory first, then power: 3 (5000) takes 11, the transports in 2 find nobody left
+    assert [(a['system_id'], a['status']) for a in m['assignments']] == [(2, 'no_free_fleet'), (3, 'send')]
+
+
+def test_war_loop_stops_when_the_war_map_assignment_changes(monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['war_loop.py'])
+    import war_loop
+    m = wmap(BASE)
+    sig = m['assignment_signature']
+    assert sig and war_loop.assignment_changed(sig, m) is None
+    assert war_loop.assignment_changed(None, m) is None  # no baseline: never a stop
+    why = war_loop.assignment_changed('3:send:12', m)
+    assert why and 'move_fleet' in why and 'was: 3:send:12' in why
+    assert war_loop.assignment_changed('x', dict(m, at_war=False)) is None  # at peace the occupation checks decide
+
+
+def _hook(monkeypatch, tmp_path, ws):
+    monkeypatch.setattr(actions_war, '_war_map_path', lambda: tmp_path / 'war_map_last.json')
+    monkeypatch.setattr(actions_war, 'war_status_of', lambda s: ws)
+    monkeypatch.setattr(actions_war.actions_fleets, '_load_leashes', lambda: {})
+    s = snap(BASE)
+    s.date = '2448.12.09'
+    return actions_war.war_map_hook_text(s)
+
+
+def test_the_war_map_block_is_shown_on_every_prompt_while_at_war(monkeypatch, tmp_path):
+    text = _hook(monkeypatch, tmp_path, WAR)
+    assert text.startswith(actions_war.WAR_MAP_HEADER) and 'move_fleet' in text
+    assert (tmp_path / 'war_map_last.json').exists()
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+    import watchlist as wl
+    full = text + '\n【舰队停滞】\n  #5 Old Fleet idle'
+    seen = {}
+    for sec in wl.parse_reminder(full):
+        for it in sec['items']:
+            seen[f"{sec['key']}|{it['id']}"] = {'text': it['text'], 'label': it['label']}
+    again = wl.diff_reminder(full, seen, 'UserPromptSubmit')
+    assert again.startswith(actions_war.WAR_MAP_HEADER) and 'move_fleet' in again and 'Old Fleet' not in again
+    assert _hook(monkeypatch, tmp_path, {'wars': [], 'occupied_systems': []}) == ''
+    assert actions_war.war_map_hook_text(None) == ''
+
+
+def test_the_hook_puts_the_war_map_first():
+    src = (Path(__file__).resolve().parents[2] / 'tools' / 'watchlist.py').read_text(encoding='utf-8')
+    assert 'war_map_hook_text(snap)' in src and 'parts.insert(0, war_block)' in src

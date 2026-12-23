@@ -78,6 +78,14 @@ def _check_text(allow_stale: bool = False) -> str:
         parts.append(watchlist.render(watchlist.check_all(snap)))
     if snap is not None:
         parts.append(actions_plans.render(snap))
+    # War map (minister 2449): while at war, threats / suggested move_fleet orders / idle strong fleets go first, every turn
+    try:
+        from stellaris_mcp import actions_war
+        war_block = actions_war.war_map_hook_text(snap)
+    except Exception as e:  # noqa: BLE001
+        war_block = f'【WAR MAP】 failed: {type(e).__name__}: {e}' + chr(10) + '  (run_action war_map)'
+    if war_block:
+        parts.insert(0, war_block)
     # Stalled fleets (emperor 2417: a transport fleet sat 2.5 years with an escort set and nobody noticed) - every turn
     try:
         from stellaris_mcp import actions_alerts
@@ -141,6 +149,7 @@ def stale_notice(dump: Path, now: float):
 # without indentation, then its item lines indented; a plan item has deeper-indented step lines that belong to it.
 # Section kinds are recognised by the header prefix up to the closing bracket.
 _KINDS = (  # (header prefix, singular, plural)
+    ('【WAR MAP】', 'war map line', 'war map lines'),
     ('【盯办清单】', 'watch item', 'watch items'),
     ('【作战 / 施政计划】', 'plan', 'plans'),
     ('【舰队停滞】', 'stalled fleet', 'stalled fleets'),
@@ -153,9 +162,9 @@ _KINDS = (  # (header prefix, singular, plural)
     ('【领袖空缺', 'leader vacancy line', 'leader vacancy lines'),
     ('【稳定度', 'stability line', 'stability lines'),
 )
-# Loud kinds: their item lines repeat on every reminder until resolved, not only when they change (the merge rule).
+# Loud kinds: their item lines repeat on every reminder until resolved, not only when they change (the merge rule, war map).
 # An 'en route' line is a merge-on-arrival hint and repeats only when it changes.
-_LOUD = ('【⚠ 可合并舰队',)
+_LOUD = ('【⚠ 可合并舰队', '【WAR MAP】')  # war map (minister 2449): shown every turn while at war
 _STALE_PREFIX = '（以下是上一份快照的提醒'  # transient first line from _check_text while a refresh runs: never news
 _DATE_RE = re.compile(r'(快照|snapshot)\s+\d{4}\.\d{1,2}\.\d{1,2}')  # volatile: snapshot date in headers / items
 _DAYS_RE = re.compile(r'（\d+ 天）')  # volatile: stalled-fleet age counter grows every tick

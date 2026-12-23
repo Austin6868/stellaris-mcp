@@ -717,6 +717,89 @@ def _naval_add_sources(s) -> dict:
     return {'sources': rows, 'total': round(sum(r['adds'] for r in rows), 1), 'unresolved': unres}
 
 
+@functools.lru_cache(maxsize=1)
+def _fed_contribution_laws() -> dict:
+    """{law: federation_fleet_contribution_factor, '@cooldown': days} from common/federation_laws (fleet contribution laws).
+    Each member transfers factor x its naval capacity to the federation fleet (loc: "Members transfer 10% of their Naval
+    Capacity to the federation")."""
+    from . import config
+    from .clausewitz import parse_script
+    out: dict = {}
+    for f in sorted((config.GAME_DIR / 'common' / 'federation_laws').glob('*.txt')):
+        try:
+            d = parse_script(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(d, dict):
+            continue
+        local = {k: v for k, v in d.items() if isinstance(k, str) and k.startswith('@')}
+        for law, body in d.items():
+            if not isinstance(body, dict) or str(law).startswith('@'):
+                continue
+            for m in _as_list_any(body.get('modifier')):
+                v = m.get('federation_fleet_contribution_factor') if isinstance(m, dict) else None
+                if v is None:
+                    continue
+                if isinstance(v, str) and v.startswith('@'):
+                    v = local.get(v)
+                try:
+                    out[str(law)] = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if '@cooldown' in local and '@cooldown' not in out:
+                    try:
+                        out['@cooldown'] = int(float(local['@cooldown']))
+                    except (TypeError, ValueError):
+                        pass
+    return out
+
+
+def _days_to_date(n: int) -> str:
+    return f'{n // 360}.{(n % 360) // 30 + 1:02d}.{n % 30 + 1:02d}'
+
+
+def _fed_contribution(s, c) -> dict | None:
+    """Our federation's fleet contribution law: the share of our naval capacity transferred to the federation."""
+    fid = c.get('federation')
+    fed = (s._section('federation') or {}).get(str(fid)) if fid is not None else None
+    if not isinstance(fed, dict):
+        return None
+    fp = fed.get('federation_progression') or {}
+    laws = fp.get('laws') if isinstance(fp.get('laws'), dict) else (fed.get('laws') if isinstance(fed.get('laws'), dict) else {})
+    defs = _fed_contribution_laws()
+    law = laws.get('law_category_fleet_contribution')
+    law = str(law) if law is not None else next((str(v) for v in laws.values() if str(v) in defs), None)
+    if law is None:
+        return None
+    factor = defs.get(law)
+    row = {'federation_id': str(fid), 'name': _plain_name(fed.get('name')), 'law': law, 'factor': factor,
+           'members': [str(m) for m in _as_list_any(fed.get('members'))]}
+    tm = (fp.get('timed_modifier') or fed.get('timed_modifier') or {}).get('items')
+    for it in _as_list_any(tm):
+        if isinstance(it, dict) and it.get('modifier') == 'federation_law_category_fleet_contribution_cooldown':
+            try:
+                left = int(float(it.get('days')))
+            except (TypeError, ValueError):
+                break
+            row['law_change_cooldown_days_left'] = left
+            cd = defs.get('@cooldown')
+            if cd and s.date:
+                row['enacted_est'] = _days_to_date(_date_days(s.date) - (cd - left))
+            break
+    return row
+
+
+def _plain_name(n):
+    try:
+        from .localisation import render
+        r = render(n)
+        if r:
+            return r
+    except Exception:  # noqa: BLE001
+        pass
+    return n.get('key') if isinstance(n, dict) else n
+
+
 def _naval_add_probe(ctx, hint) -> int | str:
     """Ceiling of our country_naval_cap_add, or a reason string. Two probes when the hint still holds."""
     from .actions_leaders import _cap_check, _cap_trigger, _cap_true
@@ -743,7 +826,8 @@ def _naval_add_probe(ctx, hint) -> int | str:
 
 @action('naval_capacity_breakdown', 'Naval capacity, read-only: why the cap is what it is. Live cap and used, base, '
         'the total country_naval_cap_add read from the game (a few console trigger probes; integer ceiling), the part '
-        'from filled jobs (soldiers ...), the empty defence council seat penalty (-25%), the implied multiplier, and what '
+        'from filled jobs (soldiers ...), the empty defence council seat penalty (-25%), the federation fleet contribution '
+        'law (share of our cap transferred to the federation fleet), the implied multiplier, and what '
         'changed since the last recorded month. Cached per game month.',
         params={'max_age_s': 'snapshot age limit for used / jobs / council, default 60'})
 def _naval_capacity_breakdown(ctx, max_age_s: float = 60) -> dict:
@@ -802,10 +886,30 @@ def _naval_capacity_breakdown(ctx, max_age_s: float = 60) -> dict:
     out['defense_seat'] = ds
     vacant = bool(ds and ds['vacant'])
     out['max_if_seat_filled_est'] = round(mx / (1 + ds['penalty'])) if vacant and mx else None
-    if isinstance(add, int) and mx and out['base'] + add > 0:
-        out['implied_mult'] = round(mx / (out['base'] + add) - 1, 3)
+    try:
+        fc = _fed_contribution(s, c)
+    except Exception as e:  # noqa: BLE001
+        fc = {'error': f'{type(e).__name__}: {e}'}
+    out['federation_contribution'] = fc
+    fac = fc.get('factor') if isinstance(fc, dict) else None
+    gross = mx
+    if fac and mx and 0 < fac < 1:
+        gross = mx / (1 - fac)
+        fc['max_before_contribution_est'] = round(gross)
+        fc['transferred_est'] = round(gross - mx)
+    if isinstance(add, int) and gross and out['base'] + add > 0:
+        out['implied_mult'] = round(gross / (out['base'] + add) - 1, 3)
     ex = [f"cap {mx} = (base {out['base']:g} + additions {add if isinstance(add, int) else '?'}) x (1 + multipliers) "
-          'x galaxy setup multiplier; implied_mult is everything multiplicative together']
+          'x galaxy setup multiplier x (1 - federation contribution); implied_mult is the multipliers and galaxy setup '
+          'together (the federation share is taken out first)']
+    if isinstance(fc, dict) and fac:
+        ex.append(f"federation {fc.get('name')} (id {fc['federation_id']}) law {fc['law']}: {fac * 100:g}% of our naval "
+                  f"capacity is transferred to the federation fleet, ~{fc.get('transferred_est')} of "
+                  f"~{fc.get('max_before_contribution_est')}" + (f"; enacted ~{fc['enacted_est']}" if fc.get('enacted_est') else '')
+                  + (f"; the law category can change again in {fc['law_change_cooldown_days_left']} days"
+                     if fc.get('law_change_cooldown_days_left') else '') + ' (a federation law vote)')
+    elif isinstance(fc, dict) and fc.get('law'):
+        ex.append(f"federation law {fc['law']}: no naval capacity transferred")
     if vacant:
         ex.append(f"the defence council seat (commander, position {ds['position_id']}) is EMPTY: -25% of the cap "
                   f"(NAVAL_CAPACITY_NO_LEADER_PENALTY); ~{out['max_if_seat_filled_est']} once filled (assign_council)")
@@ -824,8 +928,10 @@ def _naval_capacity_breakdown(ctx, max_age_s: float = 60) -> dict:
     if prev:
         out['since_last_record'] = {'from': prev_month, 'max': [prev.get('max'), mx], 'used': [prev.get('used'), out['used']],
                                     'modifier_add_total': [prev.get('add'), out['modifier_add_total']],
-                                    'jobs_total': [prev.get('jobs'), jt], 'defense_seat_vacant': [prev.get('seat_vacant'), vacant]}
-    hist[month] = {'max': mx, 'used': out['used'], 'add': out['modifier_add_total'], 'jobs': jt, 'seat_vacant': vacant}
+                                    'jobs_total': [prev.get('jobs'), jt], 'defense_seat_vacant': [prev.get('seat_vacant'), vacant],
+                                    'federation_contribution': [prev.get('fed_factor'), fac]}
+    hist[month] = {'max': mx, 'used': out['used'], 'add': out['modifier_add_total'], 'jobs': jt, 'seat_vacant': vacant,
+                   'fed_factor': fac}
     _naval_history_save(hist)
     out['note'] = ('read-only. max is the live game value (same as the top bar); additions are probed on our country; '
                    'the job part is from the game files and the save')

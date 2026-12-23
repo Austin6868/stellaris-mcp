@@ -3321,3 +3321,18 @@ here is verified in game yet.
 - Verified in game 2378.07.14 (campaign 9, fleet 727): `cancel_fleet_upgrade` after the in-shipyard ship had finished;
   the post_check read the refit order back as gone. The remaining upgrade_waiting ship (no build item) stayed
   unrefitted. Still open: what happens to a ship that holds a build item when its order is replaced (refund).
+
+## 2026-12-23 Minister gap 2407.01: naval cap 589 -> 530 = federation fleet contribution (verified live)
+- Cause: our federation (id 0) enacted `law_category_fleet_contribution = fleet_contribution_low` about 2406.10.02
+  (`federation_progression.timed_modifier.items` holds `federation_law_category_fleet_contribution_cooldown` with days left of
+  `@cooldown = 3600`). `common/federation_laws/02_fleet_contribution.txt`: `federation_fleet_contribution_factor` none 0 /
+  low 0.1 / medium 0.2 / high 0.3; loc "Members transfer 10% of their Naval Capacity to the federation". 589 x 0.9 = 530.1,
+  which matches the live top-bar value.
+- Save layout: country `federation = <id>`; `federation[id].federation_progression.laws` maps law category -> law; the federation
+  name is a template (`key = "%ADJ%"`), render it with `localisation.render`.
+- `naval_capacity_breakdown` now returns `federation_contribution` (law, factor, enacted_est, cooldown days left,
+  `max_before_contribution_est`, `transferred_est`), takes the share out before `implied_mult`, says it in `explain`, and
+  `since_last_record.federation_contribution` shows a law change. Changing the law is a federation law vote; no tool for it yet
+  (`action_vote_for_federation_law` is only a known diplomatic action label).
+- Not done: the other `country_naval_cap_mult` sources (edicts, policies, ethics, traditions, civics, agenda, resolutions) are still
+  lumped in `implied_mult`; the console whitelist only allows `country_*_cap_add` probes.

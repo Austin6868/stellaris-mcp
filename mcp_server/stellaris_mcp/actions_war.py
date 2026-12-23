@@ -1004,6 +1004,92 @@ def _upgrade_fleet(ctx, fleet_id, starbase_id=0, append: bool = False, dry_run: 
             'dry_run': bool(dry_run)}
 
 
+def refit_rows(s, fleet_id) -> dict | None:
+    """The refit order of one of our fleets, from the snapshot. The save keeps it as the fleet's
+    current_order.upgrade_design_at_orbitable_fleet_order = {orbitable {starbase}, status {per ship: ship,
+    upgrade_implementation {design}, build_queue_item, value, status}, queue, can_reach, self_upgrading}.
+    Statuses seen (dump 2373.09.02): upgrade_none (nothing to refit), upgrade_waiting (refit due, no shipyard item yet).
+    Minister 2373.08: the 2nd Fleet showed 'refitting' for months while the Sol shipyard queue stayed empty."""
+    from .localisation import render
+    fleet = (s._section('fleet') or {}).get(str(fleet_id)) or {}
+    o = (fleet.get('current_order') or {}).get('upgrade_design_at_orbitable_fleet_order')
+    if not isinstance(o, dict):
+        return None
+    ships = s._section('ships') or {}
+    designs = s._section('ship_design') or {}
+    items = (((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {})
+    queue = str(o.get('queue'))
+    in_queue = [{'item_id': int(k), 'progress': _round2(v.get('progress')), 'progress_needed': _round2(v.get('progress_needed'))}
+                for k, v in items.items() if isinstance(v, dict) and str(v.get('queue')) == queue]
+    rows, counts = [], {}
+    for e in _as_list_any(o.get('status')):
+        if not isinstance(e, dict):
+            continue
+        st = str(e.get('status'))
+        counts[st] = counts.get(st, 0) + 1
+        if st == 'upgrade_none':
+            continue
+        sid = str(e.get('ship'))
+        cur = str(((ships.get(sid) or {}).get('ship_design_implementation') or {}).get('design'))
+        to = str((e.get('upgrade_implementation') or {}).get('design'))
+        bqi = str(e.get('build_queue_item'))
+        rows.append({'ship_id': int(sid), 'status': st,
+                     'from_design': render((designs.get(cur) or {}).get('name')), 'to_design': render((designs.get(to) or {}).get('name')),
+                     'to_design_id': int(to) if to.isdigit() else to,
+                     'build_queue_item': None if bqi == '4294967295' else int(bqi),
+                     'value': _round2(e.get('value'))})
+    sb = (o.get('orbitable') or {}).get('starbase')
+    return {'fleet_id': int(fleet_id), 'starbase_id': int(sb) if str(sb).isdigit() else sb,
+            'shipyard_queue': int(queue) if queue.isdigit() else queue, 'can_reach': o.get('can_reach') == 'yes',
+            'self_upgrading': o.get('self_upgrading') == 'yes', 'fleet_state': (fleet.get('movement_manager') or {}).get('state'),
+            'status_counts': counts, 'ships_to_refit': rows, 'shipyard_items': in_queue,
+            'stalled': bool(rows) and all(r['build_queue_item'] is None for r in rows) and not in_queue}
+
+
+def pending_upgrades(s, fleet_id) -> int:
+    """Ships of the fleet whose ship_design_implementation.upgrade names a design (4294967295 = none)."""
+    fleet = (s._section('fleet') or {}).get(str(fleet_id)) or {}
+    ships = s._section('ships') or {}
+    return sum(1 for sid in _as_list_any(fleet.get('ships'))
+               if str(((ships.get(str(sid)) or {}).get('ship_design_implementation') or {}).get('upgrade')) not in ('4294967295', 'None'))
+
+
+def _round2(x):
+    try:
+        return round(float(x), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+@action('refit_status', 'Refit progress of our fleets (read-only, from the snapshot): per fleet with a refit order, the '
+        'starbase, each ship still to refit (status, from -> to design, its shipyard build item, value) and what is in '
+        "that shipyard's queue; stalled = ships wait but none has a build item and the queue is empty",
+        params={'fleet_id': 'only this fleet (default: all our fleets with a refit order)'})
+def _refit_status(ctx, fleet_id=None) -> dict:
+    s = ctx.snapshot(120)
+    ids = [int(fleet_id)] if fleet_id is not None else [int(f['fleet_id']) for f in s.fleets_of(s.player_country_id())]
+    mine = {int(f['fleet_id']) for f in s.fleets_of(s.player_country_id())}
+    if fleet_id is not None and int(fleet_id) not in mine:
+        raise ValueError(f'fleet {fleet_id} is not ours')
+    out, not_ordered = [], []
+    for i in ids:
+        r = refit_rows(s, i)
+        if r:
+            out.append(r)
+        else:
+            n = pending_upgrades(s, i)
+            if n:
+                not_ordered.append({'fleet_id': i, 'ships_with_upgrade_available': n})
+    return {'fleets': out, 'upgradable_without_refit_order': not_ordered, 'snapshot_date': s.date,
+            'note': 'fleets = fleets with a refit order now. upgradable_without_refit_order = fleets whose ships have an '
+                    'upgrade design but no refit order (never ordered, or the order ended without refitting them: '
+                    'minister 2373.11, 2nd Fleet). upgrade_none = nothing to refit for that ship (only counted). '
+                    'upgrade_waiting = the refit is due but the shipyard has no build item for it yet. value: meaning not '
+                    'verified (TODO(RE); equal for ships of one design, maybe the refit cost). Several months stalled = the '
+                    'game is not starting the work: re-issue the order (move, then upgrade_fleet) and read this again a '
+                    'month later; per-ship detail also via query_gamestate ships.<ship_id>.'}
+
+
 @action('list_invasion_targets', '交战国在我方视野内的殖民地（只读）：星球 ID、名字、所在星系、星系主人、对方地面守军（支数 / 血量），'
         '以及游戏对"现在能不能登陆"的判断（用我方一支运兵舰队 dry-run 登陆，返回游戏原话，比如恒星基地还没打瘫）。'
         '视野 = 我方星系 + 1 跳、我方舰队所在星系及其相邻星系（和游戏界面能看到的范围大致一致）',

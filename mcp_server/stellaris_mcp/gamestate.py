@@ -1116,6 +1116,12 @@ class Snapshot:
                     for r in _as_list((c.get('fleets_manager') or {}).get('owned_fleets'))}
             if oid in mine:
                 return
+        if sec == 'ships':  # a ship of one of our fleets (minister 2373.08: refit progress per ship was refused)
+            _, c = self.country(pid)
+            mine = {str(r.get('fleet') if isinstance(r, dict) else r)
+                    for r in _as_list((c.get('fleets_manager') or {}).get('owned_fleets'))}
+            if str(((self._section('ships') or {}).get(oid) or {}).get('fleet')) in mine:
+                return
         if sec == 'leaders':
             ld = self._section('leaders').get(oid) or {}
             if ld.get('country') == pid:

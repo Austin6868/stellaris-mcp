@@ -1769,7 +1769,7 @@ refund not checked). Static-only guess: the refit applies the `upgrade` design c
 Tool change: `list_fleet_upgrades` rows carry `changes` (per current -> upgrade design: ships, parts removed / added,
 from the snapshot) and the note says to dry-run right before ordering. Design ids = slot + generation in the high
 bits (33556250 = 0x2000000 + 1818, 67110787 = 0x4000000 + 1923): not ordered by time.
-Open: `query_gamestate ships.<id>` is refused by the fog filter for our own ships.
+Open: `query_gamestate ships.<id>` is refused by the fog filter for our own ships. (Fixed 2026-12-22, gap 2373.08.)
 
 ## 2026-12-14: proposal direction rule verified live; a decline is confirmed by the row leaving the table
 Verified live (minister, campaign 9, 2212.08.25): two rows appeared in our list "b" with state 1, party_a 1 (League
@@ -3222,3 +3222,21 @@ from our three other science ships. The same ship was told "There is no route" f
   future-dated records dropped; reset by load_game). stock_changes explains intervals; LOW alert one_off_spends (> 100).
 - Static check test_skill_state_files_are_gitignored_and_ledgers_reset_on_load caught colony_roster.json and plans.json
   missing from .gitignore. Unit-tested + smoke-tested on the real dump; not yet run through the live MCP server.
+
+## 2026-12-22: minister gap 2373.08 - refit order shown for months, shipyard empty, cruisers never refitted
+Minister report (campaign 9): the 2nd Fleet (fleet 727) showed a refit order for months, the Sol shipyard queue stayed
+empty, military power did not change, and `query_gamestate ships.<id>` refused our own ships.
+Verified from the dumps:
+- 2373.09.02: the order is `fleet.current_order.upgrade_design_at_orbitable_fleet_order = {orbitable {starbase=0},
+  queue=3, self_upgrading, can_reach, order_id, status = [{ship, upgrade_implementation {design}, build_queue_item,
+  value, status}]}`. 21 ships `upgrade_none`; 3 cruisers (design 268437937 -> 16778600) `upgrade_waiting`, value 54.4368,
+  build_queue_item 4294967295 (none). Shipyard queue 3 (Sol, simultaneous=2) had no construction items.
+- 2373.11.01: fleet 727's order is only `aggressive_stance_fleet_order`; the 3 cruisers still have
+  `ship_design_implementation.upgrade = 16778600`. So the refit order ended without refitting them. 2374.03.01: same,
+  plus fleets 1514 (30 ships) and 50334637 (6) with upgrades due and no refit order.
+Not known: what `value` is (equal for ships of one design; maybe the refit cost), and why the game never created the
+build items (TODO(RE)).
+Tool change: action `refit_status(fleet_id=None)`: fleets with a refit order (per ship status, from -> to design,
+build item, value, shipyard queue items, `stalled`) and `upgradable_without_refit_order` (ships whose `upgrade` names
+a design). The fog filter now allows `ships.<id>` for ships of our own fleets. Unit-tested
+(tests/unit/test_minister_gaps_2373.py); smoke-tested on the 2374.03.01 dump only.

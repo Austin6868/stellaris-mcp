@@ -136,6 +136,7 @@ def new_trade_order_ids(s, grace_days=None) -> set:
             pass
     return {i for i, d in cur.items() if now - _days(d) < (grace_days or NEW_ORDER_GRACE_DAYS)}
 TRADE_ORDER_PRICES = ROSTER.parent / 'trade_order_prices.json'
+ONE_OFF_ALERT = 100  # one_off_spends: a new build of ours that took more than this of one resource
 PRICE_DRIFT = 0.5  # report an order whose unit price moved more than 50% from the first price we saw for it
 
 
@@ -1081,6 +1082,20 @@ def _collect(ctx, s) -> list:
         actions_reports.track_economy_power(s)  # refresh-timing record only, no alert (plan #15 end-game buys)
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'economy power tracking failed: {type(e).__name__}: {e}', priority='LOW')
+    try:
+        recs = actions_economy.record_stock_ledger(s)  # one record per check date (stock_changes reads them)
+        if len(recs) >= 2:
+            prev, cur = recs[-2]['items'], recs[-1]['items']
+            big = {i: it for i, it in cur.items() if i not in prev and max((it.get('resources') or {}).values(), default=0) > ONE_OFF_ALERT}
+            auto = actions_economy._automation_by_planet(ctx) if big else {}
+            for i, it in big.items():
+                paid = ', '.join(f'{v:.0f} {r}' for r, v in sorted(it['resources'].items()))
+                who = (' - planet automation is ON there: queued by automation unless we did it'
+                       if auto.get(it.get('planet_id')) else '')
+                add('one_off_spends', f"{it['kind']} {it['what']} queued (item {i}, planet {it.get('planet_id')}): paid {paid} "
+                    f"from the stockpile, not in the monthly budget{who}. run_action stock_changes for the interval.", priority='LOW')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'stock ledger failed: {type(e).__name__}: {e}', priority='LOW')
     try:
         from . import actions_strategic
         offs = actions_strategic.market_state(s)

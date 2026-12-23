@@ -1030,3 +1030,22 @@ def test_trade_budgets_use_the_latest_recorded_price():
     body = src.replace("(rec.get('unit'), rec.get('date'))", '').replace("if not rec.get('unit_last')", '')
     assert ".get('unit')" not in body, "read trade_order_prices.json through _order_unit, not its first price"
     assert src.count('_order_unit(prices.get(') >= 2
+
+
+def test_skill_state_files_are_gitignored_and_ledgers_reset_on_load():
+    """Minister 2371.04: the stock ledger (stock_changes) is per-timeline state like trade_order_prices.json. colony_roster.json
+    was written for weeks without a .gitignore entry (untracked noise in every git status of the public repo). Every
+    'name.json' a module keeps next to the skill state (ROSTER.parent / ..., or the skill dir path) is ignored, and the
+    stock ledger is cleared by load_game (a load to an older date would otherwise mix two timelines)."""
+    ignored = (ROOT / '.gitignore').read_text(encoding='utf-8')
+    missing = []
+    for f in PKG.glob('actions_*.py'):
+        for line in f.read_text(encoding='utf-8').splitlines():
+            if ('ROSTER.parent /' in line or "'stellaris-minister' /" in line) and '=' in line.split('/')[0]:
+                for name in re.findall(r"'([a-z_]+\.json)'", line):
+                    if f'stellaris-minister/{name}' not in ignored:
+                        missing.append(f'{f.name}: {name}')
+    assert not missing, f'skill state files missing from .gitignore: {missing}'
+    life = (PKG / 'actions_lifecycle.py').read_text(encoding='utf-8')
+    assert 'actions_economy.STOCK_LEDGER' in life
+    assert 'record_stock_ledger(s)' in (PKG / 'actions_alerts.py').read_text(encoding='utf-8')

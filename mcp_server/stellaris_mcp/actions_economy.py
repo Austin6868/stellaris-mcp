@@ -16,6 +16,9 @@ Data (checked on the 2410.01 save):
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from . import actions_market
 from .actions_core import _f_float, action
 
@@ -638,3 +641,161 @@ def planet_deficit_costs(s) -> dict:
 def _deficit_costs(ctx, max_age_s: float = 120) -> dict:
     s = ctx.snapshot(max_age_s)
     return {'snapshot_date': s.date, **planet_deficit_costs(s)}
+
+
+# ---- one-off stockpile spends (minister gap 2371.04) ------------------------------------------------------------------
+# Minister 2371.04: food 386 -> 65 and minerals 350 -> 123 in one month with a ledger net of +26 / +124 and no order of its
+# own. The budget (current_month / last_month) has only the regular monthly categories: one-off costs are not in it. What
+# the game charged for a queued build is in the save: construction.item_mgr.items.<id> = {queue, paying_country, progress,
+# progress_needed, resources = {what was paid}, buildable_<kind> = {building | district | starbase_upgrade |
+# ship_design_implementation | deposit, planet | starbase | orbitable}} (checked on the 2371.07 dump: building_clone_vats =
+# 350 minerals + 350 food). Items stay until finished, so an item id that is new since the last record is a new charge.
+STOCK_LEDGER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'stock_ledger.json'
+STOCK_LEDGER_KEEP = 240      # records kept (one per check date; the alerts check writes one every tick, ~2 game years)
+UNEXPLAINED_ABS = 25.0       # a residual below this is forecast noise (mid-month changes to the budget)
+UNEXPLAINED_REL = 0.05       # ... or below this share of the stock
+
+
+def _month_index(d) -> int:
+    y, m = str(d).split('.')[:2]
+    return int(y) * 12 + int(m)
+
+
+def paid_items(s, me=None) -> dict:
+    """{item_id: {kind, what, planet_id, starbase_id, resources, progress, progress_needed, queue}}: construction items we pay for."""
+    items = ((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}
+    me = str(s.player_country_id() if me is None else me)
+    out = {}
+    for iid, it in (items.items() if isinstance(items, dict) else []):
+        if not isinstance(it, dict) or str(it.get('paying_country')) != me:
+            continue
+        kind, b = next(((k[len('buildable_'):], v) for k, v in it.items() if k.startswith('buildable_')), (None, None))
+        b = b if isinstance(b, dict) else {}
+        orb = b.get('orbitable') if isinstance(b.get('orbitable'), dict) else {}
+        sdi = b.get('ship_design_implementation') if isinstance(b.get('ship_design_implementation'), dict) else {}
+        what = b.get('building') or b.get('district') or b.get('starbase_upgrade') or b.get('starbase_building') or \
+            b.get('starbase_module') or b.get('megastructure') or (f"design {sdi['design']}" if sdi.get('design') is not None else None) or \
+            (f"deposit {b['deposit']}" if b.get('deposit') is not None else None)
+        planet, sb = b.get('planet', orb.get('planet')), b.get('starbase', orb.get('starbase'))
+        res = {r: round(_f_float(v), 2) for r, v in (it.get('resources') or {}).items() if _f_float(v)}
+        out[str(iid)] = {'kind': kind, 'what': what, 'planet_id': None if planet is None else int(planet),
+                         'starbase_id': None if sb is None else int(sb), 'resources': res,
+                         'progress': round(_f_float(it.get('progress')), 1), 'progress_needed': round(_f_float(it.get('progress_needed')), 1),
+                         'queue': it.get('queue')}
+    return out
+
+
+def _load_ledger() -> list:
+    try:
+        d = json.loads(STOCK_LEDGER.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    recs = d.get('records') if isinstance(d, dict) else None  # load_game resets the file to {}
+    return [r for r in recs if isinstance(r, dict) and r.get('date')] if isinstance(recs, list) else []
+
+
+def record_stock_ledger(s) -> list:
+    """Append (or refresh) today's record {date, stock, net (this month's budget forecast incl. monthly trades), items (paid_items)}
+    and return all records, oldest first. Records dated after today (a load to an earlier date) are dropped."""
+    st = economy_state(s)
+    net = {r: round(st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0), 2)
+           for r in set(st['net']) | set(st['monthly_trades_effect']) if not r.endswith('_research')}
+    rec = {'date': s.date, 'stock': {r: round(v, 1) for r, v in st['stock'].items()}, 'net': net, 'items': paid_items(s)}
+    recs = [r for r in _load_ledger() if str(r['date']) < str(s.date)] + [rec]
+    recs = recs[-STOCK_LEDGER_KEEP:]
+    try:
+        STOCK_LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        STOCK_LEDGER.write_text(json.dumps({'records': recs}, ensure_ascii=False), encoding='utf-8')
+    except OSError:
+        pass
+    return recs
+
+
+def _item_row(iid, it, names, auto) -> dict:
+    row = {'item_id': int(iid) if str(iid).isdigit() else iid, 'kind': it.get('kind'), 'what': it.get('what'), 'paid': it.get('resources') or {}}
+    if it.get('planet_id') is not None:
+        row['planet_id'] = it['planet_id']
+        row['planet'] = names.get(str(it['planet_id']))
+        if auto and it['planet_id'] in auto:
+            row['planet_automation'] = auto[it['planet_id']]
+    if it.get('starbase_id') is not None:
+        row['starbase_id'] = it['starbase_id']
+    return row
+
+
+def stock_interval(a: dict, b: dict, names=None, auto=None) -> dict:
+    """What moved the stock between two ledger records a (older) and b: stock change, the budget forecast at a times the
+    month starts passed, build items new since a (charged in between), items gone (finished, or cancelled = refund), and the
+    residual nothing here explains."""
+    names, auto = names or {}, auto or {}
+    months = max(0, _month_index(b['date']) - _month_index(a['date']))
+    # research is not stockpiled (it flows into the projects): stock only
+    res = sorted(r for r in set(a.get('stock') or {}) | set(b.get('stock') or {}) if not r.endswith('_research'))
+    change = {r: round((b['stock'].get(r) or 0.0) - (a['stock'].get(r) or 0.0), 1) for r in res}
+    ledger = {r: round((a.get('net') or {}).get(r, 0.0) * months, 1) for r in res}
+    ia, ib = a.get('items') or {}, b.get('items') or {}
+    new = [_item_row(i, ib[i], names, auto) for i in ib if i not in ia]
+    gone = [{**_item_row(i, ia[i], names, auto), 'progress_then': f"{ia[i].get('progress')}/{ia[i].get('progress_needed')}"}
+            for i in ia if i not in ib]
+    charged = {}
+    for row in new:
+        for r, v in row['paid'].items():
+            charged[r] = round(charged.get(r, 0.0) - v, 1)
+    unexplained = {}
+    for r in res:
+        resid = change[r] - ledger[r] - charged.get(r, 0.0)
+        if abs(resid) >= max(UNEXPLAINED_ABS, UNEXPLAINED_REL * abs(a['stock'].get(r) or 0.0)):
+            unexplained[r] = round(resid, 1)
+    moved = [r for r in res if abs(change[r] - ledger[r]) >= UNEXPLAINED_ABS]
+    return {'from': a['date'], 'to': b['date'], 'month_starts': months,
+            'stock_change': {r: change[r] for r in moved}, 'ledger_forecast': {r: ledger[r] for r in moved},
+            'build_charges': charged, 'new_builds': new, 'builds_gone': gone, 'unexplained': unexplained}
+
+
+def _automation_by_planet(ctx) -> dict:
+    """{planet_id: bool} from the live game (list_planet_automation); {} without a pipe."""
+    try:
+        from . import actions_automation
+        rows = actions_automation._list_planet_automation(ctx).get('colonies') or []
+        return {r['planet_id']: r['automation'] for r in rows if r.get('automation') is not None}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+@action('stock_changes', 'One-off stockpile spends between checks (read-only): per interval between two ledger records, the stock '
+        'change vs the budget forecast (this month\'s net incl. monthly trades x month starts passed), every build we paid for that '
+        'was queued in between (building / district / upgrade / blocker / ship / starbase, with the game\'s own charge from the save '
+        'and whether planet automation is on for that planet), builds gone (finished or cancelled), and the residual nothing explains '
+        '(left over: outposts, decisions, event options, one-off market trades, edict activation, resettlement). Also every build '
+        'in our queues now with what was paid. Records are written by every alerts check (war_loop / tick) and by this call. '
+        '一次性库存支出（只读）：两次记录之间库存变化 vs 预算预测、期间新排的建造及游戏实际扣的资源、是否开了星球自动化、无法解释的余额',
+        params={'last': 'how many recent intervals with a stock move / charge to show (quiet ones are skipped), default 12', 'since': "optional date 'YYYY.MM.DD': one interval from the "
+                'newest record on or before it to now', 'max_age_s': '快照最大陈旧秒数，默认 120'})
+def _stock_changes(ctx, last: int = 12, since: str | None = None, max_age_s: float = 120) -> dict:
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    recs = record_stock_ledger(s)
+    P = (s._section('planets') or {}).get('planet') or {}
+    pids = {str(it['planet_id']) for r in recs for it in (r.get('items') or {}).values() if it.get('planet_id') is not None}
+    names = {pid: render((P.get(pid) or {}).get('name')) for pid in pids}
+    auto = _automation_by_planet(ctx)
+    out = {'snapshot_date': s.date, 'records': len(recs), 'first_record': recs[0]['date']}
+    if since:
+        base = [r for r in recs if str(r['date']) <= str(since)]
+        if not base:
+            out['refused'] = f"no ledger record on or before {since}; the oldest is {recs[0]['date']}"
+        else:
+            out['intervals'] = [stock_interval(base[-1], recs[-1], names, auto)]
+    else:
+        rows = [stock_interval(a, b, names, auto) for a, b in zip(recs, recs[1:])]
+        busy = [r for r in rows if r['stock_change'] or r['new_builds'] or r['builds_gone'] or r['unexplained']]
+        out['intervals'] = busy[::-1][:max(1, int(last))]
+        out['quiet_intervals_skipped'] = len(rows) - len(busy)
+    out['in_queue_now'] = [{**_item_row(i, it, names, auto), 'progress': f"{it['progress']}/{it['progress_needed']}"}
+                           for i, it in sorted(recs[-1]['items'].items(), key=lambda kv: -sum((kv[1].get('resources') or {}).values()))]
+    out['note'] = ('build_charges = what the game took when the item was queued (save construction items, paying_country = us); a '
+                   'cancel refunds it. A new build on a planet with planet_automation true was queued by automation unless you '
+                   'queued it yourself (set_planet_automation turns it off). unexplained = stock change - forecast - build charges, '
+                   f'shown when >= {UNEXPLAINED_ABS:.0f} or {UNEXPLAINED_REL:.0%} of the stock: not a queued build. '
+                   + ('Only one record yet: intervals start with the next check.' if len(recs) < 2 else ''))
+    return out

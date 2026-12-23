@@ -3,7 +3,7 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
-from . import actions_advisor, actions_alerts, actions_diplomacy, actions_fleets, actions_reports
+from . import actions_advisor, actions_alerts, actions_diplomacy, actions_economy, actions_fleets, actions_reports
 from .actions_core import action
 
 
@@ -389,7 +389,7 @@ def _load_game_locked(ctx, target, meta) -> dict:
                     actions_advisor.UPGRADE_CACHE, actions_advisor.STABILITY_HISTORY,
                     actions_alerts.COMBAT_SEEN, actions_alerts.CAPPED_SINCE, actions_alerts.COLONY_ROSTER,
                     actions_alerts.TRADE_ORDERS_SEEN, actions_alerts.CIV_ORDERS,
-                    actions_alerts.TRADE_ORDER_PRICES, actions_reports._econ_track_path(),
+                    actions_alerts.TRADE_ORDER_PRICES, actions_economy.STOCK_LEDGER, actions_reports._econ_track_path(),
                     actions_reports._research_track_path()):
             if pth.exists():
                 pth.write_text('{}', 'utf-8')

@@ -72,7 +72,7 @@ def test_last_resorts_are_reported_apart(monkeypatch):
 
 def test_every_verdict_has_a_message_and_the_loop_asks_the_pause_flag(monkeypatch):
     wm = _load(monkeypatch)
-    assert set(wm.STOP_NOTES) == {'paused', 'frozen', 'no_date'}
+    assert set(wm.STOP_NOTES) == {'paused', 'frozen', 'no_date', 'war_change'}  # war_change: minister 2442.12
     src = (SCRIPTS / 'wait_month.py').read_text(encoding='utf-8')
     assert 'lifecycle_status' in src
     assert 'elif time.time() - last_change > 15' not in src

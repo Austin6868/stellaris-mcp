@@ -50,7 +50,7 @@ def keys(al):
 def test_domain_calls_cover_every_call_and_header_is_always_collected():
     used = {c for v in T.DOMAIN_CALLS.values() for c in v}
     assert used == set(T.CALLS)
-    assert T.calls_for(['events']) == ['summary', 'lifecycle', 'stats', 'popups']
+    assert T.calls_for(['events']) == ['summary', 'lifecycle', 'stats', 'war', 'popups']
     assert T.calls_for(None) and set(T.calls_for(None)) == set(T.CALLS)
 
 
@@ -62,7 +62,7 @@ def test_collect_only_calls_the_requested_domain():
         return {}
     asyncio.run(T.collect(None, ['constructors'], call_fn=fake))
     names = {n for _, n in seen}
-    assert names == {'get_empire_summary', 'lifecycle_status', 'empire_stats', 'fleet_orders', 'list_outpost_targets',
+    assert names == {'get_empire_summary', 'lifecycle_status', 'empire_stats', 'war_status', 'fleet_orders', 'list_outpost_targets',
                      'list_station_targets', 'idle_report'}
     assert len(seen) == len(names)  # nothing twice
 

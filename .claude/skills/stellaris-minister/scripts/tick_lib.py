@@ -6,7 +6,7 @@ dicts). tick.py is the CLI, econsum.py a thin wrapper. State helpers (floors, pe
 at the bottom: they only read / write the state file they are given.
 
 Call -> domain map (every call the old econsum.main() / tick.extra() made is here, none dropped):
-  header       get_empire_summary, lifecycle_status, empire_stats
+  header       get_empire_summary, lifecycle_status, empire_stats, war_status
   economy      list_monthly_trades, growth_report
   science      get_research, get_traditions, fleet_orders, idle_report
   constructors fleet_orders, list_outpost_targets, list_station_targets, idle_report
@@ -39,6 +39,7 @@ CALLS = {
     'summary': ('get_empire_summary', {'max_age_s': 0}),
     'lifecycle': ('run_action', {'name': 'lifecycle_status', 'params': {}}),
     'stats': ('run_action', {'name': 'empire_stats', 'params': {}}),
+    'war': ('run_action', {'name': 'war_status', 'params': {'max_age_s': 60}}),
     'trades': ('run_action', {'name': 'list_monthly_trades', 'params': {'max_age_s': 60}}),
     'growth': ('run_action', {'name': 'growth_report', 'params': {}}),
     'deficits': ('run_action', {'name': 'deficit_costs', 'params': {}}),
@@ -58,7 +59,7 @@ CALLS = {
     'popups': ('run_action', {'name': 'list_popups', 'params': {}}),
 }
 DOMAIN_CALLS = {
-    'header': ['summary', 'lifecycle', 'stats'],
+    'header': ['summary', 'lifecycle', 'stats', 'war'],
     'economy': ['trades', 'growth', 'deficits', 'situations'],
     'science': ['research', 'traditions', 'fleet_orders', 'idle_report'],
     'constructors': ['fleet_orders', 'outposts', 'stations', 'idle_report'],
@@ -274,11 +275,80 @@ def _wars(data):
     return _g(data, 'stats').get('wars_in_progress')
 
 
+def war_lines(ws: dict | None) -> list[str]:
+    """WAR line per war we are in and one OCCUPIED line (minister gap 2442.12); nothing at peace with nothing held.
+    `ws` = the war_status action's result."""
+    if not ws:
+        return []
+    if not isinstance(ws, dict) or '_error' in ws or '_raw' in ws:
+        why = (ws.get('_error') or ws.get('_raw')) if isinstance(ws, dict) else ws
+        return [f"WAR ? (war_status failed: {str(why)[:120]})"]
+    L = []
+    for w in ws.get('wars') or []:
+        al = ', '.join(str(a.get('name') or a.get('country_id')) for a in w.get('allies') or [])
+        en = ', '.join(str(x.get('name') or x.get('country_id')) for x in w.get('enemies') or [])
+        L.append(f"WAR {w.get('name')} ({w.get('our_side')}" + (f", allies {al}" if al else '') + f") vs {en}: "
+                 f"exhaustion us {w.get('our_exhaustion_pct')}% / them {w.get('their_exhaustion_pct')}%")
+    occ, cols, arm = ws.get('occupied_systems') or [], ws.get('occupied_colonies') or [], ws.get('enemy_armies_landed') or []
+    if occ or cols or arm:
+        bits = []
+        if occ:
+            bits.append('systems ' + ', '.join(f"{o.get('system')} ({o.get('controller_name')})" for o in occ))
+        if cols:
+            bits.append('colonies ' + ', '.join(f"{c.get('planet')} ({c.get('controller_name')})" for c in cols))
+        if arm:
+            bits.append('armies landed ' + ', '.join(f"{a.get('planet')}: {a.get('armies')} {a.get('owner_name')} ({a.get('health')} hp)"
+                                                      for a in arm))
+        L.append('OCCUPIED ' + ' | '.join(bits) + ' -> run_action list_occupied_colonies')
+    return L
+
+
+def war_state(ws: dict | None) -> dict | None:
+    """What a loop compares to notice a war / occupation change; None when war_status could not be read."""
+    if not isinstance(ws, dict) or 'wars' not in ws:
+        return None
+    return {'wars': sorted(str(w.get('war_id')) for w in ws.get('wars') or []),
+            'occupied_systems': sorted(str(o.get('system_id')) for o in ws.get('occupied_systems') or []),
+            'occupied_colonies': sorted(str(c.get('planet_id')) for c in ws.get('occupied_colonies') or []),
+            'armies_landed_on': sorted({str(a.get('planet_id')) for a in ws.get('enemy_armies_landed') or []})}
+
+
+def fleet_side(owner_id, ws: dict | None) -> str:
+    """warsum label for a foreign empire's fleet: EN = enemy in one of our wars, AL = ally in one, NB = empire not in
+    a war with us (or the war status is unknown), ?? = owner unknown (minister 2442.12: allies were all shown as EN)."""
+    if owner_id in (None, ''):
+        return '??'
+    o = str(owner_id)
+    ws = ws if isinstance(ws, dict) else {}
+    if o in {str(x) for x in ws.get('enemy_ids') or []}:
+        return 'EN'
+    if o in {str(x) for x in ws.get('ally_ids') or []}:
+        return 'AL'
+    return 'NB'
+
+
+WAR_STATE_LABELS = {'wars': 'wars', 'occupied_systems': 'our systems held by others',
+                    'occupied_colonies': 'our colonies held by others', 'armies_landed_on': 'our planets with foreign armies'}
+
+
+def war_state_changes(old: dict | None, new: dict | None) -> list[str]:
+    """'<label>: +a -b' per key that changed; [] when either side is unknown."""
+    if old is None or new is None:
+        return []
+    out = []
+    for k, label in WAR_STATE_LABELS.items():
+        a, b = set(old.get(k) or []), set(new.get(k) or [])
+        if a != b:
+            out.append(f"{label}: " + ' '.join([f'+{x}' for x in sorted(b - a)] + [f'-{x}' for x in sorted(a - b)]))
+    return out
+
+
 # ---------------------------------------------------------------- full renderers (the old tick's lines, by domain)
 def _economy(data) -> list[str]:
     e, L = _g(data, 'summary'), []
     L.append(f"DATE {e.get('date')} rank {e.get('victory_rank')} mil {round(e.get('military_power', 0) or 0)} tech {e.get('tech_power')} "
              f"pops {e.get('pops_internal')} planets {e.get('num_planets')}")
+    L += war_lines(data.get('war'))
     st, own, mt = e.get('stockpile', {}) or {}, e.get('monthly_balance', {}) or {}, e.get('monthly_trades', {}) or {}
     mb = _net(e)
     basic = ['energy', 'minerals', 'food', 'consumer_goods', 'alloys', 'unity', 'influence', 'trade']
@@ -678,7 +748,7 @@ def header_line(data: dict) -> str:
 def render_brief(data: dict, alert_list: list[dict], floors: dict | None, changes_n: int, since_date: str | None,
                  steward_line: str | None = None) -> list[str]:
     shown = [a for a in alert_list if a['domain'] != 'steward']
-    L = [header_line(data) + ('' if shown else ' alerts 0'), stocks_line(data, floors)]
+    L = [header_line(data) + ('' if shown else ' alerts 0'), *war_lines(data.get('war')), stocks_line(data, floors)]
     if shown:
         L.append(f'ALERTS {len(shown)}:')
         L += [f"- [{a['domain']}] {a['text']} -> {a['drill']}" for a in shown]
@@ -698,6 +768,8 @@ def facts(data: dict) -> dict:
         f['date'], f['rank'] = e.get('date'), e.get('victory_rank')
     if 'stats' in data and 'wars_in_progress' in _g(data, 'stats'):
         f['wars'] = _g(data, 'stats').get('wars_in_progress') or 0
+    if war_state(data.get('war')) is not None:
+        f['war_state'] = war_state(data.get('war'))
     if 'stats' in data and isinstance(_g(data, 'stats').get('naval_capacity_max'), (int, float)):
         ds = _g(data, 'stats').get('naval_defense_seat')
         f['naval_max'] = {'max': _g(data, 'stats')['naval_capacity_max'],
@@ -779,6 +851,8 @@ def diff_facts(old: dict, new: dict) -> list[str]:
             L.append('war ended')
         elif old['wars'] != new['wars']:
             L.append(f"wars {old['wars']} -> {new['wars']}")
+    if both('war_state'):
+        L += [f'war / occupation: {x}' for x in war_state_changes(old['war_state'], new['war_state'])]
     if both('countries'):
         for i, n in new['countries'].items():
             if i not in old['countries']:

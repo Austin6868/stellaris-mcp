@@ -2646,6 +2646,97 @@ def _wars_live(ctx) -> dict:
     return {'ok': True, 'wars': out}
 
 
+# ---------------- War status for loops (minister gap 2442.12: tick / wait_month were blind to war and occupation) ----------------
+def war_status_of(s) -> dict:
+    """Wars we are in, with allies / enemies and exhaustion, plus what others hold of ours: occupied systems (star
+    controller != us), occupied colonies, foreign armies landed on our planets. Only our own territory is read, which
+    is always visible, so no fog pass is needed. Plain function: tick / wait_month / war_loop call it on a snapshot."""
+    from collections import defaultdict
+
+    from .localisation import render
+    me = str(s.player_country_id())
+    countries = s.countries()
+
+    def cname(cid):
+        c = countries.get(str(cid))
+        return (render(c.get('name')) if isinstance(c, dict) else None) or str(cid)
+
+    def pct(v):
+        try:
+            return round(float(v) * 100, 1)
+        except (TypeError, ValueError):
+            return None
+
+    wars, ally_ids, enemy_ids = [], set(), set()
+    for wid, w in (s._section('war') or {}).items():
+        if not isinstance(w, dict):
+            continue
+        att = [x for x in _as_list_any(w.get('attackers')) if isinstance(x, dict)]
+        dfn = [x for x in _as_list_any(w.get('defenders')) if isinstance(x, dict)]
+        side = 'attacker' if any(str(x.get('country')) == me for x in att) else (
+            'defender' if any(str(x.get('country')) == me for x in dfn) else None)
+        if not side:
+            continue
+        ours, theirs = (att, dfn) if side == 'attacker' else (dfn, att)
+        a_ex, d_ex = pct(w.get('attacker_war_exhaustion')), pct(w.get('defender_war_exhaustion'))
+        allies = [{'country_id': str(x.get('country')), 'name': cname(x.get('country')), 'role': x.get('call_type')}
+                  for x in ours if str(x.get('country')) != me]
+        enemies = [{'country_id': str(x.get('country')), 'name': cname(x.get('country')), 'role': x.get('call_type')}
+                   for x in theirs]
+        ally_ids.update(a['country_id'] for a in allies)
+        enemy_ids.update(e['country_id'] for e in enemies)
+        wars.append({'war_id': str(wid), 'name': render(w.get('name')), 'our_side': side,
+                     'our_role': next((x.get('call_type') for x in ours if str(x.get('country')) == me), None),
+                     'our_exhaustion_pct': a_ex if side == 'attacker' else d_ex,
+                     'their_exhaustion_pct': d_ex if side == 'attacker' else a_ex,
+                     'allies': allies, 'enemies': enemies})
+    G = s._section('galactic_object') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    occupied = []
+    for sysid, o in _system_owners(s).items():
+        if str(o) != me:
+            continue
+        pl = _as_list_any((G.get(str(sysid)) or {}).get('planet'))
+        c = (P.get(str(pl[0])) or {}).get('controller') if pl else None
+        if c is not None and str(c) != me:
+            occupied.append({'system_id': int(sysid), 'system': s._system_name(sysid), 'controller': str(c),
+                             'controller_name': cname(c), 'at_war_with_us': str(c) in enemy_ids})
+    cols, col2planet = [], {}
+    for pid, p in P.items():
+        if not isinstance(p, dict) or p.get('colony') is None or str(p.get('owner')) != me:
+            continue
+        col2planet[str(p.get('colony'))] = (pid, p)
+        c = p.get('controller')
+        if c is not None and str(c) != me:
+            cols.append({'planet_id': int(pid), 'planet': _planet_label(p), 'controller': str(c), 'controller_name': cname(c)})
+    landed = defaultdict(lambda: {'armies': 0, 'health': 0.0})
+    for a in (s._section('army') or {}).values():
+        if not isinstance(a, dict) or a.get('colony') is None or str(a.get('owner')) == me:
+            continue
+        hit = col2planet.get(str(a.get('colony')))
+        if hit:
+            o = landed[(hit[0], str(a.get('owner')))]
+            o['armies'] += 1
+            o['health'] += _f_float(a.get('health'))
+    armies = [{'planet_id': int(pid), 'planet': _planet_label(P.get(pid) or {}), 'owner': owner, 'owner_name': cname(owner),
+               'armies': o['armies'], 'health': round(o['health'])}
+              for (pid, owner), o in sorted(landed.items())]
+    return {'snapshot_date': s.date, 'at_war': bool(wars), 'wars': wars,
+            'ally_ids': sorted(ally_ids), 'enemy_ids': sorted(enemy_ids),
+            'occupied_systems': sorted(occupied, key=lambda r: r['system_id']),
+            'occupied_colonies': sorted(cols, key=lambda r: r['planet_id']),
+            'enemy_armies_landed': armies}
+
+
+@action('war_status', 'War / occupation status (read-only, one save read, no fog pass): every war we are in with our side, '
+        'allies, enemies and both exhaustion figures; our systems held by others (star controller); our colonies held by '
+        'others; foreign armies landed on our planets. tick.py, wait_month.py, warsum.py and war_loop.py print it. '
+        'War goals / battles / claims: list_wars',
+        params={'max_age_s': 'max snapshot age in seconds, default 60'})
+def _war_status(ctx, max_age_s: float = 60) -> dict:
+    return war_status_of(ctx.snapshot(max_age_s))
+
+
 # ---------------- Campaign calculator (emperor 2418: "远洋作战这些东西必须要算清楚" - long-range campaigns calculated before launch) ----
 def _date_days(d) -> int:
     try:

@@ -13,6 +13,8 @@ N days of game time):
   - at the end of the step, exactly one gamestate dump, taken while the game runs; every check below reuses it
   - pursuit leashes (run_action set_pursuit_leash) are enforced: a leashed fleet that is leaving is ordered back
   - war_watch.report() on that dump, the open popups (live, from the bridge), new battles (from the dump)
+  - war_status on that dump: an OCCUPIED line (our systems / colonies held by others, foreign armies on our planets);
+    a war starting or ending stops; at peace, any change in what others hold of ours stops (at war it is printed only)
   - notification-only popups (kind notification / likely_notification with <= 1 option) are answered
     (option 0); if a popup had paused the game, it is unpaused again
 The game is paused only when the loop stops:
@@ -42,6 +44,7 @@ except Exception:
 from stellaris_mcp import actions_registry as A  # noqa: E402
 from stellaris_mcp import server  # noqa: E402
 import war_watch  # noqa: E402
+from tick_lib import war_lines, war_state, war_state_changes  # noqa: E402
 
 STEPS = int(sys.argv[1]) if len(sys.argv) > 1 else 6
 STEP = sys.argv[2] if len(sys.argv) > 2 else "1"
@@ -54,6 +57,18 @@ POLL_DAYS = 2  # live fleet check (memory read, a few ms, no dump) every this ma
 def ym(d):
     y, m, dd = ([int(x) for x in str(d).split(".")] + [1, 1])[:3]
     return y * 360 + (m - 1) * 30 + dd if DAYS else y * 12 + m
+
+
+def war_status_safe(s):
+    """war_status on the step's dump; {'_error': ...} instead of raising (a broken read must not kill the loop)."""
+    try:
+        return A.war_status_of(s)
+    except Exception as e:  # noqa: BLE001
+        return {"_error": f"{type(e).__name__}: {e}"}
+
+
+def war_state_of(s):
+    return war_state(war_status_safe(s))
 
 
 def handle_popups(ctx):
@@ -368,6 +383,7 @@ def main():
     print(f"running from {cur}, {STEPS} steps of {STEP}")
     base = ctx.snapshot(0)
     seen_battles, _ = battles(REUSE)
+    war_prev = war_state_of(base)
     # game alerts (actions_alerts: the top alert bar, reconstructed): list what is active at the start, no stop for those
     try:
         _new, active = A.actions_alerts.new_alerts(ctx, base)
@@ -474,6 +490,20 @@ def main():
         why = ground_report(s, "")
         if why:
             return stop(why)
+        # minister 2442.12: occupation was invisible. Print what others hold of ours; a war starting / ending stops, and once
+        # we are at peace any of our systems / colonies flipping control stops too (while at war it is printed only).
+        ws = war_status_safe(s)
+        for line in war_lines(ws):
+            if line.startswith("OCCUPIED") or line.startswith("WAR ?"):
+                print(line)
+        war_now = war_state(ws)
+        changes = war_state_changes(war_prev, war_now)
+        if war_now is not None:
+            war_prev = war_now
+        if changes:
+            print("war / occupation changed: " + "; ".join(changes))
+            if any(c.startswith("wars:") for c in changes) or not war_now["wars"]:
+                return stop("war / occupation changed:\n" + "\n".join(changes + war_lines(ws)))
         important = []
         for k in sorted(set(b) - set(seen_battles), key=lambda x: str(x[0])):
             bi = b[k]

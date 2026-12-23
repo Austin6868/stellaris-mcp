@@ -4,6 +4,7 @@ import asyncio, json, sys, time
 import sys as _sys_utf8; _sys_utf8.stdout.reconfigure(encoding='utf-8', errors='replace')  # cp1252 控制台遇到中文会崩（大臣 2210 报）
 import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from econsum import ROOT
+from tick_lib import war_lines, war_state, war_state_changes
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -20,6 +21,10 @@ Gives up after 600 s of real time. Stops early when the game pauses itself (its 
 after the date stops moving; usually an event popup: check list_popups). A date probe that comes back empty is not
 a frozen date: while the game reports running the wait goes on, and only after 90 s without progress does it stop
 with 'STALLED' (date read but frozen) or 'NO DATE' (nothing readable). It always ends paused.
+Also stops early when the war / occupation state changes against the start (minister gap 2442.12): a war starts or
+ends, one of our systems or colonies is taken or freed, or foreign armies land on one of our planets. That is read
+(war_status, one state dump) at the start and at each game-month change. The end line is followed by the WAR /
+OCCUPIED lines (none at peace with nothing held).
 A bad argument exits with status 2 without touching the game."""
 
 
@@ -80,6 +85,7 @@ STOP_NOTES = {
     'paused': '(STOPPED: the game paused itself, usually an event popup - check list_popups, then list_diplo_windows)',
     'frozen': '(STALLED: the date was read but did not move for %d s although the game reports running)',
     'no_date': '(NO DATE: no date could be read for %d s; the game may have advanced - read the date before acting)',
+    'war_change': '(STOPPED: war / occupation changed - %s)',
 }
 
 
@@ -122,6 +128,19 @@ async def _json_tool(s, name, args):
         return j if isinstance(j, dict) else {}
     except Exception:
         return {}
+
+
+async def war_status(s):
+    """The war_status action's result (fresh dump), {} when it cannot be read."""
+    j = await _json_tool(s, 'run_action', {'name': 'war_status', 'params': {'max_age_s': 0}})
+    if 'wars' not in j and isinstance(j.get('result'), dict):
+        j = j['result']
+    return j if 'wars' in j else {}
+
+
+def month_of(d):
+    y, m = str(d).split('.')[:2]
+    return int(y) * 12 + int(m)
 
 
 async def console(s, line):
@@ -170,6 +189,7 @@ async def main():
     async with stdio_client(p) as (r, w):
         async with ClientSession(r, w) as s:
             await s.initialize()
+            war0 = war_state(await war_status(s))   # read before the unpause: a paused game reuses its fresh dump
             start = (await console(s, 'game_paused false')).get('game_date')
             for _ in range(5):                  # the unpause reply can lack the date (game.log not flushed yet)
                 if start:
@@ -181,6 +201,7 @@ async def main():
                 print('paused ? ->', end, '(NO DATE: the start date could not be read, nothing was waited for)')
                 return
             target = ym(start) + (DAYS or MONTHS)
+            checked_month, war_diff = month_of(start), []
             t0 = time.time()
             watch, why = StallWatch(start, t0), None
             prev = cur = None
@@ -194,6 +215,12 @@ async def main():
                     prev, cur = cur, (now, dn(d))
                 if d and ym(d) >= target:
                     break
+                if d and war0 is not None and month_of(d) != checked_month:
+                    checked_month = month_of(d)
+                    war_diff = war_state_changes(war0, war_state(await war_status(s)))
+                    if war_diff:
+                        why = 'war_change'
+                        break
                 if not moved:
                     why = watch.verdict(now, await paused_flag(s))
                     if why:
@@ -201,15 +228,24 @@ async def main():
             else:
                 why = 'timeout'
             end = (await console(s, 'game_paused true')).get('game_date')
+            ws = await war_status(s)
+            if why != 'war_change':        # a change in the last month, or under another stop
+                war_diff = war_state_changes(war0, war_state(ws))
             note = ''
             if why == 'timeout':
                 note = '(TIMEOUT: 600 s of real time without reaching the target date)'
+            elif why == 'war_change':
+                note = STOP_NOTES[why] % '; '.join(war_diff)
             elif why:
                 note = STOP_NOTES[why]
                 if '%d' in note:
                     note %= int(time.time() - (watch.changed_at if why == 'frozen' else watch.read_at))
             _, popups, windows = await game_status(s)
             print(end_line(start, end or watch.last, note, popups, windows))
+            if war_diff and why != 'war_change':
+                print('WAR CHANGE ' + '; '.join(war_diff))
+            for line in war_lines(ws):
+                print(line)
 
 if __name__ == '__main__':
     cli(sys.argv[1:])

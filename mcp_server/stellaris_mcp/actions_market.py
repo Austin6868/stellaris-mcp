@@ -290,8 +290,11 @@ def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
         'action=add 新建；update / remove 要给 item_id（list_monthly_trades）',
         params={'action': 'add / update / remove', 'resource': 'energy / minerals / food / alloys / consumer_goods（战略资源要市场允许）',
                 'side': 'buy / sell', 'amount': '每月数量（1–20000）', 'price': '价格限制（卖 = 最低价、买 = 最高价；0 = 不限，默认 0）',
-                'item_id': '现有交易编号（update / remove）', 'dry_run': '只校验，默认 false'})
-def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=0, item_id=None, dry_run: bool = False) -> dict:  # noqa: A002
+                'item_id': '现有交易编号（update / remove）', 'dry_run': '只校验，默认 false',
+                'allow_duplicate': 'add a second order for a resource + side that already has one (default false: refused, '
+                                   'use update on the existing order)'})
+def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=0, item_id=None, dry_run: bool = False,  # noqa: A002
+                       allow_duplicate: bool = False) -> dict:
     # 注：update 不给 side 时用现有交易的方向（见下）
     act = str(action).lower()
     if act not in ('add', 'update', 'remove'):
@@ -330,6 +333,14 @@ def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=
     side = str(side).lower()
     if side not in ('buy', 'sell'):
         raise ValueError('side 只能是 buy / sell')
+    if act == 'add' and not allow_duplicate:
+        # The game accepts a second identical order; the minister placed one by accident in 2388.07 (two gas buys of 5).
+        rows, _ = _monthly_trades(s)
+        same = [r for r in rows if str(r.get('resource')) == res and str(r.get('side')) == side]
+        if same:
+            raise ValueError(f'we already {side} {res} every month: ' +
+                             ', '.join(f"item_id {r['id']} amount {r.get('amount')}" for r in same) +
+                             '. Change it with action update + item_id, or pass allow_duplicate=true for a second order')
     r = ctx.pipe().request('monthly_trade', what=act, resource=res, sell=(side == 'sell'), amount=int(amount), price=int(price),
                            item_id=-1 if item_id is None else int(item_id), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}

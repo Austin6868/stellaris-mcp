@@ -3365,3 +3365,12 @@ here is verified in game yet.
   records are GONE from `buildings=`, no `killed=yes` record), yet each returned `confirmed: false, type_now: physics_lab_2`.
   The command runs on a later tick: one export 0.5 s after the send can still show the old building. The read-back now
   polls up to 4 exports (0.5 s apart) until the old record is killed or gone or a replacement appears.
+
+## war_status (2026-12-23, minister gap 2442.12; verified on the dump 2443.10.20)
+- Our wars: `war=` entries whose `attackers` / `defenders` list a `{country=<us>}`; `call_type` is primary / alliance / ...;
+  `attacker_war_exhaustion` / `defender_war_exhaustion` are fractions (0.21 = 21%).
+- Occupation of a system: the system belongs to us by starbase owner (`_system_owners`), and its first planet's
+  `controller` is not us. Occupied colony: planet with `colony`, `owner` = us, `controller` != us.
+- Foreign armies on our planets: `army=` entries keyed by `colony` (a colony id, not a planet id: map via the planet's
+  `colony` field) with `owner` != us. Live check: CoM held Bidiza 299, Twaxdar 481, Yiriam 583 and colony Twax Prime
+  (planet 76) with 3 armies, 1200 hp; allies Nharr / Thari, enemies Bryll / CoM, matching the war screen.

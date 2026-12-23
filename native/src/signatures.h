@@ -712,7 +712,11 @@ inline constexpr const char* kSpeciesRightsUi =
     "18 48 8D 05 ?? ?? ?? ?? 48 89 07 C7 47 20 FF FF FF FF 41 8B 44 24 20 89 47 20 C7 47 24 FF FF FF FF 41 8B 45 10 89 47 24 48 8D 4F "
     "28 E8 ?? ?? ?? ?? C6 87 F0 00 00 00 00 45 33 C9 41 B0 01 48 8B 55 77 48 8D 4F 28 E8 ?? ?? ?? ?? 33 D2 48 8B CF";
 inline constexpr int kSrDefaultModule = 0x03;
-inline constexpr int kSrGetSettings = 0x2f;
+inline constexpr int kSrGetSettings = 0x2f;  // sub_8d8ea0(module, sp): category default only (founder / secondary / other)
+// 2026-12-22 (static, disassembly): the real per-species lookup is sub_8d8990(module, sp, uint8_t* explicit_out) at the same
+//   match's third call: invalid -> +0x1b0; species+0x53c bit0 clear -> global default +0x1b0; bit3 + base -> recurse on base;
+//   founder +0x20; secondary +0xe8; map lookup sub_8d9ad0 -> own entry; else sub_8d8ea0 with explicit=0. AI builder 0xcf23d0 uses it too.
+inline constexpr int kSrGetSpecies = 0x77;
 inline constexpr int kSrVtbl = 0xb0;
 inline constexpr int kSrCtor = 0xd9;
 inline constexpr int kSrCopy = 0xf3;

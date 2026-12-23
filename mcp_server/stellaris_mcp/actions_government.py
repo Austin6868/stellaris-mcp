@@ -711,6 +711,10 @@ class _CountryTriggers:
             # 本局人类民主国家都不是；这些都有专门的起源 / 公民性，见到就看不懂
             special = any(x for x in self.civics | {self.origin or ''} if any(t in x for t in ('machine', 'nomad', 'consortium', 'wilderness', 'natural_design')))
             return None if special else b(False)
+        if k0 == 'is_country_type':
+            return str(v) == str(self.c.get('type') or 'default')
+        if k0 == 'is_fallen_empire':  # the save's country type; awakened empires count too
+            return b(str(self.c.get('type')) in ('fallen_empire', 'awakened_fallen_empire'))
         if k0 == 'is_catalytic_empire':  # common/scripted_triggers: has_valid_civic one of the four catalytic civics
             return b(any('catalytic_processing' in x for x in self.civics))
         if k0 == 'country_uses_consumer_goods':

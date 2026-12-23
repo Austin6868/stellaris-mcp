@@ -40,6 +40,39 @@ def _species_pops(s, me: str) -> dict:
     return out
 
 
+_OLD_CORE_REFUSAL = ("the loaded bridge core reads only the category default rights, not this species' own entry "
+                     "(rights_entry = species_rights): applying would copy the default's other rights onto this species. "
+                     "Ask the tool maker for a core reload (2026-12-22, gap 2367.11) before changing this species")
+
+
+def _send_right(ctx, sid: str, key: str, src: str, current, dry_run: bool) -> dict:
+    """The species rights command, with two guards (2026-12-22, gap 2367.11):
+    - a species with its own entry (src == 'species_rights') is only changed by a core that reads that entry: its messages
+      end in "(own settings)" / "(default settings)"; an older core read the category default only;
+    - the core says "already has" while the save shows another value -> readback_conflict warning."""
+    pipe = ctx.pipe()
+    if src == 'species_rights' and not dry_run:
+        probe = pipe.request('set_citizenship', species_id=int(sid), citizenship=key, dry_run=True)
+        text = str(probe.get('output') or '')
+        if 'settings)' not in text:
+            if 'rejected' in text:
+                return {'ok': False, 'output': text, 'dry_run': False, 'probe': 'dry run refused, nothing sent'}
+            return {'ok': False, 'output': _OLD_CORE_REFUSAL, 'probe_output': text, 'dry_run': False}
+        if 'default settings)' in text:
+            return {'ok': False, 'output': 'the core read the default rights although the save has an own entry for this '
+                    'species; nothing sent', 'probe_output': text, 'dry_run': False}
+    r = pipe.request('set_citizenship', species_id=int(sid), citizenship=key, dry_run=bool(dry_run))
+    text = str(r.get('output') or '')
+    out = {'ok': bool(r.get('game_ok')), 'output': text, 'dry_run': bool(dry_run)}
+    if 'already has' in text and current != key:
+        out['readback_conflict'] = (f'the core says the species already has {key}, the save shows {current} '
+                                    f'(rights_entry {src}). ' + ('An old core reads only the default rights: ask the tool '
+                                                                'maker for a core reload.' if 'settings)' not in text else
+                                                                'Refresh the snapshot and check again.'))
+        out['warnings'] = [out['readback_conflict']]
+    return out
+
+
 @action('list_species_rights', '我方各物种（只读）：名字、类别、特质、人口（游戏内部数值）、当前权利（公民身份 / 生活标准 / 兵役 …）、'
         '是否建国物种、该物种的领袖数和是否统治者物种',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
@@ -63,13 +96,13 @@ def _list_species_rights(ctx, max_age_s: float = 60) -> dict:
                      'leaders': sum(1 for l in mine.values() if str(l.get('species')) == sid),
                      'ruler_species': str(ruler.get('species')) == sid})
     rows.sort(key=lambda r: -r['pops_internal'])
-    return {'species': rows, 'note': '改公民身份：run_action set_citizenship {species_id, citizenship: full | limited, dry_run}。'
+    return {'species': rows, 'note': '改公民身份：run_action set_citizenship {species_id, citizenship: full | limited | purge | …, dry_run}（条件见 list_species_right_options）。'
             'limited（居民）= 该物种不能产生领袖（游戏原文 "can not produce Leaders"）'}
 
 
 @action('set_citizenship', '【dry_run=false 时会改动游戏】改某物种的公民身份（物种权利界面同款命令，只改这一项）：full（完全公民）/ limited（居民，'
         '不能产生领袖）。游戏命令校验不查权利条件，这里按游戏文件自己查（建国物种不能降为居民、狂热净化者 / 公民服役 / 选择性亲缘 / 排外等）',
-        params={'species_id': '物种 ID（list_species_rights 里的）', 'citizenship': 'full / limited',
+        params={'species_id': '物种 ID（list_species_rights 里的）', 'citizenship': 'full / limited / purge / slave / … (citizenship_ prefix optional)',
                 'dry_run': '只校验不执行，默认 false', 'max_age_s': '快照最大陈旧秒数，默认 30'})
 def _set_citizenship(ctx, species_id, citizenship: str, dry_run: bool = False, max_age_s: float = 30) -> dict:
     s = ctx.snapshot(max_age_s)
@@ -78,9 +111,13 @@ def _set_citizenship(ctx, species_id, citizenship: str, dry_run: bool = False, m
     sid = str(int(species_id))
     if sid not in [str(x) for x in _as_list_any(c.get('owned_species_refs'))]:
         raise ValueError(f'物种 {sid} 不在我方（list_species_rights）')
-    key = {'full': 'citizenship_full', 'limited': 'citizenship_limited'}.get(str(citizenship))
-    if not key:
-        raise ValueError('citizenship 只支持 full / limited（其他类型的条件还没核对）')
+    key = str(citizenship)
+    key = key if key.startswith('citizenship_') else 'citizenship_' + key
+    defs = _right_defs()['citizenship']
+    if key not in defs:
+        raise ValueError(f'unknown citizenship type {key}; known: {sorted(defs)}')
+    if not defs[key]['dlc_ok']:
+        raise ValueError(f'{key} needs a DLC that is not installed: {defs[key]["requires_dlc"]}')
     sp_db = s._section('species_db')
     sp = sp_db.get(sid) or {}
     founder = str(c.get('founder_species_ref'))
@@ -99,6 +136,15 @@ def _set_citizenship(ctx, species_id, citizenship: str, dry_run: bool = False, m
         problems.append('前智慧 / 荒野物种')
     if 'civic_fanatic_purifiers' in civics and not same_species:
         problems.append('FANATIC_PURIFIERS_MUST_PURIFY')
+    # The game files' own potential / allow (with their fail texts), on top of the hand-written checks below
+    # (2026-12-22, gap 2367.11: a lonely hive-mind pop without BioGenesis may only be purged).
+    t = _SpeciesTriggers(s, sid)
+    pot, allow = t.block(defs[key]['potential']), t.block(defs[key]['allow'])
+    if pot is False or allow is False:
+        problems.append(f'{"potential" if pot is False else "allow"}: {sorted(set(t.fails)) or "no reason key"}')
+    elif key not in ('citizenship_full', 'citizenship_limited') and (pot is None or allow is None):
+        problems.append(f'the tool cannot decide the conditions of {key} (triggers {sorted(set(t.unknown))}); '
+                        'check the species rights screen')
     if key == 'citizenship_limited':
         if same_species:
             problems.append('same_species_disallowed：建国物种不能降为居民')
@@ -106,7 +152,7 @@ def _set_citizenship(ctx, species_id, citizenship: str, dry_run: bool = False, m
             problems.append('yes_service_yes_citizenship：公民服役下，先把该物种兵役改成非完全')
         if 'civic_selective_kinship' in civics and same_class:
             problems.append('selective_kinship_must_citizen')
-    else:
+    elif key == 'citizenship_full':
         if ({'ethic_xenophobe', 'ethic_fanatic_xenophobe'} & ethics) and not same_species and \
                 not ('civic_selective_kinship' in civics and same_class):
             problems.append('too_alien（排外）')
@@ -118,14 +164,18 @@ def _set_citizenship(ctx, species_id, citizenship: str, dry_run: bool = False, m
             problems.append('ROBOTS_NO_RIGHTS（机器人要 AI 完全权利政策，这里不处理）')
     if problems:
         return {'ok': False, 'output': '条件不满足：' + '；'.join(problems), 'species_id': int(sid), 'citizenship': key}
-    r = ctx.pipe().request('set_citizenship', species_id=int(sid), citizenship=key, dry_run=bool(dry_run))
-    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'species_id': int(sid), 'citizenship': key,
-           'previous': rights.get('citizenship'), 'dry_run': bool(dry_run)}
+    if rights.get('citizenship') == key:
+        return {'ok': True, 'already_in_state': True, 'output': f'species {sid} already has {key} (save, rights_entry {_src})',
+                'species_id': int(sid), 'citizenship': key}
+    out = _send_right(ctx, sid, key, _src, rights.get('citizenship'), bool(dry_run))
+    out.update({'species_id': int(sid), 'citizenship': key, 'previous': rights.get('citizenship')})
+    if not out['ok']:
+        return out
     if key == 'citizenship_limited':
         warn = ['现任领袖 / 统治者是否被撤换未核实（游戏说明只讲"不能产生领袖"）']
         if {'ethic_egalitarian', 'ethic_fanatic_egalitarian', 'ethic_xenophile', 'ethic_fanatic_xenophile'} & ethics:
             warn.append('我方是平等 / 亲外思潮：给外星物种降权会让相关派系不满、该物种幸福度下降')
-        out['warnings'] = warn
+        out['warnings'] = out.get('warnings', []) + warn
     return out
 
 
@@ -137,6 +187,50 @@ _RIGHT_CATS = {'citizenship': 'citizenship_types', 'living_standard': 'living_st
                'slavery': 'slavery_types', 'purge': 'purge_types', 'population_control': 'population_controls',
                'migration_control': 'migration_controls', 'colonization_control': 'colonization_controls'}
 _RIGHT_DEFS: dict = {}
+# Scopes whose body is not species scope: scripted triggers inside them stay as they are (the country evaluator has its own
+# hand-written atoms for several country-scope scripted triggers, e.g. country_uses_consumer_goods).
+_NON_SPECIES_SCOPES = {'from', 'owner', 'overlord', 'overlord?', 'root', 'prev', 'fromfrom', 'any_owned_planet', 'capital_scope'}
+_SPECIES_ATOMS = {'exists', 'has_trait', 'is_robotic_species', 'is_robotic', 'is_same_species', 'species_has_happiness_with_owner',
+                  'species_rights_robot_full_rights_check'}
+_EXPANSION_CAP = 500
+
+
+def _expand_scripted(blk, scripted: dict):
+    """Copy of a species-scope trigger block with every scripted trigger `name = yes / no` replaced by its body
+    (AND = body / NAND = body: `no` means not all of the body), iteratively (no recursion). Parameterised triggers ($X$) and the bodies of country-scope
+    blocks stay as they are. 2026-12-22 (gap 2367.11): purge_displacement / citizenship_full need is_lonely_hive_mind_pop,
+    is_disconnected_drone_pop and is_disconnected_machine_pop (common/scripted_triggers/00_scripted_triggers.txt)."""
+    from .clausewitz import Repeated
+    if not isinstance(blk, dict):
+        return blk
+    root: dict = {}
+    stack = [(blk, root)]
+    expansions = 0
+    while stack:
+        src, dst = stack.pop()
+        for k, v in src.items():
+            if k == '_values':
+                dst[k] = v
+                continue
+            for one in (list(v) if isinstance(v, list) else [v]):
+                key, val = k, one
+                if (k in scripted and k not in _SPECIES_ATOMS and not (k.startswith('has_') and k.endswith('_dlc'))
+                        and isinstance(one, str) and one in ('yes', 'no')
+                        and expansions < _EXPANSION_CAP and '$' not in repr(scripted[k])):
+                    expansions += 1
+                    key, val = ('AND' if one == 'yes' else 'NAND'), scripted[k]
+                if isinstance(val, dict) and key not in _NON_SPECIES_SCOPES:
+                    new: dict = {}
+                    stack.append((val, new))
+                    val = new
+                if key in dst:
+                    cur = dst[key]
+                    if not isinstance(cur, Repeated):
+                        cur = dst[key] = Repeated([cur])
+                    cur.append(val)
+                else:
+                    dst[key] = val
+    return root
 
 
 def _right_defs() -> dict:
@@ -145,6 +239,8 @@ def _right_defs() -> dict:
         return _RIGHT_DEFS
     from . import config
     from .clausewitz import parse_script
+    from .events_db import _scripted_triggers
+    scripted = _scripted_triggers()
     base = config.GAME_DIR / 'common' / 'species_rights'
     for cat, folder in _RIGHT_CATS.items():
         out = {}
@@ -156,7 +252,8 @@ def _right_defs() -> dict:
             for k, v in (d.items() if isinstance(d, dict) else []):
                 if isinstance(v, dict) and str(k).startswith(cat + '_'):
                     req = _dlc_requirements(v.get('potential')) + _dlc_requirements(v.get('allow'))
-                    out[k] = {'potential': v.get('potential'), 'allow': v.get('allow'), 'requires_dlc': req or None,
+                    out[k] = {'potential': _expand_scripted(v.get('potential'), scripted),
+                              'allow': _expand_scripted(v.get('allow'), scripted), 'requires_dlc': req or None,
                               'dlc_ok': all(actions_diplomacy._dlc_trigger_installed(t) for t in req)}
         _RIGHT_DEFS[cat] = out
     return _RIGHT_DEFS
@@ -181,6 +278,7 @@ class _SpeciesTriggers:
         self.policy_flags = set(_as_list_any(c.get('policy_flags')))
         self.civics = set(_as_list_any((c.get('government') or {}).get('civics')))
         self.fails = []
+        self.unknown: list[str] = []  # trigger names this evaluator could not decide (for 'uncertain')
 
     def country(self, blk):
         """from = { … }：国家作用域。"""
@@ -202,17 +300,27 @@ class _SpeciesTriggers:
                         sub = [self.country({kk: vv}) for kk, vv in one.items()] if isinstance(one, dict) else [None]
                         items[-1] = actions_government._combine(sub, k)
                 else:
-                    items.append(self.ct.block({k: one}))
+                    r = self.ct.block({k: one})
+                    if r is None and not isinstance(one, dict):
+                        self.unknown.append(f'from.{k}')
+                    items.append(r)
         return actions_government._combine(items, 'AND')
 
     def atom(self, k, v):
         yes = str(v) == 'yes'
+        if k == 'always':
+            return yes
         if k == 'exists':
             return True
         if k == 'has_trait':
             return str(v) in self.traits
-        if k == 'is_robotic_species':
+        if k in ('is_robotic_species', 'is_robotic'):
             return self.robotic == yes
+        if k == 'species_has_happiness_with_owner':
+            # organic species have happiness; robots only with the right policies (not modelled)
+            return (not self.robotic) if str(v) == 'from' and not self.robotic else None
+        if k.startswith('has_') and k.endswith('_dlc'):
+            return self.ct.atom(k, v)
         if k in ('is_cruise_passenger', 'is_shackled_robot_species_rights', 'has_resource_slavery_type'):
             return (False if not self.robotic or k != 'is_shackled_robot_species_rights' else None) == yes if not self.robotic else None
         if k == 'is_same_species':
@@ -225,6 +333,7 @@ class _SpeciesTriggers:
             return self.rights.get(cat) == str(v.get('type'))
         if k == 'species_rights_robot_full_rights_check':
             return None if self.robotic else (not yes)
+        self.unknown.append(k)
         return None
 
     def block(self, blk, mode='AND'):
@@ -256,17 +365,26 @@ class _SpeciesTriggers:
                 elif k == 'from':
                     items.append(self.country(one))
                 elif k == 'if':
-                    for branch in (one if isinstance(one, list) else [one]):
-                        lim = self.block((branch or {}).get('limit'), 'AND') if isinstance(branch, dict) else None
-                        rest = {x: y for x, y in branch.items() if x != 'limit'} if isinstance(branch, dict) else {}
-                        els = dict(keys).get('else')
-                        if lim is True:
-                            items.append(self.block(rest, 'AND'))
-                        elif lim is False:
-                            items.append(self.block(els, 'AND') if els is not None else True)
-                        else:
-                            items.append(None)
-                elif k == 'else':
+                    ifs = one if isinstance(one, list) else [one]
+                    elifs = blk.get('else_if')
+                    elifs = list(elifs) if isinstance(elifs, list) else ([] if elifs is None else [elifs])
+                    els = blk.get('else')
+                    if len(ifs) > 1 and (elifs or els is not None):
+                        items.append(None)  # several chains in one block: the parsed dict lost their order
+                        continue
+                    for first in ifs:
+                        chain = [first] + (elifs if len(ifs) == 1 else [])
+                        res = True if els is None or len(ifs) > 1 else self.block(els, 'AND')
+                        for branch in chain:
+                            lim = self.block(branch.get('limit'), 'AND') if isinstance(branch, dict) else None
+                            if lim is None:
+                                res = None
+                                break
+                            if lim:
+                                res = self.block({x: y for x, y in branch.items() if x != 'limit'}, 'AND')
+                                break
+                        items.append(res)
+                elif k in ('else', 'else_if'):
                     pass  # 和 if 一起处理
                 else:
                     items.append(self.atom(k, one))
@@ -290,7 +408,7 @@ def _list_species_right_options(ctx, species_id=None, category=None, max_age_s: 
             continue
         tr = _SpeciesTriggers(s, sid)
         cur = tr.rights.get(cat)
-        ok, blocked, unsure = [], [], []
+        ok, blocked, unsure, unknown = [], [], [], {}
         for k, d in defs.items():
             if not d['dlc_ok']:
                 continue
@@ -303,9 +421,10 @@ def _list_species_right_options(ctx, species_id=None, category=None, max_age_s: 
                 blocked.append({'key': k, 'why': sorted(set(t.fails)) or None})
             elif pot is None or allow is None:
                 unsure.append(k)
+                unknown[k] = sorted(set(t.unknown)) or None
             else:
                 ok.append(k)
-        out[cat] = {'current': cur, 'allowed': ok, 'blocked': blocked, 'uncertain': unsure}
+        out[cat] = {'current': cur, 'allowed': ok, 'blocked': blocked, 'uncertain': unsure, 'uncertain_triggers': unknown}
     return {'species_id': int(sid), 'rights': out,
             'note': '改：run_action set_species_right {species_id, right: 类型键, dry_run}。只放行 allowed 里的（游戏命令校验不查条件）。'
                     'uncertain = 条件里有工具看不懂的触发器，先在物种权利界面看'}
@@ -338,5 +457,7 @@ def _set_species_right(ctx, species_id, right, dry_run: bool = False) -> dict:
         raise ValueError(f'{key} 不满足条件（{"potential" if pot is False else "allow"}）：{sorted(set(t.fails)) or "无原因键"}')
     if pot is None or allow is None:
         raise ValueError(f'{key} 的条件工具判断不了，先在物种权利界面核对')
-    r = ctx.pipe().request('set_citizenship', species_id=int(sid), citizenship=key, dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'category': cat, 'from': t.rights.get(cat)}
+    _, src = _rights_of(c, sid)
+    out = _send_right(ctx, sid, key, src, t.rights.get(cat), bool(dry_run))
+    out.update({'category': cat, 'from': t.rights.get(cat)})
+    return out

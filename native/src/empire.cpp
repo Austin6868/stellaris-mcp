@@ -69,7 +69,7 @@ struct {
     void** resolution_db = nullptr;
     const void* rights_vtbl = nullptr;
     void** rights_default_module = nullptr;
-    void* (__fastcall* rights_get)(void* module, void* species) = nullptr;
+    void* (__fastcall* rights_get)(void* module, void* species, uint8_t* explicit_out) = nullptr;  // per-species (sub_8d8990)
     void (__fastcall* rights_ctor)(void* settings) = nullptr;
     void (__fastcall* rights_copy)(void* dst, const void* src, uint8_t a, uint8_t b) = nullptr;
     void** species_tbl = nullptr;
@@ -750,7 +750,8 @@ int rights_raw(uint32_t species_id, const char* key, size_t klen, uint32_t playe
         if (!country) { snprintf(msg, cap, "player country not found"); return 0; }
         void* module = *reinterpret_cast<void**>(country + G.rights_module_off);
         if (!(module && reinterpret_cast<uint8_t(__fastcall*)(void*)>(vt(module)[0x88 / 8])(module))) module = *G.rights_default_module;
-        void* cur = G.rights_get(module, sp);
+        uint8_t explicit_entry = 0;
+        void* cur = G.rights_get(module, sp, &explicit_entry);
         if (!cur) { snprintf(msg, cap, "no current rights settings for species %u", species_id); return 0; }
         // 权利类别 = 键前缀；各类别的类型库是相邻的全局（【已验证 2204，peek.py dbscan】0x333e728 purge_ … 0x333e750 citizenship_ …
         // 0x333e760 living_standard_），在公民身份库前后 ±0x40 里按首项名字前缀找，运行时核对，不写死偏移
@@ -782,12 +783,16 @@ int rights_raw(uint32_t species_id, const char* key, size_t klen, uint32_t playe
         }
         if (slot < 0) { snprintf(msg, cap, "could not find the %s slot in the rights settings", cat); return 0; }
         auto** field = reinterpret_cast<uint8_t**>(c + 0x28 + slot);
-        if (*field == want) { snprintf(msg, cap, "species %u already has %.*s", species_id, static_cast<int>(klen), key); return 0; }
+        if (*field == want) {
+            snprintf(msg, cap, "species %u already has %.*s (%s settings)", species_id, static_cast<int>(klen), key,
+                     explicit_entry ? "own" : "default");
+            return 0;
+        }
         *field = want;
         int rc = validate_post(c, dry);
         if (!rc) snprintf(msg, cap, "game rejected the species rights change: %s", why_or("(no reason text)"));
-        else snprintf(msg, cap, "%s species right %.*s for species %u (slot +0x%x)%s%s", dry ? "game accepts" : "posted",
-                      static_cast<int>(klen), key, species_id, slot, g_why[0] ? " | " : "", g_why);
+        else snprintf(msg, cap, "%s species right %.*s for species %u (slot +0x%x, %s settings)%s%s", dry ? "game accepts" : "posted",
+                      static_cast<int>(klen), key, species_id, slot, explicit_entry ? "own" : "default", g_why[0] ? " | " : "", g_why);
         return rc;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the species rights command");
@@ -1533,7 +1538,8 @@ bool init(void* alloc, void* post) {
         G.resolution_db = reinterpret_cast<void**>(scan::rel32(p + kRdGlobal));
     if (uint8_t* p = find_first("SpeciesRightsUi", kSpeciesRightsUi, &hits); p && hits == 1) {
         G.rights_default_module = reinterpret_cast<void**>(scan::rel32(p + kSrDefaultModule));
-        G.rights_get = reinterpret_cast<void*(__fastcall*)(void*, void*)>(scan::rel32(p + kSrGetSettings));
+        // kSrGetSettings (sub_8d8ea0) only gives the category default; the per-species lookup is the third call (kSrGetSpecies)
+        G.rights_get = reinterpret_cast<void*(__fastcall*)(void*, void*, uint8_t*)>(scan::rel32(p + kSrGetSpecies));
         G.rights_vtbl = scan::rel32(p + kSrVtbl);
         G.rights_ctor = reinterpret_cast<void(__fastcall*)(void*)>(scan::rel32(p + kSrCtor));
         G.rights_copy = reinterpret_cast<void(__fastcall*)(void*, const void*, uint8_t, uint8_t)>(scan::rel32(p + kSrCopy));

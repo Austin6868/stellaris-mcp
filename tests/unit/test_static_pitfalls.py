@@ -1001,3 +1001,22 @@ def test_a_core_without_its_main_thread_dispatcher_is_not_reloaded():
     """Unloading such a core removes the hooks from the pipe thread while the game may be running through them."""
     src = (Path(__file__).resolve().parents[2] / 'tools' / 'reload_core.py').read_text(encoding='utf-8')
     assert src.index("before.get('dispatcher_ready')") < src.index('PipeClient().reload_core()')
+
+
+def test_species_rights_changes_go_through_the_guarded_sender():
+    """2026-12-22 (gap 2367.11): the core read only the category default rights, so a species with its own entry (a purged
+    captured hive mind) was told "already has citizenship_full", and an applied change would have copied the default's other
+    rights onto it. Every species-rights pipe request in Python goes through actions_species._send_right (old-core guard,
+    readback conflict); the core reads the per-species settings (kSrGetSpecies), not kSrGetSettings."""
+    for f in PKG.glob('*.py'):
+        tree = ast.parse(f.read_text(encoding='utf-8'))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef) or fn.name == '_send_right':
+                continue
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'request'
+                        and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'set_citizenship'):
+                    raise AssertionError(f'{f.name}:{node.lineno} {fn.name} sends set_citizenship without _send_right')
+    src = (ROOT / 'native' / 'src' / 'empire.cpp').read_text(encoding='utf-8')
+    assert 'p + kSrGetSpecies' in src and 'G.rights_get = ' in src
+    assert 'rights_get = reinterpret_cast<void*(__fastcall*)(void*, void*)>(scan::rel32(p + kSrGetSettings))' not in src

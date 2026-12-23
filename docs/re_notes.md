@@ -3207,3 +3207,18 @@ from our three other science ships. The same ship was told "There is no route" f
   actions_economy.price_calibration). Budget gets `tight` + `stale_price_ids` (tick line TRADE TIGHT).
 - Unit-tested only (tests/unit/test_minister_gaps_2370.py, static check in test_static_pitfalls.py); the price rule of
   execution is still TODO(RE).
+
+## 2026-12-22 Minister gap 2371.04: one-off stockpile spends (stock_changes, c074dcf)
+- Symptom: food 386 -> 65, minerals 350 -> 123 in one month (2371.03 -> 04) while the budget forecast said +26 / +124.
+- Verified on the 2371.07 / 2371.10 dumps: the budget (current_month / last_month) has only monthly categories, no one-off
+  section. Queued builds are `construction.item_mgr.items.<id> = {queue, paying_country, progress, progress_needed,
+  resources {what was charged}, buildable_<kind> {...}}`; some entries are `<id>=none`. Kinds seen: planet_building /
+  planet_replace_building / planet_upgrade_building {building, planet, zone[, replace_building|upgrade_building]},
+  district {district, planet}, clear_deposit_blocker {deposit, planet}, starbase_upgrade {starbase_upgrade, starbase},
+  ship {ship_design_implementation{design}, orbitable{starbase}}. Starbase building/module and megastructure kinds not
+  seen yet (handled generically). 2371.04's drop = building_clone_vats on planet 133, 350 minerals + 350 food.
+- Planet `owner` was missing on planet 133 in the dump: name lookups read the planet ids directly.
+- Tool: every alerts check writes stock_ledger.json (stock, forecast net incl. monthly trades, paid items; 240 records;
+  future-dated records dropped; reset by load_game). stock_changes explains intervals; LOW alert one_off_spends (> 100).
+- Static check test_skill_state_files_are_gitignored_and_ledgers_reset_on_load caught colony_roster.json and plans.json
+  missing from .gitignore. Unit-tested + smoke-tested on the real dump; not yet run through the live MCP server.

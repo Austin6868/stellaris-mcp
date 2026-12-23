@@ -3374,3 +3374,16 @@ here is verified in game yet.
 - Foreign armies on our planets: `army=` entries keyed by `colony` (a colony id, not a planet id: map via the planet's
   `colony` field) with `owner` != us. Live check: CoM held Bidiza 299, Twaxdar 481, Yiriam 583 and colony Twax Prime
   (planet 76) with 3 armies, 1200 hp; allies Nharr / Thari, enemies Bryll / CoM, matching the war screen.
+
+## 2026-12-23 war_guard (emperor 2448: strong fleets idled while CoM held Eltheen, Li'e and Iswyria)
+- `actions_war.war_guard_of(s, ws)` / action `war_guard`, printed by war_loop each step (every ALERT stops at step end) and
+  warsum. Checks: our system held or with visible hostile warfleets and no fleet of ours >= that power in it or ordered to
+  it / a neighbour; fleet >= 2000 power idle (move_idle, not in combat, not in a hostile-owned / held system) or
+  move_stall while something of ours is held / raided; such a fleet in foreign territory while a system is unanswered
+  (one line per fleet); threat lines for hostile fleets in / next to our territory with hyperlane jumps per strong fleet.
+  war_loop also stops when a system / colony of ours is newly held during war (`newly_held`).
+- Ownership of fleets: `country.fleets_manager.owned_fleets` (fleet records have no owner). Destination:
+  `movement_manager.target_coordinate.origin` (4294967295 = none). Leashes (`leashes.json`, `{fid: sid}`, no expiry)
+  exempt a fleet from the idle / abroad checks. Hostile power counts fleets only (no starbases). Jumps ignore closed borders.
+- Verified read-only on the dump 2448.12.09: 4 held systems, 2 answered by Storm Surge -> Eltheen; Iswyria / Bidiza and
+  raids at Saphiban (10740), Zoldiore (16191) unanswered; 1st / 2nd Fleet idle at Brius 2 jumps from Saphiban flagged.

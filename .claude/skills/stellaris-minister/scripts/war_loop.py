@@ -14,7 +14,13 @@ N days of game time):
   - pursuit leashes (run_action set_pursuit_leash) are enforced: a leashed fleet that is leaving is ordered back
   - war_watch.report() on that dump, the open popups (live, from the bridge), new battles (from the dump)
   - war_status on that dump: an OCCUPIED line (our systems / colonies held by others, foreign armies on our planets);
-    a war starting or ending stops; at peace, any change in what others hold of ours stops (at war it is printed only)
+    a war starting or ending stops; at peace, any change in what others hold of ours stops; at war a system / colony
+    of ours newly held stops (one taken back is printed only)
+  - war_guard on that dump (actions_war.war_guard_of): every ALERT line stops at the end of the step - a system of ours
+    held or with hostile warfleets that no fleet of ours at least that strong is in / ordered to (or to a neighbour);
+    a fleet >= 2000 power idle or with a stalled move while something of ours is held / raided; such a fleet in
+    foreign territory while a system of ours is unanswered. Leashed fleets are exempt. Threat lines (hostile fleets
+    in / next to our territory, jumps from each strong fleet) are printed only
   - notification-only popups (kind notification / likely_notification with <= 1 option) are answered
     (option 0); if a popup had paused the game, it is unpaused again
 The game is paused only when the loop stops:
@@ -69,6 +75,13 @@ def war_status_safe(s):
 
 def war_state_of(s):
     return tick_war_state(war_status_safe(s))
+
+
+def newly_held(changes: list) -> bool:
+    """True when war_state_changes shows a system or colony of ours newly held by someone else."""
+    from tick_lib import WAR_STATE_LABELS
+    labels = (WAR_STATE_LABELS['occupied_systems'], WAR_STATE_LABELS['occupied_colonies'])
+    return any(c.startswith(lb + ':') and ' +' in c[len(lb):] for c in changes for lb in labels)
 
 
 def handle_popups(ctx):
@@ -502,8 +515,18 @@ def main():
             war_prev = war_now
         if changes:
             print("war / occupation changed: " + "; ".join(changes))
-            if any(c.startswith("wars:") for c in changes) or not war_now["wars"]:
+            if any(c.startswith("wars:") for c in changes) or not war_now["wars"] or newly_held(changes):
                 return stop("war / occupation changed:\n" + "\n".join(changes + war_lines(ws)))
+        # emperor 2448: strong fleets idled while CoM held three of our systems. war_guard: held / raided systems of ours
+        # that no strong-enough fleet answers, idle / stalled strong fleets, strong fleets abroad meanwhile, nearby threats.
+        guard_alerts = []
+        try:
+            g = A.war_guard_of(s, ws)
+            for line in A.war_guard_lines(g):
+                print(line)
+            guard_alerts = list(g.get("alerts") or [])
+        except Exception as e:  # a guard bug must not kill the war loop
+            print(f"war_guard failed: {type(e).__name__}: {e}")
         important = []
         for k in sorted(set(b) - set(seen_battles), key=lambda x: str(x[0])):
             bi = b[k]
@@ -516,7 +539,7 @@ def main():
         seen_battles = b
         if important:
             return stop("battle needs attention:\n" + "\n".join(important))
-        alerts = [l for l in ww if "ALERT" in l]
+        alerts = [l for l in ww if "ALERT" in l] + guard_alerts
         if alerts:
             return stop("alerts:\n" + "\n".join(alerts))
     print(f"DONE ({set_paused(True)}) {STEPS} steps without alerts")

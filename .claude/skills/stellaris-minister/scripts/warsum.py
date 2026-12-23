@@ -2,7 +2,7 @@
 Usage: python warsum.py
 
 Foreign empire fleets are labelled EN (enemy in one of our wars), AL (ally in one), NB (empire not at war with us)
-or ?? (owner unknown)."""
+or ?? (owner unknown). At war it also prints war_guard's ALERT / threat / guard lines (the ones war_loop.py stops on)."""
 import asyncio, json
 import sys as _sys_utf8; _sys_utf8.stdout.reconfigure(encoding='utf-8', errors='replace')  # cp1252 控制台遇到中文会崩（大臣 2210 报）
 import os
@@ -49,6 +49,9 @@ async def main():
                     print('   ', b)
             if not wr.get('wars'):
                 print(' NO WARS')
+            wg = await call(s, 'run_action', {'name': 'war_guard', 'params': {'max_age_s': 60}})
+            for line in wg.get('lines') or ([] if 'lines' in wg else [f"war_guard: {wg.get('error') or wg.get('_raw')}"]):
+                print(' ' + line)
             g = await call(s, 'run_action', {'name': 'list_ground_forces', 'params': {'max_age_s': 60}})
             print(' GROUND', [(x['name'], x['armies'], x['health']) for x in g.get('our_planets', [])], 'landed', g.get('enemy_landed_on_our_planets'))
             dp = await call(s, 'run_action', {'name': 'list_diplomatic_proposals', 'params': {}})

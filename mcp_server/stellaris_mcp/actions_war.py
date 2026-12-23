@@ -3120,3 +3120,185 @@ def _find_system(ctx, name, limit=10) -> dict:
     if not hits:
         out['note'] = 'no system name contains this text'
     return out
+
+
+# ---------------- War guard (emperor 2448: strong fleets idled while CoM held Eltheen, Li'e and Iswyria) ----------------
+GUARD_STRONG = 2000  # military power from which a fleet of ours is expected to act while at war
+
+
+def _jumps_from(G: dict, start) -> dict:
+    """{system: hyperlane jumps} from start over every lane in the save (closed borders / gateways not considered)."""
+    from collections import deque
+    start = str(start)
+    dist, q = {start: 0}, deque([start])
+    while q:
+        a = q.popleft()
+        for h in _as_list_any((G.get(a) or {}).get('hyperlane')):
+            b = str(h.get('to')) if isinstance(h, dict) and h.get('to') is not None else None
+            if b is not None and b not in dist:
+                dist[b] = dist[a] + 1
+                q.append(b)
+    return dist
+
+
+def war_guard_of(s, ws: dict | None = None, leashes: dict | None = None) -> dict:
+    """Deterministic wartime checks on one save (war_loop stops on every ALERT line; warsum prints them).
+
+    (a) at war, something of ours is held / has hostile fleets in it, and a fleet of ours with power >= GUARD_STRONG is idle
+        (no move order, not in combat) or its move stalled: ALERT with the nearest such system and its jump count.
+        Idle in a system a hostile country owns or holds counts as on the offensive (see d).
+    (b) one of our systems is occupied or holds hostile warfleets, and no fleet of ours with power >= the hostile power there
+        sits in it or is ordered to it or a neighbour: ALERT with the system, the hostile power and where our fleets go.
+    (d) while (b) holds: a strong fleet of ours in another country's territory: ALERT.
+    (e) hostile warfleets in or next to our territory (in sight): a threat line with the jumps from each strong fleet.
+    Leashed fleets (set_pursuit_leash) are exempt from (a) and (d). Jumps are hyperlane counts. Hostile power counts
+    fleets only (no starbases / defense platforms). Newly occupied systems, (c), are war_loop's war_state_changes."""
+    from .gamestate import missing_in_action, move_stall
+    from .localisation import render
+    ws = ws if isinstance(ws, dict) else war_status_of(s)
+    leashes = actions_fleets._load_leashes() if leashes is None else leashes
+    me = str(s.player_country_id())
+    G = s._section('galactic_object') or {}
+    F = s._section('fleet') or {}
+    countries = s.countries()
+    owners = {str(k): str(v) for k, v in _system_owners(s).items()}
+    holders = {str(k): str(v) for k, v in _system_controllers(s).items()}
+    hostile = {str(x) for x in hostile_to_us(s)}
+    at_war = bool(ws.get('wars'))
+    out = {'snapshot_date': s.date, 'at_war': at_war, 'alerts': [], 'threats': [], 'info': []}
+    if not at_war:
+        return out
+
+    def name(sid):
+        return f"{s._system_name(sid)}({sid})"
+
+    def cname(cid):
+        c = countries.get(str(cid))
+        return (render(c.get('name')) if isinstance(c, dict) else None) or str(cid)
+
+    def nbrs(sid):
+        return {str(h.get('to')) for h in _as_list_any((G.get(str(sid)) or {}).get('hyperlane'))
+                if isinstance(h, dict) and h.get('to') is not None}
+
+    def loc(f):
+        mm = f.get('movement_manager') or {}
+        at = str((mm.get('coordinate') or {}).get('origin'))
+        if at in ('4294967295', 'None'):  # between two systems: the next node of the path
+            nodes = [str((n.get('coordinate') or {}).get('origin')) for n in _as_list_any((mm.get('path') or {}).get('node'))
+                     if isinstance(n, dict)]
+            at = next((n for n in nodes if n not in ('4294967295', 'None')), None)
+        return at
+
+    def dest(f):
+        mm = f.get('movement_manager') or {}
+        if not mm.get('state') or mm.get('state') == 'move_idle':
+            return None
+        d = str((mm.get('target_coordinate') or (mm.get('target') or {}).get('coordinate') or {}).get('origin'))
+        return None if d in ('4294967295', 'None') else d
+
+    def in_combat(f):
+        return bool(_as_list_any((f.get('combat') or {}).get('in_combat_with')))
+
+    def military(fid):
+        f = F.get(str(fid))
+        return f if isinstance(f, dict) and f.get('ship_class') == 'shipclass_military' and not missing_in_action(f) else None
+
+    _, c = s.country(me)
+    mine = []
+    for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+        f = military(fid) if fid else None
+        if f:
+            mine.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': _f_float(f.get('military_power')),
+                         'at': loc(f), 'dest': dest(f), 'combat': in_combat(f), 'f': f})
+    strong = [m for m in mine if m['power'] >= GUARD_STRONG]
+    dist = {m['id']: _jumps_from(G, m['at']) if m['at'] else {} for m in strong}
+
+    from . import actions_combat
+    vis = actions_combat._vision(s)
+    hostile_in = {}  # system -> [(fid, owner, power)] visible hostile warfleets
+    for owner in hostile:
+        for ref in _as_list_any(((countries.get(owner) or {}).get('fleets_manager') or {}).get('owned_fleets')):
+            fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+            f = F.get(fid) if fid else None
+            if not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military' or missing_in_action(f):
+                continue
+            sid = loc(f)
+            p = _f_float(f.get('military_power'))
+            if sid in vis and p > 0:
+                hostile_in.setdefault(sid, []).append((fid, owner, p))
+    ours = {sid for sid, o in owners.items() if o == me}
+    occupied = {str(o.get('system_id')) for o in ws.get('occupied_systems') or []}
+    targets = {}  # own system held by others or with hostile fleets in it -> hostile power there
+    for sid in sorted(ours, key=lambda x: int(x) if x.isdigit() else 0):
+        hp = sum(p for _, _, p in hostile_in.get(sid, []))
+        if sid in occupied or hp > 0:
+            targets[sid] = hp
+    uncovered = []
+    for sid, hp in targets.items():
+        reach = {sid} | nbrs(sid)
+        cover = [m for m in mine if m['power'] >= max(hp, 1) and (m['at'] == sid or m['dest'] in reach)]
+        if cover:
+            out['info'].append(f"{name(sid)} answered: " + ', '.join(
+                f"{m['id']} ({m['power']:.0f}) {'there' if m['at'] == sid else 'heading to ' + name(m['dest'])}" for m in cover))
+            continue
+        uncovered.append(sid)
+        why = ' and '.join(x for x in ['held by ' + cname(holders.get(sid)) if sid in occupied else '',
+                                       f"hostile fleets {hp:.0f} power" if hp else ''] if x)
+        nearest = sorted(strong, key=lambda m: (dist[m['id']].get(sid, 10 ** 6), -m['power']))[:3]
+        goes = '; '.join(f"{m['id']} {m['name']} ({m['power']:.0f}) at {name(m['at']) if m['at'] else '?'} "
+                         + (f"-> {name(m['dest'])}" if m['dest'] else 'idle')
+                         + f", {dist[m['id']].get(sid, '?')} jumps"
+                         for m in nearest) or 'none >= ' + str(GUARD_STRONG)
+        out['alerts'].append(f"ALERT {name(sid)} {why}: no fleet of ours >= {max(hp, 1):.0f} power there or ordered to it / "
+                             f"a neighbour. Nearest strong fleets: {goes}")
+    for m in strong:
+        if m['id'] in leashes or m['combat'] or not m['at']:
+            continue
+        stall = move_stall(s, m['id'])
+        idle = m['dest'] is None
+        here_hostile = owners.get(m['at']) in hostile or holders.get(m['at']) in hostile
+        head = f"fleet {m['id']} {m['name']} ({m['power']:.0f}) at {name(m['at'])}"
+        reasons = []  # (a) and (d) of one fleet share one ALERT line
+        if (idle and not here_hostile) or stall:
+            near = min(targets, key=lambda t: dist[m['id']].get(t, 10 ** 6)) if targets else None
+            what = 'move stalled (' + stall['why'] + ')' if stall else 'idle (no move order)'
+            if near is None:
+                out['info'].append(f"{head} {what}; nothing of ours is held")
+            else:
+                reasons.append(f"{what} while {name(near)} is {'held' if near in occupied else 'raided'}, "
+                           f"{dist[m['id']].get(near, '?')} jumps away")
+        o = owners.get(m['at'])
+        if uncovered and o not in (None, me):
+            t = min(uncovered, key=lambda u: dist[m['id']].get(u, 10 ** 6))
+            reasons.append(f"in {cname(o)} territory while {name(t)} is unanswered, {dist[m['id']].get(t, '?')} jumps away")
+        if reasons:
+            out['alerts'].append(f"ALERT {head}: " + '; '.join(reasons) + " - move it, or set_pursuit_leash to hold it")
+    edge = set(ours)
+    for sid in ours:
+        edge |= nbrs(sid)
+    for sid in sorted(set(hostile_in) & edge, key=lambda x: int(x) if x.isdigit() else 0):
+        for fid, owner, p in hostile_in[sid]:
+            far = ', '.join(f"{m['id']} {dist[m['id']].get(sid, '?')}" for m in sorted(strong, key=lambda m: -m['power']))
+            out['threats'].append(f"threat: {cname(owner)} fleet {fid} ({p:.0f}) at {name(sid)} "
+                                  f"[{'in our territory' if sid in ours else 'next to our territory'}]; jumps from our fleets: {far or 'none strong'}")
+    return out
+
+
+def war_guard_lines(g: dict) -> list:
+    """What loops print: ALERT lines first, then threats, then the answered / idle info lines."""
+    if not g.get('at_war'):
+        return []
+    return list(g.get('alerts') or []) + list(g.get('threats') or []) + [f"guard: {x}" for x in g.get('info') or []]
+
+
+@action('war_guard', 'Wartime checks (read-only, one save read): our systems held by others or with hostile fleets in them '
+        'that no fleet of ours strong enough is in or ordered to (or to a neighbour); strong fleets (>= 2000 power) idle or '
+        'with a stalled move while something of ours is held; strong fleets in foreign territory meanwhile; hostile '
+        'fleets in / next to our territory with the jumps from our strong fleets. war_loop.py stops on its ALERT lines; '
+        'leashed fleets (set_pursuit_leash) count as deliberately held',
+        params={'max_age_s': 'max snapshot age in seconds, default 60'})
+def _war_guard(ctx, max_age_s: float = 60) -> dict:
+    g = war_guard_of(ctx.snapshot(max_age_s))
+    g['lines'] = war_guard_lines(g)
+    return g

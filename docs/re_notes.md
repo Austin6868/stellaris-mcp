@@ -3349,3 +3349,7 @@ here is verified in game yet.
   `building_downgrade {colony_id, building_id, dry_run}`; the core refuses flag bit 0. Action `downgrade_building
   {planet_id, building_id}`: refuses types with no lower tier, and the capitals (two lower tiers: which one the game picks is
   unverified); reads the type back from a fresh save (`confirmed`). Not yet run in game (needs a core reload).
+- 2026-12-23, verified live (core reloaded, game paused at 2431.03): health 48/0, `sig BuildingDowngrade: 1 hit(s)`. Dry runs
+  accepted by the game's validator for two disabled factory_3 (flags=2): planet 3 / building 1312 (colony 2264924160) and
+  planet 409 / building 16778440 (colony 58), both to factory_2. A real downgrade is the minister's; still unverified: the executed
+  type change and whether the disabled flag survives it.

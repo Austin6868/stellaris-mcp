@@ -2,6 +2,7 @@
 
 用法：.venv\\Scripts\\python tools\\reload_core.py            # 用 native\\build\\bridge_core.dll
       .venv\\Scripts\\python tools\\reload_core.py --no-copy  # 不复制，只重载游戏目录里已有的 bridge_core.dll
+      Refuses a build older than native\\src (--allow-stale overrides).
 退出码：0 = 新核心上线且健康检查通过。
 """
 import shutil
@@ -16,6 +17,13 @@ from stellaris_mcp.config import GAME_DIR  # noqa: E402
 from stellaris_mcp.pipe import BridgeError, PipeClient  # noqa: E402
 
 
+def stale_build(dll: Path, src_dir: Path) -> list[str]:
+    """Source files newer than the built core: the build is stale (e.g. sources merged into the main checkout but
+    built only in a worktree; on 2026-12-22 that reloaded an 8-day-old core into a running campaign)."""
+    built = dll.stat().st_mtime
+    return sorted(p.name for p in src_dir.glob('*') if p.suffix in ('.cpp', '.h') and p.stat().st_mtime > built)
+
+
 def main() -> int:
     if '--no-copy' not in sys.argv:
         # 等价于 deploy.ps1 core：运行中加载的是 bridge_core.live<tick>.dll 副本，原文件没被锁，可以直接覆盖
@@ -23,6 +31,12 @@ def main() -> int:
         loader = GAME_DIR / 'version.dll'
         if not src.exists():
             print(f'没找到构建产物 {src}，先运行 native\\build.cmd')
+            return 2
+        newer = stale_build(src, ROOT / 'native' / 'src')
+        if newer and '--allow-stale' not in sys.argv:
+            print(f'{src} is older than its sources ({", ".join(newer[:5])}{" ..." if len(newer) > 5 else ""}): '
+                  f'run native\\build.cmd in {ROOT} first, or run this script from the checkout that built the '
+                  'core. --allow-stale overrides.')
             return 2
         if not loader.exists() or b'==== mcp_bridge M' not in loader.read_bytes():
             print('游戏目录里没有本项目的加载器，先退出游戏、deploy.ps1 install')
@@ -57,6 +71,9 @@ def main() -> int:
     print(f"after : {after.get('core_build')}  ({time.time() - t0:.1f}s)")
     if after.get('core_build') == before.get('core_build'):
         print('注意：core_build 没变（如果这次没改代码属正常）')
+    elif str(after.get('core_build') or '') < str(before.get('core_build') or ''):
+        print(f"WARNING: the new core is OLDER than the one it replaced ({before.get('core_build')}): "
+              'a stale build was loaded')
     sys.stdout.flush()
     hc = subprocess.run([sys.executable, str(ROOT / 'tools' / 'health_check.py')])
     return hc.returncode

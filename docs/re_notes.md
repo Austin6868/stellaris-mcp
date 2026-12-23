@@ -3183,3 +3183,14 @@ from our three other science ships. The same ship was told "There is no route" f
   `always` atom (was undecided before!), `uncertain_triggers` per option. set_citizenship takes every citizenship type.
 - Verified: unit tests (tests/unit/test_minister_gaps_2367.py) and the 2367.11 dump (Python side only). Not verified in
   game: the new core's per-species read (needs a reload).
+
+## 2026-12-22 Core reload for gap 2367.11 (verified in game)
+- `tools/reload_core.py` copies `native/build/bridge_core.dll` of the checkout it runs from. Run from the main checkout
+  it loaded that checkout's 2026-12-14 build (the fresh core was built in the worktree): health 42 pass / 5 fail
+  (`unknown op: habitability`, demolish / anomaly / excavation / special-project rejects returned None). A second
+  reload from the worktree a few minutes later (game paused) loaded the new core: health 47 pass / 0 fail.
+- Guard: reload_core now refuses a dll older than any `native/src/*.cpp|*.h` (`--allow-stale` overrides) and warns
+  when the new `core_build` is older than the old one.
+- Verified: `set_species_right` dry run on Nharr (species 8, rights_entry species_rights) -> "game accepts ...
+  (slot +0x20, own settings)"; species 103 `living_standard_normal` refused by the game-file potential
+  (`is_purged_not_neutered`).

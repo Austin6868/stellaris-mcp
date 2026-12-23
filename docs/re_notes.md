@@ -3161,3 +3161,25 @@ from our three other science ships. The same ship was told "There is no route" f
   change. The action now reads the save before the order: target gone, already in combat with it, same system, or
   `current_order` already naming the target (that order's key name is TODO(RE); any value equal to the target id
   counts). The confirmation wrapper turns this `unconfirmed_hint` into the warning. Verified: unit tests only.
+
+## 2026-12-22 minister gap 2367.11: species rights of a species with its own entry (captured hive mind on Twax Prime)
+- Save: `standard_species_rights_module.species_rights` holds per-species entries; species 103 (captured hive mind,
+  3,167 pops) had its own entry `citizenship_purge` / `purge_normal`, while `default` says `citizenship_full`.
+- **Core bug (static RE, build OK, not reloaded yet):** `rights_raw` read the settings via kSrGetSettings (sub_8d8ea0) =
+  the category default only, hence "species 103 already has citizenship_full". It was right only for species without
+  their own entry. An applied change on such a species would have copied the default's other slots onto it.
+  Fix: the third call in kSpeciesRightsUi, `kSrGetSpecies = 0x77` -> sub_8d8990(module, species, uint8_t* explicit_out),
+  is the per-species lookup (explicit entry first, then the default); messages end in "(own settings)" / "(default
+  settings)". Python `_send_right` refuses non-dry changes on a species with its own entry unless a dry-run probe
+  carries that marker (an old core is detected), and flags `readback_conflict` when the core says "already has" but the
+  save differs.
+- **Game rule (from the game files, checked on the 2367 dump):** without BioGenesis a lonely hive-mind pop
+  (`is_lonely_hive_mind_pop`, common/scripted_triggers/00_scripted_triggers.txt) may only take citizenship_purge
+  (others fail with `lonely_hive_mind_pops_kill_themselves_citizenship`) and purge_normal (others:
+  `lonely_hive_mind_pops_kill_themselves_purge_type`). Not a tool bug. The game's command validator still never checks
+  potential / allow, so the Python evaluator is the only gate.
+- Evaluator: scripted triggers in rights conditions expand (yes -> AND body, no -> NAND body; has_*_dlc, $param$ and
+  country-scope bodies stay), proper if / else_if / else chain (several ifs plus else in one block -> undecided),
+  `always` atom (was undecided before!), `uncertain_triggers` per option. set_citizenship takes every citizenship type.
+- Verified: unit tests (tests/unit/test_minister_gaps_2367.py) and the 2367.11 dump (Python side only). Not verified in
+  game: the new core's per-species read (needs a reload).

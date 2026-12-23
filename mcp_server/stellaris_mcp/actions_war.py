@@ -130,8 +130,15 @@ def _list_wars(ctx, max_age_s: float = 60) -> dict:
         enemies = {str(x.get('country')) for x in (dfn if side == 'attacker' else att)}
         if occ is None:
             occ = _occupation_ctx(s, me)
+        ours = att if side == 'attacker' else dfn
+        our_role = next((x.get('call_type') for x in ours if str(x.get('country')) == me), None)
+        lead = next((x.get('country') for x in ours if x.get('call_type') == 'primary'), None)
         out.append({
             'war_id': wid, 'name': render(w.get('name')), 'start_date': w.get('start_date'), 'our_side': side,
+            # minister 2364.05: only the primary on each side can send peace offers (game: "Only the main attacker or
+            # defender can send offers"); a co-belligerent leaves the war through its war leader
+            'our_role': our_role, 'our_war_leader': None if our_role == 'primary' or lead is None else
+            {'country_id': lead, 'name': cname(lead)},
             'attackers': [{'country_id': x.get('country'), 'name': cname(x.get('country')), 'role': x.get('call_type')} for x in att],
             'defenders': [{'country_id': x.get('country'), 'name': cname(x.get('country')), 'role': x.get('call_type')} for x in dfn],
             'attacker_war_goal': (w.get('attacker_war_goal') or {}).get('type'),
@@ -825,14 +832,67 @@ def _naval_capacity_breakdown(ctx, max_age_s: float = 60) -> dict:
     return out
 
 
-@action('attack_fleet', '【会改动游戏】让我方舰队跟随并攻击另一支舰队——和地图上右键敌舰"跟随并攻击"一样（游戏校验）。'
+def _mentions_id(node, wanted: str, depth: int = 0) -> bool:
+    """True when the id appears as a value anywhere in a (small) save block such as current_order (depth-bounded walk)."""
+    stack = [(node, depth)]
+    while stack:
+        n, d = stack.pop()
+        if isinstance(n, dict):
+            stack.extend((v, d + 1) for v in n.values() if d < 6)
+        elif isinstance(n, (list, tuple)):
+            stack.extend((v, d + 1) for v in n if d < 6)
+        elif str(n) == wanted:
+            return True
+    return False
+
+
+def _follow_context(s, fleet_id, target_fleet_id) -> tuple[str | None, bool]:
+    """Why a follow-and-attack order may leave the save unchanged (minister 2364.05: fleet 1514 already sat in the target's
+    system and fought it on its own; attack_fleet came back confirmed:false, changes:[] and no reason).
+    Returns (hint, already): already = our current order already names the target fleet (the follow key name in the save
+    is TODO(RE), so any value equal to the target id inside current_order counts)."""
+    fleets = s._section('fleet') or {}
+    fid, tid = str(int(fleet_id)), str(int(target_fleet_id))
+    f, t = fleets.get(fid), fleets.get(tid)
+    if not isinstance(f, dict):
+        return f'fleet {fid} is not in the save (destroyed or merged?)', False
+    if not isinstance(t, dict):
+        return f'target fleet {tid} is not in the save any more: destroyed, merged or disbanded', False
+    if _mentions_id(f.get('current_order'), tid):
+        return f'fleet {fid} already has an order on fleet {tid}: nothing new to store', True
+    bits = []
+    icw = {str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict)}
+    if tid in icw:
+        bits.append(f'fleet {fid} is already in combat with {tid}')
+    elif icw:
+        bits.append(f'fleet {fid} is in combat with {sorted(icw)}; the fight runs on, a new order does not pull it out')
+
+    def loc(x):
+        return str(((x.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+    if loc(f) == loc(t) and loc(f) not in ('None', '4294967295'):
+        bits.append(f'both fleets are already in system {s._system_name(loc(f))}: a hostile fleet there is engaged on its own '
+                    '(aggressive / passive stance decides it), so the game may not store a follow order')
+    if not bits:
+        return None, False
+    return '; '.join(bits) + '. Check list_fleets (order / in_combat_with) before re-issuing', False
+
+
+@action('attack_fleet','【会改动游戏】让我方舰队跟随并攻击另一支舰队——和地图上右键敌舰"跟随并攻击"一样（游戏校验）。'
         '【未实测】对 3 跳外的天马鲸守卫 dry-run 被拒（游戏不给原因，可能是看不见 / 不敌对），对真正的敌方舰队还没试过',
         params={'fleet_id': '我方军事舰队 ID', 'target_fleet_id': '目标舰队 ID（nearby_fleets 里的）',
                 'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false'})
 def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run: bool = False) -> dict:
+    try:
+        hint, already = _follow_context(ctx.snapshot(120), fleet_id, target_fleet_id)
+    except Exception:  # noqa: BLE001 - an explanation only, never block the order on it
+        hint, already = None, False
     r = ctx.pipe().request('fleet_follow', fleet_id=int(fleet_id), target_fleet_id=int(target_fleet_id), append=bool(append),
                            dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if hint:
+        out['unconfirmed_hint'] = hint  # actions_core turns it into the warning when the save shows no change
+    if already and out['ok']:
+        out['already_in_state'] = True
     if not out['ok']:
         # 游戏校验不给原因：按存档补一句（紧急跃迁 / 不在视野 / 是恒星基地）
         s = ctx.snapshot(120)
@@ -1588,6 +1648,14 @@ def _offer_peace(ctx, country_id, term: str = 'status_quo', war_id=None, accept_
     if len(matching) > 1:
         raise ValueError(f'{cid} is the enemy primary in several wars {[w["war_id"] for w in matching]}: pass war_id')
     war = matching[0]
+    if war.get('our_role') not in (None, 'primary'):
+        lead = war.get('our_war_leader') or {}
+        return {'ok': False, 'refused_by_tool': True, 'term': term, 'war_id': war['war_id'], 'war': war.get('name'),
+                'our_role': war.get('our_role'), 'our_war_leader': lead or None, 'dry_run': bool(dry_run),
+                'why': f'we are a co-belligerent ({war.get("our_role")}) in this war, not the main '
+                       f'{war["our_side"]}: the game lets only the main attacker or defender send peace offers. '
+                       f'{(lead.get("name") or lead.get("country_id")) if lead else "Our war leader"} decides the peace; '
+                       'our war goal is not ours to press or concede here'}
     if term == 'surrender' and not dry_run and not accept_losses:
         raise ValueError('surrender hands the enemy its war goal and claims and ends the war at once: '
                          'run with dry_run=true to see costs, then pass accept_losses=true')

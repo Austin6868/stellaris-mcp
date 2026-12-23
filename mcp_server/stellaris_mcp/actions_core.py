@@ -780,6 +780,8 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             # "confirmed", 2465) and costs two exports. Skip it and say so.
             res = fn(ctx, *args, **kwargs)
             _mark_write()  # ages the dump: see there
+            if isinstance(res, dict) and res.get('unconfirmed_hint'):
+                res['context'] = res.pop('unconfirmed_hint')  # no comparison to explain: state it as context
             if isinstance(res, dict) and 'post_check' in res:
                 if not _apply_post_check(ctx, res):
                     res['read_back_confirmed'] = res.get('read_back_confirmed') or 'the game holds the order (read back from a fresh save)'
@@ -834,6 +836,7 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             if lost:
                 res['queue_replaced_warning'] = lost
         res['confirmed'] = bool(changes)
+        hint = res.pop('unconfirmed_hint', None)  # the action's own guess why nothing changed (attack_fleet, 2364.05)
         if _apply_post_check(ctx, res, asnap):
             return res  # the order is gone: no "already in state" / read-back shortcut may confirm it
         read_back = res.pop('read_back_confirmed', None)
@@ -850,7 +853,9 @@ def _with_confirmation(fn, name, skip_verify_if=None):
         ok = res.get('ok')
         if ok is None and isinstance(res.get('results'), list):
             ok = all(bool(r.get('ok')) for r in res['results'] if isinstance(r, dict))
-        if ok and not changes:
+        if ok and not changes and hint:
+            res['warning'] = f'the game took the order but the save shows no change: {hint}'
+        elif ok and not changes:
             res['warning'] = ('游戏接收了命令，但存档里看不到任何变化（库存 / 队列 / 舰队指令 / 领袖 / 法令 / 政策 / 协定等都没变）。'
                               '可能执行时被游戏拒了（如涨价后付不起），也可能这类变化不在对比范围内——用相关只读工具核对，别直接重下')
         elif ok is False and changes:

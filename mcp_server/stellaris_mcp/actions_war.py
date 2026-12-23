@@ -1068,7 +1068,10 @@ def refit_rows(s, fleet_id) -> dict | None:
             'self_upgrading': o.get('self_upgrading') == 'yes', 'fleet_state': state,
             'en_route': en_route, 'arrives': arrives,
             'status_counts': counts, 'ships_to_refit': rows, 'shipyard_items': in_queue,
-            'stalled': (not en_route) and bool(rows) and all(r['build_queue_item'] is None for r in rows) and not in_queue}
+            # minister 2374.11: an upgrade_done row keeps its old build_queue_item; it must not hide that the
+            # ships still waiting have none
+            'stalled': (not en_route) and any(r['status'] == 'upgrade_waiting' for r in rows)
+                       and all(r['build_queue_item'] is None for r in rows if r['status'] != 'upgrade_done') and not in_queue}
 
 
 def pending_upgrades(s, fleet_id) -> int:

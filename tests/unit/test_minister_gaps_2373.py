@@ -90,6 +90,12 @@ def test_refit_with_a_build_item_is_not_stalled():
     assert r['shipyard_items'] == [{'item_id': 77, 'progress': 4.0, 'progress_needed': 30.0}]
 
 
+def test_done_ship_with_old_item_does_not_hide_a_stall():
+    # minister 2374.11: upgrade_done 1 (still naming its finished item), upgrade_waiting 2, shipyard queue empty
+    rows = [('16781793', '16778600', '2667577361', 'upgrade_done'), ('2070', '16778600', NONE, 'upgrade_waiting')]
+    assert w.refit_rows(_Snap(_sections(_order(rows))), 727)['stalled'] is True
+
+
 def test_order_to_a_replaced_design_is_target_outdated():
     # dump 2374.10: the order still refit to gunship 'Heraclea' 16778600 (gone from our design list), while the
     # ship's own upgrade field named artillery 'Heraclea' 50333046

@@ -3148,3 +3148,16 @@ from our three other science ships. The same ship was told "There is no route" f
   Checked on the 2421.07.01 save: Earth showed devastation 69.04 with Thari "Raging Sea" in orbit.
   `bombardment_status.our_planets_bombarded` and the HIGH alert `planet_bombarded` list these planets, with a history in
   `bombarded_planets.json`.
+
+## 2026-12-22 minister gap 2364.05 (Othari war: co-belligerent peace, attack_fleet without a reason)
+- Peace offers come only from the primary on each side. As a co-attacker (Nharr leads), all three offer_peace
+  dry runs were refused by the game with "Only the main attacker or defender can send offers". Verified in game.
+  `list_wars` now gives `our_role` (our own `call_type` in the war's attackers / defenders) and `our_war_leader`.
+  `offer_peace` refuses before sending anything when our role is not `primary`.
+- `wg_absorption` in that war was the war's own `defender_war_goal` (`have_defender_war_goal = yes`), not a tool
+  mix-up. End-threat goals (`wg_end_threat_swarm`) have `surrender_acceptance -1000`. The game added "Our war goal
+  does not permit us to do this" to surrender / demand_surrender there.
+- attack_fleet (fleet_follow) on a fleet already fighting ours in the same system: game_ok, but the save showed no
+  change. The action now reads the save before the order: target gone, already in combat with it, same system, or
+  `current_order` already naming the target (that order's key name is TODO(RE); any value equal to the target id
+  counts). The confirmation wrapper turns this `unconfirmed_hint` into the warning. Verified: unit tests only.

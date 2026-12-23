@@ -1106,7 +1106,16 @@ def test_building_downgrade_names_a_lower_tier_and_sends_the_colony_id(monkeypat
     snaps[1] = Snap('building_factory_3')  # nothing happened: the old building is alive, no replacement
     r = AP._downgrade_building(ctx, 12, 5)
     assert r['confirmed'] is False and 'warning' in r and r['new_building_id'] is None
-    emp = (ROOT / 'native' / 'src' / 'empire.cpp').read_text(encoding='utf-8')
+    # 2431.05, live (4 labs): the first export after the send still showed the old building, the change came a tick later;
+    # the old record may also vanish instead of carrying killed=yes
+    gone = Snap('building_factory_3', cache=('6', '40'), extra={'40': {'type': 'building_factory_1', 'position': '2'}})
+    del_old = gone._section
+    gone._section = lambda name: {k: v for k, v in del_old(name).items() if k != '5'} if name == 'buildings' else del_old(name)
+    late = iter([Snap('building_factory_3'), gone])
+    ctx.snapshot = lambda age: snaps[0] if age else next(late)
+    r = AP._downgrade_building(ctx, 12, 5)
+    assert r['confirmed'] and r['old_killed'] and r['new_building_id'] == 40, r
+    emp =(ROOT / 'native' / 'src' / 'empire.cpp').read_text(encoding='utf-8')
     body = emp[emp.index('bool downgrade_building('):]
     assert 'flags & 1' in body[:body.index('bld_downgrade_raw(')], 'the core must refuse what the UI offers only DESTROY for'
     assert 'downgrade_building' in (PKG / 'actions_strategic.py').read_text(encoding='utf-8')

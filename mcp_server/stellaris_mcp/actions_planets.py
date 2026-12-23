@@ -1272,13 +1272,17 @@ def _downgrade_building(ctx, planet_id, building_id, dry_run: bool = False) -> d
     if dry_run:
         return out
     import time
-    time.sleep(0.5)
-    s2 = ctx.snapshot(0)
-    B2 = s2._section('buildings') or {}
-    rec = B2.get(str(bid)) or {}
-    # the game marks the old building killed=yes and builds the root type as a NEW id in the same slot (position)
-    cache2 = [str(x) for x in _as_list_any(((s2._section('colony') or {}).get(str(col)) or {}).get('buildings_cache'))]
-    fresh = [b for b in cache2 if b not in cache and (B2.get(b) or {}).get('killed') != 'yes']
+    # the game marks the old building killed=yes (or drops the record) and builds the root type as a NEW id in the same slot
+    # (position). It runs on a later tick: one export 0.5 s after the send still showed the old building (2431.05, 4 labs)
+    for _ in range(4):
+        time.sleep(0.5)
+        s2 = ctx.snapshot(0)
+        B2 = s2._section('buildings') or {}
+        rec = B2.get(str(bid)) or {}
+        cache2 = [str(x) for x in _as_list_any(((s2._section('colony') or {}).get(str(col)) or {}).get('buildings_cache'))]
+        fresh = [b for b in cache2 if b not in cache and (B2.get(b) or {}).get('killed') != 'yes']
+        if fresh or not rec or rec.get('killed') == 'yes':
+            break
     same_slot = [b for b in fresh if str((B2.get(b) or {}).get('position')) == str(old.get('position'))]
     new = (same_slot or fresh or [None])[0]
     nrec = B2.get(new) or {} if new else {}
@@ -1289,7 +1293,8 @@ def _downgrade_building(ctx, planet_id, building_id, dry_run: bool = False) -> d
     out['confirmed'] = bool(out['old_killed'] and new and nrec.get('type') == lower)
     if not out['confirmed']:
         out['warning'] = (f'fresh save: building {bid} killed={out["old_killed"]}, replacement {new} is '
-                          f'{out["type_now"]!r} (expected {lower}) - check get_planet before sending again')
+                          f'{out["type_now"]!r} (expected {lower}) - the command may run on a later tick: check get_planet '
+                          'before sending again')
     return out
 
 

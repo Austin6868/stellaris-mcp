@@ -3361,3 +3361,7 @@ here is verified in game yet.
   chain root and leaves out branching chains (the capitals); the action reads the replacement back (`old_killed`,
   `new_building_id`, `type_now`, `enabled_now`; `confirmed` = old killed and the new type is the root). strategic_report's
   downgrade savings use the root too. To reach a middle tier: downgrade, then upgrade normally.
+- 2431.05, live (the minister downgraded 4 physics_lab_2): all 4 executed (dump 2431.05.10: physics_lab_1 ids 1897-1900; the old
+  records are GONE from `buildings=`, no `killed=yes` record), yet each returned `confirmed: false, type_now: physics_lab_2`.
+  The command runs on a later tick: one export 0.5 s after the send can still show the old building. The read-back now
+  polls up to 4 exports (0.5 s apart) until the old record is killed or gone or a replacement appears.

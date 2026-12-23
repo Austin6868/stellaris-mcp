@@ -129,6 +129,7 @@ struct {
     const void* fav_job_vtbl = nullptr;
     const void* bld_toggle_vtbl = nullptr;  // disable / enable building (toggle)
     const void* sb_downgrade_vtbl = nullptr;  // downgrade a starbase
+    const void* bld_downgrade_vtbl = nullptr;  // downgrade a building one tier
     void** bld_tbl = nullptr;               // building table (from the command's validator; null = state not readable)
     const void* terraform_vtbl = nullptr;
     const void* election_vtbl = nullptr;
@@ -1369,6 +1370,41 @@ int building_disabled(uint32_t building_id) {
     }
 }
 
+// Raw building flags (+0x1a8) from the building table; -1 = unknown.
+int64_t building_flags(uint32_t building_id) {
+    if (!G.bld_tbl) return -1;
+    __try {
+        uint8_t* tbl = static_cast<uint8_t*>(*G.bld_tbl);
+        if (!tbl) return -1;
+        uint32_t idx = building_id & 0xffffff;
+        if (idx >= *reinterpret_cast<uint32_t*>(tbl + 0x20)) return -1;
+        uint8_t* data = *reinterpret_cast<uint8_t**>(tbl + 0x18);
+        uint8_t* b = *reinterpret_cast<uint8_t**>(data + idx * 16 + 8);
+        if (!b || *reinterpret_cast<uint32_t*>(b + 8) != building_id) return -1;
+        return *reinterpret_cast<uint32_t*>(b + 0x1a8);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+int bld_downgrade_raw(uint32_t colony_id, uint32_t building_id, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        alignas(16) uint8_t c[0x30];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.bld_downgrade_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = colony_id;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = building_id;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = player;
+        int rc = validate_post(c, dry);
+        if (!rc) snprintf(msg, cap, "game rejected the building downgrade: %s", why_or("no such colony / building, or the building is not on that colony"));
+        else snprintf(msg, cap, "%s downgrade of building %u on colony %u", dry ? "game accepts" : "posted", building_id, colony_id);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the building downgrade command");
+        return -1;
+    }
+}
+
 int bld_toggle_raw(uint32_t colony_id, uint32_t building_id, uint32_t player, bool dry, char* msg, size_t cap) {
     __try {
         alignas(16) uint8_t c[0x30];
@@ -1654,6 +1690,7 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("Terraform", kTerraform, &hits); p && hits == 1) G.terraform_vtbl = scan::rel32(p + kTfVtbl);
     if (uint8_t* p = find_first("ElectionSupport", kElectionSupport, &hits); p && hits == 1) G.election_vtbl = scan::rel32(p + kEsVtbl);
     if (uint8_t* p = find_first("StarbaseDowngrade", kStarbaseDowngrade, &hits); p && hits == 1) G.sb_downgrade_vtbl = scan::rel32(p + kSbdVtbl);
+    if (uint8_t* p = find_first("BuildingDowngrade", kBuildingDowngrade, &hits); p && hits == 1) G.bld_downgrade_vtbl = scan::rel32(p + kBdVtbl);
     if (uint8_t* p = find_first("BuildingToggle", kBuildingToggle, &hits); p && hits == 1) {
         G.bld_toggle_vtbl = scan::rel32(p + kBtVtbl);
         // building table: the validator (vtable slot 0x40) opens with a fixed prologue and loads it rip-relative
@@ -2407,6 +2444,25 @@ bool toggle_building(uint32_t colony_id, uint32_t building_id, uint32_t player, 
 }
 
 int building_state(uint32_t building_id) { return building_disabled(building_id); }
+
+bool downgrade_building(uint32_t colony_id, uint32_t building_id, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.bld_downgrade_vtbl)) { out = "building downgrade not available (signature missing)"; return false; }
+    // the planet view offers DOWNGRADE only when flag bit 0 (+0x1a8 & 1) is clear; otherwise its dialog is DESTROY
+    int64_t flags = building_flags(building_id);
+    if (flags >= 0 && (flags & 1)) {
+        out = "game rejected the building downgrade: the planet view offers no downgrade for this building (flag bit 0 set)";
+        return false;
+    }
+    char msg[1700];
+    uint64_t before = commands::enqueue_count();
+    int rc = bld_downgrade_raw(colony_id, building_id, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.bld_downgrade_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("building downgrade %u colony %u -> rc=%d %s", building_id, colony_id, rc, msg);
+    char tail[64];
+    snprintf(tail, sizeof tail, " | flags=%lld", (long long)flags);
+    out = std::string(msg) + tail;
+    return rc == 1;
+}
 
 bool downgrade_starbase(uint32_t starbase_id, uint32_t player, bool dry, std::string& out) {
     if (!(G.post && G.sb_downgrade_vtbl)) { out = "starbase downgrade not available (signature missing)"; return false; }

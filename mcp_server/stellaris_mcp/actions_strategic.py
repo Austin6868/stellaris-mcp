@@ -71,12 +71,8 @@ def consumers(s) -> list:
     from . import config
     from .localisation import render
     defs = building_defs()
-    ups = actions_planets._building_upgrades(config.GAME_DIR)  # from -> [to]
-    down = {}
-    for a, tos in ups.items():
-        for b in tos:
-            down.setdefault(b, a)
-    B = s._section('buildings') or {}
+    down = actions_planets._building_downgrades(config.GAME_DIR)  # to -> from
+    B =s._section('buildings') or {}
     rows = {}
     for pid, p, _cid, col in actions_economy._plan_colonies(s):
         for bid in _as_list_any(col.get('buildings_cache')):
@@ -209,5 +205,5 @@ def _strategic_report(ctx, max_age_s: float = 120) -> dict:
                               'buildings_upkeep_budget': round(_f_float(exp.get(r)), 1)} for r in STRATEGIC_RES},
             'consumers': consumers(s), 'deposits': deposits(ctx, s), 'producer_buildings': producer_buildings(s),
             'market': market_state(s),
-            'note': 'downgrade = replace with the lower tier (build {kind: building, replace_building_id}) - check the output loss first; '
+            'note': 'downgrade = run_action downgrade_building {planet_id, building_id} (the planet view button, one tier) - check the output loss first; '
                     'market recovery assumes linear decay toward base (define comments), not measured'}

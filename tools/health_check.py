@@ -148,6 +148,9 @@ class Checker:
             r = self.c.request('starbase_downgrade', starbase_id=NO_SUCH_ID, dry_run=True)
             self.record('starbase_downgrade: bogus starbase rejected', r.get('ok') and r.get('game_ok') is False
                         and 'rejected' in str(r.get('output')), repr(r.get('output')))
+            r = self.c.request('building_downgrade', colony_id=NO_SUCH_ID, building_id=NO_SUCH_ID, dry_run=True)
+            self.record('building_downgrade: bogus building rejected', r.get('ok') and r.get('game_ok') is False
+                        and 'rejected' in str(r.get('output')), repr(r.get('output')))
             r = self.c.request('diplo_windows')
             self.record('diplo_windows: list readable', r.get('ok') and isinstance(r.get('windows'), list), repr(r)[:200])
             r = self.c.request('agenda_state')

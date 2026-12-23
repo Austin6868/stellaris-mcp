@@ -356,6 +356,15 @@ def _building_upgrades(game_dir) -> dict:
     return out
 
 
+def _building_downgrades(game_dir) -> dict:
+    """Building type -> the tier below it (reverse of `upgrades = { … }`; the first file in name order wins)."""
+    down = {}
+    for a, tos in _building_upgrades(game_dir).items():
+        for b in tos:
+            down.setdefault(b, a)
+    return down
+
+
 @action('list_building_upgrades', '我方星球上现有建筑能升级成什么（只读，游戏逐个校验，带花费）。首府 colony shelter → Planetary Administration（2 级）'
         '才解锁城市区划第 2 个区域槽',
         params={'planet_id': '我方星球 ID（省略 = 全部星球）'})
@@ -1206,6 +1215,53 @@ def _set_building_enabled(ctx, planet_id, building_id, on, dry_run: bool = False
             out['warning'] = f'live flag reads {after} after the toggle (wanted {int(want_disabled)}) - check before sending again'
     elif out['ok'] is False:
         out['confirmed'] = False
+    return out
+
+
+# ---------------- Downgrade a building one tier (2026-12-23; minister 2430.09: cut factory_3 / foundry_3 upkeep) ----------------
+@action('downgrade_building', '【会改动游戏】Downgrade a building one tier - the planet view\'s DOWNGRADE button (e.g. factory_3 -> '
+        'factory_2: lower upkeep and output). The tool refuses a building without a lower tier and one the UI offers only '
+        'DESTROY for; the game checks the rest. Reads the building type back from a fresh save and sets `confirmed`',
+        params={'planet_id': 'our planet id', 'building_id': 'building id (get_planet / strategic_resources consumers)',
+                'dry_run': 'validate only, default false'},
+        skip_verify_if=lambda ctx, *a, **k: True)  # own read-back below (no 'buildings' fact group)
+def _downgrade_building(ctx, planet_id, building_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(60)
+    pid, bid = int(planet_id), int(building_id)
+    p = (s._section('planets') or {}).get('planet', {}).get(str(pid)) or {}
+    col = p.get('colony')
+    if col is None or str(p.get('owner')) != str(s.player_country_id()):
+        return {'ok': False, 'output': f'planet {pid} is not our colony', 'dry_run': bool(dry_run)}
+    cache = [str(x) for x in _as_list_any(((s._section('colony') or {}).get(str(col)) or {}).get('buildings_cache'))]
+    if str(bid) not in cache:
+        return {'ok': False, 'output': f'building {bid} is not on planet {pid} (its buildings: {", ".join(cache) or "none"})',
+                'dry_run': bool(dry_run)}
+    t = ((s._section('buildings') or {}).get(str(bid)) or {}).get('type')
+    # the UI's test (sub_4adb30): the type has an upgrade-from list; the game downgrades to an entry of it
+    lowers = sorted(a for a, tos in _building_upgrades(ctx.config.GAME_DIR).items() if t in tos)
+    if not lowers:
+        return {'ok': False, 'output': f'{t} has no lower tier (nothing upgrades into it) - the planet view offers only destroy',
+                'from': t, 'dry_run': bool(dry_run)}
+    if len(lowers) > 1:  # only the capitals in 4.6.2; which entry the game picks is not verified
+        return {'ok': False, 'output': f'{t} has several lower tiers ({", ".join(lowers)}); which one the game picks is not '
+                                       'verified - use the planet view', 'from': t, 'dry_run': bool(dry_run)}
+    lower = lowers[0]
+    pipe = ctx.pipe()
+    r = pipe.request('building_downgrade', colony_id=int(col), building_id=bid, dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'from': t, 'downgrade_to': lower, 'dry_run': bool(dry_run)}
+    if not out['ok']:
+        out['confirmed'] = False
+        return out
+    if dry_run:
+        return out
+    import time
+    time.sleep(0.5)
+    s2 = ctx.snapshot(0)
+    now = ((s2._section('buildings') or {}).get(str(bid)) or {}).get('type')
+    out['type_now'] = now
+    out['confirmed'] = now == lower
+    if not out['confirmed']:
+        out['warning'] = f'building {bid} reads {now!r} in a fresh save (expected {lower}) - check before sending again'
     return out
 
 

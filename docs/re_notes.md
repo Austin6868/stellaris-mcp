@@ -3336,3 +3336,16 @@ here is verified in game yet.
   (`action_vote_for_federation_law` is only a known diplomatic action label).
 - Not done: the other `country_naval_cap_mult` sources (edicts, policies, ethics, traditions, civics, agenda, resolutions) are still
   lumped in `implied_mult`; the console whitelist only allows `country_*_cap_add` probes.
+
+## Downgrade a building (2026-12-23, static only, v4.6.2; minister gap 2430.09)
+- Planet view sub_16ab5d0 opens one dialog (ctor sub_11ae790) for DOWNGRADE_BUILDING and DESTROY_BUILDING. DOWNGRADE when
+  sub_4adb30(type) (the type's upgrade-from list, count +0x61c / array +0x610, has a root other than the type itself) and
+  !(building +0x1a8 & 1). Bit 1 (mask 2) of +0x1a8 is the disabled flag; bit 0 is unknown.
+- Confirm -> sub_11b19e0(&colony, &building, &country): sub_eec030 (the building is on the colony), then a 0x30-byte command,
+  vtable 0x2584c08: +0x20 colony ID, +0x24 building ID, +0x28 country ID; PostCommand. Validator slot 0x40 = sub_784fb0, no
+  reason text; it does not check a lower tier or ownership. Execute sub_eee270 fires on_action "on_building_downgraded".
+  (Vtable 0x2584b50 / sub_f03ad0 is the destroy / remove-holding branch.)
+- Signature kBuildingDowngrade (1 hit at 0x11b1adb, the sub_eec030 call), vtable from the rel32 at +0x3e. Pipe op
+  `building_downgrade {colony_id, building_id, dry_run}`; the core refuses flag bit 0. Action `downgrade_building
+  {planet_id, building_id}`: refuses types with no lower tier, and the capitals (two lower tiers: which one the game picks is
+  unverified); reads the type back from a fresh save (`confirmed`). Not yet run in game (needs a core reload).

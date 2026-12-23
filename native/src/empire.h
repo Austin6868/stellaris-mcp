@@ -52,6 +52,8 @@ bool toggle_favorite_job(uint32_t colony_id, uint32_t job_id, uint32_t player, b
 // Disable / enable a building (the game's toggle command; validator gives the reason). out ends with " | disabled_before=0|1|-1".
 bool toggle_building(uint32_t colony_id, uint32_t building_id, uint32_t player, bool dry_run, std::string& out);
 bool downgrade_starbase(uint32_t starbase_id, uint32_t player, bool dry_run, std::string& out);
+// Downgrade a building one tier (planet view's downgrade button). out ends with " | flags=<+0x1a8 or -1>".
+bool downgrade_building(uint32_t colony_id, uint32_t building_id, uint32_t player, bool dry_run, std::string& out);
 // Live disabled flag of a building: 1 disabled, 0 enabled, -1 unknown.
 int building_state(uint32_t building_id);
 // 地形改造：link_id = terraform_link 按文件名顺序的序号

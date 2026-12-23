@@ -1049,3 +1049,56 @@ def test_skill_state_files_are_gitignored_and_ledgers_reset_on_load():
     life = (PKG / 'actions_lifecycle.py').read_text(encoding='utf-8')
     assert 'actions_economy.STOCK_LEDGER' in life
     assert 'record_stock_ledger(s)' in (PKG / 'actions_alerts.py').read_text(encoding='utf-8')
+
+
+def test_building_downgrade_names_a_lower_tier_and_sends_the_colony_id(monkeypatch):
+    """Campaign 9, 2430.09: the minister wanted factory_3 -> factory_2 to cut upkeep; the strategic report said
+    "downgrade = replace", which is a different, pricier order. The game's downgrade validator (sub_784fb0) checks only
+    that the building is on the colony - not that a lower tier exists, nor the UI's flag bit 0 (then the planet view
+    offers DESTROY only). So: the tool refuses a top-of-chain type before the pipe, the core refuses flag bit 0, the
+    command gets the colony id (not the planet id, the governor bug of 2026-12-20), and success is read back."""
+    from types import SimpleNamespace
+
+    from stellaris_mcp import actions_planets as AP
+
+    class Snap:
+        def __init__(self, btype):
+            self.btype = btype
+
+        def player_country_id(self):
+            return 0
+
+        def _section(self, name):
+            return {'planets': {'planet': {'12': {'owner': 0, 'colony': 77}}},
+                    'colony': {'77': {'buildings_cache': ['5', '6']}},
+                    'buildings': {'5': {'type': self.btype}, '6': {'type': 'building_capital'}}}.get(name)
+
+    sent = []
+
+    class Pipe:
+        def request(self, op, **kw):
+            sent.append((op, kw))
+            return {'ok': True, 'game_ok': True, 'output': 'posted'}
+
+    snaps = [Snap('building_factory_3'), Snap('building_factory_2')]
+    ctx = SimpleNamespace(snapshot=lambda age: snaps[0] if age else snaps[1], pipe=Pipe, config=SimpleNamespace(GAME_DIR=None))
+    ups = {'building_factory_2': ['building_factory_3']}
+    monkeypatch.setattr(AP, '_building_upgrades', lambda _d: ups)
+    monkeypatch.setattr('time.sleep', lambda _s: None)
+    r = AP._downgrade_building(ctx, 12, 6)
+    assert r['ok'] is False and 'no lower tier' in r['output'] and not sent
+    ups.update({'building_colony_shelter': ['building_capital'], 'building_low_tech_capital': ['building_capital']})
+    r = AP._downgrade_building(ctx, 12, 6)  # two lower tiers: the game's pick is unverified
+    assert r['ok'] is False and 'several lower tiers' in r['output'] and not sent
+    r = AP._downgrade_building(ctx, 12, 9)
+    assert r['ok'] is False and 'not on planet' in r['output'] and not sent
+    r = AP._downgrade_building(ctx, 12, 5)
+    assert sent == [('building_downgrade', {'colony_id': 77, 'building_id': 5, 'dry_run': False})]
+    assert r['ok'] and r['confirmed'] and r['downgrade_to'] == 'building_factory_2'
+    snaps[1] = Snap('building_factory_3')  # the fresh save still shows the old tier
+    r = AP._downgrade_building(ctx, 12, 5)
+    assert r['confirmed'] is False and 'warning' in r
+    emp = (ROOT / 'native' / 'src' / 'empire.cpp').read_text(encoding='utf-8')
+    body = emp[emp.index('bool downgrade_building('):]
+    assert 'flags & 1' in body[:body.index('bld_downgrade_raw(')], 'the core must refuse what the UI offers only DESTROY for'
+    assert 'downgrade_building' in (PKG / 'actions_strategic.py').read_text(encoding='utf-8')

@@ -1270,6 +1270,22 @@ inline constexpr uint8_t kBtValidatorPrologue[] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x20, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xA9,
     0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xF1, 0x48, 0x8B, 0x15};
 
+// ---------------- Downgrade a building (2026-12-23, static, v4.6.2) ----------------
+// Planet view (sub_16ab5d0) opens one dialog (ctor sub_11ae790, vtable 0x25faa18) for both DOWNGRADE_BUILDING and
+// DESTROY_BUILDING: it shows DOWNGRADE when the building type passes sub_4adb30 (type +0x61c = count of its upgrade-from list
+// at +0x610; walks first entries to the root, true when root != the type) and !(building +0x1a8 & 1). Confirm
+// (vtable index 34, sub_11aecf0) walks the type's upgrade-from chain (+0x61c/+0x610) and, when the building is not the chain
+// root and !(+0x1a8 & 1), calls sub_11b19e0, which posts command vtable 0x2584c08 (0x30 bytes): +0x20 colony ID, +0x24
+// building ID, +0x28 country ID. Validator slot 0x40 = sub_784fb0 (no reason text): colony + building valid and the building
+// is in the colony (sub_eec030); it does NOT check ownership or that a lower tier exists - the Python layer does.
+// Execute -> sub_eee270, which fires on_action "on_building_downgraded". (The other branch, vtable 0x2584b50, executes
+// sub_f03ad0 "remove a Holding" = destroy.) Anchor: sub_11b19e0 from the sub_eec030 check to the command fill.
+// Minister 2430.09: cut upkeep by downgrading factory_3 / physics_lab_2 / foundry_3.
+inline constexpr const char* kBuildingDowngrade =
+    "E8 ?? ?? ?? ?? 84 C0 0F 84 ?? ?? ?? ?? B9 30 00 00 00 E8 ?? ?? ?? ?? 48 89 45 67 C7 40 08 FF FF FF FF 44 89 60 0C "
+    "C7 40 10 00 00 FF FF 66 C7 40 14 00 00 C6 40 16 00 44 89 60 18 48 8D 0D ?? ?? ?? ?? 48 89 08 89 78 20 89 58 24 89 70 28 33 D2";
+inline constexpr int kBdVtbl = 0x3e;
+
 // ---------------- 收藏岗位（favorite job，2026-12-02，静态） ----------------
 // 界面点岗位"收藏"（sub_133e1d0）投命令 0x256f9b0（0x30）：+0x20 国家、+0x24 殖民地 ID、+0x28 岗位类型对象（= 岗位对象 +0x18）。
 // 校验 sub_782850（查岗位类型、殖民地归属…）；执行 sub_eeabe0(殖民地, 岗位类型)：殖民地 +0x1060 的哈希表按 岗位类型 +0xb80（阶层键）存"该阶层的收藏岗位"——

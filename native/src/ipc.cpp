@@ -711,6 +711,16 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task([=](std::string& out) { return empire::toggle_building(C, B, actions::player_country_id(), dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "building_downgrade") {
+        bool hc = false, hb = false;
+        double col = num(req, "colony_id", -1, &hc), bid = num(req, "building_id", -1, &hb);
+        if (!hc || !hb || col < 0 || bid < 0) return error_response(id, "building_downgrade needs colony_id, building_id");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        uint32_t C = static_cast<uint32_t>(col), B = static_cast<uint32_t>(bid);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::downgrade_building(C, B, actions::player_country_id(), dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "starbase_downgrade") {
         bool hs = false;
         double sb = num(req, "starbase_id", -1, &hs);

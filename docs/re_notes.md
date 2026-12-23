@@ -3194,3 +3194,16 @@ from our three other science ships. The same ship was told "There is no route" f
 - Verified: `set_species_right` dry run on Nharr (species 8, rights_entry species_rights) -> "game accepts ...
   (slot +0x20, own settings)"; species 103 `living_standard_normal` refused by the game-file potential
   (`is_purged_not_neutered`).
+
+### 2026-12-22 minister gap 2370.05: monthly buy budgets priced at the first recorded price
+- Order 39 (buy 110 consumer goods) skipped on 2370.05.01; list_monthly_trades said "start value covered every buy, cause
+  unknown". trade_order_prices.json kept only the FIRST price per order (3.455 from 2353.05) as the drift baseline, and
+  unfilled_monthly_trades / monthly_buy_budget priced buys with it. The market stood at ~7/unit: 110 x 7 = ~770 > ~720
+  trade at the tick, so the known cause (not enough trade value on the 1st, inferred) fits.
+- Fix: the alerts check now also writes `unit_last` / `last_date` (latest one-lot quote). `actions_market._order_unit`
+  prefers it; a price older than PRICE_FRESH_DAYS (45) or a first-only price is stale. A stale price never reports
+  "covered" (None = inconclusive, nothing logged to unexplained_trade_skips.jsonl). Both checks multiply by an execution
+  factor = what the game charged for this month's executed buys / their amount x recorded unit (>= 1, like
+  actions_economy.price_calibration). Budget gets `tight` + `stale_price_ids` (tick line TRADE TIGHT).
+- Unit-tested only (tests/unit/test_minister_gaps_2370.py, static check in test_static_pitfalls.py); the price rule of
+  execution is still TODO(RE).

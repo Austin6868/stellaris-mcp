@@ -1020,3 +1020,13 @@ def test_species_rights_changes_go_through_the_guarded_sender():
     src = (ROOT / 'native' / 'src' / 'empire.cpp').read_text(encoding='utf-8')
     assert 'p + kSrGetSpecies' in src and 'G.rights_get = ' in src
     assert 'rights_get = reinterpret_cast<void*(__fastcall*)(void*, void*)>(scan::rel32(p + kSrGetSettings))' not in src
+
+
+def test_trade_budgets_use_the_latest_recorded_price():
+    """Minister 2370.05: buy budgets priced orders at the FIRST price ever recorded (trade_order_prices.json 'unit') while
+    the market had doubled, so a skip the trade value explained was reported as "cause unknown". Readers outside
+    actions_alerts go through actions_market._order_unit (latest quote, stale flag)."""
+    src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'actions_market.py').read_text(encoding='utf-8')
+    body = src.replace("(rec.get('unit'), rec.get('date'))", '').replace("if not rec.get('unit_last')", '')
+    assert ".get('unit')" not in body, "read trade_order_prices.json through _order_unit, not its first price"
+    assert src.count('_order_unit(prices.get(') >= 2

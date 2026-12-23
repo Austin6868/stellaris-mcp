@@ -64,7 +64,8 @@ def test_economy_breakdown_compares_with_last_month():
 # ---------------------------------------------------------------- (c)
 def _prices(tmp_path, monkeypatch, unit):
     p = tmp_path / 'trade_order_prices.json'
-    p.write_text(json.dumps({'6': {'date': '2207.06.01', 'unit': unit}}), encoding='utf-8')
+    p.write_text(json.dumps({'6': {'date': '2207.06.01', 'unit': unit, 'unit_last': unit, 'last_date': '2207.07.01'}}),
+                 encoding='utf-8')
     monkeypatch.setattr(actions_alerts, 'TRADE_ORDER_PRICES', p)
     monkeypatch.setattr(actions_alerts, 'new_trade_order_ids', lambda s: set())
     monkeypatch.setattr(actions_market, 'UNEXPLAINED_SKIPS', tmp_path / 'skips.jsonl')

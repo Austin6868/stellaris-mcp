@@ -163,7 +163,9 @@ def trade_order_prices(ctx, s) -> list:
                 keep[oid] = rec[oid]
             continue
         first = rec.get(oid) or {'date': s.date, 'unit': unit}
-        keep[oid] = first
+        # unit / date = the first price (drift baseline); unit_last / last_date = the latest quote, which the buy budgets
+        # use (minister 2370.05: consumer goods 3.45 first -> ~7 now, a budget at the first price called a short buy covered)
+        keep[oid] = {'date': first['date'], 'unit': first['unit'], 'unit_last': round(unit, 4), 'last_date': s.date}
         w = actions_planets._ECON_W.get(r)
         row = {'id': oid, 'side': side, 'resource': r, 'amount': amt, 'unit_now': round(unit, 3), 'unit_first': first['unit'],
                'first_seen': first['date'], 'trade_per_month_now': round(amt * unit * (-1 if side == 'buy' else 1)),

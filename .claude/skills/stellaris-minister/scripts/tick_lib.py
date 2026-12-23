@@ -301,6 +301,9 @@ def _economy(data) -> list[str]:
     bb = lt.get('buy_budget') or {}
     if bb.get('short'):
         L.append(f"  TRADE SHORT: {_trade_short_text(bb)}")
+    elif bb.get('tight'):
+        L.append(f"  TRADE TIGHT: trade value {_n(bb.get('trade_stock'))} covers the monthly buys ~{_n(bb.get('buys_cost_est'))} "
+                 f"only at stale prices (orders {bb.get('stale_price_ids')}): prices may have risen - check with a market dry run")
     L.append(f"STOCKPILE >12mo income (spend it): {[(x['resource'], x['stock']) for x in _stock12(data)]}")
     d = _g(data, 'deficits')
     if d.get('total_trade_per_month'):

@@ -77,8 +77,11 @@ def test_buy_budget_says_when_the_trade_value_is_short(tmp_path, monkeypatch):
     _prices(tmp_path, monkeypatch, {'1': 2.0, '4': 4.0, '5': 4.0, '6': 3.0})
     b = actions_market.monthly_buy_budget(mt._Snap())
     assert b['trade_stock'] == 104.1 and b['buys_cost_est'] == 115.0 and b['unpriced_ids'] == [] and b['short'] is True
-    _prices(tmp_path, monkeypatch, {'1': 1.0, '4': 1.0, '5': 1.0, '6': 1.0})
-    assert actions_market.monthly_buy_budget(mt._Snap())['short'] is False
+    # executed buys 30 x 2 + 10 x 4 = 100 = what the game charged: execution factor 1.0
+    _prices(tmp_path, monkeypatch, {'1': 2.0, '4': 4.0, '5': 4.0, '6': 0.5})
+    b = actions_market.monthly_buy_budget(mt._Snap())
+    assert b['buy_factor'] == 1.0 and b['buys_cost_est'] == 102.5 and b['short'] is False
+    assert b['tight'] is True and b['stale_price_ids'] == [1, 4, 5, 6]   # only first prices: stale, no headroom
 
 
 def test_buy_budget_without_prices_uses_this_months_spend(tmp_path, monkeypatch):

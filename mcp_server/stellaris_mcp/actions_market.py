@@ -83,6 +83,41 @@ def monthly_trade_fills(s) -> list:
     return out
 
 
+PRICE_FRESH_DAYS = 45   # a recorded unit price older than this is stale: prices move fast under our own orders
+STALE_PRICE_MARGIN = 1.5  # with a stale price a buy counts as covered only with this much headroom
+
+
+def _order_unit(rec: dict | None, today: str):
+    """(unit price, date, stale) for one order from trade_order_prices.json: the latest quote (unit_last, written by the
+    alerts check) when there is one, else the first price ever recorded (unit), which is stale by definition when no
+    newer one exists. Minister 2370.05: the consumer-goods buy was priced at its first price 3.45 although the market
+    stood at ~7, so a buy the trade value could not pay was reported as covered with "cause unknown"."""
+    from . import actions_alerts
+    if not rec:
+        return None, None, True
+    unit, date = (rec.get('unit_last'), rec.get('last_date')) if rec.get('unit_last') else (rec.get('unit'), rec.get('date'))
+    if not unit:
+        return None, None, True
+    try:
+        stale = not rec.get('unit_last') or actions_alerts._days(today) - actions_alerts._days(date) > PRICE_FRESH_DAYS
+    except Exception:  # noqa: BLE001
+        stale = True
+    return float(unit), date, stale
+
+
+def _buy_factor(fills: list, prices: dict, today: str, spent: float) -> float:
+    """What the game charged for this month's executed buys / their amount x the recorded unit price (>= 1): execution
+    moves the price beyond the one-lot quote (actions_economy.price_calibration does the same with live quotes)."""
+    est = 0.0
+    for f in fills:
+        if f['ordered'] > 0 and abs(f['this_month']) >= 0.95 * f['ordered']:
+            u = _order_unit(prices.get(str(f['ids'][0])), today)[0]
+            if not u:
+                return 1.0
+            est += f['ordered'] * u
+    return max(1.0, spent / est) if est > 1 and spent > 1 else 1.0
+
+
 def unfilled_monthly_trades(s) -> list:
     """Standing orders the game skipped on the 1st of this month, each with the numbers that may explain it. Orders younger
     than the grace period are left out (a new order first runs on the next 1st).
@@ -110,29 +145,44 @@ def unfilled_monthly_trades(s) -> list:
         prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         prices = {}
+    fills = monthly_trade_fills(s)
+    factor = _buy_factor(fills, prices, s.date, spent)
     out = []
-    for f in monthly_trade_fills(s):
+    for f in fills:
         if not f['ordered'] or abs(f['this_month']) >= 0.95 * abs(f['ordered']) or fresh & {str(i) for i in f['ids']}:
             continue
         side = 'buy' if f['ordered'] > 0 else 'sell'
-        units = [(prices.get(str(i)) or {}).get('unit') for i in f['ids']]
-        cost = abs(f['ordered']) * units[0] if side == 'buy' and units and units[0] else None
+        unit, udate, stale = _order_unit(prices.get(str(f['ids'][0])), s.date) if f['ids'] else (None, None, True)
+        cost = abs(f['ordered']) * unit * factor if side == 'buy' and unit else None
         # Does the inferred cause fit? Minister 2354.02: a consumer-goods buy was skipped with ~1,418 trade in stock.
-        covered = (start >= spent + cost) if cost is not None else (True if start >= 5 * spent + 500 else None)
+        # A stale price never says "covered" (that would log a false "cause unknown"): inconclusive (None) instead.
+        if cost is None:
+            covered = True if start >= 5 * spent + 500 else None
+        elif not stale:
+            covered = start >= spent + cost
+        else:
+            covered = None if start >= spent + cost else False
+        price_txt = (f" at {unit * factor:.2f}/unit ({'STALE ' if stale else ''}price of {udate}"
+                     + (f", x{factor:.2f} execution factor" if factor > 1 else '') + ')') if cost is not None else ''
         head = (f"{side} {abs(f['ordered']):.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
                 f"{f['this_month']:+.0f} this month, {f['last_month']:+.0f} last month. Trade value at the start of the "
                 f"tick ~{start:.0f} (before income and sale proceeds), the other buys cost {spent:.0f}"
-                + (f", this one ~{cost:.0f}" if cost is not None else '') + f"; {len(trades)} orders stand. ")
+                + (f", this one ~{cost:.0f}{price_txt}" if cost is not None else '') + f"; {len(trades)} orders stand. ")
         if covered:
             tail = ('That start value covered every buy, so the known cause (not enough trade value at the tick) does NOT fit '
                     'here: cause unknown (TODO(RE), the row is logged for the tool maker). Check next month whether it runs; '
                     'if it stays skipped, remove and re-add the order or buy the amount one-off (market)')
+        elif covered is None and cost is not None:
+            tail = ('The recorded price is stale, so it is unclear whether the start value covered every buy; most likely '
+                    'the known cause (not enough trade value at the tick). Check the price (market dry run) and keep more '
+                    'trade value in stock, shrink / drop another order, or buy the amount one-off (market)')
         else:
             tail = ('An order is skipped when that start value does not cover every buy (inferred from saves, not confirmed in '
                     'the game code) - keep more trade value in stock, shrink / drop another order, or buy the amount one-off (market)')
         row = {'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'this_month': f['this_month'],
                'last_month': f['last_month'], 'orders_standing': len(trades), 'trade_at_tick_start_est': round(start, 1),
                'executed_buys_cost_trade': round(spent, 1), 'order_cost_est': None if cost is None else round(cost, 1),
+               'unit_price': unit, 'price_date': udate, 'price_stale': stale, 'buy_factor': round(factor, 3),
                'start_covered_buys': covered, 'text': head + tail}
         out.append(row)
         if covered:
@@ -171,8 +221,11 @@ def skipped_last_month_trades(s) -> list:
 def monthly_buy_budget(s) -> dict:
     """Does the trade value in stock cover next month's buys? The buys are paid on the 1st from the trade value as it stands
     then (inferred, see unfilled_monthly_trades); the stock does not grow between two 1sts except by one-off trades, so the
-    stock now is next tick's start value. Cost per buy order = amount x the unit price recorded in trade_order_prices.json;
-    without a price for every buy, at least this month's actual buy spend (trade_expenses.monthly_trades.trade)."""
+    stock now is next tick's start value. Cost per buy order = amount x the latest unit price recorded in
+    trade_order_prices.json (unit_last; the first price only when nothing newer exists) x the execution factor measured on
+    this month's executed buys; without a price for every buy, at least this month's actual buy spend
+    (trade_expenses.monthly_trades.trade). A stale price (older than PRICE_FRESH_DAYS) needs STALE_PRICE_MARGIN headroom:
+    'tight' marks a stock that covers the estimate but not the margin."""
     from . import actions_alerts, actions_economy
     st = actions_economy.economy_state(s)
     stock = float(st['stock'].get('trade', 0.0) or 0.0)
@@ -181,20 +234,28 @@ def monthly_buy_budget(s) -> dict:
         prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         prices = {}
-    priced, unpriced = 0.0, []
+    factor = _buy_factor(monthly_trade_fills(s), prices, s.date, spent)
+    priced, stale_cost, unpriced, stale_ids = 0.0, 0.0, [], []
     for t in _monthly_trades(s)[0]:
         if t['side'] != 'buy':
             continue
-        unit = (prices.get(str(t['id'])) or {}).get('unit')
+        unit, _, stale = _order_unit(prices.get(str(t['id'])), s.date)
         if unit:
-            priced += (t['amount'] or 0) * float(unit)
+            c = (t['amount'] or 0) * unit * factor
+            priced += c
+            if stale:
+                stale_cost += c
+                stale_ids.append(t['id'])
         else:
             unpriced.append(t['id'])
     cost = max(priced, spent) if unpriced else priced
+    margin_cost = cost + stale_cost * (STALE_PRICE_MARGIN - 1)
     return {'trade_stock': round(stock, 1), 'buys_cost_est': round(cost, 1), 'unpriced_ids': unpriced,
-            'short': stock < cost,
+            'stale_price_ids': stale_ids, 'buy_factor': round(factor, 3),
+            'short': stock < cost, 'tight': cost <= stock < margin_cost,
             'note': 'short = the trade value now is under the monthly buys: on the 1st the game skips an order (inferred) - '
-                    'raise trade value, shrink / drop a buy, or add a sell'}
+                    'raise trade value, shrink / drop a buy, or add a sell. tight = covered only at a stale price '
+                    '(stale_price_ids): prices may have risen'}
 
 
 UNEXPLAINED_SKIPS = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'unexplained_trade_skips.jsonl'

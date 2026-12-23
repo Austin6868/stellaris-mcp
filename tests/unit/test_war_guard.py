@@ -152,6 +152,37 @@ def test_war_map_combines_when_no_single_fleet_is_enough_and_flags_outmatched():
     assert m['assignments'][0]['status'] == 'outmatched' and 'note' in m['assignments'][0]
 
 
+def test_war_map_combine_gathers_at_a_safe_rally_system_first():
+    # minister 2449: combined fleets sent straight at the target arrive one at a time. Candidates <= 2 jumps from 3:
+    # 2 is enemy-held (out), 4 (slowest arrival 3 jumps), 1 and 5 (4 jumps each): 4 wins.
+    m = wmap({'11': fleet(5, 4000), '12': fleet(1, 4000)})
+    a = m['assignments'][0]
+    r = a['rally']
+    assert (r['system_id'], r['jumps_to_target'], r['slowest_arrival_jumps']) == (4, 1, 3)
+    assert r['then'][0]['action'] == 'merge_fleets' and sorted(r['then'][0]['fleet_ids']) == [11, 12]
+    assert r['then'][1] == {'action': 'move_fleet', 'system_id': 3}
+    assert sorted(o['fleet_id'] for o in a['move_fleet']) == [11, 12] and {o['system_id'] for o in a['move_fleet']} == {4}
+    line = actions_war.war_map_lines(m)[0]
+    assert line.startswith('COMBINE Sys3(3)') and 'system_id:4}' in line and 'then merge_fleets' in line and 'move_fleet to 3' in line
+    # tie on the slowest arrival (4 and 1: 3 jumps each): our own system 1 wins; 12 already sits there, gets no move order
+    m = wmap({'11': fleet(4, 4000), '12': fleet(1, 4000)})
+    a = m['assignments'][0]
+    assert a['rally']['system_id'] == 1 and a['move_fleet'] == [{'fleet_id': 11, 'system_id': 1}]
+
+
+def test_war_map_rally_skips_unsafe_systems_and_far_picks_are_flagged(monkeypatch):
+    G = {str(k): {'hyperlane': [{'to': t} for t in v]} for k, v in LANES.items()}
+    pick = [{'id': '11'}, {'id': '12'}]
+    dist = {'11': actions_war._jumps_from(G, '5'), '12': actions_war._jumps_from(G, '1')}
+    assert actions_war._war_map_rally(G, '3', pick, dist, {'3'}, {'2'}, {'1', '2', '3'}) == ('4', 1)
+    assert actions_war._war_map_rally(G, '3', pick, dist, {'3', '4'}, {'2', '1', '5'}, set()) == (None, None)
+    monkeypatch.setattr(actions_war, 'WAR_MAP_FAR', 1)
+    m = wmap(BASE)
+    a = m['assignments'][0]
+    assert a['status'] == 'send' and a['far_jumps'] == 2 and 'far_note' in a
+    assert actions_war.war_map_lines(m)[0].startswith('SEND FAR 2j Sys3(3)')
+
+
 def test_war_map_counts_a_strong_enough_fleet_already_on_the_way_and_skips_leashed_and_combat():
     m = wmap({'11': fleet(5, 10000, dest=4), '12': fleet(1, 9000)})
     a = m['assignments'][0]

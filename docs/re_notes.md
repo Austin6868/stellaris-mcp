@@ -3403,3 +3403,12 @@ here is verified in game yet.
   (repeats every prompt, never folded into "unchanged").
 - Verified on dump 2448.12.09 (static: no game command sent): 10 threats, 6 strong, 6 assignments, 4 holdings; block 3.6 s per
   new dump (cached by dump mtime). Known: 'combine' may pull fleets 11-26 jumps away (nearest available, no distance cap).
+
+### 2026-12-23 war_map: COMBINE rally point + FAR flag (minister feedback 2449)
+- COMBINE no longer sends every fleet straight at the target (they arrive one by one and lose one by one). `rally`: the
+  system <= 2 jumps from the target, not the target, with no visible hostile group and not held by a hostile
+  (`_system_controllers`), minimising the slowest fleet's jumps, then our territory, then nearness. `move_fleet` goes to the
+  rally; `rally.then` = merge_fleets (all picked ids) + move_fleet to the target. No such system: note + line say so.
+- `far_jumps` / `far_note` on SEND / COMBINE whose moving fleets are > WAR_MAP_FAR (10) jumps away; lines show `FAR Nj`.
+- Verified on dump 2448.12.09 (pure read): Zoldiore combine rallies at Zaurak (2 jumps, slowest 11); Sarack / Xraneax /
+  Tendor sends flagged FAR 18 / 20 / 26. Jumps still ignore closed borders (find_route for the real path).

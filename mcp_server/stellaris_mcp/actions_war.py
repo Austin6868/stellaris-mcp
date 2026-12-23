@@ -3317,6 +3317,7 @@ def _war_guard(ctx, max_age_s: float = 60) -> dict:
 # ---------------- War map (minister 2449: one call for threats, what moved, our strong fleets, suggested orders) ----------------
 WAR_MAP_REACH = 3      # hostile fleets within this many jumps of our territory are listed
 WAR_MAP_MARGIN = 1.5   # a threat is answered by fleets with power >= margin x its visible power
+WAR_MAP_FAR = 10       # a send / combine whose fleets are further than this gets a far_jumps flag (minister 2449: 18-26 jump picks)
 
 
 def _war_map_path():
@@ -3502,6 +3503,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         else:
             g['transports'] += 1
     order = sorted(groups, key=lambda sid: (sid not in ours, -groups[sid]['power']))
+    held_by_hostile = {str(k) for k, v in _system_controllers(s).items() if str(v) in hostile}
     used, sig = set(), []
     for sid in order:
         g = groups[sid]
@@ -3536,6 +3538,26 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                  fleets=[{'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']), 'at': name(m['at']),
                           'jumps': dist[m['id']].get(sid), 'already_there_or_ordered': m in heading} for m in pick],
                  move_fleet=[{'fleet_id': int(m['id']), 'system_id': int(sid)} for m in pick if m not in heading])
+        if status == 'combine':
+            # minister 2449: fleets 6-11 jumps away sent straight at the target arrive one at a time and die one at a time.
+            # Gather first: the safe system <= 2 jumps from the target that the slowest-to-arrive fleet reaches soonest.
+            rally, rally_d = _war_map_rally(G, sid, pick, dist, set(groups), held_by_hostile, ours)
+            if rally:
+                a['rally'] = {'system_id': int(rally), 'system': s._system_name(rally), 'jumps_to_target': rally_d,
+                              'slowest_arrival_jumps': max(dist[m['id']][rally] for m in pick),
+                              'then': [{'action': 'merge_fleets', 'fleet_ids': [int(m['id']) for m in pick]},
+                                       {'action': 'move_fleet', 'system_id': int(sid)}]}
+                a['move_fleet'] = [{'fleet_id': int(m['id']), 'system_id': int(rally)} for m in pick
+                                   if m['at'] != rally and m['dest'] != rally]
+                a['note'] = (f"gather at {a['rally']['system']}({rally}) first (fleets arriving one by one get beaten one by one), "
+                             'then merge_fleets and move to the target')
+            else:
+                a['note'] = 'no safe rally system within 2 jumps: the fleets arrive one by one - consider holding back'
+        far = max((dist[m['id']][sid] for m in pick if m not in heading), default=0)
+        if status in ('send', 'combine') and far > WAR_MAP_FAR:
+            a['far_jumps'] = far
+            a['far_note'] = (f'{far} jumps away: the threat will likely have moved or finished by then; '
+                             'prefer a closer defence (starbase, a nearer fleet) unless the target is worth the trip')
         if status == 'no_free_fleet':
             a['note'] = 'every fleet of ours is busy (assigned above, in combat or leashed)'
         elif status == 'outmatched':
@@ -3566,6 +3588,25 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     return out
 
 
+def _war_map_rally(G, target: str, pick: list, dist: dict, threat_systems: set, held_by_hostile: set, ours: set):
+    """Gathering system for a 'combine' group: <= 2 jumps from the target, not the target, no visible hostile group in it,
+    not held by a hostile; minimises the latest arrival (max jumps over the picked fleets), then prefers our own territory,
+    then nearness to the target. (system, jumps to target), or (None, None) when no system is reachable by every picked fleet."""
+    near = _jumps_from(G, target)
+    best = None
+    for sid, d in near.items():
+        sid = str(sid)
+        if sid == target or d > 2 or sid in threat_systems or sid in held_by_hostile:
+            continue
+        legs = [dist[m['id']].get(sid) for m in pick]
+        if any(x is None for x in legs):
+            continue
+        key = (max(legs), sid not in ours, d, sid)
+        if best is None or key < best[0]:
+            best = (key, sid)
+    return (best[1], best[0][2]) if best else (None, None)
+
+
 def war_map_lines(m: dict, limit: int = 10) -> list:
     """About ten lines for the prompt hook and war_loop: suggested orders first, then threats and what moved, then idle /
     stalled strong fleets."""
@@ -3577,7 +3618,13 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         where += f" +{a['transports']} transport(s)" if a['transports'] else ''
         fl = ', '.join(f"{x['fleet_id']}({x['power']}, {x['jumps']}j)" for x in a['fleets']) or 'none free'
         orders = ' '.join(f"move_fleet {{fleet_id:{o['fleet_id']}, system_id:{o['system_id']}}}" for o in a['move_fleet'])
-        lines.append(f"{a['status'].upper()} {where}: {fl}" + (f" -> {orders}" if orders else ''))
+        rally = a.get('rally')
+        then = (f"; then merge_fleets {{fleet_ids:{rally['then'][0]['fleet_ids']}}} at {rally['system']}({rally['system_id']}) and "
+                f"move_fleet to {a['system_id']}") if rally else ''
+        if a['status'] == 'combine' and not rally:
+            then = '; no safe rally within 2 jumps: they arrive one by one'
+        far = f" FAR {a['far_jumps']}j" if a.get('far_jumps') else ''
+        lines.append(f"{a['status'].upper()}{far} {where}: {fl}" + (f" -> {orders}" if orders else '') + then)
     moved = [t for t in m.get('threats') or [] if t.get('moved_since_last')]
     for t in moved[:4]:
         frm = f" from {t['moved_from']}" if t.get('moved_from') else ' (new in sight)'

@@ -3246,3 +3246,15 @@ a design). The fog filter now allows `ships.<id>` for ships of our own fleets. U
   `from_design_id`: the old and new design can render the same name ("Heraclea" -> "Heraclea", 268437937 -> 16778600).
   Dump 2374.07.01: fleet 727 move_idle at the starbase, 3 cruisers still upgrade_waiting with no build item, queue
   empty, so `stalled` = true. Why the game creates no build item is still unknown (TODO(RE)).
+
+### 2026-12-22 refit_status: refit target can be an outdated design (minister 2374.07, 2nd Fleet)
+- Verified in dumps 2374.09.06 / 2374.10.10: the 2nd Fleet refit was not stuck for good. At 09.06 one cruiser was
+  `upgrade_upgrading` with a shipyard item (38 / 54.44), two `upgrade_waiting` with none; by 10.10 the first was
+  `upgrade_done`. So one shipyard item at a time per queue, the others wait: normal, not a stall.
+- Verified: the order's `upgrade_implementation.design` (16778600, role gunship) was no longer in our
+  `ship_design_collection`; the ships' own `ship_design_implementation.upgrade` named 50333046 (role artillery). Both
+  render "Heraclea": the auto-designer re-issued the name with a different role. The order keeps its old target, and a
+  refitted ship stays due for the new design afterwards.
+- refit_rows rows now carry from_role / to_role, target_outdated (target not in our design list) and
+  current_upgrade_design_id / current_upgrade_role (when the ship's upgrade field differs from the order's target).
+- Inferred, not verified: why nothing was being built at 2374.07.01 (the minister may have re-issued; order_id 75).

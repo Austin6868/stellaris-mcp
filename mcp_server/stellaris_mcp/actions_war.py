@@ -1022,6 +1022,12 @@ def refit_rows(s, fleet_id) -> dict | None:
     in_queue = [{'item_id': int(k), 'progress': _round2(v.get('progress')), 'progress_needed': _round2(v.get('progress_needed'))}
                 for k, v in items.items() if isinstance(v, dict) and str(v.get('queue')) == queue]
     rows, counts = [], {}
+    try:
+        _, country = s.country(None)
+        coll = (country or {}).get('ship_design_collection')
+        collection = {str(x) for x in _as_list_any(coll.get('ship_design'))} if isinstance(coll, dict) else None
+    except Exception:  # noqa: BLE001 - a snapshot without our country only drops the outdated check
+        collection = None
     for e in _as_list_any(o.get('status')):
         if not isinstance(e, dict):
             continue
@@ -1030,15 +1036,26 @@ def refit_rows(s, fleet_id) -> dict | None:
         if st == 'upgrade_none':
             continue
         sid = str(e.get('ship'))
-        cur = str(((ships.get(sid) or {}).get('ship_design_implementation') or {}).get('design'))
+        impl = (ships.get(sid) or {}).get('ship_design_implementation') or {}
+        cur = str(impl.get('design'))
+        now_up = str(impl.get('upgrade'))
         to = str((e.get('upgrade_implementation') or {}).get('design'))
         bqi = str(e.get('build_queue_item'))
-        rows.append({'ship_id': int(sid), 'status': st,
-                     'from_design': render((designs.get(cur) or {}).get('name')), 'to_design': render((designs.get(to) or {}).get('name')),
-                     # both can render the same name (an old and a new version of one design: 2374.05 'Heraclea')
-                     'from_design_id': int(cur) if cur.isdigit() else cur, 'to_design_id': int(to) if to.isdigit() else to,
-                     'build_queue_item': None if bqi == '4294967295' else int(bqi),
-                     'value': _round2(e.get('value'))})
+        row = {'ship_id': int(sid), 'status': st,
+               'from_design': render((designs.get(cur) or {}).get('name')), 'to_design': render((designs.get(to) or {}).get('name')),
+               # both can render the same name (an old and a new version of one design: 2374.05 'Heraclea')
+               'from_design_id': _int_or(cur), 'to_design_id': _int_or(to),
+               'from_role': (designs.get(cur) or {}).get('role'), 'to_role': (designs.get(to) or {}).get('role'),
+               'build_queue_item': None if bqi == '4294967295' else int(bqi),
+               'value': _round2(e.get('value'))}
+        # dump 2374.10: the order kept refitting to gunship 'Heraclea' 16778600 after the auto-designer replaced it
+        # (no longer in our ship_design_collection); the ship's own upgrade field named artillery 'Heraclea' 50333046
+        if collection is not None and to not in collection:
+            row['target_outdated'] = True
+        if now_up not in ('4294967295', 'None', to):
+            row['current_upgrade_design_id'] = _int_or(now_up)
+            row['current_upgrade_role'] = (designs.get(now_up) or {}).get('role')
+        rows.append(row)
     sb = (o.get('orbitable') or {}).get('starbase')
     mm = fleet.get('movement_manager') or {}
     state = mm.get('state')
@@ -1060,6 +1077,10 @@ def pending_upgrades(s, fleet_id) -> int:
     ships = s._section('ships') or {}
     return sum(1 for sid in _as_list_any(fleet.get('ships'))
                if str(((ships.get(str(sid)) or {}).get('ship_design_implementation') or {}).get('upgrade')) not in ('4294967295', 'None'))
+
+
+def _int_or(v: str):
+    return int(v) if v.isdigit() else v
 
 
 def _round2(x):
@@ -1097,7 +1118,12 @@ def _refit_status(ctx, fleet_id=None) -> dict:
                     'en_route: the item appears once the fleet is at the starbase). value: meaning not '
                     'verified (TODO(RE); equal for ships of one design, maybe the refit cost). Several months stalled = the '
                     'game is not starting the work: re-issue the order (move, then upgrade_fleet) and read this again a '
-                    'month later; per-ship detail also via query_gamestate ships.<ship_id>.'}
+                    'month later; per-ship detail also via query_gamestate ships.<ship_id>.'
+                    ' One shipyard item at a time per queue (dump 2374.10: 1 upgrading, 2 waiting) is normal, not a stall.'
+                    ' target_outdated = the order refits to a design no longer in our design list (the auto-designer '
+                    'replaced it); current_upgrade_design_id / current_upgrade_role = what the game would refit that ship '
+                    'to now. The order keeps its old target: to get the current one, let it finish or re-issue '
+                    'upgrade_fleet (dry run first) and compare roles.'}
 
 
 @action('list_invasion_targets', '交战国在我方视野内的殖民地（只读）：星球 ID、名字、所在星系、星系主人、对方地面守军（支数 / 血量），'

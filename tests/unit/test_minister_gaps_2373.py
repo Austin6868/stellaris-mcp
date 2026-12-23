@@ -90,6 +90,25 @@ def test_refit_with_a_build_item_is_not_stalled():
     assert r['shipyard_items'] == [{'item_id': 77, 'progress': 4.0, 'progress_needed': 30.0}]
 
 
+def test_order_to_a_replaced_design_is_target_outdated():
+    # dump 2374.10: the order still refit to gunship 'Heraclea' 16778600 (gone from our design list), while the
+    # ship's own upgrade field named artillery 'Heraclea' 50333046
+    sec = _sections(_order(WAITING))
+    sec['ships']['16781793']['ship_design_implementation']['upgrade'] = '50333046'
+    sec['ship_design']['16778600']['role'] = 'gunship'
+    sec['ship_design']['50333046'] = {'name': {'key': 'NEW_CRUISER'}, 'role': 'artillery'}
+    s = _Snap(sec)
+    s.country = lambda _cid: ('0', {'ship_design_collection': {'ship_design': ['50333046', '16778603']}})
+    row = w.refit_rows(s, 727)['ships_to_refit'][0]
+    assert row['target_outdated'] is True and row['to_role'] == 'gunship'
+    assert row['current_upgrade_design_id'] == 50333046 and row['current_upgrade_role'] == 'artillery'
+    # same target as the ship's upgrade, still in the list: no flags
+    sec['ships']['16781793']['ship_design_implementation']['upgrade'] = '16778600'
+    s.country = lambda _cid: ('0', {'ship_design_collection': {'ship_design': ['16778600']}})
+    row = w.refit_rows(s, 727)['ships_to_refit'][0]
+    assert 'target_outdated' not in row and 'current_upgrade_design_id' not in row
+
+
 def test_order_ended_but_upgrade_still_due_is_listed():
     out = w._refit_status(_Ctx(_Snap(_sections({'aggressive_stance_fleet_order': {}}))))
     assert out['fleets'] == []

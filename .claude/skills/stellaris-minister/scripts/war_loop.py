@@ -44,7 +44,7 @@ except Exception:
 from stellaris_mcp import actions_registry as A  # noqa: E402
 from stellaris_mcp import server  # noqa: E402
 import war_watch  # noqa: E402
-from tick_lib import war_lines, war_state, war_state_changes  # noqa: E402
+from tick_lib import war_lines, war_state as tick_war_state, war_state_changes  # noqa: E402
 
 STEPS = int(sys.argv[1]) if len(sys.argv) > 1 else 6
 STEP = sys.argv[2] if len(sys.argv) > 2 else "1"
@@ -68,7 +68,7 @@ def war_status_safe(s):
 
 
 def war_state_of(s):
-    return war_state(war_status_safe(s))
+    return tick_war_state(war_status_safe(s))
 
 
 def handle_popups(ctx):
@@ -496,7 +496,7 @@ def main():
         for line in war_lines(ws):
             if line.startswith("OCCUPIED") or line.startswith("WAR ?"):
                 print(line)
-        war_now = war_state(ws)
+        war_now = tick_war_state(ws)
         changes = war_state_changes(war_prev, war_now)
         if war_now is not None:
             war_prev = war_now

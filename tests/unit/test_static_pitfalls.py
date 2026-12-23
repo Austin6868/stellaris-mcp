@@ -1119,3 +1119,48 @@ def test_building_downgrade_names_a_lower_tier_and_sends_the_colony_id(monkeypat
     body = emp[emp.index('bool downgrade_building('):]
     assert 'flags & 1' in body[:body.index('bld_downgrade_raw(')], 'the core must refuse what the UI offers only DESTROY for'
     assert 'downgrade_building' in (PKG / 'actions_strategic.py').read_text(encoding='utf-8')
+
+
+_SCOPE_BREAKERS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef,
+                   ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _module_imports(tree: ast.Module) -> set:
+    names, stack = set(), list(tree.body)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            names |= {(a.asname or a.name).split('.')[0] for a in n.names if a.name != '*'}
+        elif isinstance(n, (ast.If, ast.Try)):
+            stack += n.body + n.orelse + getattr(n, 'finalbody', [])
+            stack += [x for h in getattr(n, 'handlers', []) for x in h.body]
+    return names
+
+
+def _own_scope(fn):
+    stack = list(fn.body)
+    while stack:
+        n = stack.pop()
+        yield n
+        stack += [c for c in ast.iter_child_nodes(n) if not isinstance(c, _SCOPE_BREAKERS)]
+
+
+def test_no_function_shadows_a_module_import():
+    """A function that assigns a name the module imports makes that name local for the whole function, so every use
+    of the import inside it reads the local instead. war_loop 2443.11.04: `war_state = {}` (battle tracking) in main()
+    shadowed `from tick_lib import war_state`; the first `war_state(ws)` raised "'dict' object is not callable"
+    after one loop step. Rename the local or import under another name."""
+    bad = []
+    for p in _py_sources():
+        tree = ast.parse(p.read_text(encoding='utf-8'))
+        imported = _module_imports(tree)
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            nodes = list(_own_scope(fn))
+            declared = {x for n in nodes if isinstance(n, (ast.Global, ast.Nonlocal)) for x in n.names}
+            stored = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+            loaded = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+            for name in sorted((stored & loaded & imported) - declared):
+                bad.append(f'{p.relative_to(ROOT)}:{fn.lineno} {fn.name}() assigns imported name {name!r}')
+    assert not bad, '\n'.join(bad)

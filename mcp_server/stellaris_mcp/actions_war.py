@@ -993,15 +993,139 @@ def _list_fleet_upgrades(ctx, starbase_id=None) -> dict:
                     'auto-design sidegrade (e.g. point defence swapped for a laser) is not worth the alloys.'}
 
 
-@action('upgrade_fleet', '【会改动游戏】让舰队去某个恒星基地升级到最新设计——和舰队界面点"升级"一样（游戏校验，花合金）',
+_ALREADY_UPGRADING = 'already being upgraded'  # the game's refusal while the fleet holds a refit order (minister 2377.12)
+
+
+@action('upgrade_fleet', '【会改动游戏】让舰队去某个恒星基地升级到最新设计——和舰队界面点"升级"一样（游戏校验，花合金）。'
+        'replace=true: a fleet that already holds a refit order (game: "This Fleet is already being upgraded") first gets '
+        'the cancel of cancel_fleet_upgrade, then the new order - re-targets an outdated refit to the current designs',
         params={'fleet_id': '我方军事舰队 ID', 'starbase_id': '有船坞的我方恒星基地 ID，默认 0（Sol）',
-                'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false'})
-def _upgrade_fleet(ctx, fleet_id, starbase_id=0, append: bool = False, dry_run: bool = False) -> dict:
+                'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false',
+                'replace': 'cancel the fleet\'s current refit order first, then order the new one (default false)'})
+def _upgrade_fleet(ctx, fleet_id, starbase_id=0, append: bool = False, dry_run: bool = False, replace: bool = False) -> dict:
     s = ctx.snapshot(300)
     q = _shipyard_queue(s, starbase_id)
-    r = ctx.pipe().request('fleet_upgrade', fleet_id=int(fleet_id), starbase_id=q, append=bool(append), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': (r.get('output') or '').replace(f'starbase {q}', f'starbase {starbase_id}'),
-            'dry_run': bool(dry_run)}
+    pipe = ctx.pipe()
+
+    def order(dry):
+        r = pipe.request('fleet_upgrade', fleet_id=int(fleet_id), starbase_id=q, append=bool(append), dry_run=bool(dry))
+        return bool(r.get('game_ok')), (r.get('output') or '').replace(f'starbase {q}', f'starbase {starbase_id}')
+
+    ok, text = order(True if replace else dry_run)
+    if not (replace and not ok and _ALREADY_UPGRADING in text.lower()):
+        if replace and ok and not dry_run:
+            ok, text = order(False)  # nothing to replace: the plain order
+        return {'ok': ok, 'output': text, 'dry_run': bool(dry_run)}
+    # The game checks "already being upgraded" before a non-append order would replace the queue, so the old refit
+    # order has to end first: the same in-place move the UI player gives (see cancel_fleet_upgrade)
+    rr = refit_rows(s, fleet_id)
+    target, why = _cancel_target(s, fleet_id)
+    if target is None:
+        return {'ok': False, 'output': why, 'dry_run': bool(dry_run)}
+    out = {'dry_run': bool(dry_run), 'target_planet_id': target, 'old_refit': _refit_brief(rr), 'new_targets': _retarget_costs(s, fleet_id)}
+    if dry_run:
+        r = pipe.request('fleet_move', fleet_id=int(fleet_id), target_id=target, target_type=1, append=False, dry_run=True)
+        out.update(ok=bool(r.get('game_ok')), output=f'cancel (in-place move): {r.get("output")}',
+                   note='the new upgrade order can only be checked by the game once the old one has ended; new_targets = '
+                        'what each ship would refit to now and the estimated gross cost the order checks per ship '
+                        '(refit_status explains the estimate)')
+        return out
+    r = pipe.request('fleet_move', fleet_id=int(fleet_id), target_id=target, target_type=1, append=False, dry_run=False)
+    if not r.get('game_ok'):
+        out.update(ok=False, output=f'cancel (in-place move) refused, old refit order kept: {r.get("output")}')
+        return out
+    import time
+    for _ in range(12):  # a posted command runs on the game's next frame (build_station has the same retry)
+        time.sleep(0.25)
+        ok, text = order(False)
+        if ok or _ALREADY_UPGRADING not in text.lower():
+            break
+    out.update(ok=ok, output=text)
+    if not ok:
+        out['warning'] = ('the old refit order was cancelled but the game refused the new one: the fleet now sits in '
+                          'place with no refit order. Fix the cause and run upgrade_fleet again')
+    return out
+
+
+def _cancel_target(s, fleet_id) -> tuple[int | None, str | None]:
+    """The planet of the fleet's own system (star, orbit 0) for the in-place move that ends its current order,
+    or (None, reason)."""
+    f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    if not f:
+        return None, f'no fleet {fleet_id} in the snapshot of {s.date}'
+    at = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+    if at in ('4294967295', 'None'):
+        return None, ('the fleet is on a hyperlane: no system to stop in. Any non-append order cancels the refit - give '
+                      'it a move_fleet to where it should go instead')
+    try:
+        return actions_fleets._system_target_planet(s, at), None
+    except ValueError as e:
+        return None, str(e)
+
+
+def _refit_brief(rr) -> dict | None:
+    if not rr:
+        return None
+    return {'starbase_id': rr.get('starbase_id'), 'status_counts': rr.get('status_counts'),
+            'ships': [{k: r.get(k) for k in ('ship_id', 'status', 'to_design_id', 'to_role', 'target_outdated',
+                                             'build_queue_item', 'refit_cost_estimate') if r.get(k) is not None}
+                      for r in rr.get('ships_to_refit') or []]}
+
+
+def _retarget_costs(s, fleet_id) -> list[dict]:
+    """Per ship of the fleet with a due upgrade (ship_design_implementation.upgrade): the design it would refit to now and
+    refit_gross_estimate for it."""
+    fleet = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    ships = s._section('ships') or {}
+    designs = s._section('ship_design') or {}
+    out = []
+    for sid in _as_list_any(fleet.get('ships')):
+        impl = (ships.get(str(sid)) or {}).get('ship_design_implementation') or {}
+        cur, up = str(impl.get('design')), str(impl.get('upgrade'))
+        if up in ('4294967295', 'None'):
+            continue
+        row = {'ship_id': int(sid), 'to_design_id': _int_or(up), 'to_role': (designs.get(up) or {}).get('role')}
+        est = refit_gross_estimate(s, cur, up)
+        if est is not None:
+            row['refit_cost_estimate'] = est
+        out.append(row)
+    return out
+
+
+@action('cancel_fleet_upgrade', '【会改动游戏】End a fleet\'s refit order the way a UI player does: a non-append move to where '
+        'the fleet already is (its system\'s star) replaces the order. Ships already in the shipyard lose their refit '
+        'item (whether the paid alloys come back is not known). To refit to the current designs instead, use '
+        'upgrade_fleet replace=true',
+        params={'fleet_id': 'our fleet holding a refit order', 'dry_run': 'only check, default false'})
+def _cancel_fleet_upgrade(ctx, fleet_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(120)
+    rr = refit_rows(s, fleet_id)
+    if rr is None:
+        return {'ok': False, 'dry_run': bool(dry_run),
+                'output': f'fleet {fleet_id} holds no refit order in the snapshot of {s.date} (nothing to cancel)'}
+    target, why = _cancel_target(s, fleet_id)
+    if target is None:
+        return {'ok': False, 'dry_run': bool(dry_run), 'output': why, 'old_refit': _refit_brief(rr)}
+    r = ctx.pipe().request('fleet_move', fleet_id=int(fleet_id), target_id=target, target_type=1, append=False,
+                           dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'target_planet_id': target,
+           'old_refit': _refit_brief(rr)}
+    mid = [row['ship_id'] for row in rr.get('ships_to_refit') or []
+           if row.get('build_queue_item') is not None and row.get('status') not in ('upgrade_done', 'upgrade_none')]
+    if mid:
+        out['warning'] = (f'ships {mid} are in the shipyard: their refit items are removed when the order ends (static RE, '
+                          'order end virtual). Whether the alloys already paid come back is not known')
+    if out['ok'] and not dry_run:
+        out['post_check'] = {'check': 'refit_cancel', 'fleet_id': int(fleet_id)}
+    return out
+
+
+def refit_cancel_post_check(s, fleet_id, **_) -> dict:
+    """Read the cancel back from the after-snapshot: refit_cancel_dropped_warning while the fleet still holds the order."""
+    if refit_rows(s, fleet_id) is None:
+        return {'refit_order_gone': True}
+    return {'refit_cancel_dropped_warning': 'the game accepted the move but the fleet still holds its refit order '
+                                            '(read back from the save). Report it to the tool maker'}
 
 
 def refit_rows(s, fleet_id) -> dict | None:

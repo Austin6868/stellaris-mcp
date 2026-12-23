@@ -3303,3 +3303,18 @@ here is verified in game yet.
 - Open TODO(RE): name of modifier 0xc5; what vfunc 0xb8 compares; when the cost is charged and the refund credited;
   shipyard+0x4d; ship+0x510 bit 7; sub_dfd7b0 / order+0x61; update frequency; the ship-size bit-14 term (sub_c1ef00,
   0x3396dd0).
+
+## 2026-12-23 Cancelling / re-targeting a refit order (minister gap 2377.12)
+- Ask: fleet 727 waits for alloys on a refit to a replaced auto-design; `fleet_upgrade` is refused "This Fleet is
+  already being upgraded." (validator text; it checks the fleet's current order before anything else).
+- The UI has no "cancel this order" command. A non-append order replaces the fleet's order (verified earlier, see the
+  2026-12-17 fleet-order entries), so the UI way to drop a refit is any move order; an in-place move to the star of
+  the current system keeps the fleet where it is.
+- Static only (G): the refit order's vtable slot 0x60 (dfcdb0, "on end / cancel") walks the order's ship rows and
+  removes their build items from the shipyard queue (sub_89e040). That replacing the order calls slot 0x60 is a guess
+  from the vtable shape, not traced. Whether a ship already in the shipyard is refunded is unknown: TODO(RE).
+- Tool: actions_war `cancel_fleet_upgrade {fleet_id, dry_run}` (non-append `fleet_move` target_type 1 to the system's
+  star; refuses a fleet on a hyperlane; warns about ships that hold a build item; post_check `refit_cancel` reads the
+  next snapshot and warns if the order is still there) and `upgrade_fleet replace=true` (dry run: the move's dry run +
+  new_targets with the current auto-design and its gross cost estimate; live: move, then retry the upgrade order up to
+  3 s while the old order ends; a refusal then says the fleet has no refit order). Unit-tested only; not run in game.

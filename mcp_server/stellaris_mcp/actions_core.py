@@ -421,7 +421,7 @@ _FACT_GROUPS_BY_ACTION = {
     'start_operation': ('operations',), 'set_situation_approach': ('situations',),
     'propose_diplomacy': ('pacts',), 'answer_proposal': ('pacts',), 'declare_war': ('wars', 'pacts'), 'offer_peace': ('wars',),
     'set_war_goal': ('wars',), 'claim_system': ('claims',), 'resettle_pops': ('pops',), 'add_to_fleet_template': ('fleet_templates', 'queue'),
-    'queue_move': ('queue_order',), 'queue_cancel': ('queue', 'queue_order'),
+    'cancel_fleet_upgrade': ('fleets', 'queue'), 'queue_move': ('queue_order',), 'queue_cancel': ('queue', 'queue_order'),
     'galactic_community_act': ('resolutions',),
     **{a: ('colony_settings',) for a in ('set_designation', 'set_planet_automation', 'set_planet_automation_setting')},
     'set_job_limit': ('job_limits',), 'downgrade_starbase': ('starbases',), 'set_monthly_trade': ('monthly_trades',), 'ascend_colony': ('ascension',),
@@ -726,7 +726,7 @@ def _append_lost_orders(before_ids, after_snap, fleet_id) -> str | None:
             'replaced. Re-issue them and report this to the tool maker') if gone else None
 
 
-_POST_CHECKS = {'move': ('actions_fleets', 'move_post_check')}
+_POST_CHECKS = {'move': ('actions_fleets', 'move_post_check'), 'refit_cancel': ('actions_war', 'refit_cancel_post_check')}
 
 
 def _apply_post_check(ctx, res, snap=None) -> bool:

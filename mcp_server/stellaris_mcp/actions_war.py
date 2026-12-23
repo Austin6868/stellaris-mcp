@@ -1035,15 +1035,23 @@ def refit_rows(s, fleet_id) -> dict | None:
         bqi = str(e.get('build_queue_item'))
         rows.append({'ship_id': int(sid), 'status': st,
                      'from_design': render((designs.get(cur) or {}).get('name')), 'to_design': render((designs.get(to) or {}).get('name')),
-                     'to_design_id': int(to) if to.isdigit() else to,
+                     # both can render the same name (an old and a new version of one design: 2374.05 'Heraclea')
+                     'from_design_id': int(cur) if cur.isdigit() else cur, 'to_design_id': int(to) if to.isdigit() else to,
                      'build_queue_item': None if bqi == '4294967295' else int(bqi),
                      'value': _round2(e.get('value'))})
     sb = (o.get('orbitable') or {}).get('starbase')
+    mm = fleet.get('movement_manager') or {}
+    state = mm.get('state')
+    # minister 2374.05: 'stalled' while the fleet was still flying to Sol (state move_system, path.date = arrival);
+    # the shipyard item only appears once the fleet is there, so only an idle fleet can be stalled
+    en_route = state not in (None, 'move_idle')
+    arrives = (mm.get('path') or {}).get('date') if en_route and isinstance(mm.get('path'), dict) else None
     return {'fleet_id': int(fleet_id), 'starbase_id': int(sb) if str(sb).isdigit() else sb,
             'shipyard_queue': int(queue) if queue.isdigit() else queue, 'can_reach': o.get('can_reach') == 'yes',
-            'self_upgrading': o.get('self_upgrading') == 'yes', 'fleet_state': (fleet.get('movement_manager') or {}).get('state'),
+            'self_upgrading': o.get('self_upgrading') == 'yes', 'fleet_state': state,
+            'en_route': en_route, 'arrives': arrives,
             'status_counts': counts, 'ships_to_refit': rows, 'shipyard_items': in_queue,
-            'stalled': bool(rows) and all(r['build_queue_item'] is None for r in rows) and not in_queue}
+            'stalled': (not en_route) and bool(rows) and all(r['build_queue_item'] is None for r in rows) and not in_queue}
 
 
 def pending_upgrades(s, fleet_id) -> int:
@@ -1063,7 +1071,8 @@ def _round2(x):
 
 @action('refit_status', 'Refit progress of our fleets (read-only, from the snapshot): per fleet with a refit order, the '
         'starbase, each ship still to refit (status, from -> to design, its shipyard build item, value) and what is in '
-        "that shipyard's queue; stalled = ships wait but none has a build item and the queue is empty",
+        "that shipyard's queue; en_route / arrives while the fleet still flies there; stalled = the fleet is idle, "
+        'ships wait but none has a build item and the queue is empty',
         params={'fleet_id': 'only this fleet (default: all our fleets with a refit order)'})
 def _refit_status(ctx, fleet_id=None) -> dict:
     s = ctx.snapshot(120)
@@ -1084,7 +1093,8 @@ def _refit_status(ctx, fleet_id=None) -> dict:
             'note': 'fleets = fleets with a refit order now. upgradable_without_refit_order = fleets whose ships have an '
                     'upgrade design but no refit order (never ordered, or the order ended without refitting them: '
                     'minister 2373.11, 2nd Fleet). upgrade_none = nothing to refit for that ship (only counted). '
-                    'upgrade_waiting = the refit is due but the shipyard has no build item for it yet. value: meaning not '
+                    'upgrade_waiting = the refit is due but the shipyard has no build item for it yet (normal while '
+                    'en_route: the item appears once the fleet is at the starbase). value: meaning not '
                     'verified (TODO(RE); equal for ships of one design, maybe the refit cost). Several months stalled = the '
                     'game is not starting the work: re-issue the order (move, then upgrade_fleet) and read this again a '
                     'month later; per-ship detail also via query_gamestate ships.<ship_id>.'}

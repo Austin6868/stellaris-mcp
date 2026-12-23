@@ -70,8 +70,16 @@ def test_waiting_refit_with_empty_shipyard_is_stalled():
     assert r['shipyard_queue'] == 3 and r['starbase_id'] == 0 and r['can_reach'] is True
     assert [x['ship_id'] for x in r['ships_to_refit']] == [16781793]
     row = r['ships_to_refit'][0]
-    assert row['build_queue_item'] is None and row['to_design_id'] == 16778600 and row['value'] == 54.44
+    assert row['build_queue_item'] is None and row['to_design_id'] == 16778600 and row['from_design_id'] == 268437937 and row['value'] == 54.44
     assert r['stalled'] is True
+
+
+def test_fleet_still_flying_to_the_shipyard_is_en_route_not_stalled():
+    # minister 2374.05: 'stalled' while the 2nd Fleet still flew to Sol (move_system, path.date = arrival)
+    sec = _sections(_order(WAITING))
+    sec['fleet']['727']['movement_manager'] = {'state': 'move_system', 'path': {'date': '2374.05.11', 'node': []}}
+    r = w.refit_rows(_Snap(sec), 727)
+    assert r['en_route'] is True and r['arrives'] == '2374.05.11' and r['stalled'] is False
 
 
 def test_refit_with_a_build_item_is_not_stalled():

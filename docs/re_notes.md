@@ -3240,3 +3240,9 @@ Tool change: action `refit_status(fleet_id=None)`: fleets with a refit order (pe
 build item, value, shipyard queue items, `stalled`) and `upgradable_without_refit_order` (ships whose `upgrade` names
 a design). The fog filter now allows `ships.<id>` for ships of our own fleets. Unit-tested
 (tests/unit/test_minister_gaps_2373.py); smoke-tested on the 2374.03.01 dump only.
+- 2026-12-22 follow-up (minister 2374.05): `stalled` showed while the fleet still flew to Sol (dump 2374.05.01:
+  `movement_manager.state = move_system`, inside system 4, `path.date` = arrival 2374.05.11). refit_rows now has
+  `en_route` (state not move_idle) and `arrives` (path.date); only an idle fleet counts as stalled. Rows carry
+  `from_design_id`: the old and new design can render the same name ("Heraclea" -> "Heraclea", 268437937 -> 16778600).
+  Dump 2374.07.01: fleet 727 move_idle at the starbase, 3 cruisers still upgrade_waiting with no build item, queue
+  empty, so `stalled` = true. Why the game creates no build item is still unknown (TODO(RE)).

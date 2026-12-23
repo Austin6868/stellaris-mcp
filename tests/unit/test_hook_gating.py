@@ -60,9 +60,22 @@ def test_sessionstart(tmp_path):
     assert marker.exists()
     out = CH.sessionstart_text({'source': 'compact', 'session_id': 's9', 'cwd': 'C:/a'}, hd, tmp_path)
     assert 'minister.md' in out and 'does not exist' in out and not marker.exists()
-    (hd / 'minister.md').write_text('X' * 7000, encoding='utf-8')
+    (hd / 'minister.md').write_text('TITLE' + 'X' * 7000 + '## newest state', encoding='utf-8')
     out = CH.sessionstart_text({'source': 'compact', 'cwd': 'C:/a'}, hd, tmp_path)
-    assert out.endswith('...[truncated]') and len(out) < 6300
+    # handoffs that append dated sections keep the newest state at the end: head and tail both survive
+    assert 'TITLE' in out and out.endswith('## newest state') and 'chars cut' in out and len(out) < 6400
+
+
+def test_registered_handoff_file(tmp_path, monkeypatch):
+    # 2026-12-23: the minister (cwd = a worktree) cannot write the main checkout and keeps its handoff elsewhere
+    monkeypatch.setenv('STELLARIS_MCP_STATE', str(tmp_path / 'state'))
+    f = tmp_path / 'notes' / 'minister_handoff.md'
+    f.parent.mkdir()
+    f.write_text('real minister state', encoding='utf-8')
+    CH.set_role('pm-2', 'minister', tmp_path / 'main', file=f)
+    pm = {**WT, 'session_id': 'pm-2', 'source': 'compact'}
+    assert CH.handoff_file_of(pm, 'minister') == f
+    assert 'real minister state' in CH.sessionstart_text(pm, tmpdir=tmp_path) and str(f) in CH.precompact_text(pm)
 
 
 def test_handoff_dir_from_payload_cwd(tmp_path):

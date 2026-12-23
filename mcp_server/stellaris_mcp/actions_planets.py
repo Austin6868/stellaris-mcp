@@ -357,11 +357,24 @@ def _building_upgrades(game_dir) -> dict:
 
 
 def _building_downgrades(game_dir) -> dict:
-    """Building type -> the tier below it (reverse of `upgrades = { … }`; the first file in name order wins)."""
-    down = {}
+    """Building type -> what the game's DOWNGRADE turns it into: the ROOT of its upgrade chain, not the tier below
+    (verified 2431.04: factory_3 -> factory_1 on two planets). Types with several lower tiers on the way (the capitals)
+    are left out: which root the game picks is not verified."""
+    lowers = {}
     for a, tos in _building_upgrades(game_dir).items():
         for b in tos:
-            down.setdefault(b, a)
+            lowers.setdefault(b, set()).add(a)
+    down = {}
+    for t in lowers:
+        cur, seen = t, {t}
+        while len(lowers.get(cur, ())) == 1:
+            nxt = next(iter(lowers[cur]))
+            if nxt in seen:
+                break
+            seen.add(nxt)
+            cur = nxt
+        if cur != t and not lowers.get(cur):
+            down[t] = cur
     return down
 
 
@@ -1218,10 +1231,12 @@ def _set_building_enabled(ctx, planet_id, building_id, on, dry_run: bool = False
     return out
 
 
-# ---------------- Downgrade a building one tier (2026-12-23; minister 2430.09: cut factory_3 / foundry_3 upkeep) ----------------
-@action('downgrade_building', '【会改动游戏】Downgrade a building one tier - the planet view\'s DOWNGRADE button (e.g. factory_3 -> '
-        'factory_2: lower upkeep and output). The tool refuses a building without a lower tier and one the UI offers only '
-        'DESTROY for; the game checks the rest. Reads the building type back from a fresh save and sets `confirmed`',
+# ---------------- Downgrade a building (2026-12-23; minister 2430.09: cut factory_3 / foundry_3 upkeep) ----------------
+@action('downgrade_building', '【会改动游戏】Downgrade a building - the planet view\'s DOWNGRADE button. The game replaces it with the '
+        'BOTTOM of its upgrade chain (factory_3 -> factory_1, not factory_2; verified 2431) as a new building id, switched on, '
+        'and runs even while paused. The tool refuses a building without a lower tier, the capitals (unverified target) and '
+        'one the UI offers only DESTROY for; the game checks the rest. Reads a fresh save: `confirmed`, `new_building_id`, '
+        '`type_now`, `enabled_now`',
         params={'planet_id': 'our planet id', 'building_id': 'building id (get_planet / strategic_resources consumers)',
                 'dry_run': 'validate only, default false'},
         skip_verify_if=lambda ctx, *a, **k: True)  # own read-back below (no 'buildings' fact group)
@@ -1236,16 +1251,18 @@ def _downgrade_building(ctx, planet_id, building_id, dry_run: bool = False) -> d
     if str(bid) not in cache:
         return {'ok': False, 'output': f'building {bid} is not on planet {pid} (its buildings: {", ".join(cache) or "none"})',
                 'dry_run': bool(dry_run)}
-    t = ((s._section('buildings') or {}).get(str(bid)) or {}).get('type')
-    # the UI's test (sub_4adb30): the type has an upgrade-from list; the game downgrades to an entry of it
+    old = (s._section('buildings') or {}).get(str(bid)) or {}
+    t = old.get('type')
+    # the UI's test (sub_4adb30): the type has an upgrade-from list; the game replaces it with the chain's root
+    # (factory_3 -> factory_1, verified 2431.04)
     lowers = sorted(a for a, tos in _building_upgrades(ctx.config.GAME_DIR).items() if t in tos)
     if not lowers:
         return {'ok': False, 'output': f'{t} has no lower tier (nothing upgrades into it) - the planet view offers only destroy',
                 'from': t, 'dry_run': bool(dry_run)}
-    if len(lowers) > 1:  # only the capitals in 4.6.2; which entry the game picks is not verified
-        return {'ok': False, 'output': f'{t} has several lower tiers ({", ".join(lowers)}); which one the game picks is not '
-                                       'verified - use the planet view', 'from': t, 'dry_run': bool(dry_run)}
-    lower = lowers[0]
+    lower = _building_downgrades(ctx.config.GAME_DIR).get(t)
+    if lower is None:  # only the capitals in 4.6.2; which root the game picks is not verified
+        return {'ok': False, 'output': f'{t} has several lower tiers in its chain (below it: {", ".join(lowers)}); which one the '
+                                       'game picks is not verified - use the planet view', 'from': t, 'dry_run': bool(dry_run)}
     pipe = ctx.pipe()
     r = pipe.request('building_downgrade', colony_id=int(col), building_id=bid, dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'from': t, 'downgrade_to': lower, 'dry_run': bool(dry_run)}
@@ -1257,11 +1274,22 @@ def _downgrade_building(ctx, planet_id, building_id, dry_run: bool = False) -> d
     import time
     time.sleep(0.5)
     s2 = ctx.snapshot(0)
-    now = ((s2._section('buildings') or {}).get(str(bid)) or {}).get('type')
-    out['type_now'] = now
-    out['confirmed'] = now == lower
+    B2 = s2._section('buildings') or {}
+    rec = B2.get(str(bid)) or {}
+    # the game marks the old building killed=yes and builds the root type as a NEW id in the same slot (position)
+    cache2 = [str(x) for x in _as_list_any(((s2._section('colony') or {}).get(str(col)) or {}).get('buildings_cache'))]
+    fresh = [b for b in cache2 if b not in cache and (B2.get(b) or {}).get('killed') != 'yes']
+    same_slot = [b for b in fresh if str((B2.get(b) or {}).get('position')) == str(old.get('position'))]
+    new = (same_slot or fresh or [None])[0]
+    nrec = B2.get(new) or {} if new else {}
+    out['old_killed'] = rec.get('killed') == 'yes' or not rec
+    out['new_building_id'] = int(new) if new else None
+    out['type_now'] = nrec.get('type') if new else rec.get('type')
+    out['enabled_now'] = (nrec.get('disabled') != 'yes') if new else None
+    out['confirmed'] = bool(out['old_killed'] and new and nrec.get('type') == lower)
     if not out['confirmed']:
-        out['warning'] = f'building {bid} reads {now!r} in a fresh save (expected {lower}) - check before sending again'
+        out['warning'] = (f'fresh save: building {bid} killed={out["old_killed"]}, replacement {new} is '
+                          f'{out["type_now"]!r} (expected {lower}) - check get_planet before sending again')
     return out
 
 

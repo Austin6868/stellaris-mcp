@@ -3353,3 +3353,11 @@ here is verified in game yet.
   accepted by the game's validator for two disabled factory_3 (flags=2): planet 3 / building 1312 (colony 2264924160) and
   planet 409 / building 16778440 (colony 58), both to factory_2. A real downgrade is the minister's; still unverified: the executed
   type change and whether the disabled flag survives it.
+- 2026-12-23, verified live (the minister's two real sends, dump of 2431.04.13): the game does NOT drop one tier. It kills the
+  old record (`killed=yes`, same id) and builds the ROOT of the upgrade chain as a NEW building id in the same `position`:
+  factory_3 -> building_factory_1 on both colonies (Earth: new id 33556301, pos 0; planet 409: new id 1896, pos 3), absent
+  from the 2431.01.01 autosave. The new building has no disabled flag (it is switched on again). It executed while the game was
+  paused. The tool's earlier "one tier" claim (factory_3 -> factory_2) was wrong: `_building_downgrades` now maps a type to its
+  chain root and leaves out branching chains (the capitals); the action reads the replacement back (`old_killed`,
+  `new_building_id`, `type_now`, `enabled_now`; `confirmed` = old killed and the new type is the root). strategic_report's
+  downgrade savings use the root too. To reach a middle tier: downgrade, then upgrade normally.

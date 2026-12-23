@@ -205,5 +205,5 @@ def _strategic_report(ctx, max_age_s: float = 120) -> dict:
                               'buildings_upkeep_budget': round(_f_float(exp.get(r)), 1)} for r in STRATEGIC_RES},
             'consumers': consumers(s), 'deposits': deposits(ctx, s), 'producer_buildings': producer_buildings(s),
             'market': market_state(s),
-            'note': 'downgrade = run_action downgrade_building {planet_id, building_id} (the planet view button, one tier) - check the output loss first; '
+            'note': 'downgrade = run_action downgrade_building {planet_id, building_id} (the planet view button; it drops to the BOTTOM of the chain, e.g. factory_3 -> factory_1 = downgrade_to) - check the output loss first; '
                     'market recovery assumes linear decay toward base (define comments), not measured'}

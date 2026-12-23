@@ -1062,16 +1062,17 @@ def test_building_downgrade_names_a_lower_tier_and_sends_the_colony_id(monkeypat
     from stellaris_mcp import actions_planets as AP
 
     class Snap:
-        def __init__(self, btype):
-            self.btype = btype
+        def __init__(self, btype, cache=('5', '6'), extra=None):
+            self.btype, self.cache, self.extra = btype, list(cache), extra or {}
 
         def player_country_id(self):
             return 0
 
         def _section(self, name):
             return {'planets': {'planet': {'12': {'owner': 0, 'colony': 77}}},
-                    'colony': {'77': {'buildings_cache': ['5', '6']}},
-                    'buildings': {'5': {'type': self.btype}, '6': {'type': 'building_capital'}}}.get(name)
+                    'colony': {'77': {'buildings_cache': self.cache}},
+                    'buildings': {'5': {'type': self.btype, 'position': '2', 'disabled': 'yes'},
+                                  '6': {'type': 'building_capital'}, **self.extra}}.get(name)
 
     sent = []
 
@@ -1080,9 +1081,14 @@ def test_building_downgrade_names_a_lower_tier_and_sends_the_colony_id(monkeypat
             sent.append((op, kw))
             return {'ok': True, 'game_ok': True, 'output': 'posted'}
 
-    snaps = [Snap('building_factory_3'), Snap('building_factory_2')]
+    # 2431.04, live: the game kills the old building and builds the chain ROOT (factory_1, not factory_2) as a new id in
+    # the same slot, switched on even when the old one was off
+    done = Snap('building_factory_3', cache=('6', '9', '40'),
+                extra={'5': {'type': 'building_factory_3', 'killed': 'yes'}, '9': {'type': 'building_mine'},
+                       '40': {'type': 'building_factory_1', 'position': '2'}})
+    snaps = [Snap('building_factory_3'), done]
     ctx = SimpleNamespace(snapshot=lambda age: snaps[0] if age else snaps[1], pipe=Pipe, config=SimpleNamespace(GAME_DIR=None))
-    ups = {'building_factory_2': ['building_factory_3']}
+    ups = {'building_factory_2': ['building_factory_3'], 'building_factory_1': ['building_factory_2']}
     monkeypatch.setattr(AP, '_building_upgrades', lambda _d: ups)
     monkeypatch.setattr('time.sleep', lambda _s: None)
     r = AP._downgrade_building(ctx, 12, 6)
@@ -1094,10 +1100,12 @@ def test_building_downgrade_names_a_lower_tier_and_sends_the_colony_id(monkeypat
     assert r['ok'] is False and 'not on planet' in r['output'] and not sent
     r = AP._downgrade_building(ctx, 12, 5)
     assert sent == [('building_downgrade', {'colony_id': 77, 'building_id': 5, 'dry_run': False})]
-    assert r['ok'] and r['confirmed'] and r['downgrade_to'] == 'building_factory_2'
-    snaps[1] = Snap('building_factory_3')  # the fresh save still shows the old tier
+    assert r['ok'] and r['confirmed'] and r['downgrade_to'] == 'building_factory_1', r
+    assert r['new_building_id'] == 40 and r['type_now'] == 'building_factory_1' and r['enabled_now'] is True
+    assert AP._building_downgrades(None)['building_factory_3'] == 'building_factory_1'
+    snaps[1] = Snap('building_factory_3')  # nothing happened: the old building is alive, no replacement
     r = AP._downgrade_building(ctx, 12, 5)
-    assert r['confirmed'] is False and 'warning' in r
+    assert r['confirmed'] is False and 'warning' in r and r['new_building_id'] is None
     emp = (ROOT / 'native' / 'src' / 'empire.cpp').read_text(encoding='utf-8')
     body = emp[emp.index('bool downgrade_building('):]
     assert 'flags & 1' in body[:body.index('bld_downgrade_raw(')], 'the core must refuse what the UI offers only DESTROY for'

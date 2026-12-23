@@ -27,16 +27,32 @@ STORE = ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'watchlist.json'
 KINDS = ('runway', 'stockpile', 'fleet', 'pact', 'situation', 'war', 'queued', 'peace')
 
 
-def load() -> list[dict]:
+def _read() -> dict:
     try:
-        return json.loads(STORE.read_text(encoding='utf-8')).get('items', [])
+        data = json.loads(STORE.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
     except (FileNotFoundError, ValueError):
-        return []
+        return {}
 
 
-def save(items: list[dict]) -> None:
+def load() -> list[dict]:
+    return _read().get('items', [])
+
+
+def _next_id(data: dict, items: list[dict]) -> int:
+    """Ids are never reused: a removed entry's id stays retired (2385 an old note about #308 hit a new #308)."""
+    try:
+        stored = int(data.get('next_id') or 0)
+    except (TypeError, ValueError):
+        stored = 0
+    return max([stored] + [int(i['id']) + 1 for i in items] + [1])
+
+
+def save(items: list[dict], next_id: int | None = None) -> None:
     STORE.parent.mkdir(parents=True, exist_ok=True)
-    STORE.write_text(json.dumps({'items': items}, ensure_ascii=False, indent=1), encoding='utf-8')
+    old = _read()
+    nid = max(next_id or 0, _next_id(old, items + list(old.get('items', []))))
+    STORE.write_text(json.dumps({'items': items, 'next_id': nid}, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
 def _parse_check(note: str, check: dict | str | None) -> tuple[str, dict | None, str | None]:
@@ -61,14 +77,15 @@ def _parse_check(note: str, check: dict | str | None) -> tuple[str, dict | None,
 
 def add(note: str, check: dict | str | None = None, until: str | None = None, game_date: str | None = None) -> dict:
     note, check, not_evaluated = _parse_check(note, check)
-    items = load()
-    nid = max([int(i['id']) for i in items] + [0]) + 1
+    data = _read()
+    items = data.get('items', [])
+    nid = _next_id(data, items)
     item = {'id': nid, 'note': str(note), 'check': check, 'added_date': game_date, 'added_at': time.strftime('%Y-%m-%d %H:%M'),
             'until': until}
     if not_evaluated:
         item['not_evaluated'] = not_evaluated
     items.append(item)
-    save(items)
+    save(items, nid + 1)
     return item
 
 

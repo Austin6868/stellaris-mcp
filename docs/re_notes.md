@@ -3258,3 +3258,48 @@ a design). The fog filter now allows `ships.<id>` for ships of our own fleets. U
 - refit_rows rows now carry from_role / to_role, target_outdated (target not in our design list) and
   current_upgrade_design_id / current_upgrade_role (when the ship's upgrade field differs from the order's target).
 - Inferred, not verified: why nothing was being built at 2374.07.01 (the minister may have re-issued; order_id 75).
+
+## 2026-12-23: minister gap 2375.04 - refit ships stay upgrade_waiting (static RE of 4.6.x; tool: refit_status estimate)
+Symptom: 2nd Fleet 727, three cruisers upgrade_waiting with build_queue_item none for months, fleet idle at Sol, shipyard
+queue empty, re-issuing the order changed nothing. VS = verified-static (exe read on disk), G = static guess; nothing
+here is verified in game yet.
+- Order layout (VS): per-ship array at order+0x30, count +0x3c, 0x28-byte entries; save writer e30e90: +8 ship,
+  +0xc upgrade_implementation, +0x14 build_queue_item, +0x18 status (0 none, 1 waiting, 2 upgrading, 3 done,
+  4 canceled), +0x20 value (int64, fixed point 1e5).
+- `value` (VS) = refit time in days, set once at order creation (dfb9a0 ctor -> dfd350 init: slot 0x58 time / slot 0x50,
+  which is 1.0 for this buildable); never updated and not a cost. Ineligible ships get status 0 there.
+- waiting -> build item (VS): order update dfbd70 (order vtable slot 0x68) calls sub_dfc050 once the fleet is at the
+  shipyard (order+0x61 / finished move sub-order: G). Per waiting ship it runs (a) shipyard valid and shipyard+0x4d == 0,
+  (b) CanBuild c1a720 (design / construction-type checks, refusal STARBASE_CANNOT_UPGRADE_CONSTRUCTION_TYPE), (c) the
+  resource gate sub_89e340. (a)/(b) failing drops the ship to upgrade_none for good; (c) failing changes nothing, the
+  ship is retried on the next update. Success: sub_89e550 queues the item, status 2. Upgrading ships whose item vanished
+  go back to waiting.
+- The resource gate (VS, compare meaning G): per ship, that ship's GROSS refit cost (refund not deducted, all
+  resources, x (1 + modifier 0xc5)) against the stockpile (country+0x2f40 vfunc 0xb8). Not a fleet total, no shipyard
+  capacity check; ships in array order, later ones see what is left (if charging happens at queue time: G). Only the UI
+  tooltip (f9b510 via c1b230) sums the fleet (FLEET_UPGRADE_CANT_AFFORD_NOW/EVER_TOOLTIP, MISSING_TREASURY).
+- Cost (VS): c13f50 -> dd0c80 -> dd0d30. A section whose template changes costs the full new section; added components
+  cost in full; removed parts fill refund pools x FLEET_UPGRADE_SECTION_COST_REFUND_MULT 0.75 / COMPONENT 0.90 (gated by
+  ship-size flags), refund clamped to <= cost (sub_8cf8f0). Each cost entry is raised to at least oldSize+0x2f8[i] (G).
+  c13f50 then multiplies cost and refund by (1 + modifier 0xc5), clamped <= 1.0 under a game-rule bit.
+  FLEET_UPGRADE_TIME_COST_MULT 0.5 is only in the time function c140b0: time = max(1, gross / full design cost) x build
+  time x 0.5.
+- SIGs (make_sig, unique in 4.6.x; not in signatures.h, no native op uses them yet):
+  - dfc050 `48 89 5C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8B EC 48 81 EC 80 00 00 00 4C 8B F9 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 48 8B 01 44 8B 40 40 41 8B C0 25 FF FF FF 00 3B 42 20 73 ?? 8B C8 48 03 C9 48 8B 42 18 48 8B 7C C8 08 48 85 FF 74 ??`
+  - dfbd70 `48 89 5C 24 20 48 89 54 24 10 55 56 57 48 8B EC 48 83 EC 50 48 8B D9 48 89 4D D0 48 8D 45 28 48 89 45 D8 80 79 61 00 0F 85`
+  - 89e340 `40 55 41 54 41 55 41 56 41 57 48 81 EC 90 00 00 00 48 8D 6C 24 20 48 89 9D A0 00 00 00 48 89 B5 A8 00 00 00 48 89 BD B0 00 00 00 49 8B F9 4D 8B F0 48 8B F2 48 8B D9 48 8B 01 FF 50 08 84 C0 0F 84 ?? ?? ?? ?? 80 7B 4D 00 0F 85`
+  - c13f50 `48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 41 57 48 83 EC 70 49 8B E9 49 8B F0 4C 8B 8C 24 A0 00 00 00 4C 8B C5 E8`
+  - dd0c80 `48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 48 8B 41 40 48 8B D9 48 83 C1 40 49 8B F9 49 8B F0 48 8B EA FF 90 90 00 00 00 4C 8B 15`
+  - dd0d30 `4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 90 01 00 00 48 8D 6C 24 20 48 89 9D B8 01 00 00 4D 8B F0 8B DA 48 8B F9 48 8B 81 18 05 00 00 48 81 C1 18 05 00 00 FF 50 10 48 63 97 44 0A 00 00 85 D2 78 ?? 3B 50 2C 7D ?? 4C 69 EA 10 01 00 00`
+  - 8cf8f0 `48 89 5C 24 08 48 8B 01 48 8B DA 4C 8B D1 4C 63 58 0C 4D 85 DB 7E ?? 33 C0 0F 1F 80 00 00 00 00 48 8B 0B`
+  - c140b0 `40 55 41 54 41 55 41 56 41 57 48 81 EC F0 00 00 00 48 8D 6C 24 30 48 89 9D F0 00 00 00 48 89 B5 F8 00 00 00 48 89 BD 00 01 00 00 4D 8B E1 4D 8B F8 8B DA 4C 8B E9 4C 8B 35`
+  - dfb9a0 `40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E1 48 81 EC 98 00 00 00 4C 63 B2 2C 03 00 00`
+- Tool (this commit): actions_combat.part_costs() (section / component base costs from the game files, file-local
+  @vars first) and actions_war.refit_gross_estimate(); refit_rows adds refit_cost_estimate + short_of to each waiting
+  row without a build item and waiting_for_resources to the fleet. Estimate leaves out modifier 0xc5 and the size
+  minimum. Dump 2376.10.01: 1,322 / 1,564 / 1,564 alloys needed vs 1,244 in stock (crystals 4.7 vs 73) - consistent
+  with the alloy gate. The 2372.06 ledger charge (42.56 alloys net) shows the charged figure is far lower (refund
+  netted, modifiers): G why.
+- Open TODO(RE): name of modifier 0xc5; what vfunc 0xb8 compares; when the cost is charged and the refund credited;
+  shipyard+0x4d; ship+0x510 bit 7; sub_dfd7b0 / order+0x61; update frequency; the ship-size bit-14 term (sub_c1ef00,
+  0x3396dd0).

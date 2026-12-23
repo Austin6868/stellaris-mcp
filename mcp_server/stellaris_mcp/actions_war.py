@@ -1026,8 +1026,10 @@ def refit_rows(s, fleet_id) -> dict | None:
         _, country = s.country(None)
         coll = (country or {}).get('ship_design_collection')
         collection = {str(x) for x in _as_list_any(coll.get('ship_design'))} if isinstance(coll, dict) else None
-    except Exception:  # noqa: BLE001 - a snapshot without our country only drops the outdated check
-        collection = None
+        res = (((country or {}).get('modules') or {}).get('standard_economy_module') or {}).get('resources') or {}
+        stock = {r: _f_float(v) for r, v in res.items() if not isinstance(v, (dict, list))}
+    except Exception:  # noqa: BLE001 - a snapshot without our country only drops the outdated / stock checks
+        collection, stock = None, {}
     for e in _as_list_any(o.get('status')):
         if not isinstance(e, dict):
             continue
@@ -1055,6 +1057,14 @@ def refit_rows(s, fleet_id) -> dict | None:
         if now_up not in ('4294967295', 'None', to):
             row['current_upgrade_design_id'] = _int_or(now_up)
             row['current_upgrade_role'] = (designs.get(now_up) or {}).get('role')
+        if st == 'upgrade_waiting' and row['build_queue_item'] is None:
+            # minister 2375.04: 3 cruisers waited for months, fleet idle at Sol, queue empty, the dry run accepted
+            est = refit_gross_estimate(s, cur, to)
+            if est is not None:
+                row['refit_cost_estimate'] = est
+                short = {r: {'need_about': v, 'stock': round(stock.get(r, 0.0), 1)} for r, v in est.items()
+                         if stock.get(r, 0.0) < v}
+                row['short_of'] = short
         rows.append(row)
     sb = (o.get('orbitable') or {}).get('starbase')
     mm = fleet.get('movement_manager') or {}
@@ -1063,7 +1073,9 @@ def refit_rows(s, fleet_id) -> dict | None:
     # the shipyard item only appears once the fleet is there, so only an idle fleet can be stalled
     en_route = state not in (None, 'move_idle')
     arrives = (mm.get('path') or {}).get('date') if en_route and isinstance(mm.get('path'), dict) else None
+    out_short = sorted({r for row in rows for r in (row.get('short_of') or {})})
     return {'fleet_id': int(fleet_id), 'starbase_id': int(sb) if str(sb).isdigit() else sb,
+            'waiting_for_resources': out_short,
             'shipyard_queue': int(queue) if queue.isdigit() else queue, 'can_reach': o.get('can_reach') == 'yes',
             'self_upgrading': o.get('self_upgrading') == 'yes', 'fleet_state': state,
             'en_route': en_route, 'arrives': arrives,
@@ -1072,6 +1084,41 @@ def refit_rows(s, fleet_id) -> dict | None:
             # ships still waiting have none
             'stalled': (not en_route) and any(r['status'] == 'upgrade_waiting' for r in rows)
                        and all(r['build_queue_item'] is None for r in rows if r['status'] != 'upgrade_done') and not in_queue}
+
+
+def refit_gross_estimate(s, from_design, to_design) -> dict | None:
+    """Base game-file cost of what one ship gains in a refit: every section whose template changes (matched by
+    position) at its full cost, plus every component the new design has more of than the old one. Static RE of
+    4.6.x (2026-12-23, sub_dd0d30): this gross cost, before the refund of the removed parts, is what the order
+    checks against the stockpile, per ship (sub_dfc050 -> sub_89e340). Not applied: the game's cost modifier
+    (x (1 + modifier 0xc5), name TODO(RE)) and a per-ship-size minimum, so it is an estimate. None when a design is
+    not in the snapshot."""
+    from collections import Counter
+
+    from . import actions_combat
+
+    def stage(did):
+        d = actions_combat._design(s, did)
+        if not d:
+            return None
+        st = (_as_list_any(d.get('growth_stages')) or [d])[0]
+        return st if isinstance(st, dict) else None
+
+    a, b = stage(from_design), stage(to_design)
+    if a is None or b is None:
+        return None
+    costs = actions_combat.part_costs()
+    sa = [x.get('template') for x in _as_list_any(a.get('section')) if isinstance(x, dict)]
+    sb = [x.get('template') for x in _as_list_any(b.get('section')) if isinstance(x, dict)]
+    changed = [t for i, t in enumerate(sb) if i >= len(sa) or sa[i] != t]
+    ca = Counter(actions_combat._design_components(actions_combat._design(s, from_design))[0])
+    cb = Counter(actions_combat._design_components(actions_combat._design(s, to_design))[0])
+    total: dict = {}
+    for kind, keys in (('section', changed), ('component', list((cb - ca).elements()))):
+        for k in keys:
+            for res, v in (costs[kind].get(k) or {}).items():
+                total[res] = total.get(res, 0.0) + v
+    return {r: round(v, 1) for r, v in total.items() if v}
 
 
 def pending_upgrades(s, fleet_id) -> int:
@@ -1118,11 +1165,19 @@ def _refit_status(ctx, fleet_id=None) -> dict:
                     'upgrade design but no refit order (never ordered, or the order ended without refitting them: '
                     'minister 2373.11, 2nd Fleet). upgrade_none = nothing to refit for that ship (only counted). '
                     'upgrade_waiting = the refit is due but the shipyard has no build item for it yet (normal while '
-                    'en_route: the item appears once the fleet is at the starbase). value: meaning not '
-                    'verified (TODO(RE); equal for ships of one design, maybe the refit cost). Several months stalled = the '
-                    'game is not starting the work: re-issue the order (move, then upgrade_fleet) and read this again a '
-                    'month later; per-ship detail also via query_gamestate ships.<ship_id>.'
-                    ' One shipyard item at a time per queue (dump 2374.10: 1 upgrading, 2 waiting) is normal, not a stall.'
+                    'en_route: the item appears once the fleet is at the starbase). value = that ship\'s refit time in '
+                    'days, set once when the order was given (static RE). How the game starts a refit (static RE of '
+                    '4.6.x, 2026-12-23, not seen in game): once the fleet is at the starbase it checks each waiting ship '
+                    'in turn and creates its shipyard item only when the stockpile covers THAT ship\'s full refit cost '
+                    '(the price of every part it gains, before the refund for the parts it loses; all resources). '
+                    'Until then the ship just keeps waiting - re-issuing the order does not help. A ship that fails '
+                    'the design checks instead drops to upgrade_none. refit_cost_estimate = that cost from the game '
+                    'files, WITHOUT the game\'s cost modifiers (techs / traditions that make ships cheaper), so the '
+                    'real figure is usually lower; short_of = resources below it now; waiting_for_resources = the '
+                    'union per fleet. The amount actually charged is lower again (refund netted). Per-ship detail '
+                    'also via query_gamestate ships.<ship_id>.'
+                    ' 1 upgrading + others waiting (dump 2374.10) is not a stall: the game handles the ships one '
+                    'after another, each against what is left in stock (no shipyard-capacity check at that step).'
                     ' target_outdated = the order refits to a design no longer in our design list (the auto-designer '
                     'replaced it); current_upgrade_design_id / current_upgrade_role = what the game would refit that ship '
                     'to now. The order keeps its old target: to get the current one, let it finish or re-issue '

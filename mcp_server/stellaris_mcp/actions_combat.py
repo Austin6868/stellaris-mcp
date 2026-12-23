@@ -120,6 +120,53 @@ def components() -> dict:
     return out
 
 
+def part_costs() -> dict:
+    """{'section': {key: {resource: cost}}, 'component': {...}} from resources.cost of the section / component
+    templates. @variables resolve file-local first (each section file has its own @section_cost: cruiser 240,
+    battleship 640), then global; a value that does not resolve to a number (scripted 'value:...') is left out and
+    the key listed in 'unresolved'. Base costs only: the game's cost modifiers are not applied."""
+    if 'part_costs' in _CACHE:
+        return _CACHE['part_costs']
+    import re
+
+    from . import config
+    from .clausewitz import parse_script
+    var_re = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    out = {'section': {}, 'component': {}, 'unresolved': []}
+    for folder, kind in (('section_templates', 'section'), ('component_templates', 'component')):
+        for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
+            raw = f.read_bytes()
+            local = {k: float(v) for k, v in var_re.findall(raw.decode('utf-8-sig', 'ignore'))}
+            try:
+                d = parse_script(raw)
+            except Exception:  # noqa: BLE001
+                continue
+            for _k, v in (d.items() if isinstance(d, dict) else ()):
+                for b in (v if isinstance(v, list) else [v]):
+                    if not isinstance(b, dict) or not isinstance(b.get('key'), str):
+                        continue
+                    cost = {}
+                    for rb in _as_list_any(b.get('resources')):
+                        for cb in (_as_list_any(rb.get('cost')) if isinstance(rb, dict) else ()):
+                            for res, x in (cb.items() if isinstance(cb, dict) else ()):
+                                if isinstance(x, (dict, list)):
+                                    continue
+                                if isinstance(x, str) and x.startswith('@'):
+                                    val = local.get(x, _variables().get(x))
+                                else:
+                                    try:
+                                        val = float(x)
+                                    except (TypeError, ValueError):
+                                        val = None
+                                if val is None:
+                                    out['unresolved'].append(b['key'])
+                                    continue
+                                cost[res] = cost.get(res, 0.0) + val
+                    out[kind][b['key']] = cost
+    _CACHE['part_costs'] = out
+    return out
+
+
 def size_evasion() -> dict:
     if 'size_evasion' in _CACHE:
         return _CACHE['size_evasion']

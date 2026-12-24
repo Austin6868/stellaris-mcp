@@ -3535,3 +3535,17 @@ here is verified in game yet.
 - Per-fleet bombardment stance: none to set in 4.x. `fleet.ground_support_stance` is a save field with no fleet button;
   `bombardment_status` used to print it as `stance` (default 'selective'), which read as a per-fleet setting. Rows now show
   `fleet_stance` and `save_ground_support_stance` and a fleets_note: the empire policy `orbital_bombardment` governs.
+
+### Update 2026-12-24 (minister 2458.03): the passive recipe is withdrawn
+- Verified live: `set_fleet_stance 727 passive`, then `move_fleet` 727 to Navi 310 - rc=1, dropped again; the fleet then held
+  no current order at all and stayed idle 55 days. So the stance is not the cause. `attack_fleet` 727 -> hostile fleet
+  83889471 (follow_order) moved it at once, via 29 towards enemy-held Furud 292.
+- Dump 2458.06.10: 727 has no combat opponents and no stuck record; Navi 310 is held by country 12 (at war) with starhold 41,
+  the lane 2-310 is direct (length 21); planet 63 has owner 12, controller 0. Why the game drops a move into Navi: TODO(RE).
+- `move_post_check` (4c019c1) always echoes `game_order` on a drop (order key or None, fleet_stance, order_id, state, target,
+  returns_to) and names attack_fleet / a move to a neighbouring system first as what worked; ALERT IDLE hint likewise.
+- Owner labels: `find_route` path rows used the controller as `owner` (`_route` returns `_system_controllers`: Avar 2 read UNE,
+  ours by occupation) while `list_invasion_targets` used `_system_owners` (CoM). Both now show the true owner as owner; the
+  occupier goes in `controller` (find_route) / `system_controller` (list_invasion_targets) only when it differs. Passability
+  still uses the controller.
+- Open, TODO(RE): does a passive fleet on follow_order engage on arrival (the minister sets aggressive after contact).

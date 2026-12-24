@@ -155,3 +155,18 @@ def test_the_hook_text_includes_the_merge_rule():
 def test_an_exemption_invalidates_the_hook_cache():
     src = (ROOT / 'tools' / 'watchlist.py').read_text(encoding='utf-8')
     assert '_merge_exempt_path()' in src.split('def _check_text', 1)[1].split('cache_file()', 1)[0]
+
+
+def test_own_and_federation_fleets_are_never_one_merge_group():
+    # minister 2454: the game refused merge_fleets [33555151, 150998267]: "You cannot merge your own fleets with Federation fleets."
+    fl = {'10': _fleet('A', '1', ships=('100',)), '11': _fleet('Fed', '1', ships=('110',)),
+          '12': _fleet('B', '1', ships=('120',)), '13': _fleet('Fed2', '1', ships=('130',)),
+          '14': _fleet('Main', '2', ships=('140',), power=1000)}  # the big fleet elsewhere: the four count as scattered
+    s = _snap(fl)
+    s.gs.data['ships'] = {i: {'ship_design_implementation': {'design': d}} for i, d in
+                          (('100', '1'), ('110', '2'), ('120', '1'), ('130', '2'), ('140', '1'))}
+    s.gs.data['ship_design'] = {'1': {}, '2': {'ship_owner_type': 'federation'}}
+    groups = {tuple(g['fleet_ids']): g['federation'] for g in actions_alerts.mergeable_fleets(s)['groups']}
+    assert groups == {(10, 12): False, (11, 13): True}
+    scat = {tuple(g['fleet_ids']) for g in actions_alerts.scattered_fleets(s)}
+    assert scat == {(10, 12), (11, 13)}

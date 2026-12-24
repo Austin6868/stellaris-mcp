@@ -30,8 +30,8 @@ def test_move_stall_flags_a_far_eta_and_a_short_path():
     from stellaris_mcp.gamestate import move_stall
     s = _stuck_snap()
     st = move_stall(s, '6')
-    assert st and st['length'] == 40 and st['days_left'] > 1400 and st['path_end'] == '2' and st['target'] == '3'
-    assert 'not at the target Brius' in st['why'] and 'move_wind_up' in st['why']
+    assert st and st['length'] == 100 and st['days_left'] > 1400 and st['path_end'] == '2' and st['target'] == '3'
+    assert 'ends at Mid and 1 more jump(s) to the target Brius' in st['why'] and 'move_wind_up' in st['why']
     assert move_stall(s, '8') is None and move_stall(s, '7') is None      # healthy journey (0.5 days / unit), idle fleet
 
 

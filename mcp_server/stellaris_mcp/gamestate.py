@@ -105,6 +105,34 @@ STALL_DAYS_PER_LENGTH = 10.0  # healthy journeys measure ~0.5-3 days per lane le
 # 0.11-0.14 days per sublight unit overall). Lane length alone flagged one-jump trips as stalled (minister 2450.12, 1st / 2nd Fleet).
 STALL_DAYS_PER_SUBLIGHT = 0.5
 STALL_MIN_DAYS = 120
+# A partial path (the save holds long trips in pieces, see move_stall) is extended to the target by the shortest lane route;
+# its sublight legs are unknown and counted as this much per jump (2451.11: 4112 sublight over 11 jumps).
+STALL_SUBLIGHT_PER_JUMP = 400.0
+
+
+def _lane_route(G: dict, src: str, dst: str) -> tuple | None:
+    """(lane length, jumps) of the shortest hyperlane route src -> dst (Dijkstra, no borders), or None."""
+    import heapq
+    src, dst = str(src), str(dst)
+    best, todo = {src: 0.0}, [(0.0, 0, src)]
+    while todo:
+        d, j, cur = heapq.heappop(todo)
+        if cur == dst:
+            return d, j
+        if d > best.get(cur, float('inf')):
+            continue
+        for h in _as_list((G.get(cur) or {}).get('hyperlane')):
+            if not isinstance(h, dict):
+                continue
+            try:
+                nd = d + float(h.get('length') or 0)
+            except (TypeError, ValueError):
+                continue
+            nxt = str(h.get('to'))
+            if nd < best.get(nxt, float('inf')):
+                best[nxt] = nd
+                heapq.heappush(todo, (nd, j + 1, nxt))
+    return None
 
 
 def _path_distances(mm: dict, G: dict) -> tuple:
@@ -148,8 +176,22 @@ def move_stall(s, fid) -> dict | None:
     left = _days_until(s.date, (mm.get('path') or {}).get('date'))
     if left is None or left < STALL_MIN_DAYS:
         return None
-    systems, length, sub = _path_distances(mm, s._section('galactic_object') or {})
+    G = s._section('galactic_object') or {}
+    systems, length, sub = _path_distances(mm, G)
     target = str((mm.get('target_coordinate') or {}).get('origin'))
+    end = systems[-1] if systems else None
+    partial = None
+    if length is not None and end and target not in ('4294967295', 'None') and end != target:
+        # minister 2454: 2nd Fleet 727 showed STALLED on a healthy long trip. The save holds long trips in pieces (dump
+        # 2454.08.19: 6 fleets in move_wind_up with a one-jump path to targets 5-17 jumps out) while path.date is for the
+        # whole trip: count the rest of the way by the shortest lane route; no route = lanes unknown.
+        rest = _lane_route(G, end, target)
+        if rest is None:
+            length = None
+        else:
+            partial = rest
+            length += rest[0]
+            sub += STALL_SUBLIGHT_PER_JUMP * rest[1]
     if length is None:
         if left < 720:
             return None  # lanes unknown: only a two-year eta counts as stalled
@@ -161,9 +203,10 @@ def move_stall(s, fid) -> dict | None:
     why = (f"the game's arrival date is {left} days away for {length:.0f} lane length + {sub:.0f} sublight distance (at most "
            f"{allowed:.0f} days expected; healthy trips take 0.5-3 days per lane unit + ~0.15 per sublight unit)"
            if allowed is not None else f"the game's arrival date is {left} days away")
-    end = systems[-1] if systems else None
     if end and target not in ('4294967295', 'None') and end != target:
-        why += f'; its path ends at {s._system_name(end) or end}, not at the target {s._system_name(target) or target}'
+        why += (f'; the saved path ends at {s._system_name(end) or end}'
+                + (f' and {partial[1]} more jump(s) to the target {s._system_name(target) or target} are counted'
+                   if partial else f', not at the target {s._system_name(target) or target}'))
     why += f" (state {mm.get('state')})"
     return {'why': why, 'days_left': left, 'length': length, 'sublight': round(sub), 'path_end': end, 'target': target}
 
@@ -182,6 +225,23 @@ def combat_opponents(f: dict, fleets: dict) -> tuple[list, list]:
             continue
         (live if isinstance(fleets.get(str(o)), dict) else gone).append(str(o))
     return live, gone
+
+
+def is_federation_fleet(f: dict, ships: dict, designs: dict) -> bool:
+    """True when every ship of the fleet uses a design with ship_owner_type = federation (a federation fleet).
+
+    Minister 2454: merge_fleets [33555151, 150998267] was refused by the game: "You cannot merge your own fleets with
+    Federation fleets." The fleet, its owned_fleets entry and its ships carry no owner / federation key; the design does.
+    Dump 2454.08.19: Typhoon, Tsunami, 100666675 and 150998267 are all-federation designs, our own fleets have none.
+    Verified on that one refusal; whether two federation fleets merge with each other is not tested (TODO(RE))."""
+    ids = _as_list((f or {}).get('ships'))
+    if not ids or not isinstance(ships, dict) or not isinstance(designs, dict):
+        return False
+    for i in ids:
+        d = str(((ships.get(str(i)) or {}).get('ship_design_implementation') or {}).get('design'))
+        if (designs.get(d) or {}).get('ship_owner_type') != 'federation':
+            return False
+    return True
 
 
 def missing_in_action(f: dict) -> dict | None:

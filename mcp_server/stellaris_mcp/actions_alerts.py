@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import actions_economy, actions_events, actions_fleets, actions_reports, actions_war
 from .actions_core import _as_list_any, _f_float, _system_controller, action
-from .gamestate import combat_opponents, fleet_arrival, missing_in_action
+from .gamestate import combat_opponents, fleet_arrival, is_federation_fleet, missing_in_action
 
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
@@ -2317,6 +2317,7 @@ def scattered_fleets(s) -> list:
     me = str(s.player_country_id())
     _, c = s.country(me)
     F = s._section('fleet') or {}
+    ships_sec, designs = s._section('ships') or {}, s._section('ship_design') or {}
     plan_of = actions_plans.fleet_steps()
     intentional = {str(k) for k in actions_fleets._load_leashes()} | {str(k) for k in actions_fleets._load_escorts()} | \
         {str(v) for v in actions_fleets._load_escorts().values()}
@@ -2332,6 +2333,7 @@ def scattered_fleets(s) -> list:
         mm = f.get('movement_manager') or {}
         sid = str((mm.get('coordinate') or {}).get('origin'))
         fleets.append({'fid': fid, 'f': f, 'cls': cls, 'sid': sid, 'power': _f_float(f.get('military_power')),
+                       'fed': is_federation_fleet(f, ships_sec, designs),
                        'ships': len(_as_list_any(f.get('ships'))),
                        'idle': not f.get('current_order') and str((mm.get('target_coordinate') or {}).get('origin')) in ('4294967295', 'None')})
     top = max((r['power'] for r in fleets if r['cls'] == 'shipclass_military'), default=0.0)
@@ -2342,14 +2344,16 @@ def scattered_fleets(s) -> list:
             continue
         if r['cls'] == 'shipclass_military' and (r['sid'] in big_in or (top and r['power'] >= SCATTER_SMALL_SHARE * top)):
             continue  # a big fleet, or small ones parked with a big fleet
-        groups.setdefault((r['sid'], r['cls']), []).append(r)
+        # minister 2454: the game refuses to merge our own fleets with federation fleets - never one hint for both
+        groups.setdefault((r['sid'], r['cls'], r['fed']), []).append(r)
     out = []
-    for (sid, cls), rs in groups.items():
+    for (sid, cls, fed), rs in groups.items():
         if cls == 'shipclass_transport' and len(rs) < 2:
             continue  # one idle transport fleet is a normal parking state; several small ones are the clutter
         kind = 'military' if cls == 'shipclass_military' else 'transport'
         ids = [int(r['fid']) for r in rs]
         out.append({'system': s._system_name(sid), 'system_id': int(sid) if sid.isdigit() else sid, 'class': kind,
+                    'federation': fed,
                     'fleets': [f"{render(r['f'].get('name')) or r['fid']} ({r['fid']}, {r['ships']} ships, power {r['power']:.0f})" for r in rs],
                     'fleet_ids': ids,
                     'hint': (f'merge_fleets {{fleet_ids: {ids}}}' if len(ids) > 1 else 'join it to a main fleet (move_fleet, then merge_fleets)')
@@ -2405,6 +2409,7 @@ def mergeable_fleets(s) -> dict:
     me = str(s.player_country_id())
     _, c = s.country(me)
     F = s._section('fleet') or {}
+    ships_sec, designs = s._section('ships') or {}, s._section('ship_design') or {}
     exempt = actions_fleets._load_merge_exempt()
     escorts = {str(k): str(v) for k, v in actions_fleets._load_escorts().items()}
     pending = set()
@@ -2429,10 +2434,12 @@ def mergeable_fleets(s) -> dict:
         tgt = None if tgt in _NOWHERE or tgt == sid and not f.get('current_order') else tgt
         rows.append({'fid': fid, 'f': f, 'cls': cls, 'sid': sid, 'tgt': tgt, 'order': _order_kind(f),
                      'escort': escorts.get(fid) if cls == 'shipclass_transport' else None,
+                     'fed': is_federation_fleet(f, ships_sec, designs),
                      'power': _f_float(f.get('military_power')), 'ships': len(_as_list_any(f.get('ships')))})
     by = {}
     for r in rows:
-        by.setdefault((r['sid'], r['cls'], r['tgt'], r['order'], r['escort']), []).append(r)
+        # minister 2454: "You cannot merge your own fleets with Federation fleets" - federation fleets are their own group
+        by.setdefault((r['sid'], r['cls'], r['tgt'], r['order'], r['escort'], r['fed']), []).append(r)
     sizes = None
     groups, transit = [], []
 
@@ -2440,12 +2447,12 @@ def mergeable_fleets(s) -> dict:
         return f"{render(r['f'].get('name')) or r['fid']} ({r['fid']}, {r['ships']} ships" + \
             (f", power {r['power']:.0f})" if r['cls'] == 'shipclass_military' else ')')
 
-    for (sid, cls, tgt, _order, _esc), rs in by.items():
+    for (sid, cls, tgt, _order, _esc, fed), rs in by.items():
         if len(rs) < 2:
             continue
         rs.sort(key=lambda r: (r['fid'] not in keep_first, -r['power'], -r['ships']))
         kind = 'military' if cls == 'shipclass_military' else 'transport'
-        g = {'system': s._system_name(sid), 'system_id': int(sid) if sid.isdigit() else sid, 'class': kind,
+        g = {'system': s._system_name(sid), 'system_id': int(sid) if sid.isdigit() else sid, 'class': kind, 'federation': fed,
              'moving_to': s._system_name(tgt) if tgt else None, 'moving_to_id': int(tgt) if tgt and tgt.isdigit() else None}
         if kind == 'military':
             if sizes is None:
@@ -2478,8 +2485,8 @@ def mergeable_fleets(s) -> dict:
     heading = {}
     for r in rows:
         if r['cls'] == 'shipclass_transport' and r['tgt'] and r['tgt'] != r['sid']:
-            heading.setdefault(r['tgt'], []).append(r)
-    for tgt, rs in heading.items():
+            heading.setdefault((r['tgt'], r['fed']), []).append(r)
+    for (tgt, _fed), rs in heading.items():
         if len({r['sid'] for r in rs}) < 2:
             continue  # all in one system: already a group above (or one fleet)
         ids = [int(r['fid']) for r in rs]

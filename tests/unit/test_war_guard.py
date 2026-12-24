@@ -284,6 +284,9 @@ def test_war_map_no_path_in_transit_and_path_ending_short(monkeypatch):
     monkeypatch.setattr(actions_war, '_fleet_in_transit', lambda f: f is nopath)
     assert wmap({'11': fleet(5, 10000), '14': nopath})['alerts'] == []  # between systems: not stuck
     monkeypatch.setattr(actions_war, '_fleet_in_transit', in_transit)
+    partial = wmap({'11': fleet(5, 10000), '14': fleet(1, 3000, dest=4, path_end=2)})  # 2-3-4 goes on: a partial path
+    assert partial['short_paths'] == [] and not any(x.startswith('PATH SHORT') for x in actions_war.war_map_lines(partial))
+    _dead_end_at(monkeypatch, '2')
     short = wmap({'11': fleet(5, 10000), '14': fleet(1, 3000, dest=4, path_end=2)})
     assert short['alerts'] == [] and short['short_paths'][0]['path_ends_at'] == 'Sys2(2)'
     assert any(x.startswith('PATH SHORT 14 ') for x in actions_war.war_map_lines(short))
@@ -302,7 +305,14 @@ def test_war_map_does_not_pick_a_stuck_fleet():
     assert any('(not picked: 11 stuck: no path)' in x for x in actions_war.war_map_lines(alone))
 
 
-def test_war_map_a_suggested_move_that_ends_short_is_not_suggested_again():
+def _dead_end_at(monkeypatch, sid):
+    """No route of ours goes on from system sid (a closed border behind it), the 2451 case: the path really ends short."""
+    route = actions_war._route
+    monkeypatch.setattr(actions_war, '_route', lambda s, a, b: (None, {}, {}) if str(a) == sid else route(s, a, b))
+
+
+def test_war_map_a_suggested_move_that_ends_short_is_not_suggested_again(monkeypatch):
+    _dead_end_at(monkeypatch, '2')
     # minister 2451: the same unreachable pick every snapshot. 15 (9000) is the weakest that wins on equal jumps.
     m1 = wmap({'11': fleet(5, 10000), '15': fleet(1, 9000)})
     assert m1['assignments'][0]['move_fleet'] == [{'fleet_id': 15, 'system_id': 3}]
@@ -518,3 +528,47 @@ def test_war_map_repair_line_only_for_uncommitted_unleashed_fleets(monkeypatch):
     assert line == ('REPAIR 13 13 40% at Sys4(4): idle, no starbase of ours here, nearest dock of ours Sys1(1) 2j '
                     '-> send_to_repair {fleet_id:13}')
     assert not any(a.startswith('REPAIR') for a in m.get('alerts', []))
+
+
+# ---------------- minister 2454: federation fleets, fleets fighting at the threat ----------------
+def _with_designs(s, fed_ships):
+    """Ships '<fid>01' per fleet; the ones in fed_ships use a federation design (ship_owner_type = federation)."""
+    F = s._section('fleet')
+    ships, designs = {}, {'1': {}, '2': {'ship_owner_type': 'federation'}}
+    for fid, f in F.items():
+        f['ships'] = [f'{fid}01']
+        ships[f'{fid}01'] = {'ship_design_implementation': {'design': '2' if fid in fed_ships else '1'}}
+    sec = {'ships': ships, 'ship_design': designs}
+    old = s._section
+    s._section = lambda k: sec[k] if k in sec else old(k)
+    return s
+
+
+def test_is_federation_fleet_reads_the_design_owner_type():
+    s = _with_designs(snap({'11': fleet(5, 4000), '12': fleet(1, 4000)}), {'12'})
+    F = s._section('fleet')
+    assert gamestate.is_federation_fleet(F['12'], s._section('ships'), s._section('ship_design'))
+    assert not gamestate.is_federation_fleet(F['11'], s._section('ships'), s._section('ship_design'))
+    assert not gamestate.is_federation_fleet({'ships': []}, s._section('ships'), s._section('ship_design'))
+
+
+def test_war_map_combine_never_merges_own_with_federation_fleets():
+    s = _with_designs(snap({'11': fleet(5, 4000), '12': fleet(1, 4000)}), {'12'})
+    a = actions_war.war_map_of(s, WAR, {}, None)['assignments'][0]
+    assert a['status'] == 'combine'
+    assert not any(st['action'] == 'merge_fleets' for st in a['rally']['then'])  # one own + one federation: no merge
+    assert 'then together at' in actions_war.war_map_lines(actions_war.war_map_of(s, WAR, {}, None))[0]
+    s = _with_designs(snap({'11': fleet(5, 2000), '13': fleet(5, 2000), '12': fleet(1, 2000), '14': fleet(1, 2000)}),
+                      {'12', '14'})
+    a = actions_war.war_map_of(s, WAR, {}, None)['assignments'][0]
+    merges = sorted(sorted(st['fleet_ids']) for st in a['rally']['then'] if st['action'] == 'merge_fleets')
+    assert merges == [[11, 13], [12, 14]] and 'merge separately' in a['note']
+
+
+def test_war_map_a_fleet_fighting_at_the_threat_answers_it():
+    # minister 2454: 11 was already in battle at 3 and war_map sent 12 as well
+    fighting = fleet(3, 10000)
+    fighting['combat'] = {'in_combat_with': [{'fleet': '21'}]}
+    m = wmap({'11': fighting, '12': fleet(1, 9000)})
+    a = m['assignments'][0]
+    assert a['status'] == 'answered' and a['move_fleet'] == [] and [f['fleet_id'] for f in a['fleets']] == [11]

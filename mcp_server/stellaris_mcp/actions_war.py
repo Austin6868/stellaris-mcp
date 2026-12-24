@@ -3431,7 +3431,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     from collections import deque
 
     from . import actions_combat
-    from .gamestate import fleet_arrival, missing_in_action, move_stall
+    from .gamestate import fleet_arrival, is_federation_fleet, missing_in_action, move_stall
     from .localisation import render
     ws = ws if isinstance(ws, dict) else war_status_of(s)
     leashes = actions_fleets._load_leashes() if leashes is None else leashes
@@ -3464,6 +3464,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         return max(0, _date_days(b) - _date_days(a)) if a and b else None
 
     _, c = s.country(me)
+    ships_sec, designs = s._section('ships') or {}, s._section('ship_design') or {}
     mine = []
     for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
@@ -3477,7 +3478,8 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         mx = sum((h or {}).get(k + '_max') or 0 for k in ('hull', 'armor', 'shields'))
         cond = round(100 * sum((h or {}).get(k) or 0 for k in ('hull', 'armor', 'shields')) / mx) if mx else None
         mine.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': p, 'at': _fleet_at(f), 'dest': _fleet_dest(f),
-                     'combat': _fleet_in_combat(f, F), 'stale': _stale_combat(f, F), 'leashed': fid in leashes, 'condition_pct': cond, 'f': f})
+                     'combat': _fleet_in_combat(f, F), 'stale': _stale_combat(f, F), 'leashed': fid in leashes, 'condition_pct': cond,
+                     'fed': is_federation_fleet(f, ships_sec, designs), 'f': f})
     ok = _passable(s)  # minister 2451: jumps through closed borders made a fleet that cannot get there the 'nearest'
     dist = {m['id']: _jumps_from(G, m['at'], ok) if m['at'] else {} for m in mine}
     strong = [m for m in mine if m['power'] >= GUARD_STRONG]
@@ -3547,7 +3549,10 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                                      "but the game holds no path for it: check find_route, then re-issue move_fleet")
             move_since.pop(m['id'], None)
             continue
-        if m['path_end'] != m['dest']:
+        # minister 2454 (Tsunami / 2nd Fleet): the save holds long trips in pieces - dump 2454.08.19 had 6 fleets in
+        # move_wind_up with a one-jump path to targets 5-17 jumps out and path.date for the whole trip. A short path is only
+        # news when no route goes on from its end to the target (closed borders).
+        if m['path_end'] != m['dest'] and _route(s, m['path_end'], m['dest'])[0] is None:
             m['path_ends_short'] = m['path_end']
             out['short_paths'].append({'fleet_id': int(m['id']), 'name': m['name'], 'at': name(m['at']),
                                        'destination': name(m['dest']), 'path_ends_at': name(m['path_end'])})
@@ -3658,7 +3663,9 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         bad = [m for m in free if f"{m['id']}>{sid}" in bad_route and m['at'] != sid]
         free = [m for m in free if m not in bad]
         reach = {sid} | nbrs(sid)
-        heading = [m for m in free if m['at'] == sid or m['dest'] in reach]
+        # minister 2454: our fleets already fighting AT the threat are its answer (they got a second SEND before); no move for them
+        fighting = [m for m in mine if m['combat'] and m['at'] == sid and m['id'] not in used and not m['leashed']]
+        heading = fighting + [m for m in free if m['at'] == sid or m['dest'] in reach]
         # a fleet that is stuck / stalled / has no path keeps its place when already on the way, but is no new pick
         stuck = [m for m in free if m not in heading and m['stuck']]
         free = [m for m in free if m not in stuck]
@@ -3716,16 +3723,21 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         if status == 'combine':
             # minister 2449: fleets 6-11 jumps away sent straight at the target arrive one at a time and die one at a time.
             # Gather first: the safe system <= 2 jumps from the target that the slowest-to-arrive fleet reaches soonest.
-            rally, rally_d = _war_map_rally(G, sid, pick, dist, set(groups), held_by_hostile, ours)
+            gather = [m for m in pick if m not in fighting]  # a fleet in battle at the target stays there
+            rally, rally_d = _war_map_rally(G, sid, gather, dist, set(groups), held_by_hostile, ours) if gather else (None, None)
             if rally:
+                # minister 2454: the game refuses to merge our own fleets with federation fleets: one merge per kind
+                merges = [[int(m['id']) for m in gather if m['fed'] == fed] for fed in (False, True)]
+                then = [{'action': 'merge_fleets', 'fleet_ids': ids} for ids in merges if len(ids) > 1]
                 a['rally'] = {'system_id': int(rally), 'system': s._system_name(rally), 'jumps_to_target': rally_d,
-                              'slowest_arrival_jumps': max(dist[m['id']][rally] for m in pick),
-                              'then': [{'action': 'merge_fleets', 'fleet_ids': [int(m['id']) for m in pick]},
-                                       {'action': 'move_fleet', 'system_id': int(sid)}]}
-                a['move_fleet'] = [{'fleet_id': int(m['id']), 'system_id': int(rally)} for m in pick
+                              'slowest_arrival_jumps': max(dist[m['id']][rally] for m in gather),
+                              'then': then + [{'action': 'move_fleet', 'system_id': int(sid)}]}
+                a['move_fleet'] = [{'fleet_id': int(m['id']), 'system_id': int(rally)} for m in gather
                                    if m['at'] != rally and m['dest'] != rally]
                 a['note'] = (f"gather at {a['rally']['system']}({rally}) first (fleets arriving one by one get beaten one by one), "
-                             'then merge_fleets and move to the target')
+                             + ('then merge_fleets and move to the target' if then else 'then move to the target together')
+                             + ('; own and federation fleets merge separately (the game refuses a mixed merge)'
+                                if all(merges) else ''))
             else:
                 a['note'] = 'no safe rally system within 2 jumps: the fleets arrive one by one - consider holding back'
         far = max((dist[m['id']][sid] for m in pick if m not in heading), default=0)
@@ -3828,7 +3840,11 @@ def _war_map_reassign(s, assignments: list, mine: list, dist: dict, holder: dict
             o['move_fleet'] = [x for x in o['move_fleet'] if str(x['fleet_id']) != fid]
             o['our_power'] = round(sum(x['power'] for x in o['fleets']))
             if o.get('rally'):
-                o['rally']['then'][0]['fleet_ids'] = [x for x in o['rally']['then'][0]['fleet_ids'] if str(x) != fid]
+                for st in o['rally']['then']:
+                    if st.get('action') == 'merge_fleets':
+                        st['fleet_ids'] = [x for x in st['fleet_ids'] if str(x) != fid]
+                o['rally']['then'] = [st for st in o['rally']['then']
+                                      if st.get('action') != 'merge_fleets' or len(st['fleet_ids']) > 1]
             o.setdefault('released', []).append({'fleet_id': int(fid), 'to_system_id': a['system_id'], 'to_system': a['system']})
             if o['status'] in ('answered', 'send', 'combine') and o['our_power'] < need_of(o):
                 o['status'] = 'outmatched'
@@ -3883,8 +3899,9 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         fl = ', '.join(f"{x['fleet_id']}({x['power']}, {x['jumps']}j)" for x in a['fleets']) or 'none free'
         orders = ' '.join(f"move_fleet {{fleet_id:{o['fleet_id']}, system_id:{o['system_id']}}}" for o in a['move_fleet'])
         rally = a.get('rally')
-        then = (f"; then merge_fleets {{fleet_ids:{rally['then'][0]['fleet_ids']}}} at {rally['system']}({rally['system_id']}) and "
-                f"move_fleet to {a['system_id']}") if rally else ''
+        merges = [st['fleet_ids'] for st in (rally or {}).get('then', []) if st.get('action') == 'merge_fleets']
+        then = (f"; then {' + '.join(f'merge_fleets {{fleet_ids:{ids}}}' for ids in merges) or 'together'} at "
+                f"{rally['system']}({rally['system_id']}) and move_fleet to {a['system_id']}") if rally else ''
         if a['status'] == 'combine' and not rally:
             then = '; no safe rally within 2 jumps: they arrive one by one'
         far = f" FAR {a['far_jumps']}j" if a.get('far_jumps') else ''
@@ -3902,7 +3919,7 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         lines.append(f"{a['status'].upper()}{far} {where}: {fl}" + (f" -> {orders}" if orders else '') + then)
     for p in (m.get('short_paths') or [])[:3]:  # not an alert either
         lines.append(f"PATH SHORT {p['fleet_id']} {p['name']} at {p['at']} ordered to {p['destination']}: the game's path ends at "
-                     f"{p['path_ends_at']} (closed border / blocked?) - check find_route")
+                     f"{p['path_ends_at']} and no route of ours goes on from there (closed border?) - check find_route")
     for r in (m.get('repair') or [])[:3]:  # not an alert: war_loop does not stop on these
         dock = r.get('nearest_repair_dock')
         to = (f", nearest dock of ours {dock['system']}({dock['system_id']}) {dock['jumps']}j" if dock

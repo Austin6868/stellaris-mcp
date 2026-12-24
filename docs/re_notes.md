@@ -3414,7 +3414,7 @@ here is verified in game yet.
   Tendor sends flagged FAR 18 / 20 / 26. Jumps still ignore closed borders (find_route for the real path).
 
 ### 2026-12-24 Repair: the starbase rule, stuck combat records, send_to_repair; STALLED counts sublight (minister 2450.12)
-- Repair rule (verified, `common/defines` / `00_rules.txt:1559` `can_orbitable_repair_ships`): a starbase repairs at
+- Repair rule (verified, `common/game_rules/00_rules.txt:1559` `can_orbitable_repair_ships`): a starbase repairs at
   starport level or above, or as citadel / juggernaut / mercenary enclave / arkship, or with module
   `waystation_repair_bay`, and only while its station is not disabled (save: the station ship has `disabled = yes`).
   Outposts never repair. Mega shipyards also repair (not modelled). `actions_combat._starbase_docks` applies it

@@ -3684,3 +3684,26 @@ here is verified in game yet.
   than the grace period are skipped. It replaces `monthly_trade_not_filled` / `_alternating` for that row (no duplicate).
   Logic in `actions_alerts.strategic_buy_short_text`. Unit-tested only (tests/unit/test_leader_trade_advice.py); no live hit yet.
 - Still open: leader-pool alert dedupe and the trade part-fill reason, waiting for the minister's example.
+
+## 2026-12-24 minister 2461-2468 batch: hold broken, bombard order, dropped moves, trade budget, war_loop stops (912617e)
+All unit-tested only; no live hit yet.
+- war_map `ALERT HOLD BROKEN <fid> <name> at <sys>: <why>`: a `fleet_hold` entry that carries `system_id` is broken when
+  the fleet is elsewhere and neither heading there nor in combat, or is there without an `orbit_planet_order` on a planet of
+  that system (`galactic_object[sys].planet`). A broken hold no longer silences IDLE FLEET / NOT BOMBARDING; memory
+  `hold_broken_alerted` (`fid@system`, 30 d re-alert). Holds without `system_id` (older entries) are never broken.
+  `fleet_roster` hold dict gains `broken`. Logic: `actions_war.hold_broken`, `_war_map_hold_broken`.
+- NOT BOMBARDING skips a fleet only when `actions_alerts.bombard_order_planets(current_order)` hits an enemy colony in the
+  system; a plain orbit / idle stay is reported ("in orbit of X without an orbit_planet_order"). BOMBARD STALLED rows carry
+  `bombard_order`; the line names the missing order and the remedy (`move_fleet {fleet_id, planet_id}`).
+- move_fleet records dropped moves in local `moves_dropped.json` (`actions_fleets.dropped_moves(fid, date)`) and returns a
+  `suggested_move` hint; enemy_targets (fleet_id route) ranks rows with `move_dropped_recently` after undropped ones
+  (sort: occupied_by_us, dropped, jumps, id). Learns only from moves made after this deploy.
+- Claim spend check: `actions_core._POST_CHECKS['claim_spent'] = ('actions_war', 'claim_spent_post_check')` (registration
+  moved out of actions_war).
+- Market: `list_monthly_trades.buy_budget` (`actions_market.monthly_buy_budget`: buys vs trade value, `short` True/None,
+  projected trade net); orders added within the grace period go to `new_orders_pending`, not `unfilled` (they wait for the
+  next 1st, `next_first`; inferred, not read from game code). Lot sizes verified: minerals 100, alloys 25, consumer_goods 50;
+  energy / food 100 per older notes, unverified (`lot_size_note`).
+- war_loop STOP prints `also due (N):` with every other due ALERT line (`war_watch.due_alert_lines`, capped); war_watch keeps
+  an answered threat quiet only while it stays put and war_map still assigns the answer (`_answered_hold`, `_answer_gone`).
+- Per-prompt hook governor line made stable (`stable_governor_line`); leader_vacancies keeps the figures.

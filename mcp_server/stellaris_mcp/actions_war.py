@@ -2790,6 +2790,10 @@ def update_invasions(s, tracked: dict, battles: list, vision: set) -> dict:
     names = s.countries()
     from .localisation import render
     for k, e in list(out.items()):
+        if e.get('ended') and e.get('result') == 'never_landed' and k not in live and \
+                now - _date_days(e['started']) <= INVASION_ORDER_MAX_DAYS and _invasion_still_under_way(s, k, now):
+            for x in ('result', 'ended', 'owner_after', 'controller_after', 'owner_after_name', 'controller_after_name'):
+                e.pop(x, None)  # marked before the fleet-order check existed (TF22 Euterpe 2470.02): pending again
         if e.get('ended'):
             if now - _date_days(e['ended']) > 3 * INVASION_SHOW_DAYS:
                 del out[k]

@@ -229,3 +229,12 @@ def test_queued_land_order_alone_or_an_orbit_without_a_date_counts_and_other_pla
     elsewhere = {'current_order': {'orbit_planet_order': {'orbitable': {'planet': 99}}}}
     assert actions_war.update_invasions(_with_fleet(_snap({}, date='2348.08.15'), elsewhere),
                                         _landing(), [], {'7'})['42']['result'] == 'never_landed'
+
+
+def test_a_never_landed_entry_is_reopened_while_a_fleet_is_still_under_way():
+    t = actions_war.update_invasions(_snap({}, date='2348.08.15'), _landing(), [], {'7'})
+    assert t['42']['result'] == 'never_landed'
+    tf = {'current_order': {'orbit_planet_order': {'orbitable': {'planet': 42}}},
+          'movement_manager': {'state': 'move_wind_up', 'path': {'date': '2348.09.10'}}}
+    e = actions_war.update_invasions(_with_fleet(_snap({}, date='2348.08.20'), tf), t, [], {'7'})['42']
+    assert 'result' not in e and 'ended' not in e

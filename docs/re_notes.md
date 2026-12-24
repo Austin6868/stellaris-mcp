@@ -3814,3 +3814,18 @@ All unit-tested only; no live hit yet.
 
 ## 2026-12-24 dangerous research guard (minister 2480.08)
 Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_drive_1 ran to 75%). get_research now marks dangerous rows (from common/technology is_dangerous via _tech_defs) and lists dangerous_now [{area, tech, position, auto_research, progress_pct}]; tick WARN + alert, watchlist kind dangerous_research, set/switch_research refuse without allow_dangerous. Verified live 2481.04.02: the jump drive option carries dangerous:true.
+
+## 2026-12-24 shipyard colony ships, parallel builds, shipyard_cancel (minister 2497.05)
+- Verified (dump 2497.06-2497.10): a colony ship in a starbase shipyard queue is
+  `buildable_colony_ship{ship_design_implementation{design}, orbitable{starbase}, colonization_data{species}}`,
+  progress_needed 360; progress ran ~1.07/day (31.9 at 05.01 -> 78.1 at 06.13).
+- Verified: the queue entry carries `simultaneous` (Sol shipyard queue: '2'); Saphiban (4 shipyard modules) reports 4.
+  Fallback when absent: count of `shipyard` values in the starbase `modules` dict, minimum 1.
+- Verified: `country.modules.standard_expansion_module.expansion_list` entries hold target_planet,
+  construction_queue and construction_queue_item - this is why `colonize` refuses a planet with a queued ship
+  ("already in expansion plan"). `galaxy.victory_year='300'` -> game end 2500.01.01.
+- Verified live 2497.10: `shipyard_cancel` dry run (queue_item move=remove) accepted for Sol item 2399141975.
+  Static-only / unverified: that the real remove also drops the expansion_list entry so the planet can be
+  colonized again from another yard; first real cancel by the minister settles it.
+- Tools: shipyard_queue colony rows + eta_days (slot scheduling at 1 progress/day) + after_game_end;
+  colonize without starbase_id picks the soonest-ETA shipyard (c76ddfa).

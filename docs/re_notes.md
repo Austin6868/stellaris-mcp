@@ -3555,3 +3555,20 @@ here is verified in game yet.
   orbit-0 star in both (Navi 185 pc_b_star, Almach 342 pc_g_star, both controller 12); no megastructure / bypass in either;
   flags alike. Navi-specific cause still TODO(RE). Passive follow_order engagement still untested (727 went aggressive
   before contact; the follow order survived the stance change).
+
+### 2026-12-24 Transport route-danger guard (emperor 2458.12.23: TF21 / TF22 routed Rasalas -> Fuelia onto Werewolf 6.3k)
+- Built (65afc2b, 8a11839): `actions_war.transport_route_danger` for `route_guarded` fleets (shipclass_transport, or
+  military < ROUTE_WEAK_POWER 1000). A path system (start excluded) is dangerous for (a) a visible hostile warfleet in it,
+  (b) a neighbour holding an at-war empire's warfleet stronger than our cover there, or (c) control by a country at war with us
+  and no cover. An escort clears everything: our warfleet >= 1000 at the same start with the same destination, or attack_fleet
+  following our own warfleet. Starting in danger = escape: (b) dropped. It returns a staging system (last own safe system
+  before the first danger, else the nearest own safe one) and an escort (strongest own warfleet within 8 jumps of staging).
+  Wired in move_fleet / park_fleet / attack_fleet (target ignored when not stronger) / land_armies; force=true warns.
+  embark_armies refuses with a hostile warfleet in the spawn system. war_map: ALERT TRANSPORT DANGER for guarded fleets already
+  moving (rest of save path.node from `at`, extended by _route); war_loop stops, the hook shows it.
+- Verified live 2458.12.23: move_fleet 318769837 (TF22) Alpha Centauri -> Avar dry_run was refused before any pipe call:
+  Rasalas (b), Fuelia (a), Hoedus (b), all Werewolf 83889471; staging Bidiza 299, escort Tsunami 251661517.
+  war_map alerted three weak warfleets (50332321, 134219687, 134220014) en route to Aesir via Fuelia.
+- Save fact: movement_manager path.node lists a system more than once (Rasalas twice in a row); dedupe before per-system logic.
+- Known: a forced transport re-alerts on every war_map / war_loop step until it is out of danger. Positions come from the
+  snapshot, so an escort ordered seconds earlier only counts after a fresh snapshot.

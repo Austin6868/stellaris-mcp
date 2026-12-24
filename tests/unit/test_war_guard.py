@@ -82,6 +82,27 @@ def test_strong_enough_fleet_ordered_to_a_neighbour_answers_the_raid():
     assert g['alerts'] == []  # 11 moves (no a), nothing is unanswered (no d)
 
 
+def test_a_group_gathering_within_two_jumps_answers_the_raid_together():
+    # minister 2449: war_map COMBINE sent Tsunami to a rally 2 jumps out; war_guard still called the target unanswered
+    # and flagged the travelling fleet as "abroad". 11 (3000) -> 4 and 14 (2500) -> 5: neither alone beats 5000.
+    g = guard(dict(BASE, **{'11': fleet(6, 3000, dest=4), '14': fleet(7, 2500, dest=5)}))
+    assert not any(a.startswith('ALERT Sys3(3)') for a in g['alerts'])
+    line = [x for x in g['info'] if x.startswith('Sys3(3) answered by a gathering group')]
+    assert len(line) == 1 and '11 (3000) heading to Sys4(4)' in line[0] and '14 (2500) heading to Sys5(5)' in line[0]
+    assert '12 (3000)' not in line[0]  # 12 goes into the hostile-held 2: not part of the group
+    assert not any(a.startswith(('ALERT fleet 11 ', 'ALERT fleet 14 ')) for a in g['alerts'])
+    assert g['alerts'] == []
+
+
+def test_a_gathering_group_too_weak_or_all_arrived_and_idle_does_not_answer():
+    weak = guard(dict(BASE, **{'11': fleet(6, 3000, dest=4), '14': fleet(7, 1000, dest=5)}))
+    assert any(a.startswith('ALERT Sys3(3)') for a in weak['alerts'])  # 3000 + 1000 + 500 < 5000
+    assert any(a.startswith('ALERT fleet 11 ') and 'in CoM territory' in a for a in weak['alerts'])
+    idle = guard(dict(BASE, **{'11': fleet(4, 3000), '14': fleet(5, 2500)}))  # gathered, nobody moves on: merge and go
+    assert any(a.startswith('ALERT Sys3(3)') for a in idle['alerts'])
+    assert any(a.startswith('ALERT fleet 11 ') and 'idle' in a for a in idle['alerts'])
+
+
 def test_leashed_fleet_is_exempt_from_idle_and_abroad_but_systems_still_alert():
     g = guard(BASE, leashes={'11': '5'})
     assert not any(a.startswith('ALERT fleet 11 ') for a in g['alerts'])

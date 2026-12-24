@@ -3124,6 +3124,7 @@ def _find_system(ctx, name, limit=10) -> dict:
 
 # ---------------- War guard (emperor 2448: strong fleets idled while CoM held Eltheen, Li'e and Iswyria) ----------------
 GUARD_STRONG = 2000  # military power from which a fleet of ours is expected to act while at war
+GUARD_STAGING_JUMPS = 2  # a group gathering this close to a raided / held system answers it (war_map COMBINE rally)
 
 
 def _jumps_from(G: dict, start) -> dict:
@@ -3245,12 +3246,25 @@ def war_guard_of(s, ws: dict | None = None, leashes: dict | None = None) -> dict
         if sid in occupied or hp > 0:
             targets[sid] = hp
     uncovered = []
+    staging = set()  # fleets gathering near a target (war_map COMBINE rally): exempt from (a) and (d)
+    held_hostile = {k for k, v in holders.items() if v in hostile}
     for sid, hp in targets.items():
         reach = {sid} | nbrs(sid)
         cover = [m for m in mine if m['power'] >= max(hp, 1) and (m['at'] == sid or m['dest'] in reach)]
         if cover:
             out['info'].append(f"{name(sid)} answered: " + ', '.join(
                 f"{m['id']} ({m['power']:.0f}) {'there' if m['at'] == sid else 'heading to ' + name(m['dest'])}" for m in cover))
+            continue
+        # minister 2449: a war_map COMBINE gathers at a safe system <= GUARD_STAGING_JUMPS from the target first. Fleets
+        # there or ordered there (not into another hostile-held / raided system) answer it together while one still moves.
+        zone = {x for x, d in _jumps_from(G, sid).items() if d <= GUARD_STAGING_JUMPS
+                and (x == sid or (x not in held_hostile and x not in hostile_in))}
+        group = [m for m in mine if not m['combat'] and (m['dest'] in zone or (m['dest'] is None and m['at'] in zone))]
+        if group and any(m['dest'] for m in group) and sum(m['power'] for m in group) >= max(hp, 1):
+            staging.update(m['id'] for m in group)
+            out['info'].append(f"{name(sid)} answered by a gathering group ({sum(m['power'] for m in group):.0f} power): " + ', '.join(
+                f"{m['id']} ({m['power']:.0f}) " + (f"heading to {name(m['dest'])}" if m['dest'] else f"waiting at {name(m['at'])}")
+                for m in group))
             continue
         uncovered.append(sid)
         why = ' and '.join(x for x in ['held by ' + cname(holders.get(sid)) if sid in occupied else '',
@@ -3263,7 +3277,7 @@ def war_guard_of(s, ws: dict | None = None, leashes: dict | None = None) -> dict
         out['alerts'].append(f"ALERT {name(sid)} {why}: no fleet of ours >= {max(hp, 1):.0f} power there or ordered to it / "
                              f"a neighbour. Nearest strong fleets: {goes}")
     for m in strong:
-        if m['id'] in leashes or m['combat'] or not m['at']:
+        if m['id'] in leashes or m['id'] in staging or m['combat'] or not m['at']:
             continue
         stall = move_stall(s, m['id'])
         idle = m['dest'] is None

@@ -3432,7 +3432,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         p = _f_float(f.get('military_power'))
         if p <= 0:
             continue
-        h = actions_combat.hp_status(s, fid) if p >= GUARD_STRONG else None  # weak fleets: not worth the ship reads
+        h = actions_combat.hp_status(s, fid)  # weak fleets too: a combine may pick them (minister 2449: Black Tide)
         mx = sum((h or {}).get(k + '_max') or 0 for k in ('hull', 'armor', 'shields'))
         cond = round(100 * sum((h or {}).get(k) or 0 for k in ('hull', 'armor', 'shields')) / mx) if mx else None
         mine.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': p, 'at': _fleet_at(f), 'dest': _fleet_dest(f),
@@ -3659,7 +3659,8 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         far = f" FAR {a['far_jumps']}j" if a.get('far_jumps') else ''
         skip = [f"{x['fleet_id']} damaged {x['condition_pct']}%" for x in a.get('skipped_damaged') or []]
         skip += [f"{x['fleet_id']} {x['jumps']}j" for x in a.get('skipped_too_far') or []]
-        then += f" (not picked: {', '.join(skip[:4])})" if skip else ''
+        if skip and (a['status'] in ('combine', 'outmatched', 'no_free_fleet') or a.get('far_jumps')):
+            then += f" (not picked: {', '.join(skip[:4])})"  # only where a skipped fleet would have changed the answer
         lines.append(f"{a['status'].upper()}{far} {where}: {fl}" + (f" -> {orders}" if orders else '') + then)
     moved = [t for t in m.get('threats') or [] if t.get('moved_since_last')]
     for t in moved[:4]:

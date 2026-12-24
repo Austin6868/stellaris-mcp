@@ -253,11 +253,16 @@ def test_war_map_skips_damaged_fleets_and_fleets_too_far_away(monkeypatch):
     assert a['status'] == 'send' and a['move_fleet'] == [{'fleet_id': 12, 'system_id': 3}]
     assert a['skipped_damaged'] == [{'fleet_id': 11, 'name': '11', 'condition_pct': 30}]
     assert next(x for x in m['strong'] if x['fleet_id'] == 11)['condition_pct'] == 30
-    assert 'not picked: 11 damaged 30%' in actions_war.war_map_lines(m)[0]
+    assert 'not picked' not in actions_war.war_map_lines(m)[0]  # a plain SEND: the skip changed nothing
+    hp['13'] = (100, 1000)  # weak fleets are checked too: a combine may pick them
+    m = wmap({'11': fleet(5, 10000), '13': fleet(4, 900)})
+    assert m['assignments'][0]['status'] == 'outmatched' and len(m['assignments'][0]['skipped_damaged']) == 2
+    assert 'not picked: 11 damaged 30%, 13 damaged 10%' in actions_war.war_map_lines(m)[0]
     monkeypatch.setattr(actions_war, 'WAR_MAP_MAX_JUMPS', 1)
-    m = wmap({'11': fleet(4, 4000), '12': fleet(1, 8000)})  # 12 is 2 jumps out: too far now; 11 (1 jump) is too weak
+    m = wmap({'11': fleet(4, 4000), '12': fleet(1, 8000)})  # 12 is 2 jumps out: too far now; 11 is still damaged
     a = m['assignments'][0]
     assert a['status'] == 'outmatched' and a['skipped_too_far'] == [{'fleet_id': 12, 'name': '12', 'jumps': 2}]
+    assert actions_war.war_map_lines(m)[0].endswith('none free (not picked: 11 damaged 30%, 12 2j)')
 
 
 def test_war_map_combines_nearer_fleets_instead_of_one_far_winner(monkeypatch):

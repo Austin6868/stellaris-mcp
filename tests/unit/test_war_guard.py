@@ -346,6 +346,37 @@ def test_war_map_prefers_the_weakest_winner_on_equal_jumps_and_names_no_free_fle
     assert [(a['system_id'], a['status']) for a in m['assignments']] == [(2, 'no_free_fleet'), (3, 'send')]
 
 
+def test_war_map_reassigns_a_fleet_from_a_much_smaller_threat_to_an_outmatched_one_at_home():
+    # minister 2450.06 (Peudeanus): 3 (5000, ours) is outmatched with 12 alone; 11 is on its way to the 1000 raid in 6
+    m = wmap({'11': fleet(4, 10000, dest=6), '12': fleet(1, 2000)}, enemy={'22': fleet(6, 1000)})
+    by = {a['system_id']: a for a in m['assignments']}
+    a = by[3]
+    assert a['status'] == 'reassign' and a['our_power'] == 12000 and {f['fleet_id'] for f in a['fleets']} == {11, 12}
+    assert {o['fleet_id'] for o in a['move_fleet']} == {11, 12}
+    r = a['reassigned_from'][0]
+    assert (r['fleet_id'], r['from_system_id'], r['jumps_here'], r['jumps_there']) == (11, 6, 1, 2) and 'smaller' in r['why']
+    assert by[6]['status'] == 'outmatched' and by[6]['fleets'] == [] and 'reassigned to Sys3(3)' in by[6]['note']
+    assert m['assignment_signature'] == '3:reassign:11,12;6:outmatched:'
+    lines = actions_war.war_map_lines(m)
+    assert any(x.startswith('REASSIGN Sys3(3)') and '11 off Sys6(6) hostile 1000, 2j' in x for x in lines)
+    assert any(x.startswith('OUTMATCHED Sys6(6)') and 'gave 11 to Sys3(3)' in x for x in lines)
+
+
+def test_war_map_reassigns_a_fleet_three_times_nearer_and_not_otherwise():
+    # 11 sits in 2 ordered to the 3000 raid in 6 (4 jumps); 3 is 1 jump away: 4 >= 3 x 1
+    m = wmap({'11': fleet(2, 10000, dest=6), '12': fleet(1, 2000)}, enemy={'22': fleet(6, 3000)})
+    by = {a['system_id']: a for a in m['assignments']}
+    assert by[3]['status'] == 'reassign' and 'farther' in by[3]['reassigned_from'][0]['why']
+    # from 4: 2 jumps to 6, 1 to 3 - not 3 x farther, and 3000 is not 4 x smaller: nothing moves
+    m = wmap({'11': fleet(4, 10000, dest=6), '12': fleet(1, 2000)}, enemy={'22': fleet(6, 3000)})
+    by = {a['system_id']: a for a in m['assignments']}
+    assert by[3]['status'] == 'outmatched' and by[6]['status'] == 'answered'
+    # even with the donor's fleet the home threat is not won: nothing moves
+    m = wmap({'11': fleet(4, 4000, dest=6)}, enemy={'22': fleet(6, 1000)})
+    by = {a['system_id']: a for a in m['assignments']}
+    assert by[3]['status'] == 'no_free_fleet' and by[6]['status'] == 'answered'
+
+
 def test_war_loop_stops_when_the_war_map_assignment_changes(monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['war_loop.py'])
     import war_loop

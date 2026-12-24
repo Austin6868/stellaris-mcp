@@ -3355,6 +3355,10 @@ WAR_MAP_STUCK_DAYS = 20  # ordered elsewhere but in the same system this long be
 WAR_MAP_FAR = 10      # a send / combine whose fleets are further than this gets a far_jumps flag (minister 2449: 18-26 jump picks)
 WAR_MAP_MAX_JUMPS = 20  # fleets further than this are never picked (minister 2449: Typhoon suggested for a raid 31 jumps away)
 WAR_MAP_DAMAGED_PCT = 50  # fleets below this % of their max hit points are not picked (military_power ignores damage)
+# minister 2450.06: 2nd Fleet (18k, 2 jumps) answered a 431 raid 15 jumps away while a 9.9k pair sat in our Peudeanus as
+# "OUTMATCHED none free". A fleet committed to a threat this many times smaller, or this many times farther, is reassigned.
+WAR_MAP_REASSIGN_SMALLER = 4
+WAR_MAP_REASSIGN_FARTHER = 3
 
 
 def _war_map_path():
@@ -3567,9 +3571,10 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
             g['transports'] += 1
     order = sorted(groups, key=lambda sid: (sid not in ours, -groups[sid]['power']))
     held_by_hostile = {str(k) for k, v in _system_controllers(s).items() if str(v) in hostile}
-    used, sig = set(), []
+    used = set()
     # a fleet sitting in / ordered to a threatened system is that system's answer, not a pick for another one
     committed = {m['id']: t for t in order for m in mine if t in (m['at'], m['dest'])}
+    holder = dict(committed)  # fleet -> the threatened system it answers (committed, or picked below)
     for sid in order:
         g = groups[sid]
         need = max(WAR_MAP_MARGIN * g['power'], 1)
@@ -3645,7 +3650,10 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
             a['note'] = (f"all free fleets together {a['our_power']} < {round(need)}: combine them, defend at a starbase, "
                          "or leave it")
         out['assignments'].append(a)
-        sig.append(f"{sid}:{status}:" + ','.join(sorted(m['id'] for m in pick)))
+        holder.update({m['id']: sid for m in pick})
+    _war_map_reassign(s, out['assignments'], mine, dist, holder, ours, need_of=lambda a: max(WAR_MAP_MARGIN * a['hostile_power'], 1))
+    sig = [f"{a['system_id']}:{a['status']}:" + ','.join(sorted(str(x['fleet_id']) for x in a['fleets']))
+           for a in out['assignments']]
     out['assignment_signature'] = ';'.join(sig)
 
     hostile_at = {}
@@ -3667,6 +3675,70 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                                f"{dist[best['id']].get(sid, '?')} jumps" if best else None)})
     out['_memory'] = new_mem
     return out
+
+
+def _war_map_reassign(s, assignments: list, mine: list, dist: dict, holder: dict, ours: set, need_of) -> None:
+    """In place: an 'outmatched' / 'no_free_fleet' threat in our territory takes fleets committed to another threat when
+    that one is WAR_MAP_REASSIGN_SMALLER x smaller, or the fleet is WAR_MAP_REASSIGN_FARTHER x farther from it than from
+    this one (nearest first, until the 1.5x margin is met; nothing moves when even then it is not met). The fleet leaves
+    the other assignment, which turns 'outmatched' when what is left no longer wins. Status 'reassign', with
+    reassigned_from per fleet (minister 2450.06, Peudeanus)."""
+    by_sid = {str(a['system_id']): a for a in assignments}
+    info = {m['id']: m for m in mine}
+    for a in assignments:
+        sid = str(a['system_id'])
+        if a['status'] not in ('outmatched', 'no_free_fleet') or sid not in ours:
+            continue
+        need, have = need_of(a), a['our_power']
+        cands = []
+        for fid, other in holder.items():
+            m, o = info.get(fid), by_sid.get(other)
+            if other == sid or not m or o is None or o['status'] == 'reassign' or m['leashed'] or m['combat'] or not m['at']:
+                continue
+            here, there = dist[fid].get(sid), dist[fid].get(other)
+            if here is None or here > WAR_MAP_MAX_JUMPS or (m['condition_pct'] or 100) < WAR_MAP_DAMAGED_PCT:
+                continue
+            smaller = o['hostile_power'] * WAR_MAP_REASSIGN_SMALLER <= a['hostile_power']
+            farther = there is not None and there >= WAR_MAP_REASSIGN_FARTHER * max(here, 1)
+            if smaller or farther:
+                cands.append((here, -m['power'], fid, other, there, 'smaller' if smaller else 'farther'))
+        take, tot = [], have
+        for c in sorted(cands):
+            if tot >= need:
+                break
+            take.append(c)
+            tot += info[c[2]]['power']
+        if tot < need or not take:
+            continue
+        a['reassigned_from'] = []
+        for here, _, fid, other, there, why in take:
+            m, o = info[fid], by_sid[other]
+            o['fleets'] = [x for x in o['fleets'] if str(x['fleet_id']) != fid]
+            o['move_fleet'] = [x for x in o['move_fleet'] if str(x['fleet_id']) != fid]
+            o['our_power'] = round(sum(x['power'] for x in o['fleets']))
+            if o.get('rally'):
+                o['rally']['then'][0]['fleet_ids'] = [x for x in o['rally']['then'][0]['fleet_ids'] if str(x) != fid]
+            o.setdefault('released', []).append({'fleet_id': int(fid), 'to_system_id': a['system_id'], 'to_system': a['system']})
+            if o['status'] in ('answered', 'send', 'combine') and o['our_power'] < need_of(o):
+                o['status'] = 'outmatched'
+                o.pop('rally', None)
+                o['note'] = (f"fleet(s) {', '.join(str(x['fleet_id']) for x in o['released'])} reassigned to "
+                             f"{a['system']}({a['system_id']}); what is left ({o['our_power']}) < {round(need_of(o))}")
+            holder[fid] = sid
+            a['fleets'].append({'fleet_id': int(fid), 'name': m['name'], 'power': round(m['power']),
+                                'at': s._system_name(m['at']) + f"({m['at']})", 'jumps': here,
+                                'already_there_or_ordered': m['at'] == sid or m['dest'] == sid})
+            if not (m['at'] == sid or m['dest'] == sid):
+                a['move_fleet'].append({'fleet_id': int(fid), 'system_id': a['system_id']})
+            a['reassigned_from'].append({'fleet_id': int(fid), 'from_system_id': o['system_id'], 'from_system': o['system'],
+                                         'from_hostile_power': o['hostile_power'], 'jumps_there': there, 'jumps_here': here,
+                                         'why': f"{why}: {o['hostile_power']} power {there} jumps away vs "
+                                                f"{a['hostile_power']} here {here} jumps away"})
+        a['status'], a['our_power'] = 'reassign', round(tot)
+        a.pop('note', None)
+        spread = [x['jumps'] for x in a['fleets'] if not x['already_there_or_ordered'] and x['jumps'] is not None]
+        if len(spread) > 1 and max(spread) - min(spread) > 2:
+            a['note'] = 'the fleets arrive at different times: consider merging them on the way'
 
 
 def _war_map_rally(G, target: str, pick: list, dist: dict, threat_systems: set, held_by_hostile: set, ours: set):
@@ -3709,6 +3781,11 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         skip += [f"{x['fleet_id']} {x['jumps']}j" for x in a.get('skipped_too_far') or []]
         if skip and (a['status'] in ('combine', 'outmatched', 'no_free_fleet') or a.get('far_jumps')):
             then += f" (not picked: {', '.join(skip[:4])})"  # only where a skipped fleet would have changed the answer
+        if a.get('reassigned_from'):
+            then += ' (' + '; '.join(f"{x['fleet_id']} off {x['from_system']}({x['from_system_id']}) hostile "
+                                     f"{x['from_hostile_power']}, {x['jumps_there']}j" for x in a['reassigned_from']) + ')'
+        if a.get('released'):
+            then += ' (gave ' + ', '.join(f"{x['fleet_id']} to {x['to_system']}({x['to_system_id']})" for x in a['released']) + ')'
         lines.append(f"{a['status'].upper()}{far} {where}: {fl}" + (f" -> {orders}" if orders else '') + then)
     moved = [t for t in m.get('threats') or [] if t.get('moved_since_last')]
     for t in moved[:4]:

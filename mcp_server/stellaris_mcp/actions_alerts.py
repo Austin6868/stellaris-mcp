@@ -391,6 +391,39 @@ def capped_resources(s, st=None) -> list:
     return [(r, text + f' (full since {since[r]})') for r, text in out if _days(s.date) - _days(since[r]) >= CAPPED_FOR_DAYS]
 
 
+def cap_forecast(s, st=None) -> list:
+    """Per stockpiled resource with a positive monthly net (monthly trades included): stock, estimated cap, net and months
+    until the stock reaches the cap. Forward-looking twin of capped_resources, with no 'full for 90 days' delay
+    (minister 2489.02: alloys sat at the 35k cap for six months during a 6-month background wait)."""
+    if st is None:
+        st = actions_economy.economy_state(s)
+    rows = []
+    for r, cap in sorted(_resource_caps(s).items()):
+        have = _f_float(st['stock'].get(r, 0.0))
+        net = _f_float(st['net'].get(r, 0.0)) + _f_float(st['monthly_trades_effect'].get(r, 0.0))
+        if cap <= 0 or net <= 0:
+            continue
+        # a stock sitting on a round 5000 above the estimate's 95% mark is the real cap (see capped_resources)
+        at_round = have >= 10000 and abs(have - round(have / 5000) * 5000) < 0.5
+        if at_round and have < 0.95 * cap:
+            cap = have
+        at_cap = have >= 0.95 * cap or at_round
+        rows.append({'resource': r, 'stock': round(have), 'cap_estimate': round(cap), 'net_per_month': round(net, 1),
+                     'at_cap': at_cap, 'months_to_cap': 0.0 if at_cap else round(max(cap - have, 0.0) / net, 1)})
+    return rows
+
+
+@action('stockpile_caps', 'Stockpile caps (read-only): for each resource with a positive monthly net (monthly trades included), '
+        'stock, estimated cap, net/month, at_cap and months_to_cap. The cap is an estimate (strategic_resources max + techs, '
+        'colony and starbase buildings); a stock parked on a round 5000 is taken as the real cap. Sorted by months_to_cap.',
+        params={'max_age_s': 'max snapshot age in seconds, default 60'})
+def _stockpile_caps(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    rows = sorted(cap_forecast(s), key=lambda x: x['months_to_cap'])
+    return {'snapshot_date': s.date, 'resources': rows,
+            'note': 'caps are estimates; at_cap = within 5% of the estimate or parked on a round 5000'}
+
+
 LEADER_AGE_WARN_YEARS = 5  # warn this many years before the define age where leader death chances start rising
 
 

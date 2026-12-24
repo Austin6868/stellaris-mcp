@@ -32,6 +32,7 @@ RESEARCH_KEYS = ('physics_research', 'society_research', 'engineering_research')
 HISTORY_CAP = 16
 RUNWAY_MONTHS = 24
 UNEMPLOYED_LIMIT = 200
+CAP_AHEAD_MONTHS = 6  # a stock reaching its cap within one 6-month wait (minister 2489.02: alloys sat at the cap for six months)
 DEFICIT_ALERT = 150   # trade/mo on the planet_resource_deficit budget line (minister 2366.10: 456 went unnoticed)
 
 # name -> (tool, args)
@@ -57,10 +58,11 @@ CALLS = {
     'proposals': ('run_action', {'name': 'list_diplomatic_proposals', 'params': {}}),
     'galcom': ('run_action', {'name': 'galactic_community', 'params': {}}),
     'popups': ('run_action', {'name': 'list_popups', 'params': {}}),
+    'caps': ('run_action', {'name': 'stockpile_caps', 'params': {'max_age_s': 60}}),
 }
 DOMAIN_CALLS = {
     'header': ['summary', 'lifecycle', 'stats', 'war'],
-    'economy': ['trades', 'growth', 'deficits', 'situations'],
+    'economy': ['trades', 'growth', 'deficits', 'situations', 'caps'],
     'science': ['research', 'traditions', 'fleet_orders', 'idle_report'],
     'constructors': ['fleet_orders', 'outposts', 'stations', 'idle_report'],
     'colonies': ['idle_report', 'colony_targets', 'growth'],
@@ -267,6 +269,17 @@ def _unemployed(data) -> list[tuple]:
             if int(p.get('civilians') or 0) > UNEMPLOYED_LIMIT]
 
 
+def caps_ahead(data) -> list[dict]:
+    """stockpile_caps rows at the cap or reaching it within CAP_AHEAD_MONTHS."""
+    return [x for x in _g(data, 'caps').get('resources', []) or []
+            if x.get('at_cap') or (x.get('months_to_cap') is not None and x['months_to_cap'] <= CAP_AHEAD_MONTHS)]
+
+
+def _cap_text(x) -> str:
+    head = f"{x['resource']} {x['stock']} of ~{x['cap_estimate']} (+{x['net_per_month']}/mo)"
+    return head + (' AT CAP - income wasted' if x.get('at_cap') else f" reaches the cap in ~{x['months_to_cap']:g} months")
+
+
 def _stock12(data) -> list[dict]:
     return _g(data, 'growth').get('empire', {}).get('stockpile_over_12_months_income', []) or []
 
@@ -414,6 +427,9 @@ def _economy(data) -> list[str]:
         L.append(f"  TRADE TIGHT: trade value {_n(bb.get('trade_stock'))} covers the monthly buys ~{_n(bb.get('buys_cost_est'))} "
                  f"only at stale prices (orders {bb.get('stale_price_ids')}): prices may have risen - check with a market dry run")
     L.append(f"STOCKPILE >12mo income (spend it): {[(x['resource'], x['stock']) for x in _stock12(data)]}")
+    if 'caps' in data:
+        ca = caps_ahead(data)
+        L.append(f"CAP AHEAD (<= {CAP_AHEAD_MONTHS} mo, sell / spend before the wait): {'; '.join(_cap_text(x) for x in ca) or 'none'}")
     d = _g(data, 'deficits')
     if d.get('total_trade_per_month'):
         top = [(q['planet'], q['trade_per_month'], max(q['resources'], key=q['resources'].get)) for q in d.get('by_planet', [])[:4]]
@@ -678,6 +694,9 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
         top = ', '.join(f"{q['planet']} {q['trade_per_month']}" for q in d.get('by_planet', [])[:3])
         out.append(_a('economy', 'planet_deficits', f"planet deficits cost {d['total_trade_per_month']} trade/mo (top: {top})",
                       'run_action deficit_costs'))
+    for x in caps_ahead(data) if 'caps' in data else []:
+        out.append(_a('economy', f"cap_ahead:{x['resource']}", _cap_text(x) + ' - sell (market / set_monthly_trade) or spend it',
+                      'run_action stockpile_caps'))
     if 'growth' in data:
         s12 = _stock12(data)
         if s12:

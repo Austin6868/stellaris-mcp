@@ -3515,3 +3515,4 @@ here is verified in game yet.
 - Fix (d6e49ff): the save's names are aliases (improve_relations / harm_relations / spy_networks / first_contact_system),
   case-insensitive; a bad mission or a missing country says "no order was sent"; improve / harm / recall results carry
   `order` and `state` (as ordered, list_envoys shows it from the next snapshot / refused). Unit-tested only, not live.
+- Verified live 2026-12-24: the same call returned ok, output "leader 67109186 assigned", order mission improve; list_envoys (max_age_s 0) shows 67109186 on improve_relations with 33554459.

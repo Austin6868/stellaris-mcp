@@ -987,8 +987,24 @@ def _follow_context(s, fleet_id, target_fleet_id) -> tuple[str | None, bool]:
 @action('attack_fleet','【会改动游戏】让我方舰队跟随并攻击另一支舰队——和地图上右键敌舰"跟随并攻击"一样（游戏校验）。'
         '【未实测】对 3 跳外的天马鲸守卫 dry-run 被拒（游戏不给原因，可能是看不见 / 不敌对），对真正的敌方舰队还没试过',
         params={'fleet_id': '我方军事舰队 ID', 'target_fleet_id': '目标舰队 ID（nearby_fleets 里的）',
-                'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false'})
-def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run: bool = False) -> dict:
+                'append': '追加到指令队列，默认 false', 'dry_run': '只校验，默认 false',
+                'force': 'send even when the route-danger check refuses (transports / warfleets < 1000 power: other hostile '
+                         'fleets on the way, or a target stronger than the attacker), default false'})
+def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run: bool = False, force: bool = False) -> dict:
+    danger = None
+    try:
+        s0 = ctx.snapshot(120)
+        F0 = s0._section('fleet') or {}
+        me_f, tg = F0.get(str(int(fleet_id))) or {}, F0.get(str(int(target_fleet_id))) or {}
+        tsys = _fleet_at(tg)
+        if tsys is not None and route_guarded(me_f):
+            weaker = _f_float(tg.get('military_power')) <= _f_float(me_f.get('military_power'))
+            danger = transport_route_danger(s0, fleet_id, tsys, follow_target=target_fleet_id,
+                                            ignore_fleets=[target_fleet_id] if weaker else None)
+    except Exception:  # noqa: BLE001 - a guard, never fail the order on a bug in it
+        danger = None
+    if danger and not force:
+        return dict(route_danger_refusal(danger), dry_run=bool(dry_run))
     try:
         hint, already = _follow_context(ctx.snapshot(120), fleet_id, target_fleet_id)
     except Exception:  # noqa: BLE001 - an explanation only, never block the order on it
@@ -1000,6 +1016,8 @@ def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run:
         out['unconfirmed_hint'] = hint  # actions_core turns it into the warning when the save shows no change
     if already and out['ok']:
         out['already_in_state'] = True
+    if danger:
+        out['warnings'] = ['force=true over route danger: ' + route_danger_text(danger)]
     if not out['ok']:
         # 游戏校验不给原因：按存档补一句（紧急跃迁 / 不在视野 / 是恒星基地）
         s = ctx.snapshot(120)
@@ -1509,8 +1527,10 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
         '入侵前提（游戏原话）：先打瘫该星系的敌方恒星基地；只能对交战国。陆军总血量要压过对方守军才能占领（list_ground_forces 看我方，'
         '对方守军看不到时先少量试探）。dry_run=true 只校验',
         params={'fleet_id': '我方运兵舰队 ID（装着陆军的 shipclass_transport 舰队）', 'planet_id': '目标星球 ID（有殖民地的）',
-                'append': '追加到指令队列（先飞过去再登陆），默认 false', 'dry_run': '只校验，默认 false'})
-def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool = False) -> dict:
+                'append': '追加到指令队列（先飞过去再登陆），默认 false', 'dry_run': '只校验，默认 false',
+                'force': 'land even when the route-danger check refuses (hostile fleets in / next to the route or the target '
+                         'system, enemy-held systems on the way, no escort), default false'})
+def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool = False, force: bool = False) -> dict:
     s = ctx.snapshot(120)
     own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
     f = own.get(str(int(fleet_id)))
@@ -1524,6 +1544,15 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
     # Danger check (emperor: hard rules go into tools): a visible enemy warfleet in the target system and none of our warships
     warnings = []
     sysid = str((pl.get('coordinate') or {}).get('origin'))
+    try:
+        danger = transport_route_danger(s, fleet_id, sysid) if _fleet_at((s._section('fleet') or {}).get(str(int(fleet_id))) or {}) != sysid \
+            else None
+    except Exception:  # noqa: BLE001 - a guard, never fail the order on a bug in it
+        danger = None
+    if danger and not force:
+        return dict(route_danger_refusal(danger), dry_run=bool(dry_run))
+    if danger:
+        warnings.append('force=true over route danger: ' + route_danger_text(danger))
     hz = _enemy_warfleets(s, {sysid})
     if hz:
         me = str(s.player_country_id())
@@ -1940,7 +1969,7 @@ def _enemy_warfleets(s, systems: set) -> list:
             sid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
             if fid and sid in sys_in and f.get('ship_class') in (None, 'shipclass_military') and _f_float(f.get('military_power')) > 0:
                 out.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'country': render((c or {}).get('name')),
-                            'system': s._system_name(sid), 'power': round(_f_float(f.get('military_power')))})
+                            'system': s._system_name(sid), 'system_id': int(sid), 'power': round(_f_float(f.get('military_power')))})
     from . import actions_alerts
     hostile_types = actions_alerts._hostile_country_types()  # placid Tiyanki etc. are not hostile (country_types faction.hostile)
     for h in _hostile_presence(s, sys_in):
@@ -2204,8 +2233,15 @@ def _list_army_options(ctx, planet_id, species_id=None) -> dict:
 
 @action('embark_armies', '【会改动游戏】把我方星球地表上的突击陆军送进轨道、编成运兵舰队——和星球陆军页"Embark"一样（游戏校验；防御陆军不能上船）。'
         '之后用 move_fleet 开过去、land_armies 登陆',
-        params={'planet_id': '我方星球 ID', 'count': '上几支，默认全部突击陆军', 'dry_run': '只校验，默认 false'})
-def _embark_armies(ctx, planet_id, count=None, dry_run: bool = False) -> dict:
+        params={'planet_id': '我方星球 ID', 'count': '上几支，默认全部突击陆军', 'dry_run': '只校验，默认 false',
+                'force': 'embark even with a visible hostile warfleet in the system (the transport spawns in orbit), default false'})
+def _embark_armies(ctx, planet_id, count=None, dry_run: bool = False, force: bool = False) -> dict:
+    here, near = _army_spawn_danger(ctx, planet_id)
+    if here and not force:
+        return {'ok': False, 'refused_by_tool': True, 'dry_run': bool(dry_run),
+                'output': 'refused: hostile warfleet in this system - the embarked armies become a transport in orbit and are '
+                          'destroyed: ' + '; '.join(f"{f['country']} {f['name']} ({f['fleet_id']}, power {f['power']})" for f in here)
+                          + '. Clear the system first, or force=true'}
     s = ctx.snapshot(60)
     pl = s._section('planets')['planet'].get(str(int(planet_id))) or {}
     col = str(pl.get('colony'))
@@ -2217,8 +2253,15 @@ def _embark_armies(ctx, planet_id, count=None, dry_run: bool = False) -> dict:
     if count is not None:
         ids = ids[:int(count)]
     r = ctx.pipe().request('embark_armies', army_ids=','.join(ids), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'armies': len(ids), 'dry_run': bool(dry_run),
-            'note': '上船后在 list_fleets 里找新的 shipclass_transport 舰队'}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'armies': len(ids), 'dry_run': bool(dry_run),
+           'note': '上船后在 list_fleets 里找新的 shipclass_transport 舰队'}
+    warn = [f"force=true: hostile warfleet in this system: {'; '.join(f['name'] + ' ' + str(f['power']) for f in here)}"] if here else []
+    if near:
+        warn.append(f"hostile warfleets next door: {'; '.join(f['name'] + ' ' + str(f['power']) + ' at ' + str(f['system']) for f in near)}"
+                    ' - move_fleet / land_armies refuse routes next to them without an escort')
+    if warn:
+        out['warnings'] = warn
+    return out
 
 
 def _army_spawn_danger(ctx, planet_id) -> tuple[list, list]:
@@ -3199,6 +3242,166 @@ def _stale_combat(f, fleets) -> list:
     return [] if live else gone
 
 
+# ---------------- Transport route danger (emperor 2458.12.23: TF21 / TF22 routed Rasalas -> Fuelia onto Werewolf 6.3k) ------
+ROUTE_WEAK_POWER = 1000     # a military fleet under this much power is guarded like a transport
+ROUTE_ESCORT_JUMPS = 8      # escort suggestion: our strongest warfleet within this many jumps of the staging system
+
+
+def route_guarded(f) -> str | None:
+    """'transport' / 'weak warfleet' when a move of fleet f goes through the route-danger check, else None (civilian ships,
+    warfleets >= ROUTE_WEAK_POWER)."""
+    if not isinstance(f, dict):
+        return None
+    if f.get('ship_class') == 'shipclass_transport':
+        return 'transport'
+    if f.get('ship_class') == 'shipclass_military' and _f_float(f.get('military_power')) < ROUTE_WEAK_POWER:
+        return 'weak warfleet'
+    return None
+
+
+def _own_warfleets(s) -> list:
+    """Our military fleets >= ROUTE_WEAK_POWER, not MIA: {id, name, power, at, dest}."""
+    from .gamestate import missing_in_action
+    from .localisation import render
+    F = s._section('fleet') or {}
+    _, c = s.country(str(s.player_country_id()))
+    out = []
+    for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+        f = F.get(fid) if fid else None
+        if not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military' or missing_in_action(f):
+            continue
+        p = _f_float(f.get('military_power'))
+        if p >= ROUTE_WEAK_POWER:
+            out.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': p, 'at': _fleet_at(f), 'dest': _fleet_dest(f)})
+    return out
+
+
+def transport_route_danger(s, fleet_id, dst, path=None, src=None, follow_target=None, ignore_fleets=None) -> dict | None:
+    """Danger on the route of a transport / weak warfleet (route_guarded) to system dst, or None.
+
+    A system on the path (the start excluded) is dangerous when (a) a visible hostile warfleet is in it, (b) it is next to a
+    visible warfleet of an empire at war with us, or (c) a country at war with us controls it. (b) and (c) are cleared where
+    one of our warfleets (>= ROUTE_WEAK_POWER; for b at least as strong as the neighbour) is or is heading; (a) only by an
+    escort: our warfleet in the same system ordered to the same destination, or follow_target being our own warfleet.
+    When the start system itself is in danger the order is an escape: rule (b) is dropped (retreat through the neighbourhood).
+    ignore_fleets: hostile fleet ids left out (attack_fleet's target when it is not stronger than the attacker).
+    Returns {kind, src, dst, danger: [{system_id, system, why, fleets}], staging, escort} when anything is dangerous."""
+    from .localisation import render
+    F = s._section('fleet') or {}
+    f = F.get(str(int(fleet_id))) or {}
+    kind = route_guarded(f)
+    if not kind or dst is None:
+        return None
+    src = str(src) if src is not None else _fleet_at(f)
+    dst = str(dst)
+    if src is None:
+        return None
+    if path is None:
+        path = _route(s, src, dst)[0] if src != dst else [src]
+    path = [str(x) for x in (path or []) if str(x) not in ('4294967295', 'None')]
+    if not path:
+        return None
+    if path[0] != src:
+        path = [src] + path
+    G = s._section('galactic_object') or {}
+    countries = s.countries()
+
+    def nbrs(sid):
+        return {str(h.get('to')) for h in _as_list_any((G.get(str(sid)) or {}).get('hyperlane'))
+                if isinstance(h, dict) and h.get('to') is not None}
+
+    at_war = {str(x) for x in actions_fleets._at_war_with(s)}
+    ctrl = {str(k): str(v) for k, v in _system_controllers(s).items()}
+    me = str(s.player_country_id())
+    foes = {}
+    skip = {str(x) for x in (ignore_fleets or ())}
+    for h in _enemy_warfleets(s, set(G)):
+        if str(h.get('fleet_id')) in skip:
+            continue
+        foes.setdefault(str(h.get('system_id')), []).append(h)
+    ours = _own_warfleets(s)
+    escorted = (follow_target is not None and any(o['id'] == str(follow_target) for o in ours)) or any(
+        o['at'] == src and o['dest'] == dst for o in ours)
+
+    def cover(sid):
+        return max([o['power'] for o in ours if sid in (o['at'], o['dest'])], default=0)
+
+    def why_at(sid, escape):
+        why, fl = [], []
+        here = foes.get(sid) or []
+        if here:
+            why.append('hostile warfleet in the system')
+            fl += here
+        if not escape:
+            nxt = [h for n in sorted(nbrs(sid)) for h in foes.get(n) or [] if 'owner_type' not in h]
+            if nxt and cover(sid) < max(h['power'] for h in nxt):
+                why.append('next to an enemy warfleet')
+                fl += nxt
+        c = ctrl.get(sid)
+        if c in at_war and c != me and not cover(sid):
+            why.append(f"controlled by {render((countries.get(c) or {}).get('name')) or c} (at war with us)")
+        return why, fl
+
+    escape = bool(why_at(src, False)[0])
+    danger = []
+    for sid in path[1:]:
+        why, fl = why_at(sid, escape)
+        if escorted:
+            why = []  # an escort moving with it / a follow on our own warfleet
+        if why:
+            danger.append({'system_id': int(sid), 'system': s._system_name(sid), 'why': why,
+                           'fleets': [{'fleet_id': h['fleet_id'], 'name': h.get('name'), 'country': h.get('country') or h.get('owner'),
+                                       'system': h.get('system'), 'power': h.get('power')} for h in fl]})
+    if not danger:
+        return None
+    first = path.index(str(danger[0]['system_id']))
+    staging = None
+    for sid in reversed(path[:first]):
+        if ctrl.get(sid) == me and not why_at(sid, False)[0]:
+            staging = sid
+            break
+    if staging is None:
+        ok = _passable(s)
+        for sid, _j in sorted(_jumps_from(G, src, ok).items(), key=lambda kv: kv[1]):
+            if ctrl.get(sid) == me and not why_at(sid, False)[0]:
+                staging = sid
+                break
+    escort = None
+    base = staging or src
+    reach = _jumps_from(G, base, _passable(s))
+    cands = [o for o in ours if o['at'] in reach and reach[o['at']] <= ROUTE_ESCORT_JUMPS]
+    if cands:
+        o = max(cands, key=lambda o: o['power'])
+        escort = {'fleet_id': int(o['id']), 'name': o['name'], 'power': round(o['power']), 'at': s._system_name(o['at']),
+                  'system_id': int(o['at']), 'jumps_to_staging': reach[o['at']]}
+    return {'kind': kind, 'fleet_id': int(fleet_id), 'src': s._system_name(src), 'dst': s._system_name(dst),
+            'path': [s._system_name(x) for x in path], 'danger': danger, 'escape': escape,
+            'staging': {'system_id': int(staging), 'system': s._system_name(staging)} if staging else None, 'escort': escort}
+
+
+def route_danger_text(d: dict) -> str:
+    """One line for a refusal / warning / alert from transport_route_danger's result."""
+    parts = []
+    for x in d['danger'][:3]:
+        fl = ', '.join(f"{h['name']} {h['fleet_id']} ({h['country']}, {h['power']}) at {h['system']}" for h in x['fleets'][:3])
+        parts.append(f"{x['system']}({x['system_id']}): {'; '.join(x['why'])}" + (f" [{fl}]" if fl else ''))
+    more = f" (+{len(d['danger']) - 3} more)" if len(d['danger']) > 3 else ''
+    st = d.get('staging')
+    es = d.get('escort')
+    tip = (f"stage at {st['system']}({st['system_id']})" if st else 'no safe own system found to stage at') + (
+        f", escort with {es['name']} {es['fleet_id']} (power {es['power']}, at {es['at']}, {es['jumps_to_staging']} jumps): "
+        f"move it with the {d['kind']} (same system, same destination) or clear the route first" if es
+        else ', no own warfleet >= 1000 power within 8 jumps to escort')
+    return f"{d['kind']} {d['fleet_id']} route {d['src']} -> {d['dst']} is dangerous: " + ' | '.join(parts) + more + f". Suggestion: {tip}"
+
+
+def route_danger_refusal(d: dict) -> dict:
+    return {'ok': False, 'refused_by_tool': True, 'route_danger': d,
+            'output': 'refused: ' + route_danger_text(d) + '. force=true sends it anyway',
+            'note': 'positions are from the last snapshot; if an escort already moves with it, re-run after a fresh snapshot'}
+
+
 def war_guard_of(s, ws: dict | None = None, leashes: dict | None = None) -> dict:
     """Deterministic wartime checks on one save (war_loop stops on every ALERT line; warsum prints them).
 
@@ -3676,6 +3879,30 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
             f"{', ' + str(m['condition_pct']) + '%' if m['condition_pct'] is not None else ''}) idle {idays} days at "
             f"{name(m['at'])}{' (leashed)' if m['leashed'] else ''}, game order {okey or 'none'}, next to no-stronger hostile "
             f"fleet(s) {thr}: {hint}")
+    # Transports / weak warfleets under way on a dangerous route (emperor 2458.12.23: TF21 / TF22 onto Werewolf 6.3k at Fuelia):
+    # the rest of the save path from where the fleet is, extended by a route when that leg ends short of the destination
+    for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+        f = F.get(fid) if fid else None
+        if not isinstance(f, dict) or not route_guarded(f) or missing_in_action(f):
+            continue
+        at, dest = _fleet_at(f), _fleet_dest(f)
+        if not at or not dest or str(at) == str(dest):
+            continue
+        nodes = [str((n.get('coordinate') or {}).get('origin')) for n in _as_list_any(((f.get('movement_manager') or {}).get('path') or {})
+                 .get('node')) if isinstance(n, dict)]
+        nodes = [n for n in nodes if n not in ('4294967295', 'None')]
+        path = nodes[nodes.index(str(at)):] if str(at) in nodes else [str(at)]
+        if path[-1] != str(dest):
+            more = _route(s, path[-1], dest)[0]
+            path += [str(x) for x in (more or [])[1:]]
+        try:
+            d = transport_route_danger(s, fid, dest, path=path, src=at)
+        except Exception:  # noqa: BLE001 - one alert, never the whole map
+            d = None
+        if d:
+            out['alerts'].append('ALERT TRANSPORT DANGER ' + route_danger_text(d)
+                                 + ' - stop it (move_fleet to the staging system) or send the escort now')
     ids = {m['id'] for m in mine}
     seen_ids = {str(r['fleet_id']) for r in out['threats']}
     new_mem['idle_alerted'] = {k: v for k, v in idle_alerted.items()

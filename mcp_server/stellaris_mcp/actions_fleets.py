@@ -119,7 +119,8 @@ def _system_target_planet(s, system_id) -> int:
         '攻击：军舰在"进攻姿态"下进入有敌人的星系会自动交战。append=true 追加到指令队列末尾（相当于按住 Shift）',
         params={'fleet_id': '我方舰队 ID', 'system_id': '目标星系 ID', 'planet_id': '目标星球 ID',
                 'append': '追加到队列，默认 false（替换当前指令）', 'dry_run': '只校验，默认 false',
-                'force': '路线检查说没路也照样下令，默认 false'})
+                'force': 'send even when the route check finds no route, or the transport route-danger check refuses '
+                         '(transports / warfleets < 1000 power into / next to hostile fleets or through enemy-held systems), default false'})
 def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = False, dry_run: bool = False,
                 force: bool = False) -> dict:
     if (system_id is None) == (planet_id is None):
@@ -145,6 +146,17 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
                     'output': f'没有可走的航道：{s._system_name(src)} → {s._system_name(dst)} 被关闭的边境挡住（{"、".join(map(str, who))}）。'
                               '游戏会接下命令但寻路失败后悄悄取消，所以没有下令。查路线用 find_route；确实要试用 force=true'}
     warnings = ['fleet is on a hyperlane: route not pre-checked (find_route once it arrives)'] if in_transit else []
+    # Transports / weak warfleets: refuse a route into or next to hostile fleets or through enemy-held systems without an
+    # escort (emperor 2458.12.23: TF21 / TF22 routed Rasalas -> Fuelia onto Werewolf 83889471, 6.3k). Append: from where it is.
+    if dst is not None and str(src) != str(dst):
+        try:
+            danger = actions_war.transport_route_danger(s, fleet_id, dst)
+        except Exception:  # noqa: BLE001 - a guard, never fail the order on a bug in it
+            danger = None
+        if danger and not force:
+            return dict(actions_war.route_danger_refusal(danger), dry_run=bool(dry_run), target_planet_id=int(planet_id))
+        if danger:
+            warnings.append('force=true over route danger: ' + actions_war.route_danger_text(danger))
     # An explicit move to another system drops the fleet's pursuit leash: otherwise war_loop's live leash enforcement keeps
     # ordering it back (minister 2411: fleet 3 leashed to Sirius never left, every move_fleet was undone within 2 game days)
     if not dry_run:
@@ -160,17 +172,8 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
         # minister 2449.07: a combat record against fleets no longer in the save stayed for 50 days
         warnings.append(f'stale combat record: opponent fleet(s) {gone} are gone from the save, so this is not a live battle '
                         'and the move should run; if the fleet has not left by the next snapshot, report it')
-    # 运兵舰：路上有交战国的星系 / 敌对舰队，或目的地没有我方军舰护航
+    # 运兵舰：目的地没有我方军舰护航（路线上的危险由上面的 transport_route_danger 拒绝）
     if f.get('ship_class') == 'shipclass_transport' and src is not None and dst is not None:
-        path, _, owners = actions_war._route(s, src, dst)
-        if path:
-            at_war = _at_war_with(s)
-            hostile_sys = [s._system_name(x) for x in path[1:] if str(owners.get(x)) in at_war]
-            if hostile_sys:
-                warnings.append(f'运兵舰路线经过交战国星系：{hostile_sys}（敌方恒星基地 / 舰队会打运兵舰）')
-            hz = actions_war._enemy_warfleets(s, {str(x) for x in path})  # at-war empires' warfleets + monsters, within our vision
-            if hz:
-                warnings.append(f'运兵舰路线上 / 目的地有可见的敌方舰队：{[(h["name"], h["system"], h.get("power")) for h in hz]}')
         me = str(s.player_country_id())
         escort = [x for x in s.fleets_of(me, _skip_fog=True) if x.get('class') == 'shipclass_military'
                   and str(((s._section('fleet').get(str(x['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')) == str(dst)]
@@ -286,11 +289,23 @@ def _at_war_with(s) -> set:
 
 
 @action('park_fleet', '【会改动游戏】把舰队（多用于运兵舰）停到某颗星球轨道并设为被动姿态——不追敌、不逃跑（躲避姿态的运兵舰会往敌方出口跳点跑，大臣 2411 报）',
-        params={'fleet_id': '我方舰队 ID', 'planet_id': '停靠的星球 ID（最好是有我方恒星基地 / 舰队的星系）', 'dry_run': '只校验，默认 false'})
-def _park_fleet(ctx, fleet_id, planet_id, dry_run: bool = False) -> dict:
+        params={'fleet_id': '我方舰队 ID', 'planet_id': '停靠的星球 ID（最好是有我方恒星基地 / 舰队的星系）', 'dry_run': '只校验，默认 false',
+                'force': 'send even when the route-danger check refuses (see move_fleet), default false'})
+def _park_fleet(ctx, fleet_id, planet_id, dry_run: bool = False, force: bool = False) -> dict:
+    # Route danger first: the stance change below is a side effect and must not happen for a refused move
+    if not force:
+        s = ctx.snapshot(120)
+        f = s._section('fleet').get(str(int(fleet_id))) or {}
+        dst = ((s._section('planets')['planet'].get(str(int(planet_id))) or {}).get('coordinate') or {}).get('origin')
+        try:
+            danger = actions_war.transport_route_danger(s, fleet_id, dst) if dst is not None and str(actions_war._fleet_at(f)) != str(dst) else None
+        except Exception:  # noqa: BLE001
+            danger = None
+        if danger:
+            return dict(actions_war.route_danger_refusal(danger), dry_run=bool(dry_run))
     # Stance first, then move: a stance change issued after a move in the same pause cancelled the move (minister 2410.06)
     st = None if dry_run else ctx.pipe().request('fleet_stance', fleet_id=int(fleet_id), stance=0)
-    mv = _move_fleet(ctx, fleet_id, planet_id=planet_id, dry_run=dry_run)
+    mv = _move_fleet(ctx, fleet_id, planet_id=planet_id, dry_run=dry_run, force=force)
     return {'ok': bool(mv.get('ok')) and (dry_run or bool((st or {}).get('game_ok'))), 'move': mv,
             'stance': (st or {}).get('output') if st else ('dry run' if dry_run else None), 'dry_run': bool(dry_run)}
 

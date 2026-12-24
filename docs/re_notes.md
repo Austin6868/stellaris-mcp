@@ -3707,3 +3707,7 @@ All unit-tested only; no live hit yet.
 - war_loop STOP prints `also due (N):` with every other due ALERT line (`war_watch.due_alert_lines`, capped); war_watch keeps
   an answered threat quiet only while it stays put and war_map still assigns the answer (`_answered_hold`, `_answer_gone`).
 - Per-prompt hook governor line made stable (`stable_governor_line`); leader_vacancies keeps the figures.
+- Follow-up (minister 2468.09, Nugaan II 6149): the held fleets were transports waiting for warfleet 727's bombardment.
+  A held transport needs no orbit of its own. Its hold is broken when no warfleet of ours keeps an orbit_planet_order on an
+  enemy colony of the hold system ("the bombardment it waits for stopped"). war_map's `mine` lists warfleets only, so held
+  transports are read from the fleet section. Unit-tested only.

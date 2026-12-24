@@ -271,3 +271,26 @@ def test_fleet_roster_flags_a_broken_hold(at_war):
     # an older hold entry without system_id is never broken
     r = actions_war.fleet_roster_of(s, holds={'11': {'reason': 'guard', 'until_date': '2460.01.01'}})
     assert 'broken' not in next(x for x in r['fleets'] if x['fleet_id'] == 11)['hold']
+
+
+# minister 2468.09: the held fleets were transports waiting for warfleet 727's bombardment of Nugaan II; 727 lost its orbit
+# order and the transports' holds kept quiet. A held transport needs no orbit itself: its hold breaks when no warfleet of ours
+# keeps an orbit_planet_order on an enemy colony of the hold system.
+
+def test_held_transport_is_kept_while_a_warfleet_bombards(at_war):
+    tr = fleet(6, 0, ship_class='shipclass_transport')
+    m = hb_run({'11': tr, '12': dict(fleet(6, 3000), current_order=copy.deepcopy(ORBIT60))})
+    assert hb_alerts(m) == []
+
+
+def test_held_transport_breaks_when_the_bombardment_stops(at_war):
+    tr = fleet(6, 0, ship_class='shipclass_transport')
+    m = hb_run({'11': tr, '12': dict(fleet(6, 3000), current_order={'aggressive_stance_fleet_order': {}})})
+    (a,) = hb_alerts(m)
+    assert 'no warfleet of ours has an orbit_planet_order on enemy colony Kamak 60' in a
+    assert '<bombarding warfleet>' in a
+    # the warfleet itself, unheld, gets NOT BOMBARDING once it has sat there a while
+    fl = {'11': fleet(6, 0, ship_class='shipclass_transport'),
+          '12': dict(fleet(6, 3000), current_order={'aggressive_stance_fleet_order': {}})}
+    later = hb_run(fl, memory=m['_memory'], date='2448.12.20')
+    assert any(x.startswith('ALERT NOT BOMBARDING 12 ') for x in nb_alerts(later))

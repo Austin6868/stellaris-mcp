@@ -3909,9 +3909,30 @@ def hold_broken(s, f, hold) -> str | None:
             return None
         return f"left its hold system {s._system_name(hs) or hs} (order {order or 'none'})"
     planets = {str(x) for x in _as_list_any(((s._section('galactic_object') or {}).get(hs) or {}).get('planet'))}
-    if actions_alerts.bombard_order_planets(f.get('current_order')) & planets:
+    if f.get('ship_class') != 'shipclass_transport':
+        if actions_alerts.bombard_order_planets(f.get('current_order')) & planets:
+            return None
+        return f"order {order or 'none'}, no orbit_planet_order on a planet here"
+    # minister 2468.09: transports held "until 727's bombardment drops the defenders" stay put by themselves; their hold is
+    # broken when no warfleet of ours keeps an orbit_planet_order on an enemy colony of the hold system (the bombardment stopped)
+    from . import actions_fleets
+    enemies = {str(x) for x in (actions_fleets._at_war_with(s) or ())}
+    P = (s._section('planets') or {}).get('planet') or {}
+    colonies = {pid for pid in planets if isinstance(P.get(pid), dict) and P[pid].get('colony') is not None
+                and str(P[pid].get('owner')) in enemies}
+    if not colonies:
         return None
-    return f"order {order or 'none'}, no orbit_planet_order on a planet here"
+    F = s._section('fleet') or {}
+    _, mc = s.country(str(s.player_country_id()))
+    for x in _as_list_any(((mc or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        g = F.get(str(x.get('fleet')) if isinstance(x, dict) else None)
+        if isinstance(g, dict) and g.get('ship_class') == 'shipclass_military' and \
+                actions_alerts.bombard_order_planets(g.get('current_order')) & colonies:
+            return None
+    from .localisation import render
+    names = ', '.join(f"{render(P[pid].get('name'))} {pid}" for pid in sorted(colonies))
+    return (f"waits here but no warfleet of ours has an orbit_planet_order on enemy colony {names} - the bombardment it waits "
+            "for stopped")
 
 
 def _war_map_hold_broken(s, out, new_mem, mem, mine, holds, name) -> dict:
@@ -3920,7 +3941,17 @@ def _war_map_hold_broken(s, out, new_mem, mem, mine, holds, name) -> dict:
     / ALERT NOT BOMBARDING."""
     old, keep, kept = dict(mem.get('hold_broken_alerted') or {}), {}, dict(holds)
     today = _date_days(s.date)
-    for m in mine:
+    from .localisation import render
+    F = s._section('fleet') or {}
+    _, mc = s.country(str(s.player_country_id()))
+    ours = {str(x.get('fleet')) for x in _as_list_any(((mc or {}).get('fleets_manager') or {}).get('owned_fleets'))
+            if isinstance(x, dict)}
+    listed = {m['id'] for m in mine}
+    # war_map's `mine` holds warfleets only; held transports (minister 2468.09) are checked from the fleet section
+    extra = [{'id': fid, 'name': render(F[fid].get('name')) or fid, 'at': _fleet_at(F[fid]), 'f': F[fid]}
+             for fid in sorted(holds) if fid not in listed and fid in ours and isinstance(F.get(fid), dict)
+             and F[fid].get('ship_class') == 'shipclass_transport']
+    for m in list(mine) + extra:
         h = holds.get(m['id'])
         why = hold_broken(s, m['f'], h) if h else None
         if not why:
@@ -3934,7 +3965,9 @@ def _war_map_hold_broken(s, out, new_mem, mem, mine, holds, name) -> dict:
         keep[key] = s.date
         out['alerts'].append(f"ALERT HOLD BROKEN {m['id']} {m['name']} at {name(m.get('at')) if m.get('at') else 'in transit'}: "
                              f"{why} (hold \"{h.get('reason')}\" until {h.get('until_date')}) - re-issue the orbit "
-                             f"(move_fleet {{fleet_id:{m['id']}, planet_id}}) or clear the hold (fleet_hold remove:true); "
+                             + ("(move_fleet {fleet_id: <bombarding warfleet>, planet_id})" if why.startswith('waits here')
+                                else f"(move_fleet {{fleet_id:{m['id']}, planet_id}})")
+                             + " or clear the hold (fleet_hold remove:true); "
                              "war_map ignores the hold meanwhile")
     new_mem['hold_broken_alerted'] = keep
     return kept

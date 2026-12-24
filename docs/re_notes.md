@@ -3610,3 +3610,23 @@ here is verified in game yet.
   when war_map already answered that system. Re-alert after 30 days (memory `hostile_near_alerted`, `fid>sid`).
   Line carries our power within one jump (stronger / weaker / none) and the war_map plan.
 - war_guard: threat edge includes held systems and their neighbours ("in a system we hold" / "next to a system we hold").
+
+## 2026-12-24 Hostile starbases and combat foes as danger (minister 2459, Entropy's Maw 276; commit 09b200d)
+- Save chain for a system's starbase: `galactic_object[sid].starbases` -> `starbase_mgr.starbases[id]` (`station` = a
+  ship id, `level` = `starbase_level_*`) -> `ships[station].fleet` -> the starbase fleet (`ship_class
+  shipclass_starbase`, `military_power`). Verified on dump 2463.06.20: CoM starbases 858 Yunak 463, 538 Gutkow 553,
+  1465 Nugaan 581 (starhold, 3972).
+- Whose starbase = the system controller (`_system_controllers`), not the owned_fleets owner (that keeps the de-jure
+  owner of an occupied starbase; static reading, the occupied case is not seen live). `_hostile_starbases` keeps
+  visible armed ones whose controller is hostile; rows carry `starbase`, `level`, `de_jure_owner` when it differs.
+- `_combat_foes`: live `combat_opponents` of our fleets, any owner (starbases, monsters). `_foe_row` adds
+  `fighting_us`, `combat_since` (the foe's combat.start_date).
+- Route guard (`transport_route_danger`): a hostile starbase in a system and a fleet fighting ours there count like
+  rule (a) "in the system"; a starbase is not a rule (b) neighbour danger (it does not move).
+- war_map: a hostile starbase is a threat row (kind `starbase`) when it fights one of our fleets or its system is
+  one of our fleets' at/dest; anything fighting our fleets is listed whatever its owner. Line `STARBASE <country> <id>
+  (<power>) at <sys>(<id>): fighting our fleet(s) since X | our fleet(s) there or heading there`. Starbases get no
+  HOSTILE NEAR / IDLE / moved: lines.
+- `gamestate.move_stall` is None in a live battle or in transit (coordinate origin 4294967295): no "re-issue the
+  move" advice for a fleet held by a battle.
+- Live smoke on dump 2464.02.01: war_map runs, no starbase rows (no fleet of ours at / heading to / fighting one).

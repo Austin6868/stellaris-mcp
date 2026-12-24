@@ -258,6 +258,12 @@ def leader_vacancies(s) -> dict:
                      'species': render(((s._section('species_db') or {}).get(str(l.get('species'))) or {}).get('name')),
                      'founder_species': same(l.get('species')), 'unity_cost': cost(l.get('level'))}
                     for lid, l in pool.items()), key=lambda x: (not x['founder_species'], x['class'] or '', -_f_float(x['level'])))
+    # A founder-species official in the pool while a council seat or a governorship is empty (minister 2459: an empty post
+    # and a recruitable human official sat side by side in two separate lines for months)
+    if out.get('council') or out.get('planets_without_governor'):
+        offs = [x for x in cands if x['founder_species'] and x['class'] == 'official']
+        if offs:
+            out['founder_official_recruitable'] = max(offs, key=lambda x: (_f_float(x['level']), -x['unity_cost']))
     if cands and out:
         out['pool'] = cands[:8]
     return out
@@ -322,6 +328,11 @@ def vacancy_lines(v: dict) -> list:
                    + ' [assign_leader {leader_id, planet_id} again]')
     if v.get('idle_envoys'):
         out.append('idle envoys: ' + ', '.join(v['idle_envoys']) + ' [assign_envoy]')
+    if v.get('founder_official_recruitable'):
+        o = v['founder_official_recruitable']
+        posts = ' / '.join(x for x, k in (('council seat', 'council'), ('governorship', 'planets_without_governor')) if v.get(k))
+        out.append(f"founder-species official recruitable for the empty {posts}: {o['name']} #{o['leader_id']} L{o['level']} "
+                   f"{o['species']}, {o['unity_cost']} unity [recruit_leader {{leader_id: {o['leader_id']}}}, then assign]")
     if v.get('pool'):
         out.append('recruitable (founder species first): ' + ', '.join(
             f"{p['name']} {p['class']} L{p['level']} {p['species']} {p['unity_cost']} unity" for p in v['pool'][:5]) + ' [recruit_leader]')

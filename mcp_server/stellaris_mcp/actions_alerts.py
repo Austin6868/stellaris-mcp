@@ -117,6 +117,19 @@ TRADE_ORDERS_SEEN = ROSTER.parent / 'trade_orders_seen.json'
 NEW_ORDER_GRACE_DAYS = 45  # a new monthly order first executes on the next 1st of the month
 
 
+def strategic_buy_short_text(f: dict, stock: dict, fresh: set):
+    """Alert text for a monthly strategic-resource buy that executed under half the order last month while that stock is
+    under 20, else None (minister 2459: ship components and buildings stall on these, so it is HIGH even when the fill
+    alternates; f = one row of actions_market.monthly_trade_fills)."""
+    r = f['resource']
+    if (r not in actions_economy.STRATEGIC or f['ordered'] <= 0 or f['last_month'] >= 0.5 * f['ordered']
+            or stock.get(r, 0.0) >= 20 or fresh & {str(i) for i in f['ids']}):
+        return None
+    return (f"{r}: monthly buy {f['ordered']:+.0f} executed only {f['last_month']:+.0f} last month (this month "
+            f"{f['this_month']:+.0f}) and the stock is {stock.get(r, 0.0):.0f} - trade value {stock.get('trade', 0.0):.0f} did not "
+            'cover every buy; buy one-off now (market) or shrink another order (list_monthly_trades -> unfilled)')
+
+
 def new_trade_order_ids(s, grace_days=None) -> set:
     """Monthly trade order ids first seen less than NEW_ORDER_GRACE_DAYS ago (first-seen dates in trade_orders_seen.json).
     2476.09: a just re-added energy buy was reported as 'not filled' and stopped war_loop."""
@@ -526,6 +539,12 @@ def _domestic_alerts(s, add) -> None:
         from . import actions_market
         fresh = new_trade_order_ids(s)
         for f in actions_market.monthly_trade_fills(s):
+            # Strategic buy that mostly did not run while that stock is nearly empty (minister 2459): ship components and
+            # buildings stall on these, so it is HIGH even when the fill alternates
+            short = strategic_buy_short_text(f, st['stock'], fresh)
+            if short:
+                add('strategic_buy_short', short, {'resource': f['resource']}, title='Strategic buy not filled, stock low', priority='HIGH')
+                continue
             if not f['filled_last_month'] and not fresh & {str(i) for i in f['ids']}:
                 # Known alternating fill (motes, 2436-37): if the two-month average still keeps the resource from falling,
                 # list it without stopping war_loop (minister 2437: it stopped the loop every other month)

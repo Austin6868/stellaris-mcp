@@ -67,7 +67,7 @@ def test_queue_rows_in_queue_order_with_design_names():
 def test_empty_queue_is_stated_explicitly():
     out = actions_fleets._shipyard_queue_action(_Ctx(), starbase_id=6)
     assert out['starbases'] == [{'starbase_id': 6, 'system_id': '10', 'system': 'System 10', 'level': 'starbase_level_starport',
-                                 'queue': [], 'queue_length': 0}]
+                                 'parallel_builds': 1, 'queue': [], 'queue_length': 0}]
     assert 'empty' in out['note']
 
 
@@ -75,7 +75,7 @@ def test_without_id_only_non_empty_queues_of_our_starbases():
     out = actions_fleets._shipyard_queue_action(_Ctx())
     assert [r['starbase_id'] for r in out['starbases']] == [5]      # 6 is empty, 8 has no yard, 4 is not ours
     assert out['starbases'][0]['queue_length'] == 2
-    assert out['empty_shipyards'] == [6]
+    assert [r['starbase_id'] for r in out['empty_shipyards']] == [6]
 
 
 def test_not_our_starbase_is_refused():

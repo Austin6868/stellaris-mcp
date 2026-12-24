@@ -324,7 +324,9 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
 @action('colonize', '【会改动游戏，须皇帝在本会话批准】殖民——和扩张规划界面点 Colonize 一样：在恒星基地船坞排一艘殖民船'
         '（扣的资源 = 殖民船设计的造价，随帝国和设计变，`changes` 里有实际扣的数），造好后自动飞去殖民。dry_run=true 只校验',
         params={'planet_id': '目标星球 ID（list_colony_targets 里的）', 'designation': '规划方向（col_mining / col_city / … ，默认自动）',
-                'starbase_id': '造殖民船的恒星基地（要有船坞），默认 = 我方控制星系里第一个有船坞的', 'species_id': '殖民物种 ID，默认创始物种',
+                'starbase_id': 'shipyard starbase that builds the colony ship; default = our shipyard (in a system we control) '
+                               'where it would be ready first, given what is queued there and its parallel builds; the result '
+                               'names it with ship_ready_in_days and warns when that is after the game end', 'species_id': '殖民物种 ID，默认创始物种',
                 'design_id': '殖民船设计 ID，默认本国 colonizer 设计', 'dry_run': '只校验，默认 false'})
 def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_id=None, design_id=None,
               dry_run: bool = False) -> dict:
@@ -333,13 +335,17 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_i
     # The colony ship is built at a shipyard. Minister 2349: every refusal came back generic - the only shipyard (Sol) was
     # occupied and all other starbases have none (shipyard_build_queue 4294967295).
     from . import actions_fleets, actions_war
-    if starbase_id is None:
-        starbase_id = actions_war._default_shipyard(s)  # raises with a hint when there is no free shipyard
+    from .gamestate import _date_days
+    picked = starbase_id is None
+    if picked:
+        # The yard where a colony ship queued now finishes first (raises with a hint when there is no free shipyard)
+        starbase_id, eta = actions_war._soonest_shipyard(s, _COLONY_SHIP_DAYS)
     else:
         e = actions_fleets._our_starbases(s).get(str(int(starbase_id)))
         if not e or not actions_war.has_shipyard(e['entry']):
             raise ValueError(f'starbase {starbase_id} has no shipyard (colony ships are built at a shipyard); '
                              'build a shipyard module first (list_starbase_options / starbase_build)')
+        eta = actions_fleets.new_item_eta_days(s, e['entry'], _COLONY_SHIP_DAYS)
     designs = _colonizer_designs(s)
     if design_id is None:
         if not designs:
@@ -352,12 +358,27 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_i
         species_id = int(c.get('founder_species_ref') or 0)
     r = ctx.pipe().colonize(int(planet_id), int(species_id), int(design_id), int(starbase_id), str(designation or ''),
                             dry_run=bool(dry_run))
-    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'starbase_id': int(starbase_id),
+           'shipyard': 'picked: the one that finishes it first' if picked else 'given'}
+    warn = []
+    if eta is not None:
+        out['ship_ready_in_days'] = round(eta)
+        today, end = _date_days(s.date), actions_fleets.victory_end_days(s)
+        if today is not None and end is not None and today + eta >= end:
+            warn.append(f'the colony ship would be ready in ~{round(eta)} days, after the game end '
+                        f'({actions_war._days_to_date(end)}): pick an emptier shipyard (shipyard_queue empty_shipyards) or skip it')
     p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
     fe = s.fallen_empire_text(str((p.get('coordinate') or {}).get('origin')))
     if fe:
-        out['warning'] = fe + ' - a colony here would be destroyed if we accept such a demand'
+        warn.append(fe + ' - a colony here would be destroyed if we accept such a demand')
+    if warn:
+        out['warning'] = '; '.join(warn)
     return out
+
+
+# progress_needed of a colony ship item (dump 2497.06: 360 for the colonizer design, ~1 progress a day). Build speed
+# modifiers and other designs are not read: a rough figure for picking a shipyard.
+_COLONY_SHIP_DAYS = 360
 
 
 # ---------------- 采矿站 / 研究站、手动勘测（命令层，和地图右键"建空间站" / "勘测"一样） ----------------

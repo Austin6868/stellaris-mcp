@@ -875,22 +875,63 @@ def _starbase_queue_cancel(ctx, starbase_id, item_id, dry_run: bool = False) -> 
                     '(only measured while the game is paused)'}
 
 
-def shipyard_queue_rows(s, queue_id) -> list[dict]:
+def expansion_targets(s) -> dict:
+    """{construction item id: target planet id} of our queued colony ships. Save (dump 2497.06): country.<us>.modules.
+    standard_expansion_module.expansion_list = [{colonization_data, ship_design_implementation, target_planet,
+    construction_queue, construction_queue_item}] - the expansion plan; the queue item itself does not name the planet."""
+    c = s.countries().get(str(s.player_country_id())) or {}
+    el = ((c.get('modules') or {}).get('standard_expansion_module') or {}).get('expansion_list')
+    out = {}
+    for e in _as_list_any(el):
+        if isinstance(e, dict) and e.get('construction_queue_item') is not None and e.get('target_planet') is not None:
+            out[str(e['construction_queue_item'])] = str(e['target_planet'])
+    return out
+
+
+def victory_end_days(s) -> int | None:
+    """Day number (360-day years) of the game end: galaxy.victory_year (years after 2200; 300 = 2500.01.01), None when the
+    save has none."""
+    vy = (s._section('galaxy') or {}).get('victory_year')
+    try:
+        return (2200 + int(vy)) * 360 if vy is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def shipyard_parallel(s, queue_id, entry=None) -> int:
+    """How many items a shipyard builds at once: the queue's own `simultaneous` (dump 2497.06: Sol queue 3 simultaneous=2,
+    2 shipyard modules, the first 2 items progressing), else the number of shipyard modules, at least 1."""
+    cons = s._section('construction') or {}
+    q = ((cons.get('queue_mgr') or {}).get('queues') or {}).get(str(queue_id)) or {}
+    n = int(_f_float(q.get('simultaneous')))
+    if n <= 0 and isinstance((entry or {}).get('modules'), dict):
+        n = sum(1 for v in entry['modules'].values() if v == 'shipyard')
+    return max(1, n)
+
+
+def shipyard_queue_rows(s, queue_id, parallel: int = 1) -> list[dict]:
     """What one shipyard queue holds, in queue order. Save: construction.queue_mgr.queues.<qid>.items = item ids in order
     (no items key when empty); construction.item_mgr.items.<id> = 'none' (placeholder) or {progress, progress_needed,
-    resources, buildable_ship {ship_design_implementation {design}, orbitable {starbase}}}. Other buildable_ship_* kinds
-    (reinforcement) are listed with their kind only: their fields have not been seen in a dump."""
+    resources, buildable_<kind> {...}}. buildable_ship {ship_design_implementation {design}, orbitable {starbase}};
+    buildable_colony_ship (dump 2497.06) adds colonization_data {species}, the target planet is in expansion_targets.
+    Other kinds (reinforcement) are listed with their kind only. eta_days: rough finish, `parallel` items at a time in queue
+    order at 1 progress a day (progress_needed of a colony ship = 360 = days at base speed; build speed modifiers ignored)."""
+    from .gamestate import _date_days
     from .localisation import render
     cons = s._section('construction') or {}
     q = ((cons.get('queue_mgr') or {}).get('queues') or {}).get(str(queue_id)) or {}
     items = (cons.get('item_mgr') or {}).get('items') or {}
     designs = s._section('ship_design') or {}
+    targets = expansion_targets(s)
+    planets = (s._section('planets') or {}).get('planet') or {}
+    today, end = _date_days(s.date), victory_end_days(s)
+    slots = [0.0] * max(1, int(parallel))
     rows = []
     for iid in _as_list_any(q.get('items')):
         it = items.get(str(iid))
         if not isinstance(it, dict):
             continue
-        kind = next((k for k in it if k.startswith('buildable_ship')), None)
+        kind = next((k for k in it if k.startswith('buildable_')), None)
         done, need = _f_float(it.get('progress')), _f_float(it.get('progress_needed'))
         row = {'position': len(rows) + 1, 'item_id': str(iid), 'kind': (kind or 'unknown')[len('buildable_'):],
                'progress': f'{done:g}/{need:g}'}
@@ -901,16 +942,49 @@ def shipyard_queue_rows(s, queue_id) -> list[dict]:
             st = _as_list_any(d.get('growth_stages'))
             row.update(design_id=str(did), design=render(d.get('name')) if d.get('name') is not None else None,
                        ship_size=(st[0] if st and isinstance(st[0], dict) else d).get('ship_size'))
+        if kind == 'buildable_colony_ship':
+            pid = targets.get(str(iid))
+            sp = ((b or {}).get('colonization_data') or {}).get('species') if isinstance(b, dict) else None
+            if sp is not None:
+                row['species_id'] = str(sp)
+            if pid is not None:
+                p = planets.get(pid) or {}
+                row.update(target_planet_id=int(pid), target_planet=render(p.get('name')) if p.get('name') is not None else None)
         res = it.get('resources')
         if isinstance(res, dict) and res:
             row['cost'] = {k: _f_float(v) for k, v in res.items()}
+        if need > 0:
+            i = slots.index(min(slots))
+            slots[i] += max(0.0, need - done)
+            row['eta_days'] = round(slots[i])
+            if today is not None and end is not None and today + slots[i] >= end:
+                row['after_game_end'] = True
         rows.append(row)
     return rows
 
 
+def new_item_eta_days(s, entry, need: float = 360) -> float | None:
+    """Rough days until an item of `need` progress queued now at this shipyard would be done (behind everything queued,
+    same model as shipyard_queue_rows); None without a shipyard."""
+    if not actions_war.has_shipyard(entry):
+        return None
+    q = entry['shipyard_build_queue']
+    par = shipyard_parallel(s, q, entry)
+    slots = [0.0] * par
+    cons = s._section('construction') or {}
+    items = (cons.get('item_mgr') or {}).get('items') or {}
+    for iid in _as_list_any((((cons.get('queue_mgr') or {}).get('queues') or {}).get(str(q)) or {}).get('items')):
+        it = items.get(str(iid))
+        if isinstance(it, dict) and _f_float(it.get('progress_needed')) > 0:
+            i = slots.index(min(slots))
+            slots[i] += max(0.0, _f_float(it.get('progress_needed')) - _f_float(it.get('progress')))
+    return min(slots) + need
+
+
 @action('shipyard_queue', 'Starbase shipyards (read-only, save snapshot): what each of OUR shipyards is building - ship design, '
         'progress, cost and position in the queue. No starbase_id: every own shipyard with a non-empty queue (empty ones are '
-        'listed by id in empty_shipyards). An empty queue is shown as queue: [].',
+        'listed in empty_shipyards with their parallel_builds). An empty queue is shown as queue: []. Colony ships name their '
+        'target planet; eta_days / after_game_end flag what would not finish before the victory year.',
         params={'starbase_id': 'our starbase (list_starbase_options); default all own shipyards with something queued',
                 'max_age_s': 'max snapshot age in seconds, default 60'})
 def _shipyard_queue_action(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
@@ -934,20 +1008,65 @@ def _shipyard_queue_action(ctx, starbase_id=None, max_age_s: float = 60) -> dict
                 continue
             row.update(shipyard=False, queue=[], note='this starbase has no shipyard module')
         else:
-            rows = shipyard_queue_rows(s, e['shipyard_build_queue'])
+            par = shipyard_parallel(s, e['shipyard_build_queue'], e)
+            rows = shipyard_queue_rows(s, e['shipyard_build_queue'], par)
             if not rows and starbase_id is None:
-                empty.append(int(sid))
+                empty.append({'starbase_id': int(sid), 'system': row['system'], 'parallel_builds': par})
                 continue
-            row.update(queue=rows, queue_length=len(rows))
+            row.update(parallel_builds=par, queue=rows, queue_length=len(rows))
+            late = [r['item_id'] for r in rows if r.get('after_game_end')]
+            if late:
+                row['after_game_end'] = late
         out.append(row)
     res = {'snapshot_date': s.date, 'starbases': out,
-           'note': 'queue = items in the order the save lists them (position 1 first); an empty queue is queue: [] (nothing is being built there). Data is the save '
-                   'snapshot, so an order placed in the last seconds may not show yet.'}
+           'note': 'queue = items in the order the save lists them (position 1 first); an empty queue is queue: [] (nothing is '
+                   'being built there). parallel_builds = items built at once (the queue\'s simultaneous count); eta_days = rough '
+                   'finish at 1 progress a day in queue order (build speed modifiers ignored); after_game_end = would finish '
+                   'after the victory year. Colony ships name target_planet (the expansion plan). shipyard_cancel removes an '
+                   'item. Data is the save snapshot, so an order placed in the last seconds may not show yet.'}
+    end = victory_end_days(s)
+    if end is not None:
+        from .actions_war import _days_to_date
+        res['game_end'] = _days_to_date(end)
     if starbase_id is None:
         res['empty_shipyards'] = empty
         if not out:
             res['note'] = 'all own shipyards have an empty queue (see empty_shipyards). ' + res['note']
     return res
+
+
+@action('shipyard_cancel', '【会改动游戏】Cancel one item of a starbase SHIPYARD queue (warship, colony ship, ...) - the same as the X '
+        'on the row in the shipyard view (the game validates). What the game gives back shows as the stockpile lines in '
+        '`changes` (paused game only); progress on the item is lost. A cancelled colony ship should leave the expansion plan '
+        '(check with colonize dry_run before re-ordering it at another shipyard). Item ids: shipyard_queue',
+        params={'starbase_id': 'our starbase whose shipyard holds the item', 'item_id': 'queue item id (shipyard_queue queue[].item_id)',
+                'dry_run': 'validate only, default false'})
+def _shipyard_cancel(ctx, starbase_id, item_id, dry_run: bool = False) -> dict:
+    s = ctx.snapshot(30)
+    mine = _our_starbases(s)
+    sid = str(int(starbase_id))
+    if sid not in mine:
+        raise ValueError(f'starbase {sid} is not ours (ours: {sorted(mine, key=int)})')
+    e = mine[sid]['entry'] or {}
+    if not actions_war.has_shipyard(e):
+        raise ValueError(f'starbase {sid} has no shipyard; a module / building / upgrade order is starbase_queue_cancel')
+    rows = shipyard_queue_rows(s, e['shipyard_build_queue'])
+    row = next((r for r in rows if r['item_id'] == str(item_id)), None)
+    if row is None:
+        hint = ' (a module / building / upgrade order is starbase_queue_cancel)' if any(
+            r['item_id'] == str(item_id) for r in starbase_queue(s, mine).get(sid) or []) else ''
+        raise ValueError(f"item {item_id} is not in the shipyard queue of starbase {sid}{hint} (queue: "
+                         f"{[(r['item_id'], r['kind']) for r in rows]})")
+    r = ctx.pipe().request('queue_item', item_id=int(item_id), move='remove', dry_run=bool(dry_run))
+    keep = ('kind', 'design', 'target_planet_id', 'target_planet', 'progress', 'cost')
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'starbase_id': int(sid),
+           'item_id': str(item_id), 'cancelled': {k: row[k] for k in keep if k in row},
+           'note': '`cost` is what was paid when the item was queued; the refund is the stockpile change in `changes` '
+                   '(only measured while the game is paused)'}
+    if row.get('target_planet_id') is not None:
+        out['next'] = (f"colonize {{planet_id: {row['target_planet_id']}, starbase_id: <another shipyard>, dry_run: true}} to "
+                       're-order it elsewhere (shipyard_queue empty_shipyards lists free yards)')
+    return out
 
 
 def starbase_capacity(s) -> dict:

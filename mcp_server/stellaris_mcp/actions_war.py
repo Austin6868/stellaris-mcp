@@ -1053,18 +1053,39 @@ def has_shipyard(entry) -> bool:
 def _default_shipyard(s) -> int:
     """Our starbase with a shipyard in a system we still control: the capital's (0) when free, else the first such one.
     Minister 2347: list_fleet_upgrades defaulted to starbase 0 while Sol was occupied."""
+    free = _free_shipyards(s)
+    return 0 if 0 in free else min(free)
+
+
+def _free_shipyards(s) -> dict:
+    """{starbase id: save entry} of our shipyards in systems we control; raises when there is none."""
     from . import actions_alerts
     me = str(s.player_country_id())
-    free = []
+    free = {}
     for sb_id, e in actions_fleets._our_starbases(s).items():
         if not has_shipyard(e['entry']):
             continue
         ctrl = actions_alerts._system_controller(s, e.get('system_id'))
         if ctrl in (None, me):
-            free.append(int(sb_id))
+            free[int(sb_id)] = e['entry']
     if not free:
         raise ValueError('no shipyard of ours in a system we control (build a shipyard module: list_starbase_options / starbase_build)')
-    return 0 if 0 in free else free[0]
+    return free
+
+
+def _soonest_shipyard(s, need: float = 360) -> tuple[int, float]:
+    """(starbase id, rough eta days) of the free shipyard where an item of `need` progress queued now finishes first; ties
+    go to the capital (0), then the lowest id. Minister 2497.05: colonize without starbase_id put 15 colony ships on Sol
+    (2 at a time, ~8 years) with empty yards elsewhere and 2.5 years left."""
+    best = None
+    for sid, entry in _free_shipyards(s).items():
+        eta = actions_fleets.new_item_eta_days(s, entry, need)
+        key = (eta, sid != 0, sid)
+        if eta is not None and (best is None or key < best[0]):
+            best = (key, sid, eta)
+    if best is None:
+        raise ValueError('no shipyard of ours in a system we control')
+    return best[1], best[2]
 
 
 def upgrade_changes(s, fleet_id) -> list:

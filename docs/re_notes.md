@@ -3436,3 +3436,19 @@ here is verified in game yet.
   per sublight unit (94 days for lane 41 + sublight 691; 60 days for lane 46 + sublight 468). Allowed days now
   10 x lane + 0.5 x sublight (`STALL_DAYS_PER_SUBLIGHT`); the row has `sublight`. Smoke 2452.02.16: 727 / 50334637 / Typhoon
   no longer flagged; the Feggor 2408 case (1440 days for lane 22) still is.
+
+## 2026-12-24 war_map / war_watch fixes (minister reports 2451 A-D) - unit-tested only, no live smoke yet
+- Jumps in war_map / war_guard now follow `_route`'s passability (`_passable`, `_jumps_from`): a system behind closed
+  borders no longer counts as N jumps away by plain lane count.
+- ALERT STUCK reworked: immediate `holds no path` when ordered away with no path and not in transit; after 20+ days the
+  alert fires only when the path ends at the fleet's own system, the eta is past (None), or the eta slipped by at least
+  max(30, dwell/2) days. A slow but progressing move (stable eta) is no longer STUCK. Memory move_since =
+  `id@at>dest|since|first_eta` (old entries without an eta are tolerated).
+- `PATH SHORT` lines: the game's path ends before the destination (blocked route); strong rows carry stuck_days,
+  stuck_why, path_ends_short.
+- Assignments skip stuck fleets (`skipped_stuck`) and a fleet/target pair that has stayed suggested for 90 days without
+  the fleet getting closer (`skipped_bad_route`, WAR_MAP_BAD_ROUTE_DAYS). Hysteresis: last run's holder of a threat gets
+  2 jumps of credit in the pick order, so near-ties no longer flip the assignment every run.
+- war_watch (`report` and `report_live`): only warships make "our system" / "next to our fleets" (a lone transport raised
+  ALERTs); the tag names our strongest fleet there, e.g. `[next to our fleet 7 Home Guard at Home]`. The history file keeps
+  the bare category, so a different fleet of ours being near does not re-trigger "moved".

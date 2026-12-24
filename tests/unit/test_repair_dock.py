@@ -62,11 +62,12 @@ def test_repair_expectation_branches():
     assert _row()['repair_expected'] is True
     r = _row(stuck_combat_record={'start_date': '2441.04.27', 'days': 3900})
     assert r['repair_expected'] is False and 'never closed' in r['repair_reason'] and '"fleet_id": 9' in r['fix']
+    assert 'docks it' in r['repair_reason'] and 'new fleet' not in r['repair_reason']   # no split claim (2451: unverified)
     r = _row(our_starbase_here={'starbase_id': 1, 'level': 'starbase_level_outpost', 'can_repair': False})
     assert 'does not repair' in r['repair_reason'] and 'starport' in r['repair_reason'] and 'send_to_repair' in r['fix']
     r = _row(our_starbase_here={'starbase_id': 1, 'level': 'starbase_level_citadel', 'can_repair': False, 'station_disabled': True})
     assert 'disabled' in r['repair_reason']
-    assert "starbase's planet" in _row(at_our_starbase=False)['repair_reason']
+    assert 'not docked' in _row(at_our_starbase=False)['repair_reason']
     assert 'not a repairing starbase' in _row(moving=True)['repair_reason']
     assert 'not a repairing' not in _row(moving=True, heading_to_repair_dock=True)['repair_reason']
     assert 'send_to_repair' in _row(our_starbase_here=None)['fix']
@@ -87,13 +88,17 @@ _DOCK = {'2': {'starbase_id': 7, 'level': 'starbase_level_starport', 'can_repair
 
 
 def test_repair_gap():
-    orbit = {'coordinate': {'origin': 2}, 'state': 'move_idle', 'orbit': {'orbitable': {'planet': 52}}}
-    assert _gap({'movement_manager': orbit}, _DOCK) is None                                # orbiting a repairing dock
-    g = _gap({'movement_manager': orbit, **_combat('2441.04.27')}, _DOCK)                   # same place, stuck record
-    assert g['stuck'] and 'never closed' in g['why'] and g['dock']['system_id'] == 2 and g['dock']['planet_id'] == 52
+    docked = {'coordinate': {'origin': 2}, 'state': 'move_idle', 'orbit': {'orbitable': {'starbase': 7}}}
+    assert _gap({'movement_manager': docked}, _DOCK) is None                               # docked at a repairing starbase
+    assert _gap({'movement_manager': docked, **_combat('2441.04.27')}, _DOCK) is None      # docked: an open record is no gap
+    planet = {'coordinate': {'origin': 2}, 'state': 'move_idle', 'orbit': {'orbitable': {'planet': 52}}}
+    g = _gap({'movement_manager': planet}, _DOCK)          # Sol 2451: orbiting the starbase's planet is not docking
+    assert 'not docked' in g['why'] and g['dock']['system_id'] == 2 and g['as_of'] == '2452.02.16'
+    g = _gap({'movement_manager': planet, **_combat('2441.04.27')}, _DOCK)
+    assert g['stuck'] and 'combat record open since 2441.04.27' in g['why']
     g = _gap({'movement_manager': {'coordinate': {'origin': 1}, 'state': 'move_idle'}}, _DOCK)
     assert 'does not repair (starbase_level_outpost)' in g['why'] and g['dock']['jumps'] == 1
-    assert 'not orbiting' in _gap({'movement_manager': {'coordinate': {'origin': 2}, 'state': 'move_idle'}}, _DOCK)['why']
+    assert 'not docked' in _gap({'movement_manager': {'coordinate': {'origin': 2}, 'state': 'move_idle'}}, _DOCK)['why']
     moving = {'coordinate': {'origin': 3}, 'state': 'move_galaxy', 'target_coordinate': {'origin': 2}}
     assert _gap({'movement_manager': moving}, _DOCK) is None                                # heading to a repairing dock
     moving['target_coordinate'] = {'origin': 1}
@@ -118,3 +123,57 @@ def test_move_stall_counts_sublight_distance():
     F['6']['movement_manager']['path']['date'] = '2456.02.16'        # four years: stalled, and the row says why
     st = gamestate.move_stall(s, '6')
     assert st and st['length'] == 41 and st['sublight'] == 691 and 'sublight' in st['why']
+
+
+class _RepairCtx:
+    """send_to_repair against a fake snapshot and pipe: records the pipe requests."""
+    def __init__(self, fleet, ships, docks=None):
+        self.sent = []
+        self.docks = docks or {}
+        F = {'9': fleet}
+        S = {str(i): x for i, x in enumerate(ships, 100)}
+        self.s = SimpleNamespace(date='2451.03.01', player_country_id=lambda: 0,
+                                 country=lambda c: (None, {'fleets_manager': {'owned_fleets': [{'fleet': 9}]}}),
+                                 _section=lambda k: {'fleet': F, 'ships': S}.get(k, {}), jumps_from=lambda src: {'2': 1})
+
+    def snapshot(self, age):
+        return self.s
+
+    def pipe(self):
+        ctx = self
+
+        class P:
+            def request(self, op, **kw):
+                ctx.sent.append((op, kw))
+                return {'ok': True, 'game_ok': True, 'output': 'repair order posted'}
+        return P()
+
+
+def _send(monkeypatch, fleet, ships, docks=None, **kw):
+    monkeypatch.setattr(actions_combat, '_starbase_docks', lambda s: docks or {})
+    monkeypatch.setattr(actions_combat, '_fleet_ships', lambda s, fid: [str(100 + i) for i in range(len(ships))])
+    ctx = _RepairCtx(fleet, ships)
+    return actions_combat._send_to_repair(ctx, 9, **kw), ctx.sent
+
+
+_HURT = {'hitpoints': 300, 'max_hitpoints': 1000, 'armor_hitpoints': 0, 'max_armor_hitpoints': 500}
+_FULL = {'hitpoints': 1000, 'max_hitpoints': 1000, 'armor_hitpoints': 500, 'max_armor_hitpoints': 500}
+
+
+def test_send_to_repair_presses_the_repair_button_not_a_planet_move(monkeypatch):
+    planet = {'movement_manager': {'coordinate': {'origin': 2}, 'state': 'move_idle', 'orbit': {'orbitable': {'planet': 52}}},
+              'ship_class': 'shipclass_military'}
+    r, sent = _send(monkeypatch, planet, [_HURT], docks=_DOCK, dry_run=True)
+    assert sent == [('fleet_repair', {'fleet_id': 9, 'dry_run': True})]          # never fleet_move / fleet_split
+    assert r['ok'] and r['snapshot_date'] == '2451.03.01' and r['starbase_here']['as_of'] == '2451.03.01'
+
+
+def test_send_to_repair_filters(monkeypatch):
+    mm = {'coordinate': {'origin': 2}, 'state': 'move_idle', 'orbit': {'orbitable': {'starbase': 7}}}
+    r, sent = _send(monkeypatch, {'movement_manager': mm}, [_HURT], docks=_DOCK)
+    assert r['ok'] and 'already docked' in r['output'] and not sent
+    r, sent = _send(monkeypatch, {'movement_manager': mm}, [_FULL], docks=_DOCK)
+    assert not r['ok'] and 'nothing to repair' in r['output'] and not sent
+    import pytest
+    with pytest.raises(ValueError, match='dock_system_id'):
+        _send(monkeypatch, {'movement_manager': mm}, [_HURT], dock_system_id=2)

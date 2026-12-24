@@ -1164,3 +1164,20 @@ def test_no_function_shadows_a_module_import():
             for name in sorted((stored & loaded & imported) - declared):
                 bad.append(f'{p.relative_to(ROOT)}:{fn.lineno} {fn.name}() assigns imported name {name!r}')
     assert not bad, '\n'.join(bad)
+
+
+def test_send_to_repair_is_the_repair_button():
+    """Sol 2451: move_fleet to the dock's planet leaves the fleet orbiting {planet=P}, undocked, and it never repairs.
+    send_to_repair must issue the game's own Repair command (pipe op fleet_repair), never a move or a split, and the
+    pipe op must honour dry_run."""
+    src = (ROOT / 'mcp_server/stellaris_mcp/actions_combat.py').read_text(encoding='utf-8')
+    body = src[src.index('def _send_to_repair('):]
+    nxt = re.search(r'\n(?:def |class |[A-Za-z_]\w* *=)', body[1:])
+    body = body[:nxt.start() + 1] if nxt else body
+    assert "'fleet_repair'" in body
+    for bad in ('fleet_move', '_move_fleet', 'fleet_split', 'split_fleet'):
+        assert bad not in body, bad
+    ipc = (ROOT / 'native/src/ipc.cpp').read_text(encoding='utf-8')
+    op = ipc[ipc.index('"fleet_repair"'):]
+    op = op[:op.index('run_task')]
+    assert 'dry_run' in op

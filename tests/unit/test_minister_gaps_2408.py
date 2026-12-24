@@ -100,8 +100,8 @@ def test_find_system_by_name_and_id(vision):
 
 
 def _repair_snap(hull):
-    fl = {'7': {**_OUR_FLEETS['7'], 'ships': ['7001'],
-                'movement_manager': _mm('1', orbit={'orbitable': {'planet': '51'}})},
+    fl = {'7': {**_OUR_FLEETS['7'], 'ships': ['7001'],                 # docked: orbit names the starbase, not its planet
+                'movement_manager': _mm('1', orbit={'orbitable': {'starbase': '10'}})},
           '100': {'ship_class': 'shipclass_starbase', 'ships': ['1001'],
                   'movement_manager': _mm('1', orbit={'orbitable': {'planet': '51'}})}}
     s = _snap(fl, owned=['7'])
@@ -118,6 +118,9 @@ def test_repair_status_trend_and_starbase(monkeypatch, tmp_path):
     assert f['hull_pct'] == 70 and f['armor_pct'] == 50 and f['damaged_ships'] == 1 and f['days_since_damage'] == 30
     assert f['our_starbase_here']['level'] == 'starbase_level_starport' and f['at_our_starbase'] is True
     assert 'repairing' not in f                                          # first call: no history yet
+    undocked = _repair_snap(700)
+    undocked.gs.data['fleet']['7']['movement_manager']['orbit'] = {'orbitable': {'planet': '51'}}
+    assert actions_combat._repair_status(_Ctx(undocked))['fleets'][0]['at_our_starbase'] is False   # Sol 2451
     later = _repair_snap(800)
     later.gs.data['date'] = '2400.01.11'
     f = actions_combat._repair_status(_Ctx(later))['fleets'][0]

@@ -3452,3 +3452,32 @@ here is verified in game yet.
 - war_watch (`report` and `report_live`): only warships make "our system" / "next to our fleets" (a lone transport raised
   ALERTs); the tag names our strongest fleet there, e.g. `[next to our fleet 7 Home Guard at Home]`. The history file keeps
   the bare category, so a different fleet of ours being near does not re-trigger "moved".
+
+## 2026-12-24 Fleet Repair button (send_to_repair rewrite, minister 2451 Sol reports)
+- Docked vs orbiting (verified on the 2451 save): a fleet docked at a starbase shows
+  `movement_manager.orbit.orbitable = {starbase = X}`. `move_fleet` to the starbase's planet leaves it at
+  `{planet = P}`, which does **not** dock and does **not** repair. The old send_to_repair (split, then move to the dock's
+  planet) therefore never repaired anything (Sol, split fleet 150998267). `repair_status.at_our_starbase`, `repair_gap`
+  and `_repair_expectation` now test the docked starbase id, not the system.
+- The Repair button (FLEET_VIEW_REPAIR) click handler is 0x16d60d0, anchor 0x16d6172 = `kRepairBuilder` (4.6.2, 1 hit;
+  static read). It news a 0x30 repair order (vtbl 0x25c6520, +8 = global default sub-object 0x3358200, constants as in
+  signatures.h) and posts it through the **generic fleet-order command**, the same class as the science-ship Automate
+  command (`kAutomationBuilder`: same vtbl / validate / clone). Correction: in that command +0x24 is the **player
+  country id** (validate compares it with fleet+0x448, the owner), not an "automation type id" as noted before.
+- Native op `fleet_repair {fleet_id, dry_run}` (`actions::fleet_repair`): builds order + command like the UI, validate
+  with a PdxString reason (the game's refusal text comes back), dry_run stops after validate, else clone + PostCommand;
+  then destroys its own order the way the UI does (`vf[0x38]` then `vf[0](order, 1)`). init checks the builder's alloc /
+  command vtbl / validate / clone / post against the pointers resolved from the research and automation builders and
+  logs REJECTED on any mismatch.
+- send_to_repair = that button: refuses not-ours / starbase / nothing damaged / live battle, short-circuits when idle and
+  docked at a repairing starbase, reports `starbase_here` (with `as_of` + `station_disabled`), our nearest repairing dock
+  (an estimate: the game picks the dock itself) and any open combat record (info only). `dock_system_id` is gone.
+- war_map REPAIR lines carry `[as of DATE]`, so a "station disabled" from an older snapshot is visibly older than a
+  fresh send_to_repair (minister report A).
+- Live 2454.06.09 (paused, core reloaded: `sig RepairBuilder: 1 hit(s)`, `repair builder: ok`, `repair=1`): dry_run
+  accepted for 150998267 / 33555151 / 50334637, a bogus fleet refused (no reason text). Live on 150998267: the save then
+  shows `current_order = { repair_fleet_order = { exclude_allied=no home_base=no sub_order = { orbit_planet_order = {
+  orbitable = { starbase = 0 } star = { planet = <star id> } sub_order = { move_to_system_point_order ... } } } } }`,
+  i.e. the game picked our Sol star fortress (starbase 0, 2 shipyards) and moves to dock at it, `orbit` emptied while
+  moving. Still to verify after unpause: orbit becomes `{starbase = 0}` and the hull rises. The minister's other
+  non-repairing fleets (1st Fleet orbiting Procyon A planet 403 next to starbase 69) fit the same planet-orbit cause.

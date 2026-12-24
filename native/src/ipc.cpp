@@ -1424,6 +1424,16 @@ std::string handle(const std::string& line) {
             [=](std::string& out) { return actions::automate_fleet(fid, opts, mode, out, dry); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "fleet_repair") {
+        bool has_fleet = false;
+        double fleet = num(req, "fleet_id", -1, &has_fleet);
+        if (!has_fleet || fleet < 0) return error_response(id, "fleet_repair needs number 'fleet_id'");
+        auto fid = static_cast<uint32_t>(fleet);
+        auto dr = req.find("dry_run");
+        bool dry = dr != req.end() && dr->second.kind == json::Value::Bool && dr->second.b;
+        auto r = mainthread::run_task([=](std::string& out) { return actions::fleet_repair(fid, out, dry); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "build_outpost") {
         bool hf = false, hs = false;
         double fleet = num(req, "fleet_id", -1, &hf), sys = num(req, "system_id", -1, &hs);

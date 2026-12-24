@@ -106,7 +106,9 @@ inline constexpr int kObVtbl = 0x84;  // lea r9, 前哨命令虚表（0x259add0�
 inline constexpr int kObKind = 0x91;  // lea rax, 建造类型常量对象（0x2513780）
 
 // 舰队自动化：科学船"Automate"按钮的辅助函数 0x139c440（锚点 0x139c4a1）。命令在栈上组装后 validate → clone → PostCommand。
-// 字段：+0x20 指令模式（sub_1152bb0：0/1/2，录制为 2），+0x24 自动化类型 ID（科学船 0），+0x28 舰队 ID，+0x30 设置对象指针
+// 字段：+0x20 指令模式（sub_1152bb0：0/1/2，录制为 2），+0x24 player country id (2026-12-24: the old note "automation type id"
+// was wrong - validate compares it with fleet+0x448, the owner), +0x28 舰队 ID，+0x30 设置对象指针 / fleet order object.
+// This is the generic fleet-order command: the Repair button posts the same class with a repair order (kRepairBuilder).
 inline constexpr const char* kAutomationBuilder =
     "C7 44 24 28 FF FF FF FF 45 33 C0 44 89 44 24 2C C7 44 24 30 00 00 FF FF 66 44 89 44 24 34 44 88 44 24 36 44 89 44 "
     "24 38 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 89 54 24 40 48 85 FF 75 ?? C7 44 24 44 FF FF FF FF EB ?? 8B 47 20 89 44 "
@@ -117,6 +119,28 @@ inline constexpr int kAbVtbl = 0x2b;             // lea rax, 自动化命令虚�
 inline constexpr int kAbDefaultSettings = 0x67;  // mov rax,[rip+]  全局：默认自动化设置（0x333ef58）
 inline constexpr int kAbValidate = 0x7f;         // call sub_b58bc0(&cmd, 0)
 inline constexpr int kAbClone = 0x8d;            // call sub_b65bd0(&cmd) → 堆上副本
+
+// Fleet "Repair" button (FLEET_VIEW_REPAIR) click handler 0x16d60d0, anchor 0x16d6172 (4.6.2, static, 2026-12-24).
+// The game news a 0x30-byte repair order: +0 vtbl, +8 = [global default sub-object], +0x10 u16 0x100, +0x12 i32 -1,
+// +0x18 i32 0x3052, +0x1c i32 -1, +0x20 u8 0, +0x28 u8 modifier-key state (0 = none), +0x29 u8 0. It then builds the
+// generic fleet-order command on the stack - the SAME class as kAutomationBuilder (vtbl / validate / clone): +0x20 mode
+// (2 = no modifier keys), +0x24 player country id, +0x28 fleet id, +0x30 order ptr; validate(&cmd, reason PdxString*)
+// -> clone -> PostCommand. Afterwards the UI destroys its own order: if order->vf[0x38]() then order->vf[0](order, 1).
+inline constexpr const char* kRepairBuilder =
+    "B9 30 00 00 00 E8 ?? ?? ?? ?? 48 8B F0 48 89 44 24 78 48 8B 0D ?? ?? ?? ?? 48 8B 89 00 01 00 00 48 8B 11 FF 52 38 "
+    "48 8B 0D ?? ?? ?? ?? 48 89 4E 08 66 C7 46 10 00 01 C7 46 12 FF FF FF FF C7 46 18 52 30 00 00 C7 46 1C FF FF FF FF "
+    "C6 46 20 00 88 46 28 C6 46 29 00 48 8D 05 ?? ?? ?? ?? 48 89 06 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? C7 44 24 28 FF "
+    "FF FF FF 89 6C 24 2C C7 44 24 30 00 00 FF FF 66 C7 44 24 34 00 00 C6 44 24 36 00 89 6C 24 38 48 8D 0D ?? ?? ?? ?? "
+    "48 89 4C 24 20 89 7C 24 40 48 85 C0 75 ?? C7 44 24 44 FF FF FF FF EB ?? 8B 40 20 89 44 24 44 48 85 DB 75 ?? C7 44 "
+    "24 48 FF FF FF FF EB ?? 8B 43 30 89 44 24 48 48 89 74 24 50 33 D2 48 8D 4C 24 20 E8 ?? ?? ?? ?? 84 C0 74 ?? 48 8D "
+    "4C 24 20 E8 ?? ?? ?? ?? 48 8B C8 33 D2 E8 ?? ?? ?? ??";
+inline constexpr int kRpAlloc = 0x06;       // call operator new(0x30)  (must equal the research builder's alloc)
+inline constexpr int kRpDefaultSub = 0x29;  // mov rcx,[rip+] global default sub-object -> order+8 (0x3358200)
+inline constexpr int kRpOrderVtbl = 0x5a;   // lea rax, repair order vtbl (0x25c6520)
+inline constexpr int kRpCmdVtbl = 0x94;     // lea rcx, fleet-order command vtbl (must equal kAutomationBuilder's)
+inline constexpr int kRpValidate = 0xda;    // call validate(&cmd, reason)
+inline constexpr int kRpClone = 0xe8;       // call clone(&cmd)
+inline constexpr int kRpPost = 0xf2;        // call PostCommand(clone, 0)
 
 // 同一辅助函数开头（锚点 0x139c44b）：call sub_139c140(rcx 未用, edx = 舰队 ID, r8 = 自动化面板模型) → 新建的设置对象（0x78 字节）。
 // 面板模型布局（2026-11-29 录制 + 静态分析）：+0x00 CVector B（data +0x08，count +0x14），+0x18 CVector A（data +0x20，count +0x2c），

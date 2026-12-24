@@ -3780,7 +3780,8 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         if g:
             out['repair'].append({'fleet_id': int(m['id']), 'name': m['name'], 'condition_pct': m['condition_pct'],
                                   'at': name(m['at']), 'why': g['why'], 'stuck_combat_record': g['stuck'],
-                                  'nearest_repair_dock': g['dock'], 'send_to_repair': {'fleet_id': int(m['id'])}})
+                                  'nearest_repair_dock': g['dock'], 'as_of': g.get('as_of'),
+                                  'send_to_repair': {'fleet_id': int(m['id'])}})
     out['repair'].sort(key=lambda r: (r['condition_pct'], r['fleet_id']))
     out['_memory'] = new_mem
     return out
@@ -3904,9 +3905,11 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
                      f"{p['path_ends_at']} (closed border / blocked?) - check find_route")
     for r in (m.get('repair') or [])[:3]:  # not an alert: war_loop does not stop on these
         dock = r.get('nearest_repair_dock')
-        to = f", nearest dock {dock['system']}({dock['system_id']}) {dock['jumps']}j" if dock else ', no repairing starbase reachable'
-        lines.append(f"REPAIR {r['fleet_id']} {r['name']} {r['condition_pct']}% at {r['at']}: {r['why']}{to}"
-                     + (f" -> send_to_repair {{fleet_id:{r['fleet_id']}}}" if dock else ''))
+        to = (f", nearest dock of ours {dock['system']}({dock['system_id']}) {dock['jumps']}j" if dock
+              else ', no repairing starbase of ours reachable (the game may still find one)')
+        asof = f" [as of {r['as_of']}]" if r.get('as_of') else ''
+        lines.append(f"REPAIR {r['fleet_id']} {r['name']} {r['condition_pct']}% at {r['at']}: {r['why']}{to}{asof}"
+                     f" -> send_to_repair {{fleet_id:{r['fleet_id']}}}")
     moved = [t for t in m.get('threats') or [] if t.get('moved_since_last')]
     for t in moved[:4]:
         frm = f" from {t['moved_from']}" if t.get('moved_from') else ' (new in sight)'

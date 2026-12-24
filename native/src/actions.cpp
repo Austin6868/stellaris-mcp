@@ -49,6 +49,9 @@ struct {
     ValidateFn automation_validate = nullptr;
     CloneFn automation_clone = nullptr;
     MakeSettingsFn make_settings = nullptr;
+    // fleet Repair button (kRepairBuilder): same command class as automation, with a repair order object
+    const void* repair_order_vtbl = nullptr;
+    void** repair_default_sub = nullptr;
     // 传统
     const void* tradition_vtbl = nullptr;
     CanAdoptFn can_adopt = nullptr;
@@ -60,7 +63,8 @@ struct {
     int stock_holder_off = -1;  // country -> resource holder, read from the kTraditionExecute match (0x2f00 -> 0x2f40 on 4.6.2)
 } G;
 
-bool g_ready_research = false, g_ready_outpost = false, g_ready_automation = false, g_ready_tradition = false;
+bool g_ready_research = false, g_ready_outpost = false, g_ready_automation = false, g_ready_tradition = false,
+     g_ready_repair = false;
 
 uint8_t* find_one(const char* name, const char* pat) {
     int hits = 0;
@@ -376,6 +380,78 @@ int automation_raw(uint32_t fleet_id, const char* const* opts, int n_opts, int32
     }
 }
 
+// Fleet Repair button, replayed exactly as the click handler 0x16d60d0 does it (see kRepairBuilder): new the repair order,
+// put it in the generic fleet-order command (mode 2), validate with a reason PdxString, clone + post, then destroy our
+// own order the way the UI does (the clone carries its own copy). 1 = posted / accepted (dry), 0 = refused, -1 = exception.
+using OrderBoolFn = uint8_t(__fastcall*)(void* self);
+using OrderValidateFn = uint8_t(__fastcall*)(void* cmd, void* reason);
+
+void destroy_repair_order(uint8_t* order) {
+    if (!order) return;
+    void** vt = *reinterpret_cast<void***>(order);
+    if (reinterpret_cast<OrderBoolFn>(vt[0x38 / 8])(order)) reinterpret_cast<VDeleteFn>(vt[0])(order, 1);
+}
+
+int repair_raw(uint32_t fleet_id, bool dry, char* msg, size_t cap) {
+    uint8_t* order = nullptr;
+    __try {
+        void* p = G.get_player(*G.player_mgr);
+        if (!p) { snprintf(msg, cap, "no player"); return 0; }
+        uint32_t cid = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p) + 0x20);
+
+        order = static_cast<uint8_t*>(G.alloc(0x30));
+        if (!order) { snprintf(msg, cap, "alloc failed"); return 0; }
+        memset(order, 0, 0x30);
+        *reinterpret_cast<const void**>(order) = G.repair_order_vtbl;
+        *reinterpret_cast<void**>(order + 0x08) = *G.repair_default_sub;
+        *reinterpret_cast<uint16_t*>(order + 0x10) = 0x100;
+        *reinterpret_cast<int32_t*>(order + 0x12) = -1;
+        *reinterpret_cast<int32_t*>(order + 0x18) = 0x3052;
+        *reinterpret_cast<int32_t*>(order + 0x1c) = -1;
+        order[0x20] = 0;
+        order[0x28] = 0;  // modifier-key state: none
+        order[0x29] = 0;
+
+        alignas(16) uint8_t c[0x40];
+        fill_header(c, G.automation_vtbl);
+        *reinterpret_cast<int32_t*>(c + 0x20) = 2;  // no modifier keys
+        *reinterpret_cast<uint32_t*>(c + 0x24) = cid;
+        *reinterpret_cast<uint32_t*>(c + 0x28) = fleet_id;
+        *reinterpret_cast<void**>(c + 0x30) = order;
+        *reinterpret_cast<uint64_t*>(c + 0x38) = 0;
+
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        char why[300];
+        game::pdx_string_make(rs, "");
+        bool ok = reinterpret_cast<OrderValidateFn>(G.automation_validate)(c, rs) != 0;
+        game::pdx_string_plain(rs, why, sizeof why);
+        game::pdx_string_free(rs);
+        if (!ok) {
+            destroy_repair_order(order);
+            snprintf(msg, cap, "game rejected the repair order: %s", why[0] ? why : "(no reason text: not our fleet / no repair dock reachable?)");
+            return 0;
+        }
+        if (dry) {
+            destroy_repair_order(order);
+            snprintf(msg, cap, "game accepts the repair order (fleet %u)%s%s", fleet_id, why[0] ? ": " : "", why);
+            return 1;
+        }
+        void* heap = G.automation_clone(c);
+        if (!heap) {
+            destroy_repair_order(order);
+            snprintf(msg, cap, "clone failed");
+            return 0;
+        }
+        G.post(heap, 0);
+        destroy_repair_order(order);
+        snprintf(msg, cap, "repair order posted (fleet %u)", fleet_id);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception 0x%08lX", GetExceptionCode());
+        return -1;
+    }
+}
+
 // 传统类型按名字查找（照控制台 activate_tradition 的查找循环）。只读。
 void* find_tradition_raw(const char* key, size_t klen) {
     auto* db = static_cast<uint8_t*>(*G.tradition_db);
@@ -526,6 +602,23 @@ bool init() {
     g_ready_automation = G.automation_vtbl && G.automation_validate && G.automation_clone && G.make_settings &&
                          G.get_player && G.post;
 
+    if (uint8_t* r = find_one("RepairBuilder", kRepairBuilder)) {
+        // the repair button must post the same command class through the same functions we already resolved;
+        // if a patch splits them, stay off rather than mix a repair order into a different command
+        bool same = scan::rel32(r + kRpCmdVtbl) == G.automation_vtbl &&
+                    scan::rel32(r + kRpValidate) == reinterpret_cast<const void*>(G.automation_validate) &&
+                    scan::rel32(r + kRpClone) == reinterpret_cast<const void*>(G.automation_clone) &&
+                    scan::rel32(r + kRpPost) == reinterpret_cast<const void*>(G.post) &&
+                    scan::rel32(r + kRpAlloc) == reinterpret_cast<const void*>(G.alloc);
+        if (same) {
+            G.repair_order_vtbl = scan::rel32(r + kRpOrderVtbl);
+            G.repair_default_sub = reinterpret_cast<void**>(scan::rel32(r + kRpDefaultSub));
+        }
+        bridge::log::write("repair builder: %s", same ? "ok" : "REJECTED (command class / functions differ from automation)");
+    }
+    g_ready_repair = G.repair_order_vtbl && G.repair_default_sub && G.automation_vtbl && G.automation_validate &&
+                     G.automation_clone && G.get_player && G.alloc && G.post;
+
     if (uint8_t* ta = find_one("TraditionAdopt", kTraditionAdopt)) {
         G.tradition_vtbl = scan::rel32(ta + kTaVtbl);
         G.can_adopt = reinterpret_cast<CanAdoptFn>(scan::rel32(ta + kTaCanAdopt));
@@ -553,8 +646,8 @@ bool init() {
     g_ready_tradition = G.tradition_vtbl && G.can_adopt && G.tradition_db && G.category_potential && G.get_player &&
                         G.alloc && G.post;
 
-    bridge::log::write("actions ready: research=%d outpost=%d automation=%d tradition=%d", g_ready_research,
-                       g_ready_outpost, g_ready_automation, g_ready_tradition);
+    bridge::log::write("actions ready: research=%d outpost=%d automation=%d tradition=%d repair=%d", g_ready_research,
+                       g_ready_outpost, g_ready_automation, g_ready_tradition, g_ready_repair);
     return g_ready_research || g_ready_outpost || g_ready_automation || g_ready_tradition;
 }
 
@@ -726,6 +819,12 @@ bool automate_fleet(uint32_t fleet_id, const std::vector<std::string>& options, 
     char msg[256];
     return finish(automation_raw(fleet_id, opts, static_cast<int>(options.size()), mode, flags, msg, sizeof msg, dry), msg, out,
                   "automate_fleet");
+}
+
+bool fleet_repair(uint32_t fleet_id, std::string& out, bool dry) {
+    if (!g_ready_repair) { out = "fleet repair not available (signature missing)"; return false; }
+    char msg[400];
+    return finish(repair_raw(fleet_id, dry, msg, sizeof msg), msg, out, dry ? nullptr : "fleet_repair");
 }
 
 bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out, bool dry) {

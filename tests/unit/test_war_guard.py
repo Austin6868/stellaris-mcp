@@ -515,6 +515,6 @@ def test_war_map_repair_line_only_for_uncommitted_unleashed_fleets(monkeypatch):
     assert m['assignments'][0]['move_fleet'] == [{'fleet_id': 12, 'system_id': 3}]        # 12 is committed: no REPAIR
     assert [r['fleet_id'] for r in m['repair']] == [13]                                   # 14 is leashed
     line = next(x for x in actions_war.war_map_lines(m) if x.startswith('REPAIR'))
-    assert line == ('REPAIR 13 13 40% at Sys4(4): idle, no starbase of ours here, nearest dock Sys1(1) 2j '
+    assert line == ('REPAIR 13 13 40% at Sys4(4): idle, no starbase of ours here, nearest dock of ours Sys1(1) 2j '
                     '-> send_to_repair {fleet_id:13}')
     assert not any(a.startswith('REPAIR') for a in m.get('alerts', []))

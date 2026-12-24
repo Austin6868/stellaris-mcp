@@ -37,6 +37,10 @@ bool tradition_cost(std::string& out);
 // 建造船在目标星系修前哨（恒星基地）
 bool build_outpost(uint32_t fleet_id, uint32_t system_id, std::string& out, bool dry_run = false);
 
+// Fleet "Repair" button (same as clicking it): the game picks the repair dock, paths there and docks at the starbase.
+// dry_run = only ask the game's validator (its refusal text comes back in out), nothing is posted.
+bool fleet_repair(uint32_t fleet_id, std::string& out, bool dry_run = false);
+
 // 录制器用：自动化命令的虚表地址（未解析时为 nullptr）
 const void* automation_vtbl();
 

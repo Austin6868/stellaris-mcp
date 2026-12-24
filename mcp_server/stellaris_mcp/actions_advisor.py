@@ -339,6 +339,21 @@ def vacancy_lines(v: dict) -> list:
     return out
 
 
+_POPS_RE = re.compile(r' \(\d+ pops\)')
+
+
+def stable_governor_line(v: dict) -> dict:
+    """Per-prompt hook only (minister 2466/2467: 'planets without governor: 11 (largest New Jamestown #320 (6892 pops) ...)'
+    came back on every prompt while the pool held no founder-species official: the pop figures change with every snapshot, so
+    the watchlist never saw the line as unchanged). With no founder official recruitable the pop figures are dropped, so the
+    watchlist's per-session dedupe rolls the line into 'not repeated' until the count, the planets or the pool change.
+    The leader_vacancies action keeps the figures."""
+    g = v.get('planets_without_governor')
+    if not g or v.get('founder_official_recruitable'):
+        return v
+    return {**v, 'planets_without_governor': {**g, 'largest': [_POPS_RE.sub('', x) for x in g.get('largest') or []]}}
+
+
 def hook_text(s) -> str:
     """Section for the per-turn watchlist hook."""
     lines = []
@@ -348,7 +363,7 @@ def hook_text(s) -> str:
         lines.append(f' upgrade check failed: {type(e).__name__}: {e}')
     up = len(lines)
     try:
-        lines += [' ' + x for x in vacancy_lines(leader_vacancies(s))]
+        lines += [' ' + x for x in vacancy_lines(stable_governor_line(leader_vacancies(s)))]
     except Exception as e:  # noqa: BLE001
         lines.append(f' leader check failed: {type(e).__name__}: {e}')
     head = []

@@ -149,6 +149,13 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
     note = _target_owner_note(s, f, dst)
     if note:
         warnings.append(note)
+    if system_id is not None and dst is not None:
+        try:
+            bomb = _bombard_hint(s, dst, fleet_id)
+        except Exception:  # noqa: BLE001 - a hint, never fail the order on it
+            bomb = None
+        if bomb:
+            warnings.append(bomb)
     # Transports / weak warfleets: refuse a route into or next to hostile fleets or through enemy-held systems without an
     # escort (emperor 2458.12.23: TF21 / TF22 routed Rasalas -> Fuelia onto Werewolf 83889471, 6.3k). Append: from where it is.
     if dst is not None and str(src) != str(dst):
@@ -199,6 +206,27 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
     return out
 
 
+def _bombard_hint(s, dst, fleet_id) -> str | None:
+    """A move to a system (not a planet) holding colonies of an empire at war with us: bombarding needs the fleet at the planet,
+    so name the planets. Fog: only systems in our vision / already known, the same rule as enemy_targets."""
+    at_war = _at_war_with(s)
+    if not at_war:
+        return None
+    from . import actions_combat
+    from .localisation import render
+    if str(dst) not in actions_combat._vision(s) and str(dst) not in s.known_system_ids():
+        return None
+    P = (s._section('planets') or {}).get('planet') or {}
+    g = (s._section('galactic_object') or {}).get(str(dst)) or {}
+    rows = [(int(pid), render((P.get(str(pid)) or {}).get('name')) or str(pid)) for pid in _as_list_any(g.get('planet'))
+            if (P.get(str(pid)) or {}).get('colony') is not None and str((P.get(str(pid)) or {}).get('owner')) in at_war]
+    if not rows:
+        return None
+    names = ', '.join(f'{n} ({i})' for i, n in rows)
+    return (f'enemy colony planet(s) in this system: {names}. To bombard, move to the planet: '
+            f'move_fleet {{fleet_id: {int(fleet_id)}, planet_id: {rows[0][0]}}}')
+
+
 def _target_owner_note(s, f, dst) -> str | None:
     """Wartime, warfleet: 'target owner: X (not at war)' when the target system is held / owned by an empire we are not at
     war with (minister 2459: a warfleet sent to a neutral's system to 'attack' it sat there; enemy_targets lists real targets)."""
@@ -243,6 +271,53 @@ def _move_drop_reasons(s, f, path) -> list[str]:
     return reasons
 
 
+MOVE_DROPPED_MEMORY_DAYS = 60  # enemy_targets ranks a target last for a fleet whose move to it the game dropped this recently
+
+
+def _dropped_moves_path():
+    import os
+    import tempfile
+    from pathlib import Path
+    return Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()) / 'stellaris_mcp' / 'moves_dropped.json'
+
+
+def _dropped_moves_load() -> dict:
+    import json
+    try:
+        v = json.loads(_dropped_moves_path().read_text('utf-8'))
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _note_move_result(fleet_id, dst, date, dropped: bool) -> None:
+    """Memory of dropped moves per fleet and target system (minister 2468.05: enemy_targets ranked Uprfarvis first for 1st
+    Fleet while every move there was dropped). A kept move to the same target clears it. Local file, never fails the order."""
+    import json
+    try:
+        mem = _dropped_moves_load()
+        row = mem.setdefault(str(int(fleet_id)), {})
+        if dropped:
+            prev = row.get(str(dst)) or {}
+            row[str(dst)] = {'date': date, 'count': int(prev.get('count') or 0) + 1, 'first': prev.get('first') or date}
+        elif str(dst) in row:
+            del row[str(dst)]
+        else:
+            return
+        p = _dropped_moves_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(mem), 'utf-8')
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def dropped_moves(fleet_id, date, within_days: int = MOVE_DROPPED_MEMORY_DAYS) -> dict:
+    """{target system id: {'date', 'count', 'first'}} of the fleet's moves the game dropped within_days before date."""
+    today = actions_war._date_days(date)
+    row = _dropped_moves_load().get(str(int(fleet_id))) or {}
+    return {k: v for k, v in row.items() if isinstance(v, dict) and 0 <= today - actions_war._date_days(v.get('date')) <= within_days}
+
+
 def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, **_) -> dict:
     """Read a move order back from the save: {} plus game_route / game_eta when the game holds it, order_dropped_warning when
     the fleet has no order towards dst. Run by actions_core._with_confirmation on the snapshot taken after the order."""
@@ -264,6 +339,8 @@ def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, **_) -
                                  f'{[s._system_name(x) or x for x in bfs]}')
     has_order = bool(f.get('current_order'))
     kept = at == str(dst) or str(dst) in targets or (route and route[-1] == str(dst)) or (append and (has_order or bool(f.get('order'))))
+    if not append:
+        _note_move_result(fleet_id, dst, s.date, dropped=not kept)
     if not kept:
         why = list(reasons or ())
         co = f.get('current_order') if isinstance(f.get('current_order'), dict) else {}
@@ -284,6 +361,20 @@ def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, **_) -
         why.append(('otherwise: ' if why else '') + 'the game drops some moves for a reason the tool cannot see (TODO(RE); seen 2457-2458: 727 / Tsunami into '
                    'Navi, aggressive and passive alike). What worked there: attack_fleet on a hostile fleet (the game paths to '
                    'it); also try a move to a neighbouring system first. Changing the stance did not help')
+        out['ok'] = False  # the game holds no move to dst: not a success (minister 2459, 727 -> Gutkow)
+        enemy = _at_war_with(s)
+        owners = _system_controllers(s)
+        hop = next((x for x in reversed([str(x) for x in (bfs or [])][1:-1]) if str(owners.get(x)) not in enemy and x != at), None)
+        out['error'] = ('game dropped the move: the fleet holds no move order to ' + str(s._system_name(dst) or dst) +
+                        (f'; try the last hop of the route that no enemy holds: move_fleet {{fleet_id: {int(fleet_id)}, '
+                         f'system_id: {hop}}}' if hop else ''))
+        if hop:
+            out['suggested_move'] = f'move_fleet {{fleet_id: {int(fleet_id)}, system_id: {hop}}}'
+        rec = dropped_moves(fleet_id, s.date).get(str(dst)) or {}
+        if rec.get('count'):
+            out['dropped_before'] = rec
+            out['error'] += (f"; dropped {rec['count']}x since {rec.get('first')}: enemy_targets now ranks this target last "
+                             f"for fleet {int(fleet_id)} for {MOVE_DROPPED_MEMORY_DAYS} days")
         out['order_dropped_warning'] = (
             'the game accepted the move but the fleet holds no order towards the target (' +
             ('current order: ' + str(okey) if has_order else 'no current order') +
@@ -328,8 +419,11 @@ def _park_fleet(ctx, fleet_id, planet_id, dry_run: bool = False, force: bool = F
     # Stance first, then move: a stance change issued after a move in the same pause cancelled the move (minister 2410.06)
     st = None if dry_run else ctx.pipe().request('fleet_stance', fleet_id=int(fleet_id), stance=0)
     mv = _move_fleet(ctx, fleet_id, planet_id=planet_id, dry_run=dry_run, force=force)
-    return {'ok': bool(mv.get('ok')) and (dry_run or bool((st or {}).get('game_ok'))), 'move': mv,
-            'stance': (st or {}).get('output') if st else ('dry run' if dry_run else None), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(mv.get('ok')) and (dry_run or bool((st or {}).get('game_ok'))), 'move': mv,
+           'stance': (st or {}).get('output') if st else ('dry run' if dry_run else None), 'dry_run': bool(dry_run)}
+    if 'post_check' in mv:  # lift the move's read-back so the confirmation layer runs it (it only looks at the top level)
+        out['post_check'] = mv.pop('post_check')
+    return out
 
 
 def _id_list(v) -> list[int]:

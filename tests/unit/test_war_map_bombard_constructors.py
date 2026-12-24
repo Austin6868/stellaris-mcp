@@ -43,6 +43,11 @@ def test_orbit_without_bombardment_listed_with_what_the_save_shows():
     line = [x for x in actions_war.war_map_lines({**out, 'at_war': True}) if x.startswith('BOMBARD STALLED')]
     assert line and 'last bombardment never' in line[0] and 'hostile starbase in system' in line[0]
     assert 'fleet_stance aggressive' in line[0]
+    # minister 2468: warfleet() orbits without a current_order - the line says so
+    assert r['bombard_order'] is False and 'NO orbit_planet_order' in line[0]
+    f = warfleet(40)
+    f['f']['current_order'] = {'orbit_planet_order': {'orbitable': {'planet': 40}}}
+    assert bombard(bomb_snap(), [f])['bombard_stalled'][0]['bombard_order'] is True
 
 
 def test_recent_bombardment_short_orbit_or_no_colony_not_listed():

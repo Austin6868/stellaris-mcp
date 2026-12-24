@@ -1817,8 +1817,71 @@ def _list_claim_targets(ctx, max_jumps: int = 6) -> dict:
 @action('claim_system', '【会改动游戏】宣称一个星系——和星系界面点"宣称"一样（花影响力，游戏校验）。战时宣称的星系才能在和约里要走',
         params={'system_id': '星系 ID（list_claim_targets 里的）', 'dry_run': '只校验，默认 false'})
 def _claim_system(ctx, system_id, dry_run: bool = False) -> dict:
+    # Minister 2461: the dry run gives the cost estimate (the game's validator does not report the price); a real claim
+    # reads the influence actually spent back from the after-save (post check claim_spent)
+    est, infl = None, None
+    try:
+        s = ctx.snapshot(120)
+        est = claim_cost_estimate(s, str(int(system_id)), _claim_jumps(s, str(int(system_id))))
+        infl = _our_influence(s)
+    except Exception:  # noqa: BLE001 - the estimate is extra, never fail the claim on it
+        pass
     r = ctx.pipe().request('claim', system_id=int(system_id), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
+           'claim_cost_estimate': est,
+           'claim_cost_note': 'ESTIMATE from the defines before modifiers (war_map occupied_unclaimed uses the same); the game '
+                              'charges what its system view shows' + ('' if dry_run else '; influence_spent is the real cost')}
+    if not dry_run and out['ok']:
+        out['post_check'] = {'check': 'claim_spent', 'system_id': int(system_id), 'influence_before': infl}
+    return out
+
+
+def _our_influence(s) -> float | None:
+    """Our influence stockpile from the country's economy module (cheap; empire_summary computes the whole overview)."""
+    from .gamestate import _resources
+    _, c = s.country(str(s.player_country_id()))
+    econ = (((c or {}).get('modules') or {}).get('standard_economy_module') or {}).get('resources')
+    v = (_resources(econ) or {}).get('influence')
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _claim_jumps(s, sid: str) -> int | None:
+    """Hyperlane jumps from our nearest owned system to sid (multi-source BFS), as war_map occupied_unclaimed counts them."""
+    G = s._section('galactic_object') or {}
+    own = {str(x) for x in s.owned_system_ids()}
+    if sid in own:
+        return 0
+    seen, frontier, d = set(own), list(own), 0
+    while frontier:
+        d += 1
+        nxt = []
+        for x in frontier:
+            for h in _as_list_any((G.get(x) or {}).get('hyperlane')):
+                t = str(h.get('to')) if isinstance(h, dict) and h.get('to') is not None else None
+                if t and t not in seen:
+                    if t == sid:
+                        return d
+                    seen.add(t)
+                    nxt.append(t)
+        frontier = nxt
+    return None
+
+
+def claim_spent_post_check(s, system_id, influence_before=None, **_) -> dict:
+    """Read a real claim back from the after-snapshot: influence_spent = influence before - after (paused game: the claim is
+    the only thing that moves it), claim_seen = the system lists a claim of ours."""
+    me = str(s.player_country_id())
+    g = (s._section('galactic_object') or {}).get(str(system_id)) or {}
+    seen = any(isinstance(x, dict) and str(x.get('owner')) == me for x in _as_list_any(g.get('claims')))
+    out = {'claim_seen': seen}
+    after = _our_influence(s)
+    if influence_before is not None and after is not None:
+        out['influence_spent'] = round(float(influence_before) - after, 1)
+        out['influence_after'] = round(after, 1)
+    return out
 
 
 def _passable(s):
@@ -3109,16 +3172,19 @@ def _list_occupied_colonies(ctx, max_age_s: float = 60) -> dict:
                     'a status-quo peace likely cedes those systems (reading of the claim rules, not verified in game).'}
 
 
+ENEMY_TARGETS_DEFAULT_LIMIT = 10
+
+
 # ---------------- Enemy targets (minister 2400.01: country / galactic_object queries are fog-denied, so no list of what we know) --
 @action('enemy_targets', '只读：交战敌国我方已知的星系（敌方持有或名义上属于敌方；在视野内，或我方探索过）- 恒星基地等级（只在视野内）、'
         '殖民地、occupied_by_us / ours_occupied 标记，以及我方每支军用舰队 / 运输舰队到那里的跳数、航道长度和天数估计'
         '（同 list_shipyards 的 days_est）。按最近跳数排序。compact (default): each row names only the nearest fleet; '
-        'fleet_id: only that fleet\'s routes, its nearest targets first (top 10)',
+        'fleet_id: only that fleet\'s routes, its nearest targets first. Top 10 unless limit (0 = all)',
         params={'war_id': '只看这场战争的敌国（可选）', 'country_id': '只看这个敌国（可选）',
                 'fleet_id': 'rank targets by this fleet of ours (route + days for it only), default top 10',
                 'compact': 'true (default): per target only the nearest fleet (fleet_id, jumps, days_est); false: every '
                            'military / transport fleet\'s route',
-                'limit': 'at most this many targets (default: all; 10 with fleet_id)'})
+                'limit': 'at most this many targets (default 10; 0 = all); targets_omitted says how many were cut'})
 def _enemy_targets(ctx, war_id=None, country_id=None, fleet_id=None, compact: bool = True, limit=None) -> dict:
     from . import actions_combat, actions_design
     from .localisation import render
@@ -3157,8 +3223,17 @@ def _enemy_targets(ctx, war_id=None, country_id=None, fleet_id=None, compact: bo
         if str(int(fleet_id)) not in ours:
             raise ValueError(f'fleet {fleet_id} is not a military / transport fleet of ours (list_fleets)')
         ours = [str(int(fleet_id))]
-        if limit is None:
-            limit = 10
+    # minister 2468.05: 1st Fleet's moves to Uprfarvis were dropped again and again while it stayed its first target
+    dropped = {}
+    if fleet_id is not None:
+        from . import actions_fleets
+        try:
+            dropped = actions_fleets.dropped_moves(fleet_id, s.date)
+        except Exception:  # noqa: BLE001 - a local memory file, never fail the read on it
+            dropped = {}
+    # minister 2461: enemy_targets {country_id} alone returned every known system (40+ rows): the top
+    # ENEMY_TARGETS_DEFAULT_LIMIT unless a limit is given (limit=0: all)
+    limit = ENEMY_TARGETS_DEFAULT_LIMIT if limit is None else int(limit)
     at = {f: actions_combat._combat_fleet_system(s, f) for f in ours}
     tc = actions_design.travel_calibration(s)
     known = s.known_system_ids()
@@ -3224,6 +3299,9 @@ def _enemy_targets(ctx, war_id=None, country_id=None, fleet_id=None, compact: bo
         row['min_jumps'] = min(j) if j else None
         if fleet_id is not None:
             row['route'] = routes[ours[0]]
+            d = dropped.get(str(sid))
+            if d:
+                row['move_dropped_recently'] = {'last': d.get('date'), 'count': d.get('count'), 'since': d.get('first')}
         elif compact:
             # Minister 2459: the per-fleet routes made the answer too long to read; the nearest fleet is what a plan needs
             best = min(((f, r) for f, r in routes.items() if 'jumps' in r),
@@ -3235,14 +3313,19 @@ def _enemy_targets(ctx, war_id=None, country_id=None, fleet_id=None, compact: bo
         out['targets'].append(row)
     # Smoke 2465.07: systems we already hold (0 jumps, a fleet sitting there) filled the top of the list; still targets
     # (the enemy owns them) but not the next move, so they rank after every system still held by the enemy
-    out['targets'].sort(key=lambda t: (bool(t.get('occupied_by_us')),
+    out['targets'].sort(key=lambda t: (bool(t.get('occupied_by_us')), bool(t.get('move_dropped_recently')),
                                        t['min_jumps'] if t['min_jumps'] is not None else 10 ** 6, t['system_id']))
     held = sum(1 for t in out['targets'] if t.get('occupied_by_us'))
     if held:
         out['occupied_by_us_count'] = held
-    if limit is not None and len(out['targets']) > int(limit):
-        out['targets_omitted'] = len(out['targets']) - int(limit)
-        out['targets'] = out['targets'][:int(limit)]
+    nd = sum(1 for t in out['targets'] if t.get('move_dropped_recently'))
+    if nd:
+        out['move_dropped_note'] = (f'{nd} target(s) rank after the others: the game dropped this fleet\'s move there within '
+                                    f'the last {actions_fleets.MOVE_DROPPED_MEMORY_DAYS} days (move_dropped_recently); try '
+                                    'a planet_id there or a neighbouring system')
+    if limit > 0 and len(out['targets']) > limit:
+        out['targets_omitted'] = len(out['targets']) - limit
+        out['targets'] = out['targets'][:limit]
     if actions_design.stalled_note(tc):
         out['stalled_moves'] = actions_design.stalled_note(tc)
     out['note'] = ('fewest-jumps routes (the game routes by travel time); days_est as in list_shipyards (an estimate); '
@@ -3807,6 +3890,56 @@ def _active_holds(holds: dict, date: str) -> dict:
             if isinstance(v, dict) and _date_days(v.get('until_date')) >= _date_days(date)}
 
 
+WAR_MAP_HOLD_BROKEN_REALERT_DAYS = 30
+
+
+def hold_broken(s, f, hold) -> str | None:
+    """Why an active fleet_hold no longer holds the fleet in place, or None (minister 2468: a fleet held "bombarding" had
+    lost its orbit order and the hold kept every alert about it quiet). Broken: the fleet is neither at nor heading to the
+    hold's system, or it is there without an orbit_planet_order on a planet of that system (an orbit order is what keeps a
+    fleet - and a bombardment - in place). A hold with no system_id (older entries) is never broken here."""
+    from . import actions_alerts
+    hs = str((hold or {}).get('system_id') or '')
+    if not hs or hs == 'None' or not isinstance(f, dict):
+        return None
+    at, dest = _fleet_at(f), _fleet_dest(f)
+    order, _ = _fleet_order(f)
+    if str(at) != hs:
+        if str(dest) == hs or _fleet_in_combat(f, s._section('fleet') or {}):
+            return None
+        return f"left its hold system {s._system_name(hs) or hs} (order {order or 'none'})"
+    planets = {str(x) for x in _as_list_any(((s._section('galactic_object') or {}).get(hs) or {}).get('planet'))}
+    if actions_alerts.bombard_order_planets(f.get('current_order')) & planets:
+        return None
+    return f"order {order or 'none'}, no orbit_planet_order on a planet here"
+
+
+def _war_map_hold_broken(s, out, new_mem, mem, mine, holds, name) -> dict:
+    """ALERT HOLD BROKEN for held fleets (hold_broken), at most every WAR_MAP_HOLD_BROKEN_REALERT_DAYS per fleet and hold
+    system (memory hold_broken_alerted). Returns the holds still in force: a broken hold no longer silences ALERT IDLE FLEET
+    / ALERT NOT BOMBARDING."""
+    old, keep, kept = dict(mem.get('hold_broken_alerted') or {}), {}, dict(holds)
+    today = _date_days(s.date)
+    for m in mine:
+        h = holds.get(m['id'])
+        why = hold_broken(s, m['f'], h) if h else None
+        if not why:
+            continue
+        kept.pop(m['id'], None)
+        key = f"{m['id']}@{h.get('system_id')}"
+        a = old.get(key)
+        if a and a != s.date and today - _date_days(a) < WAR_MAP_HOLD_BROKEN_REALERT_DAYS:
+            keep[key] = a
+            continue
+        keep[key] = s.date
+        out['alerts'].append(f"ALERT HOLD BROKEN {m['id']} {m['name']} at {name(m.get('at')) if m.get('at') else 'in transit'}: "
+                             f"{why} (hold \"{h.get('reason')}\" until {h.get('until_date')}) - re-issue the orbit "
+                             f"(move_fleet {{fleet_id:{m['id']}, planet_id}}) or clear the hold (fleet_hold remove:true); "
+                             "war_map ignores the hold meanwhile")
+    new_mem['hold_broken_alerted'] = keep
+    return kept
+
+
 def _war_map_path():
     from pathlib import Path
     return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'war_map_last.json'
@@ -3853,7 +3986,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     strong: our fleets >= GUARD_STRONG: where, order, destination, ETA, foreign territory, idle / stalled since.
     assignments: per threatened system (visible hostile power summed; our territory first, then power) the nearest unused,
     unleashed fleet of ours not in combat with power >= WAR_MAP_MARGIN x ('send'; equal jumps: the weakest that wins);
-    fleets already in it or ordered to it or a neighbour that reach it are 'answered'. Otherwise the nearest fleets that
+    fleets already in it or ordered into it that reach it are 'answered' (not one bound for a neighbour: minister 2461). Otherwise the nearest fleets that
     together reach it ('combine'), else 'outmatched' / 'no_free_fleet'. Never picked (listed as skipped_damaged /
     skipped_too_far): fleets below WAR_MAP_DAMAGED_PCT of their max hit points, fleets > WAR_MAP_MAX_JUMPS out. A lone
     winner > WAR_MAP_FAR jumps out gives way to a combine of nearer fleets when those together are enough.
@@ -3971,7 +4104,6 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         v = mem.get('prev_' + key) if mem.get('date') == s.date else mem.get(key)
         return v if isinstance(v, dict) else {}
     prev_suggested, prev_assign = last('suggested'), last('assign')
-    idle_since = dict(mem.get('idle_since') or {})
     idle_alerted = dict(mem.get('idle_alerted') or {})
 
     def idle_due(fid, r):  # never alerted, alerted on this same snapshot date (hook / war_loop / repeats agree), or long ago
@@ -4090,18 +4222,16 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                      'war_map (war_map_last.json); the same date compares with the same earlier one again'}
 
     near_alerted = set()  # fleets with an ALERT IDLE (next to a weaker hostile fleet) this run: no second idle line
+    # One idle clock (minister 2461: 727's strong entry said idle since 07.29 / 74 days, its ALERT IDLE FLEET "since 09.14
+    # (29 days)"): the strong entries, ALERT IDLE and ALERT IDLE FLEET all read quiet_since of fleet_positions.
+    pos, quiet = fleet_positions(s, mine, mem)
     for m in strong:
         f, stall = m['f'], m['stall']
-        key = f"{m['id']}@{m['at']}"
-        if m['dest'] is None and not m['combat']:
-            idle_since[m['id']] = idle_since.get(m['id']) if str(idle_since.get(m['id'], '')).startswith(key + '|') else f"{key}|{s.date}"
-        else:
-            idle_since.pop(m['id'], None)
         if stall:
             stall_since.setdefault(m['id'], s.date)
         else:
             stall_since.pop(m['id'], None)
-        idle_from = str(idle_since.get(m['id']) or '').split('|')[-1] or None
+        idle_from = str(quiet.get(m['id']) or '').partition('|')[2] or None
         o = owners.get(m['at'])
         out['strong'].append({
             'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']), 'at': name(m['at']),
@@ -4166,7 +4296,6 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     seen_ids = {str(r['fleet_id']) for r in out['threats']}
     new_mem['idle_alerted'] = {k: v for k, v in idle_alerted.items()
                                if k.partition('>')[0] in ours_now and k.partition('>')[2] in seen_ids}
-    new_mem['idle_since'] = {k: v for k, v in idle_since.items() if k in ours_now}
     new_mem['move_since'] = {k: v for k, v in move_since.items() if k in ids}
     new_mem['slow_move_alerted'] = {k: v for k, v in slow_alerted.items() if k in slow_seen}  # move done / changed: forget
     new_mem['stall_since'] = {k: v for k, v in stall_since.items() if k in ours_now}
@@ -4194,10 +4323,11 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         # minister 2451: a move war_map suggested before whose path ends short / stalls is not suggested again
         bad = [m for m in free if f"{m['id']}>{sid}" in bad_route and m['at'] != sid]
         free = [m for m in free if m not in bad]
-        reach = {sid} | nbrs(sid)
         # minister 2454: our fleets already fighting AT the threat are its answer (they got a second SEND before); no move for them
         fighting = [m for m in mine if m['combat'] and m['at'] == sid and m['id'] not in used and not m['leashed']]
-        heading = fighting + [m for m in free if m['at'] == sid or m['dest'] in reach]
+        # only a fleet in the system or ordered INTO it answers it (minister 2461: ANSWERED while the fleet counted was heading
+        # to a neighbour / elsewhere and nothing went there); a fleet bound next door is a pick like any other
+        heading = fighting + [m for m in free if m['at'] == sid or m['dest'] == sid]
         # a fleet on the way that arrives after WAR_MAP_SLOW_ETA_DAYS keeps its order but does not answer the threat: the
         # assignment looks for a nearer one (minister 2459)
         slow = [m for m in heading if m not in fighting and m['at'] != sid
@@ -4338,10 +4468,16 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                                   'nearest_repair_dock': g['dock'], 'as_of': g.get('as_of'),
                                   'send_to_repair': {'fleet_id': int(m['id'])}})
     out['repair'].sort(key=lambda r: (r['condition_pct'], r['fleet_id']))
+    active_holds = _active_holds(_fleet_holds_load() if holds is None else holds, s.date)
+    try:
+        active_holds = _war_map_hold_broken(s, out, new_mem, mem, mine, active_holds, name)
+    except Exception as e:  # noqa: BLE001 - advisory, as the sections below
+        out.setdefault('section_errors', {})['hold_broken'] = f'{type(e).__name__}: {e}'
     _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted, me, owners, hostile, docks, cname,
-                         _active_holds(_fleet_holds_load() if holds is None else holds, s.date), name)
+                         active_holds, name, pos, quiet)
     for sec, fn in (('occupied_unclaimed', lambda: _war_map_unclaimed(s, out, new_mem, mem, me, name, cname)),
                      ('bombard_stalled', lambda: _war_map_bombard_stalled(s, out, new_mem, mine, me, name, cname, c)),
+                     ('not_bombarding', lambda: _war_map_not_bombarding(s, out, new_mem, mem, mine, active_holds, pos, name)),
                      ('idle_constructors', lambda: _war_map_idle_constructors(s, out, new_mem, mem, name, c, F))):
         try:  # advisory sections: a fault in one is reported, war_map (and war_loop's stop rules) carry on
             fn()
@@ -4360,12 +4496,15 @@ def _claim_define(n: str) -> float | None:
     return actions_alerts._define(_CLAIM_DEFINES.setdefault(n, []), n)
 
 
-def claim_cost_estimate(s, sid: str, jumps: int | None, attacker: bool) -> int | None:
-    """Influence a claim on system sid costs before modifiers, from the game's defines: CLAIM_COST_BASE, + CLAIM_COST_STARBASE
+def claim_cost_estimate(s, sid: str, jumps: int | None, attacker: bool = False) -> int | None:
+    """Estimated influence a claim on system sid costs, from the game's defines: CLAIM_COST_BASE, + CLAIM_COST_STARBASE
     when its starbase is above an outpost, + CLAIM_COST_COLONY when it has a colony, + CLAIM_COST_DISTANCE per jump
-    (TODO(RE): jumps from where; here from our nearest owned system), x (1 + CLAIM_COST_MULT_OFFENSIVE_WAR) when we attack
-    its owner, capped at CLAIM_COST_MAX. Not in it: country_claim_influence_cost_mult and the rival discount. None when a
-    define is missing."""
+    (TODO(RE): jumps from where; here from our nearest owned system), capped at CLAIM_COST_MAX. Not in it:
+    country_claim_influence_cost_mult and the rival discount. None when a define is missing.
+    Minister 2461: the estimate used to multiply by (1 + CLAIM_COST_MULT_OFFENSIVE_WAR) = 2 when we attack the owner and
+    said 350 for occupied Furud 292 (colony + starhold + 3 jumps) while the game charged 180 - the undoubled 175 is within
+    3%. So the offensive-war multiplier is not applied (TODO(RE): when the game applies it; perhaps not to systems we
+    occupy). attacker is kept for the callers and ignored."""
     base, sb, col, dist = (_claim_define(n) for n in ('CLAIM_COST_BASE', 'CLAIM_COST_STARBASE', 'CLAIM_COST_COLONY',
                                                        'CLAIM_COST_DISTANCE'))
     if None in (base, sb, col, dist):
@@ -4381,8 +4520,6 @@ def claim_cost_estimate(s, sid: str, jumps: int | None, attacker: bool) -> int |
     if any((P.get(str(q)) or {}).get('colony') is not None for q in _as_list_any(g.get('planet'))):
         cost += col
     cost += dist * (jumps or 0)
-    if attacker:
-        cost *= 1 + (_claim_define('CLAIM_COST_MULT_OFFENSIVE_WAR') or 0)
     cap = _claim_define('CLAIM_COST_MAX')
     return round(min(cost, cap) if cap else cost)
 
@@ -4447,9 +4584,10 @@ def _war_map_unclaimed(s, out, new_mem, mem, me, name, cname):
     out['occupied_unclaimed'] = rows
     out['occupied_unclaimed_note'] = (
         'enemy systems we occupy with no claim of ours: a status-quo peace gives back every one of them (only occupied systems '
-        'we claim change hands). claim_cost_estimate is from the defines before modifiers (country_claim_influence_cost_mult, '
-        'rival discount; the distance term counts jumps from our nearest owned system, TODO(RE)); the game charges what its '
-        'system view shows. claim_system {system_id, dry_run:true} first, then without dry_run')
+        'we claim change hands). claim_cost_estimate is an ESTIMATE from the defines before modifiers (country_claim_influence_cost_mult, '
+        'rival discount; the distance term counts jumps from our nearest owned system, TODO(RE); no offensive-war x2: '
+        'Furud 2461 estimate 175, the game charged 180); the game charges what its system view shows. '
+        'claim_system {system_id, dry_run:true} first, then without dry_run (it reports influence_spent)')
     out['influence'] = infl
     if infl is None:
         return
@@ -4465,7 +4603,7 @@ def _war_map_unclaimed(s, out, new_mem, mem, me, name, cname):
         new_mem['claim_affordable_alerted'][k] = a if a == s.date else s.date
         out['alerts'].append(
             f"ALERT CLAIM AFFORDABLE {name(k)} (occupied, owner {r['owner']}, unclaimed): influence {infl:.0f} >= estimate "
-            f"{cost} before modifiers; a status-quo peace returns it unclaimed -> claim_system {{system_id:{k}, dry_run:true}}, "
+            f"{cost} (an estimate before modifiers); a status-quo peace returns it unclaimed -> claim_system {{system_id:{k}, dry_run:true}}, "
             f"then without dry_run")
 
 
@@ -4479,7 +4617,7 @@ def _war_map_bombard_stalled(s, out, new_mem, mine, me, name, cname, country):
     since, memory pos_since) whose planet has no bombardment within WAR_MAP_BOMBARD_GAP_DAYS (planet.last_bombardment), with
     what the save shows next to it: the fleet in combat, a hostile starbase in the system, fleet_stance, the empire's
     orbital_bombardment policy. Which of these stops a bombardment is not verified (TODO(RE)); not an alert."""
-    from . import actions_fleets
+    from . import actions_alerts, actions_fleets
     from .localisation import render
     enemies = {str(x) for x in actions_fleets._at_war_with(s)} - {me}
     if not enemies:
@@ -4509,13 +4647,83 @@ def _war_map_bombard_stalled(s, out, new_mem, mine, me, name, cname, country):
                      'owner': cname(p.get('owner')), 'system': name(sid), 'in_system_since': since, 'last_bombardment': last,
                      'orbital_devastation': round(_f_float(p.get('orbital_devastation')), 1), 'in_combat': bool(m.get('combat')),
                      'hostile_starbase_in_system': str(sid) in starbase_at,
-                     'fleet_stance': m['f'].get('fleet_stance') or 'passive', 'policy_orbital_bombardment': pol})
+                     'fleet_stance': m['f'].get('fleet_stance') or 'passive', 'policy_orbital_bombardment': pol,
+                     'bombard_order': str(pid) in actions_alerts.bombard_order_planets(m['f'].get('current_order'))})
     if rows:
         out['bombard_stalled'] = rows
         out['bombard_stalled_note'] = (
             'our warfleets orbiting an enemy colony with no bombardment in the save for a while (planet.last_bombardment). '
+            'bombard_order false: no orbit_planet_order on that planet (move_fleet {fleet_id, planet_id} gives one). '
             'Shown next to it, not verified as the cause: in_combat, hostile_starbase_in_system, fleet_stance, the empire '
             'policy. bombardment_status for the policy and the stances; set_fleet_stance / set_policy to change them')
+
+
+WAR_MAP_NOT_BOMBARDING_REALERT_DAYS = 30
+
+
+def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
+    """ALERT NOT BOMBARDING (minister 2461: a fleet fleet_hold-ed "bombarding" sat at the system's star and bombarded
+    nothing - a fleet bombards the planet it orbits, as in _war_map_bombard_stalled / bombardment_status). Our warfleet,
+    not in transit / combat, in a system with a colony of an empire we are at war with (not controlled by us), not orbiting
+    one of those colonies, and either fleet_hold-ed with a reason that mentions bombard, or (no hold) in that system for
+    WAR_MAP_IDLE_ABROAD_DAYS (memory pos_since). A hold for another reason is left alone. The same fleet in the same system
+    is alerted again after WAR_MAP_NOT_BOMBARDING_REALERT_DAYS (memory not_bombarding_alerted)."""
+    from . import actions_alerts, actions_fleets
+    from .localisation import render
+    me = str(s.player_country_id())
+    enemies = {str(x) for x in actions_fleets._at_war_with(s)} - {me}
+    old = dict(mem.get('not_bombarding_alerted') or {})
+    keep = {}
+    if not enemies:
+        new_mem['not_bombarding_alerted'] = keep
+        return
+    P = (s._section('planets') or {}).get('planet') or {}
+    colonies = {}  # system id -> [(planet id, planet)] enemy colonies there
+    for pid, p in P.items():
+        if (isinstance(p, dict) and p.get('colony') is not None and str(p.get('owner')) in enemies
+                and str(p.get('controller', p.get('owner'))) != me):
+            colonies.setdefault(str((p.get('coordinate') or {}).get('origin')), []).append((str(pid), p))
+    today = _date_days(s.date)
+    for m in mine:
+        f, sid = m['f'], m.get('at')
+        if not sid or str(sid) not in colonies or m.get('combat') or _fleet_in_transit(f) or m.get('dest') not in (None, sid):
+            continue
+        orb = (f.get('movement_manager') or {}).get('orbit') or {}
+        opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
+        here = sorted(colonies[str(sid)], key=lambda x: int(x[0]) if x[0].isdigit() else 0)
+        # minister 2468: a fleet that merely sits in orbit of the colony (no orbit_planet_order, e.g. left there by a
+        # stance change) bombards nothing either - the order is what counts, as in invasion_targets
+        if actions_alerts.bombard_order_planets(f.get('current_order')) & {pid for pid, _ in here}:
+            continue
+        hold = holds.get(m['id'])
+        since = str(pos.get(m['id']) or '').partition('|')[2] or None
+        days = today - _date_days(since) if since else None
+        if hold:
+            if 'bombard' not in str(hold.get('reason') or '').lower():
+                continue
+            why = f"fleet_hold says \"{hold.get('reason')}\""
+        elif days is not None and days >= WAR_MAP_IDLE_ABROAD_DAYS:
+            why = f"in the system since {since} ({days} days)"
+        else:
+            continue
+        key = f"{m['id']}@{sid}"
+        a = old.get(key)
+        if a and a != s.date and today - _date_days(a) < WAR_MAP_NOT_BOMBARDING_REALERT_DAYS:
+            keep[key] = a
+            continue
+        keep[key] = s.date
+        pid, p = here[0]
+        op = P.get(str(opid)) if opid is not None else None
+        where = ('orbiting the star, not a planet' if opid is None
+                 else f"in orbit of {render((op or {}).get('name')) or opid} without an orbit_planet_order"
+                 if str(opid) in {x for x, _ in here}
+                 else f"orbiting {render((op or {}).get('name')) or opid}, not an enemy colony")
+        others = ', '.join(f"{render(q.get('name')) or x}({x})" for x, q in here[1:])
+        more = f" (other enemy colonies here: {others})" if others else ''
+        out['alerts'].append(
+            f"ALERT NOT BOMBARDING {m['id']} {m['name']} at {name(sid)}: {where} - move_fleet {{fleet_id:{m['id']}, "
+            f"planet_id:{pid}}} ({render(p.get('name')) or pid}){more}; {why}")
+    new_mem['not_bombarding_alerted'] = keep
 
 
 WAR_MAP_CONSTRUCTOR_IDLE_DAYS = 30
@@ -4627,12 +4835,16 @@ def _war_map_hostile_near(s, out, new_mem, mem, mine, near, held_sys, by_fleet, 
     new_mem['hostile_near_alerted'] = keep
 
 
-def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted, me, owners, hostile, docks, cname, holds, name):
+def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted, me, owners, hostile, docks, cname, holds, name,
+                         pos=None, quiet=None):
     """ALERT IDLE FLEET lines (emperor 2459.04.08), see WAR_MAP_FLEET_IDLE_DAYS. Memory: pos_since / quiet_since /
     idle_fleet_alerted. Each line says the next order: attack the nearest no-stronger hostile warfleet, else join the nearest
-    fleet of ours, else go to the nearest dock."""
+    fleet of ours, else go to the nearest dock. pos / quiet: fleet_positions of this run (war_map_of passes the ones its strong
+    entries' idle_since came from, so both say the same date). Federation fleets are alerted too (minister 2461: Tsunami
+    251661517, a federation fleet we command, sat 29 days abroad unalerted); their join hint names a federation fleet only."""
     from . import actions_combat
-    pos, quiet = fleet_positions(s, mine, mem)
+    if pos is None or quiet is None:
+        pos, quiet = fleet_positions(s, mine, mem)
     new_mem['pos_since'], new_mem['quiet_since'] = pos, quiet
     alerted_old = dict(mem.get('idle_fleet_alerted') or {})
     alerted = {}
@@ -4647,7 +4859,7 @@ def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted,
     enemy_held = None  # system id -> holder, systems known to us held by an empire we are at war with (lazy)
     for m in mine:
         fid, f = m['id'], m['f']
-        if m['fed'] or fid in holds or m['combat'] or fid in near_alerted or not m.get('at'):
+        if fid in holds or m['combat'] or fid in near_alerted or not m.get('at'):
             continue
         if holder.get(fid) == m['at']:  # sits at the threat war_map gives it
             continue
@@ -4705,7 +4917,8 @@ def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted,
                 hint = (f"move_fleet {{fleet_id:{fid}, system_id:{t}}} (next target {name(t)}, held by {cname(enemy_held[t])}, "
                         f"{d[t]}j; enemy_targets {{fleet_id:{fid}}} ranks more)")
         if not hint:
-            o = min((x for x in mine if x['id'] != fid and not x['fed'] and x.get('at') and d.get(x['at']) is not None),
+            # the game refuses a mixed own / federation merge (minister 2454): join a fleet of the same kind
+            o = min((x for x in mine if x['id'] != fid and x['fed'] == m['fed'] and x.get('at') and d.get(x['at']) is not None),
                     key=lambda x: (d[x['at']], -x['power']), default=None)
             if o:
                 hint = (f"move_fleet {{fleet_id:{fid}, system_id:{o['at']}}} then merge_fleets {{fleet_ids:[{o['id']}, {fid}]}} "
@@ -4723,7 +4936,8 @@ def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted,
         out['alerts'].append(
             f"ALERT IDLE FLEET {fid} {m['name']} ({round(m['power'])}"
             f"{', ' + str(m['condition_pct']) + '%' if m['condition_pct'] is not None else ''}) at {name(m['at'])}"
-            f"{' [abroad]' if abroad else ''}, game order {order or 'none'}: {why[1]}{note} -> {hint}; "
+            f"{' [abroad]' if abroad else ''}{' [federation]' if m['fed'] else ''}, game order {order or 'none'}: "
+            f"{why[1]}{note} -> {hint}; "
             f"or fleet_hold {{fleet_id:{fid}, reason, until_date}} if it is there on purpose")
     new_mem['idle_fleet_alerted'] = {k: v for k, v in alerted.items() if k.partition('>')[0] in pos}
 
@@ -4878,7 +5092,8 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
             for r in uc[:5]) + f" influence (estimate before modifiers); we have {'?' if infl is None else round(infl)}"
             " -> claim_system {system_id, dry_run:true}; unclaimed occupations go back at a status-quo peace")
     for b in (m.get('bombard_stalled') or [])[:3]:  # not an alert
-        seen = [x for x in ('in combat' if b['in_combat'] else None,
+        seen = [x for x in ('NO orbit_planet_order (move_fleet {fleet_id, planet_id})' if b.get('bombard_order') is False else None,
+                            'in combat' if b['in_combat'] else None,
                             'hostile starbase in system' if b['hostile_starbase_in_system'] else None,
                             f"fleet_stance {b['fleet_stance']}", f"policy {b['policy_orbital_bombardment'] or '?'}") if x]
         lines.append(f"BOMBARD STALLED {b['fleet_id']} {b['name']} orbits {b['planet']}({b['planet_id']}, {b['owner']}) in "
@@ -5007,7 +5222,9 @@ def fleet_roster_of(s, memory: dict | None = None, holds: dict | None = None) ->
                      'heading_to': f"{s._system_name(m['dest'])}({m['dest']})" if m['dest'] and m['dest'] != m['at'] else None,
                      'in_combat': m['combat'], 'days_in_system': days(pos.get(m['id'])),
                      'days_without_order': days(quiet.get(m['id'])), 'federation': m['fed'],
-                     'hold': (dict(h, active=m['id'] in active) if isinstance(h, dict) else None)})
+                     'hold': (dict(h, active=m['id'] in active,
+                                   **({'broken': hold_broken(s, m['f'], h)} if m['id'] in active and hold_broken(s, m['f'], h) else {}))
+                              if isinstance(h, dict) else None)})
     rows.sort(key=lambda r: -r['power'])
     new_mem = dict(mem, pos_since=pos, quiet_since=quiet)
     return {'snapshot_date': s.date, 'fleets': rows, 'count': len(rows), '_memory': new_mem,

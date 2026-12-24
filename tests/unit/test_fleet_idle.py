@@ -110,8 +110,10 @@ def test_hold_leash_and_federation_exemptions(monkeypatch):
     # a leash does not excuse a stuck follow order
     fo = {'11': ordered(fleet(1, 3000), 'follow_order', fleet=12), '12': fleet(3, 4000, dest=2)}
     assert len(idle_alerts(two_runs(fo, '2448.12.20', leashes={'11': '1'}), '11')) == 1
+    # minister 2461: federation fleets idle too (Tsunami 251661517 was never alerted); tagged, not skipped
     monkeypatch.setattr(gamestate, 'is_federation_fleet', lambda f, ships, designs: True)
-    assert idle_alerts(two_runs(fl, '2449.01.19')) == []
+    a = idle_alerts(two_runs(fl, '2449.01.19'))
+    assert len(a) == 1 and '[federation]' in a[0]
 
 
 def test_realert_after_15_days_and_same_date_repeats():

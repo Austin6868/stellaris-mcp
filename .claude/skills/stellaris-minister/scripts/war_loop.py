@@ -399,8 +399,30 @@ def main():
                 return "battle needs attention:" + chr(10) + chr(10).join(important)
         return None
 
+    due = {"snap": None, "ww": None, "guard": None, "wm": None, "ws": None, "active": None, "live": None}
+
+    def due_map():
+        """war_map of this step's dump, computed once (also for a STOP that comes before the war_map section)."""
+        if due["wm"] is None and due["snap"] is not None:
+            due["ws"] = war_status_safe(due["snap"]) if due["ws"] is None else due["ws"]
+            due["wm"] = war_map_step(due["snap"], due["ws"]) or False
+            war_watch.set_war_map(due["wm"] or None)
+        return due["wm"] or None
+
     def stop(why):
         print(f"STOP ({set_paused(True)}) {why}")
+        try:  # every other ALERT due right now (not only the one that triggered the stop)
+            wm = due_map()
+            wm_alerts = list((wm or {}).get("alerts") or [])
+            if wm:
+                wm_alerts += [ln for ln in actions_war.war_map_lines(wm) if ln.startswith("ALERT")]
+            hi = [f"ALERT-BAR {a['title']}: {a['detail']}" for a in due["active"] or [] if a.get("important")]
+            lines = war_watch.due_alert_lines(why, [due["live"], [x for x in due["ww"] or [] if "ALERT" in x], due["guard"], wm_alerts, hi])
+            if lines:
+                print(f"also due ({len(lines)}):")
+                print("\n".join("  " + x for x in lines))
+        except Exception as e:  # noqa: BLE001
+            print(f"(other due alerts not shown: {e})")
         try:  # campaign plans (actions_plans): due steps / next steps, so the plan survives the minister's context compaction
             txt = A.actions_plans.render(ctx.snapshot(REUSE))
             if txt:
@@ -447,9 +469,11 @@ def main():
                 if days(d) - last_poll >= POLL_DAYS:
                     last_poll = days(d)
                     live = war_watch.report_live(ctx, base)  # memory read, no dump
+                    due.update(snap=None, ww=None, guard=None, wm=None, ws=None, active=None, live=None)  # a live stop: no stale step data
                     # live war read (a few ms): a new battle -> one dump right away to classify it; our exhaustion jump -> stop
                     why = check_combat_live(d, A.fleets_live(ctx, base)) or check_wars_live(d) or check_transports_live(d)
                     if why:
+                        due["live"] = [l for l in live if "ALERT" in l]
                         return stop(why)
                     for a in A.enforce_escorts_live(ctx, base):  # transports follow their escort warfleet (set_escort)
                         if a.get("to") or a.get("error"):
@@ -461,6 +485,7 @@ def main():
                         print(f"leash (live {d}): fleet {a.get('fleet_id')} at {a.get('at')} -> back to {a.get('leash_system')}: "
                               f"{a.get('output') or a.get('error')}")
                     alerts = [l for l in live if "ALERT" in l]
+                    due["live"] = alerts
                     if alerts:
                         print("\n".join(live))
                         return stop(f"alerts at {d} (live):\n" + "\n".join(alerts))
@@ -491,6 +516,7 @@ def main():
         except Exception as e:  # noqa: BLE001
             print(f"hot reload failed, keeping the loaded code: {type(e).__name__}: {e}")
         s = base = ctx.snapshot(0)  # the step's only dump; taken while the game runs (battles, leashes, vision refresh)
+        due.update(snap=s, ww=None, guard=None, wm=None, ws=None, active=None, live=None)
         lr = A._enforce_pursuit_leashes(ctx)
         for a in lr.get("actions") or []:
             print(f"leash (save {s.date}): fleet {a.get('fleet_id')} at {a.get('at')} heading {a.get('heading')} -> back to "
@@ -498,6 +524,7 @@ def main():
         # new game alerts since the last step (leader lost, hostile fleet in our space, unemployment, idle construction ship ...)
         try:
             new, _active = A.actions_alerts.new_alerts(ctx, s)
+            due["active"] = _active
             for a in new:
                 print(f"ALERT-BAR {'!' if a['important'] else '-'} {a['title']}: {a['detail']}")
             important = [a for a in new if a['important']]
@@ -516,7 +543,9 @@ def main():
                 return stop("new important alerts:\n" + "\n".join(f"{a['title']}: {a['detail']}" for a in important))
         except Exception as e:  # noqa: BLE001
             print(f"(alerts not checked: {e})")
+        due_map()  # war_map first: war_watch needs its 'answered' systems, and a STOP lists its ALERT lines
         ww = war_watch.report(s)
+        due["ww"] = ww
         print(f"-- step {i + 1}/{STEPS} at {s.date} --")
         print("\n".join(l for l in ww if "transport x1 " not in l))
         why = handle_popups(ctx)
@@ -531,7 +560,7 @@ def main():
             return stop(why)
         # minister 2442.12: occupation was invisible. Print what others hold of ours; a war starting / ending stops, and once
         # we are at peace any of our systems / colonies flipping control stops too (while at war it is printed only).
-        ws = war_status_safe(s)
+        ws = due["ws"] if due["ws"] is not None else war_status_safe(s)
         for line in war_lines(ws):
             if line.startswith("OCCUPIED") or line.startswith("WAR ?"):
                 print(line)
@@ -551,9 +580,10 @@ def main():
             for line in A.war_guard_lines(g):
                 print(line)
             guard_alerts = list(g.get("alerts") or [])
+            due["guard"] = guard_alerts
         except Exception as e:  # a guard bug must not kill the war loop
             print(f"war_guard failed: {type(e).__name__}: {e}")
-        wm = war_map_step(s, ws)
+        wm = due_map()
         if wm:
             for line in actions_war.war_map_lines(wm):
                 print("map: " + line)

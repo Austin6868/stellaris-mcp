@@ -159,6 +159,20 @@ def test_enemy_targets_ranks_systems_we_hold_last(vision, monkeypatch):
     assert r['occupied_by_us_count'] == 1
 
 
+def test_enemy_targets_ranks_a_recently_dropped_move_last(vision, monkeypatch):
+    # minister 2468.05: 1st Fleet's moves to Uprfarvis were dropped while enemy_targets kept ranking it first
+    from stellaris_mcp import actions_fleets
+    s = _snap(_OUR_FLEETS, owned=['7', '8'])
+    first = actions_war._enemy_targets(_Ctx(s), fleet_id=8)['targets'][0]
+    monkeypatch.setattr(actions_fleets, 'dropped_moves', lambda fid, date, *a, **k:
+                        {str(first['system_id']): {'date': '2468.05.11', 'count': 2, 'first': '2468.04.01'}} if str(fid) == '8' else {})
+    r = actions_war._enemy_targets(_Ctx(s), fleet_id=8)
+    assert r['targets'][-1]['system_id'] == first['system_id']
+    assert r['targets'][-1]['move_dropped_recently'] == {'last': '2468.05.11', 'count': 2, 'since': '2468.04.01'}
+    assert 'move_dropped_note' in r
+    assert all('move_dropped_recently' not in t for t in actions_war._enemy_targets(_Ctx(s))['targets'])
+
+
 def test_campaign_plan_arrival_uses_the_game_path_date_and_ignores_a_stale_one():
     moving = _snap(_OUR_FLEETS, owned=['7', '8'])
     row = actions_war._arrival_row(moving, '8', '3')

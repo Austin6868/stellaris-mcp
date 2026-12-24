@@ -49,3 +49,30 @@ def test_strategic_buy_short_quiet_cases():
     assert actions_alerts.strategic_buy_short_text(_fill(ordered=-10.0, last=0.0), stock, set()) is None  # a sell
     assert actions_alerts.strategic_buy_short_text(_fill(res='minerals'), stock, set()) is None   # not strategic
     assert actions_alerts.strategic_buy_short_text(_fill(), stock, {'5'}) is None                  # order is new
+
+
+# ---- governor line stable text in the per-prompt hook (minister 2467) ----
+def _vac(founder=False):
+    v = {'planets_without_governor': {'count': 11, 'largest': ['New Jamestown #320 (6892 pops)', 'Theia #6218 (1448 pops)']},
+         'pool': [{'leader_id': 11, 'name': 'L11', 'class': 'official', 'level': 1, 'species': 'X', 'unity_cost': 100}]}
+    if founder:
+        v['founder_official_recruitable'] = v['pool'][0]
+    return v
+
+
+def test_governor_line_has_no_pop_figures_without_founder_official():
+    from stellaris_mcp.actions_advisor import stable_governor_line, vacancy_lines
+    line = [x for x in vacancy_lines(stable_governor_line(_vac())) if x.startswith('planets without governor')][0]
+    assert 'pops' not in line and 'New Jamestown #320' in line and ': 11 ' in line
+
+
+def test_governor_line_text_stable_across_snapshots_so_the_watchlist_folds_it():
+    from stellaris_mcp.actions_advisor import stable_governor_line, vacancy_lines
+    later = _vac()
+    later['planets_without_governor']['largest'] = ['New Jamestown #320 (6950 pops)', 'Theia #6218 (1460 pops)']
+    assert vacancy_lines(stable_governor_line(_vac())) == vacancy_lines(stable_governor_line(later))
+
+
+def test_governor_line_keeps_figures_with_founder_official():
+    from stellaris_mcp.actions_advisor import stable_governor_line
+    assert stable_governor_line(_vac(founder=True))['planets_without_governor']['largest'][0].endswith('(6892 pops)')

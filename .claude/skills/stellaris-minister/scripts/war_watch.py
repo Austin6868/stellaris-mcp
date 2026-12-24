@@ -66,6 +66,56 @@ def _where_text(where, sid, ours_at, neighbours, sysname) -> str:
     return where
 
 
+# war_map's answer to threats, set by war_loop each step (set_war_map): systems whose assignment has status 'answered' and
+# the threat fleets that moved since the last war_map call. Minister 2463.04: a STOP for an enemy fleet that had not moved
+# and was already answered by orders in flight.
+_WAR_MAP = {"answered": set(), "moved": {}}
+
+
+def set_war_map(wm):
+    """Remember which systems war_map reports as answered (status field only) and which threat fleets moved."""
+    ans, moved = set(), {}
+    for a in (wm or {}).get("assignments") or []:
+        if a.get("status") == "answered":
+            ans.add(str(a.get("system_id")))
+    for t in (wm or {}).get("threats") or []:
+        if t.get("fleet_id") is not None:
+            moved[str(t["fleet_id"])] = t.get("moved_since_last")
+    _WAR_MAP["answered"], _WAR_MAP["moved"] = ans, moved
+
+
+def _answered_hold(fid, sid, old, power) -> bool:
+    """True when this enemy fleet did not move, did not grow by >10%, and war_map says its system is answered."""
+    return bool(old and old.get("sys") == sid and str(sid) in _WAR_MAP["answered"]
+                and _WAR_MAP["moved"].get(str(fid)) is not True and power <= old["power"] * 1.1)
+
+
+def _answer_gone(fid, sid, old) -> bool:
+    """A threat we stopped alerting on because it was answered: the answer is no longer in war_map's assignments."""
+    return bool(old and old.get("suppressed") and old.get("sys") == sid and str(sid) not in _WAR_MAP["answered"])
+
+
+DUE_CAP = 15
+
+
+def due_alert_lines(why, groups, cap=DUE_CAP) -> list:
+    """Every ALERT line due at this moment that the STOP reason does not already show (minister 2462.06: the STOP named a trade
+    alert while an ALERT IDLE FLEET of the same check only reached the player in another preview). groups = lists of lines
+    (war_map / war_watch / guard ALERT lines, active HIGH game alerts), each line once, at most `cap`, then '... N more'."""
+    shown = str(why or "")
+    out, seen = [], set()
+    for grp in groups:
+        for ln in grp or []:
+            one = " ".join(str(ln).split())
+            if not one or one in seen or one in shown or one.removeprefix("ALERT-BAR ") in shown:
+                continue
+            seen.add(one)
+            out.append(one)
+    if len(out) > cap:
+        out = out[:cap] + [f"... {len(out) - cap} more"]
+    return out
+
+
 def _ids(v):
     if isinstance(v, list):
         return [str(x) for x in v]
@@ -257,8 +307,17 @@ def report(s) -> list:
                 print(f"  ALERT enemy fleet {fid} is now within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
             elif old.get("close") and not close:
                 print(f"  info: enemy fleet {fid} no longer close to our best fleet ({power:.0f} vs {my_best:.0f})")
-            if where != "in sight" and (old.get("where") != where or old.get("sys") != sid):
-                print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {_where_text(where, sid, ours_at, neighbours, sysname)}: {sysname(sid)}")
+            wt = _where_text(where, sid, ours_at, neighbours, sysname)
+            if _answer_gone(fid, sid, old):
+                print(f"  ALERT enemy fleet {fid} ({power:.0f}) {wt}: {sysname(sid)} - war_map no longer shows it answered")
+            elif where != "in sight" and (old.get("where") != where or old.get("sys") != sid):
+                if _answered_hold(fid, sid, old, power):
+                    seen_now[fid]["suppressed"] = True
+                    print(f"  info: answered, not stopping: enemy fleet {fid} ({power:.0f}) {wt}: {sysname(sid)} has not moved, war_map ANSWERED")
+                else:
+                    print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {wt}: {sysname(sid)}")
+            elif old.get("suppressed") and str(sid) in _WAR_MAP["answered"]:
+                seen_now[fid]["suppressed"] = True
         if old is None and close:
             print(f"  ALERT enemy fleet {fid} is within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
     for fid, old in hist.items():
@@ -347,8 +406,17 @@ def report_live(ctx, base) -> list:
             print(f"  {_level(power, my_best, where)} enemy fleet {fid} grew: x{old['ships']}->{n_ships}, power {old['power']:.0f}->{power:.0f}")
         if close and not old.get("close"):
             print(f"  ALERT enemy fleet {fid} is now within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
-        if where != "in sight" and (old.get("where") != where or old.get("sys") != sid):
-            print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {_where_text(where, sid, ours_at, neighbours, sysname)}: {sysname(sid)}")
+        wt = _where_text(where, sid, ours_at, neighbours, sysname)
+        if _answer_gone(fid, sid, old):
+            print(f"  ALERT enemy fleet {fid} ({power:.0f}) {wt}: {sysname(sid)} - war_map no longer shows it answered")
+        elif where != "in sight" and (old.get("where") != where or old.get("sys") != sid):
+            if _answered_hold(fid, sid, old, power):
+                seen_now[fid]["suppressed"] = True
+                print(f"  info: answered, not stopping: enemy fleet {fid} ({power:.0f}) {wt}: {sysname(sid)} has not moved, war_map ANSWERED")
+            else:
+                print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {wt}: {sysname(sid)}")
+        elif old.get("suppressed") and str(sid) in _WAR_MAP["answered"]:
+            seen_now[fid]["suppressed"] = True
     for fid, old in hist.items():
         if fid not in seen_now:
             if not old.get("gone"):

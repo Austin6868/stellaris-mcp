@@ -43,16 +43,16 @@ def run(s, mem=None):
 
 
 def test_occupied_unclaimed_systems_listed_with_cost_estimate():
-    out, _ = run(snap(influence=100.0))
+    out, _ = run(snap(influence=90.0))
     rows = {r['system_id']: r for r in out['occupied_unclaimed']}
     assert set(rows) == {3, 4}  # 2 is claimed
-    # 3: base 50 + 2 jumps x 25 = 100, x2 as attacker = 200; 4: 50 + 25 starhold + 25 colony + 3 x 25 = 175, x2 = 350
-    assert rows[3]['claim_cost_estimate'] == 200 and rows[3]['jumps_from_our_space'] == 2
-    assert rows[4]['claim_cost_estimate'] == 350
+    # 3: base 50 + 2 jumps x 25 = 100; 4: 50 + 25 starhold + 25 colony + 3 x 25 = 175 (no attacker doubling: Furud cost 180)
+    assert rows[3]['claim_cost_estimate'] == 100 and rows[3]['jumps_from_our_space'] == 2
+    assert rows[4]['claim_cost_estimate'] == 175
     assert rows[3]['claim_system'] == {'system_id': 3, 'dry_run': True}
-    assert out['alerts'] == []  # 100 influence covers neither
+    assert out['alerts'] == []  # 90 influence covers neither
     line = [x for x in actions_war.war_map_lines({**out, 'at_war': True}) if x.startswith('OCCUPIED UNCLAIMED')]
-    assert line and 'Sys3(3) ~200' in line[0] and 'we have 100' in line[0]
+    assert line and 'Sys3(3) ~100' in line[0] and 'we have 90' in line[0]
 
 
 def test_defender_pays_no_offensive_multiplier():
@@ -61,13 +61,13 @@ def test_defender_pays_no_offensive_multiplier():
 
 
 def test_claim_affordable_alerts_once_then_again_after_30_days():
-    out, mem = run(snap(influence=250.0))
+    out, mem = run(snap(influence=150.0))
     assert len(out['alerts']) == 1 and out['alerts'][0].startswith('ALERT CLAIM AFFORDABLE Sys3(3)')
     assert 'claim_system {system_id:3, dry_run:true}' in out['alerts'][0]
     assert mem['claim_affordable_alerted'] == {'3': '2459.06.01'}
-    again, mem2 = run(snap(influence=250.0, date='2459.06.20'), mem)
+    again, mem2 = run(snap(influence=150.0, date='2459.06.20'), mem)
     assert again['alerts'] == [] and mem2['claim_affordable_alerted'] == {'3': '2459.06.01'}
-    later, _ = run(snap(influence=250.0, date='2459.07.05'), mem2)
+    later, _ = run(snap(influence=150.0, date='2459.07.05'), mem2)
     assert len(later['alerts']) == 1
 
 

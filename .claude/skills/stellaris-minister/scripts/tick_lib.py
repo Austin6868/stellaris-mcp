@@ -371,6 +371,9 @@ def _economy(data) -> list[str]:
     bb = lt.get('buy_budget') or {}
     if bb.get('short'):
         L.append(f"  TRADE SHORT: {_trade_short_text(bb)}")
+    elif bb.get('short') is None and bb.get('unpriced_ids'):
+        L.append(f"  TRADE UNKNOWN: order(s) {bb['unpriced_ids']} unpriced - budget incomplete: trade value {_n(bb.get('trade_stock'))} "
+                 f"vs buys at least ~{_n(bb.get('buys_cost_est'))}; short is unknown (market dry run the order, run_action list_monthly_trades)")
     elif bb.get('tight'):
         L.append(f"  TRADE TIGHT: trade value {_n(bb.get('trade_stock'))} covers the monthly buys ~{_n(bb.get('buys_cost_est'))} "
                  f"only at stale prices (orders {bb.get('stale_price_ids')}): prices may have risen - check with a market dry run")
@@ -387,7 +390,7 @@ def _economy(data) -> list[str]:
 
 
 def _trade_short_text(bb: dict) -> str:
-    unp = f" (no unit price yet for orders {bb['unpriced_ids']}: at least this month's spend)" if bb.get('unpriced_ids') else ''
+    unp = f" (order(s) {bb['unpriced_ids']} unpriced - budget incomplete: at least this month's spend)" if bb.get('unpriced_ids') else ''
     return (f"trade value {_n(bb.get('trade_stock'))} is under the monthly buys ~{_n(bb.get('buys_cost_est'))}{unp}: on the "
             f"1st the game skips an order - raise trade value, shrink / drop a buy, or add a sell")
 

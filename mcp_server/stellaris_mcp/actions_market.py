@@ -11,10 +11,20 @@ from .actions_core import _as_list_any, _f_or_none, action
 
 # ---------------- 市场（命令层，和市场界面点 +100 / -100 一样：花 / 得贸易值，价格随买卖浮动） ----------------
 
+# Units per lot. Verified: minerals 100 (recorded +500 -> 5 lots), alloys 25 (re_notes market section), consumer_goods 50
+# (2466.03.27: 2 lots bought 100 units). energy / food are listed as 100 in the notes but were not re-checked in play, and
+# strategic resources use market_amount (exotic gases 10); every other resource is unverified: read `units` from a dry run.
+_LOT_UNITS_VERIFIED = {'minerals': 100, 'alloys': 25, 'consumer_goods': 50}
+
+
 @action('market', '【dry_run=false 时会改动游戏，须皇帝在本会话批准】在内部市场买卖资源，货币是贸易值（trade）。'
-        'lots = 手数：矿物 / 食物 / 能量 / 消费品每手 100，合金每手 25。dry_run=true 只问游戏能不能成交（不花钱）。'
-        '返回 trade_cost / trade_gain（含 30% 手续费，卖出实得可能向下取整）和 trade_per_unit；价格随每次买卖浮动',
-        params={'resource': 'minerals / food / energy / alloys / consumer_goods …', 'lots': '手数（1～1000）；1 lot = 100 units (alloys 25), so 500 energy = 5 lots',
+        'lots = 手数，每手单位数因资源而异：minerals 100、alloys 25、consumer_goods 50（已核对）；energy / food 记录是 100 但未逐一核对；'
+        '其它资源 unverified——先 dry_run 看返回的 units / units_per_lot。'
+        'dry_run=true 只问游戏能不能成交（不花钱）。'
+        '返回 units（实际成交单位数）、trade_cost / trade_gain（含 30% 手续费，卖出实得可能向下取整）和 trade_per_unit；价格随每次买卖浮动',
+        params={'resource': 'minerals / food / energy / alloys / consumer_goods …',
+                'lots': '手数（1～1000）；1 lot = minerals 100 / alloys 25 / consumer_goods 50 units (energy / food 100 per notes, '
+                        'others unverified: dry_run first and read units)',
                 'side': 'buy 或 sell', 'dry_run': '只检查，默认 false'})
 def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) -> dict:
     side = str(side).lower()
@@ -27,6 +37,14 @@ def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) 
     m = re.search(r'\((\d+) units\)', out)
     if m:
         res['units'] = int(m.group(1))
+        if int(lots):
+            res['units_per_lot'] = res['units'] / int(lots)
+            known = _LOT_UNITS_VERIFIED.get(str(resource))
+            if known and abs(res['units_per_lot'] - known) > 1e-6:
+                res['lot_size_warning'] = (f'{resource}: the game traded {res["units_per_lot"]:g} units per lot, the tool table '
+                                           f'says {known} - tell the tool maker')
+            elif not known:
+                res['lot_size_note'] = f'lot size of {resource} unverified: {res["units_per_lot"]:g} units per lot in this result'
     m = re.search(r'(cost|gain) ([0-9.]+) trade', out)
     if m:
         res['trade_' + m.group(1)] = float(m.group(2))  # 含 30% 市场手续费；卖出实得可能向下取整
@@ -151,6 +169,7 @@ def unfilled_monthly_trades(s) -> list:
     for f in fills:
         if not f['ordered'] or abs(f['this_month']) >= 0.95 * abs(f['ordered']) or fresh & {str(i) for i in f['ids']}:
             continue
+        zero2 = not f['this_month'] and not f['last_month']
         side = 'buy' if f['ordered'] > 0 else 'sell'
         unit, udate, stale = _order_unit(prices.get(str(f['ids'][0])), s.date) if f['ids'] else (None, None, True)
         cost = abs(f['ordered']) * unit * factor if side == 'buy' and unit else None
@@ -184,9 +203,43 @@ def unfilled_monthly_trades(s) -> list:
                'executed_buys_cost_trade': round(spent, 1), 'order_cost_est': None if cost is None else round(cost, 1),
                'unit_price': unit, 'price_date': udate, 'price_stale': stale, 'buy_factor': round(factor, 3),
                'start_covered_buys': covered, 'text': head + tail}
+        if zero2:
+            row['reason'] = ('not executed in two months (cause unknown; the save shows no run) - the budget lines above are the '
+                             'only known cause to check')
+            row['text'] += ' [' + row['reason'] + ']'
         out.append(row)
         if covered:
             _log_unexplained_skip(s, row, trades)
+    return out
+
+
+def next_first(date: str) -> str:
+    """The 1st of the month after `date` (Y.M.D): when a monthly order added today is first expected to run. The game executes
+    monthly orders on the 1st (budget current_month holds what ran on the 1st; re_notes) - 'expected', not read from game code."""
+    y, m, _ = (int(x) for x in str(date).split('.'))
+    return f'{y + 1}.01.01' if m >= 12 else f'{y}.{m + 1:02d}.01'
+
+
+def new_orders_pending(s) -> list:
+    """Orders added within the grace period that have not run yet (0 executed this and last month). Kept out of `unfilled`:
+    that list stops war_loop / raises alerts (2476.09 incident), and a new order is expected to wait for the next 1st."""
+    from . import actions_alerts
+    try:
+        fresh = actions_alerts.new_trade_order_ids(s)
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        seen = json.loads(actions_alerts.TRADE_ORDERS_SEEN.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        seen = {}
+    out = []
+    for f in monthly_trade_fills(s):
+        ids = [str(i) for i in f['ids']]
+        if not f['ordered'] or f['this_month'] or f['last_month'] or not (fresh & set(ids)):
+            continue
+        first = next((seen[i] for i in ids if i in fresh and i in seen), s.date)
+        out.append({'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'first_seen': first,
+                    'reason': f'new order, first run expected on {next_first(first)}'})
     return out
 
 
@@ -218,14 +271,20 @@ def skipped_last_month_trades(s) -> list:
     return out
 
 
-def monthly_buy_budget(s) -> dict:
+def monthly_buy_budget(s, ctx=None, trades=None) -> dict:
     """Does the trade value in stock cover next month's buys? The buys are paid on the 1st from the trade value as it stands
     then (inferred, see unfilled_monthly_trades); the stock does not grow between two 1sts except by one-off trades, so the
     stock now is next tick's start value. Cost per buy order = amount x the latest unit price recorded in
     trade_order_prices.json (unit_last; the first price only when nothing newer exists) x the execution factor measured on
-    this month's executed buys; without a price for every buy, at least this month's actual buy spend
-    (trade_expenses.monthly_trades.trade). A stale price (older than PRICE_FRESH_DAYS) needs STALE_PRICE_MARGIN headroom:
-    'tight' marks a stock that covers the estimate but not the margin."""
+    this month's executed buys. A buy with no recorded price is quoted from the market (one-lot dry run, needs ctx); only
+    when that fails too it is left out: buys_cost_est is then at least this month's actual buy spend
+    (trade_expenses.monthly_trades.trade), `short` is True or None (never False) and the note says the budget is incomplete.
+    A stale price (older than PRICE_FRESH_DAYS) needs STALE_PRICE_MARGIN headroom: 'tight' marks a stock that covers the
+    estimate but not the margin.
+
+    trades = the orders as they stand NOW (set_monthly_trade passes the post-change list: the save may still hold the old
+    order right after the command). projected_trade_net_month = structural trade income - expenses (budget current_month,
+    monthly trades excluded: economy_state net.trade) + sells (amount x price) - buys_cost_est."""
     from . import actions_alerts, actions_economy
     st = actions_economy.economy_state(s)
     stock = float(st['stock'].get('trade', 0.0) or 0.0)
@@ -235,11 +294,25 @@ def monthly_buy_budget(s) -> dict:
     except (OSError, ValueError):
         prices = {}
     factor = _buy_factor(monthly_trade_fills(s), prices, s.date, spent)
-    priced, stale_cost, unpriced, stale_ids = 0.0, 0.0, [], []
-    for t in _monthly_trades(s)[0]:
+    priced, stale_cost, unpriced, stale_ids, quoted, sells, sells_unpriced = 0.0, 0.0, [], [], [], 0.0, []
+    for t in (_monthly_trades(s)[0] if trades is None else trades):
+        unit, _, stale = _order_unit(prices.get(str(t['id'])), s.date)
+        if not unit and ctx is not None and t['side'] in ('buy', 'sell'):
+            try:
+                q = _market(ctx, t['resource'], 1, side=t['side'], dry_run=True)
+                unit, stale = (q.get('trade_per_unit') if q.get('ok') else None), False
+            except Exception:  # noqa: BLE001
+                unit = None
+            if unit:
+                quoted.append(t['id'])
+        if t['side'] == 'sell':
+            if unit:
+                sells += (t['amount'] or 0) * unit
+            else:
+                sells_unpriced.append(t['id'])
+            continue
         if t['side'] != 'buy':
             continue
-        unit, _, stale = _order_unit(prices.get(str(t['id'])), s.date)
         if unit:
             c = (t['amount'] or 0) * unit * factor
             priced += c
@@ -250,12 +323,23 @@ def monthly_buy_budget(s) -> dict:
             unpriced.append(t['id'])
     cost = max(priced, spent) if unpriced else priced
     margin_cost = cost + stale_cost * (STALE_PRICE_MARGIN - 1)
+    short = True if stock < cost else (None if unpriced else False)
+    net_struct = float(st['net'].get('trade', 0.0) or 0.0)
+    note = ('short = the trade value now is under the monthly buys: on the 1st the game skips an order (inferred) - '
+            'raise trade value, shrink / drop a buy, or add a sell. tight = covered only at a stale price '
+            '(stale_price_ids): prices may have risen')
+    if unpriced:
+        note = f"order(s) {', '.join(str(i) for i in unpriced)} unpriced - budget incomplete (short unknown unless already true). " + note
     return {'trade_stock': round(stock, 1), 'buys_cost_est': round(cost, 1), 'unpriced_ids': unpriced,
-            'stale_price_ids': stale_ids, 'buy_factor': round(factor, 3),
-            'short': stock < cost, 'tight': cost <= stock < margin_cost,
-            'note': 'short = the trade value now is under the monthly buys: on the 1st the game skips an order (inferred) - '
-                    'raise trade value, shrink / drop a buy, or add a sell. tight = covered only at a stale price '
-                    '(stale_price_ids): prices may have risen'}
+            'market_quoted_ids': quoted, 'stale_price_ids': stale_ids, 'buy_factor': round(factor, 3),
+            'short': short, 'tight': cost <= stock < margin_cost,
+            'trade_income_net_structural': round(net_struct, 1), 'sell_proceeds_est': round(sells, 1),
+            'sells_unpriced_ids': sells_unpriced,
+            'projected_trade_net_month': round(net_struct + sells - cost, 1),
+            'projected_note': 'projected_trade_net_month = trade_income_net_structural (budget income - expenses, monthly trades '
+                              'excluded) + sell_proceeds_est (sell amount x unit price) - buys_cost_est (post-change orders x '
+                              'current unit price x buy_factor)' + ('; incomplete: unpriced orders' if unpriced or sells_unpriced else ''),
+            'note': note}
 
 
 UNEXPLAINED_SKIPS = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'unexplained_trade_skips.jsonl'
@@ -279,9 +363,15 @@ def _log_unexplained_skip(s, row: dict, trades: list) -> None:
         params={'max_age_s': '快照最大陈旧秒数，默认 30'})
 def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
     s = ctx.snapshot(max_age_s)
+    return _list_state(ctx, s)
+
+
+def _list_state(ctx, s, post=None) -> dict:
     trades, nxt = _monthly_trades(s)
-    return {'trades': trades, 'next_item_id': nxt, 'executed': monthly_trade_fills(s), 'unfilled': unfilled_monthly_trades(s),
-            'skipped_last_month': skipped_last_month_trades(s), 'buy_budget': monthly_buy_budget(s),
+    # list_monthly_trades: 'buy_budget': monthly_buy_budget(s) - with ctx (market quote for unpriced buys) and `post` after an edit
+    return {'trades': trades if post is None else post, 'next_item_id': nxt, 'executed': monthly_trade_fills(s),
+            'unfilled': unfilled_monthly_trades(s), 'new_orders_pending': new_orders_pending(s),
+            'skipped_last_month': skipped_last_month_trades(s), 'buy_budget': monthly_buy_budget(s, ctx, post),
             'note': '加 / 改 / 删：run_action set_monthly_trade {action: add|update|remove, resource, side: buy|sell, amount, item_id?}。'
                     '编号从 0 开始按新建顺序递增（删掉不回收）；改 / 删要给现有交易的编号'}
 
@@ -353,8 +443,28 @@ def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=
     if out['ok'] and not dry_run:
         import time
         time.sleep(0.6)
-        out['now'] = _list_monthly_trades(ctx, 0)
+        s2 = ctx.snapshot(0)
+        out['now'] = _list_state(ctx, s2, _post_change_orders(_monthly_trades(s)[0], act, res, side, amount, price, item_id))
+        out['now']['note_post_change'] = ('trades / buy_budget use the orders as they stand after this change (the save can lag '
+                                          'a moment behind the command)')
+        if act == 'add':
+            out['first_run_expected'] = (f'{next_first(s.date)} (the game runs monthly orders on the 1st; expected, not read '
+                                         'from the game code)')
     return out
+
+
+def _post_change_orders(rows: list, act: str, res, side, amount, price, item_id) -> list:
+    """The orders after the command, from the rows before it: the save may still hold the old order right after the command."""
+    rows = [dict(r) for r in rows]
+    if act == 'remove':
+        return [r for r in rows if str(r['id']) != str(item_id)]
+    if act == 'update':
+        for r in rows:
+            if str(r['id']) == str(item_id):
+                r.update(resource=res, side=side, amount=float(amount), price=float(price))
+        return rows
+    rows.append({'id': 'new', 'side': side, 'resource': res, 'amount': float(amount), 'price': float(price)})
+    return rows
 
 
 # Monthly sizes that do not drift the INTERNAL market price (gamerofpassion's 4.6 market guide, derived from the market

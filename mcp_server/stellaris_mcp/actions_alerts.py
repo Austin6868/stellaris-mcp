@@ -2122,6 +2122,30 @@ def bombard_stances() -> dict:
     return out
 
 
+def bombard_order_planets(order) -> set:
+    """Planet ids a fleet's current_order bombards: orbit_planet_order.orbitable.planet anywhere in the order (orders nest
+    through sub_order), plus any bombard_target that is set (4294967295 = none). Save shape (4.6 dump): current_order =
+    {orbit_planet_order = {orbitable = {planet = 960} star = {planet = 957} ...}}."""
+    out, stack = set(), [order]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, list):
+            stack.extend(o)
+            continue
+        if not isinstance(o, dict):
+            continue
+        for k, v in o.items():
+            if k == 'orbit_planet_order' and isinstance(v, dict):
+                p = (v.get('orbitable') or {}).get('planet') if isinstance(v.get('orbitable'), dict) else None
+                if p is not None:
+                    out.add(str(p))
+            elif k == 'bombard_target' and str(v) not in ('4294967295', 'None', ''):
+                out.add(str(v))
+            if isinstance(v, (dict, list)):
+                stack.append(v)
+    return out
+
+
 def invasion_targets(s) -> list:
     """Enemy colonies in our vision that we bombard (a warfleet of ours orbits the planet) or that our transports are heading
     to: defenders now, change since the last record, trend per year, projected HP at our transports' latest ETA vs our
@@ -2137,7 +2161,7 @@ def invasion_targets(s) -> list:
     P = (s._section('planets') or {}).get('planet') or {}
     A = s._section('army') or {}
     _, mc = s.country(me)
-    bombarded, heading = {}, {}
+    bombarded, heading, in_orbit_only = {}, {}, {}
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
         f = F.get(fid) or {}
@@ -2145,8 +2169,10 @@ def invasion_targets(s) -> list:
         if f.get('ship_class') == 'shipclass_military':
             orb = mm.get('orbit') or {}
             pid = str((orb.get('orbitable') or {}).get('planet')) if isinstance(orb, dict) else None
-            if pid:
-                bombarded.setdefault(pid, []).append(fid)
+            if pid and pid != 'None':
+                # minister 2468.01: a fleet under aggressive_stance_fleet_order still sits in orbit (movement_manager.orbit) but
+                # does not bombard; only an orbit_planet_order on this planet (or a bombard_target of it) counts
+                (bombarded if pid in bombard_order_planets(f.get('current_order')) else in_orbit_only).setdefault(pid, []).append(fid)
         elif f.get('ship_class') == 'shipclass_transport':
             dest = str((mm.get('target_coordinate') or {}).get('origin'))
             ships = {str(sh) for sh in _as_list_any(f.get('ships'))}
@@ -2170,7 +2196,7 @@ def invasion_targets(s) -> list:
         if not isinstance(p, dict) or str(p.get('owner')) not in enemies or p.get('colony') is None:
             continue
         sysid = str((p.get('coordinate') or {}).get('origin'))
-        if sysid not in vis or (pid not in bombarded and sysid not in heading):
+        if sysid not in vis or (pid not in bombarded and pid not in in_orbit_only and sysid not in heading):
             continue
         defs = [a for a in A.values() if isinstance(a, dict) and str(a.get('colony')) == str(p['colony']) and str(a.get('owner')) == str(p.get('owner'))]
         n, hp = len(defs), sum(_f_float(a.get('health')) for a in defs)
@@ -2183,6 +2209,7 @@ def invasion_targets(s) -> list:
         slope = (hp - first[2]) / years if years >= 0.25 else None
         row = {'planet_id': int(pid), 'planet': render(p.get('name')), 'system': s._system_name(sysid), 'defenders': n, 'hp': round(hp),
                'bombarded_by': [int(x) for x in bombarded.get(pid, [])],
+               'in_orbit_not_bombarding': [int(x) for x in in_orbit_only.get(pid, [])],
                'change_since_last': {'from': prev[0], 'armies': n - prev[1], 'hp': round(hp - prev[2])} if prev else None,
                'trend_hp_per_year': round(slope) if slope is not None else None, 'history_since': first[0]}
         h = heading.get(sysid)
@@ -2201,11 +2228,15 @@ def invasion_text(s) -> str:
     rows = invasion_targets(s)
     if not rows:
         return ''
-    lines = ['  入侵目标守军（只算视野内；轰炸 = 我方军舰在其轨道）：']
+    lines = ['  入侵目标守军（只算视野内；轰炸 = 我方军舰有对该星球的 orbit_planet_order，只停在轨道不算）：']
     for r in rows:
         bits = [f"{r['planet']}({r['planet_id']}) 守军 {r['defenders']} 支 {r['hp']} HP"]
         if r['bombarded_by']:
             bits.append('被我方轰炸中')
+        if r.get('in_orbit_not_bombarding'):
+            fl = ', '.join(str(x) for x in r['in_orbit_not_bombarding'])
+            bits.append(f"NOT bombarding: fleet(s) {fl} in orbit without orbit_planet_order - "
+                        f"move_fleet {{fleet_id, planet_id: {r['planet_id']}}} to bombard")
         c = r['change_since_last']
         if c and (c['armies'] or c['hp']):
             bits.append(f"较 {c['from']} {c['armies']:+d} 支 {c['hp']:+d} HP")

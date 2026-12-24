@@ -209,7 +209,7 @@ def test_war_map_rally_skips_unsafe_systems_and_far_picks_are_flagged(monkeypatc
 
 
 def test_war_map_counts_a_strong_enough_fleet_already_on_the_way_and_skips_leashed_and_combat():
-    m = wmap({'11': fleet(5, 10000, dest=4), '12': fleet(1, 9000)})
+    m = wmap({'11': fleet(5, 10000, dest=3), '12': fleet(1, 9000)})  # bound for the system itself (a neighbour gives 'send')
     a = m['assignments'][0]
     assert a['status'] == 'answered' and a['move_fleet'] == [] and [f['fleet_id'] for f in a['fleets']] == [11]
     busy = fleet(1, 9000)

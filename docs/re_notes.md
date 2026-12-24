@@ -3549,3 +3549,9 @@ here is verified in game yet.
   occupier goes in `controller` (find_route) / `system_controller` (list_invasion_targets) only when it differs. Passability
   still uses the controller.
 - Open, TODO(RE): does a passive fleet on follow_order engage on arrival (the minister sets aggressive after contact).
+- Minister 2458.11.09: no dropped Navi move went through after unpausing (the fleet sat with no order until re-ordered).
+  move_fleet into Almach 546 (CoM, hostile starbase) was kept for 727 / Tsunami / Typhoon (orbit_planet_order, sub
+  move_to_system_point_order), so hostile-held systems are not dropped in general. Dump 2458.12.01: move_fleet targets the
+  orbit-0 star in both (Navi 185 pc_b_star, Almach 342 pc_g_star, both controller 12); no megastructure / bypass in either;
+  flags alike. Navi-specific cause still TODO(RE). Passive follow_order engagement still untested (727 went aggressive
+  before contact; the follow order survived the stance change).

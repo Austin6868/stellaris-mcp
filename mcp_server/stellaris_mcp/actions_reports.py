@@ -789,7 +789,10 @@ def track_research(s) -> None:
         d = {}
     from .actions_alerts import _days
     if d.get('date') and _days(s.date) < _days(d['date']):
-        d = {}  # a reload: start over
+        if _days(d['date']) - _days(s.date) <= 90:
+            return  # an older cached snapshot (get_research / research_advice also sample): skip, keep the newer pass
+        # a reload: the progress seen no longer holds; completed samples and speeds stay valid
+        d = {'completed': d.get('completed') or [], 'speed': d.get('speed') or {}}
     _, c = s.country(None)
     ts = c.get('tech_status') or {}
     have = {str(x) for x in _as_list_any(ts.get('technology'))}
@@ -797,21 +800,78 @@ def track_research(s) -> None:
     last = d.get('last') or {}
     done = d.get('completed') or []
     now = {}
+    size = _f_float(c.get('empire_size')) if c.get('empire_size') is not None else None
+    anchors, speed = d.get('anchor') or {}, d.get('speed') or {}
+    rates = _research_rates(c)
     for a in ('physics', 'society', 'engineering'):
         q = [x for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
         if q:
             now[a] = {'tech': q[0].get('technology'), 'progress': _f_float(q[0].get('progress'))}
+        # progress rate anchor: the first pass that saw this tech in front (progress per month into the tech differs from the
+        # budget's research income - research speed modifiers; minister 2473: 455/month income, ~875/month into the tech)
+        an, cur = anchors.get(a), now.get(a)
+        if an and (not cur or cur['tech'] != an['tech'] or cur['progress'] < an['progress']):
+            days = _days(d.get('date') or s.date) - _days(an['date'])
+            last_prog = (last.get(a) or {}).get('progress') if (last.get(a) or {}).get('tech') == an['tech'] else None
+            if days >= _RATE_MIN_DAYS and last_prog is not None and an.get('budget_rate'):
+                speed[a] = round((last_prog - an['progress']) / (days / 30) / an['budget_rate'], 3)
+            an = None
+        if cur and cur['tech'] and not an:
+            anchors[a] = {'tech': cur['tech'], 'progress': cur['progress'], 'date': s.date,
+                          'budget_rate': round(_f_float(rates.get(a)), 1)}
+        elif not cur:
+            anchors.pop(a, None)
         prev = last.get(a)
         if prev and prev['tech'] in have and (not q or q[0].get('technology') != prev['tech']):
             base = (defs.get(prev['tech']) or {}).get('cost')
             if base:
-                done.append({'tech': prev['tech'], 'tier': (defs.get(prev['tech']) or {}).get('tier'), 'base_cost': base,
-                             'last_progress': round(prev['progress'], 1), 'seen': d.get('date'), 'completed_by': s.date,
-                             'ratio_at_least': round(prev['progress'] / base, 3)})
+                row = {'tech': prev['tech'], 'tier': (defs.get(prev['tech']) or {}).get('tier'), 'base_cost': base,
+                       'last_progress': round(prev['progress'], 1), 'seen': d.get('date'), 'completed_by': s.date,
+                       'ratio_at_least': round(prev['progress'] / base, 3)}
+                if d.get('empire_size') is not None:
+                    row['empire_size'] = d['empire_size']  # the size when the last progress was seen
+                done.append(row)
     try:
-        p.write_text(json.dumps({'date': s.date, 'last': now, 'completed': done[-30:]}), encoding='utf-8')
+        p.write_text(json.dumps({'date': s.date, 'empire_size': size, 'last': now, 'anchor': anchors, 'speed': speed,
+                                 'completed': done[-30:]}), encoding='utf-8')
     except OSError:
         pass
+
+
+_RATE_MIN_DAYS = 60  # progress is written to the save in lumps: measure a rate over at least this long
+
+
+def research_track() -> dict:
+    import json
+    try:
+        return json.loads(_research_track_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def progress_rate(area, tech, progress, date, budget_rate, track=None, since=None) -> dict:
+    """Research per month going into the area's front tech: measured from the tracker's anchor (first pass that saw this
+    tech in front, >= 60 days ago); else the budget income x the speed measured on the area's previous tech; else the
+    average since the tech was queued (since = the queue item's date; too high if it resumed stored progress); else the
+    budget income alone (research speed modifiers are not in the budget). {'per_month', 'basis'}."""
+    from .actions_alerts import _days
+    track = research_track() if track is None else track
+    an = (track.get('anchor') or {}).get(area)
+    if an and tech and an.get('tech') == tech and date and progress is not None and progress >= an['progress']:
+        days = _days(date) - _days(an['date'])
+        if days >= _RATE_MIN_DAYS:
+            return {'per_month': round((progress - an['progress']) / (days / 30), 1),
+                    'basis': f'measured: progress since {an["date"]}'}
+    sp = (track.get('speed') or {}).get(area)
+    if sp and budget_rate:
+        return {'per_month': round(budget_rate * sp, 1),
+                'basis': f'budget research x {sp} (progress / income measured on the previous {area} tech)'}
+    if since and date and progress and _days(date) - _days(since) >= _RATE_MIN_DAYS:
+        return {'per_month': round(progress / ((_days(date) - _days(since)) / 30), 1),
+                'basis': f'average since the tech was queued {since} (too high if it resumed stored progress; '
+                         'measured rate after 60 days of tracking)'}
+    return {'per_month': round(budget_rate or 0.0, 1),
+            'basis': 'budget research income only (not measured yet: research speed modifiers can make it faster)'}
 
 
 def research_eta(base, prog: float, rate: float, mult) -> dict:
@@ -845,6 +905,86 @@ def research_cost_mult() -> dict:
     r = [x['ratio_at_least'] for x in done if x.get('ratio_at_least')]
     return {'mult': max(r) if r else None, 'samples': len(r)}
 
+
+_TECH_SIZE_PENALTY: list = []
+_TIGHT_SAMPLE_DAYS = 60  # a completion seen within this many days of the last progress gives a close bound
+
+
+def _size_factor(size) -> float | None:
+    """The empire-size tech cost term: 1 + EMPIRE_SIZE_TECH_COST_PENALTY per size above EMPIRE_SIZE_BASE (defines; 4.6.2:
+    0.002 and 100, the fallbacks when the game files are not readable)."""
+    if size is None:
+        return None
+    from .actions_alerts import _define, empire_size_base
+    base = empire_size_base()
+    pen = _define(_TECH_SIZE_PENALTY, 'EMPIRE_SIZE_TECH_COST_PENALTY')
+    return 1 + (0.002 if pen is None else pen) * max(0.0, float(size) - (100 if base is None else base))
+
+
+def research_samples() -> list:
+    """The completed-tech rows of research_cost_track.json ([] when there is none)."""
+    import json
+    try:
+        return json.loads(_research_track_path().read_text(encoding='utf-8')).get('completed') or []
+    except (OSError, ValueError):
+        return []
+
+
+def cost_multiplier(tier, empire_size=None, samples=None) -> dict:
+    """Best estimate of real cost / file cost for a tech of this tier, from completed techs (research_cost_track.json).
+    The save has no tech cost; the game scales the file cost (empire size, difficulty scaling, modifiers - not modelled one
+    by one). A completion seen soon after its last progress pins the real cost closely (it is a lower bound, short by at
+    most the research of that gap). Uses the newest such sample of the same tier, else of any tier; when the sample and
+    now both carry an empire size, scales it by the empire-size cost term (defines). {'mult', 'basis', 'sample'}; mult None
+    without a usable sample."""
+    from .actions_alerts import _days
+    if samples is None:
+        samples = research_samples()
+    tight = [x for x in samples if x.get('ratio_at_least') and x.get('seen') and x.get('completed_by')
+             and 0 <= _days(x['completed_by']) - _days(x['seen']) <= _TIGHT_SAMPLE_DAYS]
+    if not tight:
+        return {'mult': None, 'basis': 'no completed tech measured closely yet', 'sample': None}
+    same = [x for x in tight if x.get('tier') == tier]
+    pick = max(same or tight, key=lambda x: _days(x['completed_by']))
+    mult = float(pick['ratio_at_least'])
+    basis = f'measured on {pick["tech"]} (tier {pick.get("tier")}, done {pick["completed_by"]})'
+    if not same:
+        basis += f'; no tier {tier} sample, other tiers may differ'
+    then, now = _size_factor(pick.get('empire_size')), _size_factor(empire_size)
+    if then and now:
+        mult *= now / then
+        basis += f', scaled for empire size {pick["empire_size"]:.0f} -> {empire_size:.0f}'
+    return {'mult': round(mult, 3), 'basis': basis,
+            'sample': {k: pick.get(k) for k in ('tech', 'tier', 'ratio_at_least', 'completed_by', 'empire_size')}}
+
+
+def tech_cost_view(tech, progress, rate, tier=None, base=None, empire_size=None, samples=None) -> dict:
+    """cost_estimate / progress_pct / eta_months for one tech at an area's monthly research. Never claims a finish it
+    cannot know: progress at or above the estimate gives cost_at_least and no ETA (research_eta)."""
+    d = _tech_defs().get(tech) or {}
+    base, tier = base if base is not None else d.get('cost'), tier if tier is not None else d.get('tier')
+    if d.get('repeatable'):  # each level costs more than the last (not in the save): file cost x a one-off sample misleads
+        m = {'mult': None, 'basis': 'repeatable tech: cost rises with every level, not estimated; eta is a lower bound'}
+    else:
+        m = cost_multiplier(tier, empire_size, samples)
+    prog = float(progress or 0)
+    out = {'base_cost': base, 'progress': round(prog), 'cost_mult': m['mult'], **research_eta(base, prog, rate, m['mult'])}
+    est = out.get('cost_estimate')
+    out['progress_pct'] = round(100 * prog / est, 1) if est else None
+    out['cost_basis'] = m['basis']
+    if d.get('repeatable'):
+        out['repeatable'] = True
+    return out
+
+
+COST_NOTE = ('cost / base_cost = the tech file cost. The save holds no real cost: the game scales the file cost (empire '
+             'size above 100 adds 0.2% per point, plus difficulty scaling and modifiers). cost_estimate = file cost x '
+             'cost_mult, measured on the newest tech of the same tier that completed soon after its progress was last seen, '
+             'scaled to the current empire size; it is close but can be a little low. points_per_month = the budget\'s '
+             'research income; progress_per_month = what actually goes into the tech (research speed modifiers make it '
+             'higher; rate_basis says how it was measured - the save writes progress in lumps, so a measured rate needs 60 '
+             'days of tracking). eta_months = (cost_estimate - progress) / progress_per_month. Progress at or above the '
+             'estimate: cost_at_least, no ETA. Repeatable techs: no estimate (each level costs more)')
 
 _RESEARCH = ('physics_research', 'society_research', 'engineering_research')
 
@@ -922,16 +1062,35 @@ def _research_advice(ctx, max_age_s: float = 120) -> dict:
     alts = ts.get('alternatives') or {}
     out = {'snapshot_date': s.date, 'researched': len(have), 'areas': {}}
     rank = {'economy': 0, 'other': 1, 'military': 2}
+    size = _f_float(c.get('empire_size')) if c.get('empire_size') is not None else None
+    rates = _research_rates(c)
+    try:
+        track_research(s)  # one more sample: the rate measurement needs passes (watchlist collect alone can pause for years)
+    except Exception:  # noqa: BLE001 - a record only
+        pass
+    samples = research_samples()
+    track = research_track()
     for a in ('physics', 'society', 'engineering'):
         cur = [x.get('technology') for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict) and x.get('technology')]
+        q = [x for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
+        budget = _f_float(rates.get(a))
+        front = q[0] if q and q[0].get('special_project') is None else {}
+        # research per month going into a tech (not the budget income: speed modifiers), shared by the options' ETAs
+        pr = progress_rate(a, front.get('technology'), _f_float(front.get('progress')) if front else None, s.date, budget,
+                           track, since=front.get('date'))
         rows = []
         for k in [str(x) for x in _as_list_any(alts.get(a))]:
             d = defs.get(k) or {}
             kd = _tech_kind(k)
             nxt = [t for t in leads.get(k, []) if t not in have and _tech_kind(t)['kind'] == 'economy' and not defs[t]['repeatable']]
             _st = ts.get('stored_techpoints_for_tech')
+            stored = _f_float(_st.get(k)) if isinstance(_st, dict) and k in _st else None
+            if k == front.get('technology'):  # the tech being researched is offered too: its progress is in the queue
+                stored = _f_float(front.get('progress'))
+            cv = tech_cost_view(k, stored or 0, pr['per_month'], d.get('tier'), d.get('cost'), size, samples)
             rows.append({'tech': k, 'name': _loc_key(k), 'kind': kd['kind'], 'tier': d.get('tier'), 'category': d.get('category'),
-                         'cost': d.get('cost'), 'stored_progress': _f_float(_st.get(k)) if isinstance(_st, dict) and k in _st else None,
+                         'cost': d.get('cost'), 'cost_estimate': cv.get('cost_estimate'), 'stored_progress': stored,
+                         'progress_pct': cv.get('progress_pct'), 'eta_months': cv.get('eta_months'),
                          'modifier': d.get('modifier'), 'unlock_refs': kd['unlock_refs'],
                          'leads_to_economy': nxt[:8], 'dangerous': d.get('dangerous'), 'researching_now': k in cur})
         rows.sort(key=lambda r: (rank[r['kind']], -len(r['leads_to_economy']), r['cost'] or 0))
@@ -941,8 +1100,8 @@ def _research_advice(ctx, max_age_s: float = 120) -> dict:
         if rows and rows[0]['kind'] == 'economy' and cur_kind and cur_kind[0] != 'economy':
             warn = (f'正在研究的 {cur[0]} 是{cur_kind[0]}类，而选项里有经济科技 {rows[0]["tech"]}'
                     + ('；自动研究开着——它按 AI 权重选，偏军事。想换就 set_auto_research {area, on:false} 再 set_research' if auto else ''))
-        out['areas'][a] = {'auto_research': auto, 'researching': cur, 'options_ranked': rows, 'warning': warn}
-        q = [x for x in _as_list_any(ts.get(f'{a}_queue')) if isinstance(x, dict)]
+        out['areas'][a] = {'auto_research': auto, 'researching': cur, 'options_ranked': rows, 'warning': warn,
+                           'options_rate': {'per_month': pr['per_month'], 'basis': pr['basis']}}
         if q and q[0].get('special_project') is not None:
             # a special project that needs no ship is researched by the field itself: it leads the queue and the technology
             # behind it keeps its progress but does not advance (gamestate.research_queue, saves 2240.01 - 2242.06)
@@ -956,15 +1115,14 @@ def _research_advice(ctx, max_age_s: float = 120) -> dict:
                 'suspended_tech': {'tech': tech['key'], 'progress': round(tech.get('progress') or 0)} if tech else None,
                 'note': 'the field works on the project; the technology behind it resumes when the project ends'}
         elif q:
-            base = (defs.get(q[0].get('technology')) or {}).get('cost')
-            prog = _f_float(q[0].get('progress'))
-            rate = _f_float((_research_rates(c)).get(a))
-            mult = research_cost_mult()
-            out['areas'][a]['current'] = {'tech': q[0].get('technology'), 'progress': round(prog), 'base_cost': base,
-                                          'points_per_month': round(rate, 1), **research_eta(base, prog, rate, mult.get('mult'))}
-    out['cost_note'] = ('cost / base_cost = the tech file cost; the game multiplies it (4.6: difficulty-adjusted tech cost, '
-                        'empire size above base). cost_estimate uses the multiplier measured from completed techs '
-                        f'({research_cost_mult()}); before any completion it is unknown and the ETA is a lower bound')
+            t = q[0].get('technology')
+            d = defs.get(t) or {}
+            out['areas'][a]['current'] = {'tech': t, 'since': q[0].get('date'), 'points_per_month': round(budget, 1),
+                                          'progress_per_month': pr['per_month'], 'rate_basis': pr['basis'],
+                                          **tech_cost_view(t, _f_float(q[0].get('progress')), pr['per_month'], d.get('tier'),
+                                                           d.get('cost'), size, samples)}
+    out['empire_size'] = size
+    out['cost_note'] = COST_NOTE
     # 已满足前置、还没研究的低级经济科技（抽卡池里，只是还没抽到）
     pend = []
     offered = {str(x) for a in ('physics', 'society', 'engineering') for x in _as_list_any(alts.get(a))}

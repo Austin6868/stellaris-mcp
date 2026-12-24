@@ -27,6 +27,10 @@ def _no_local_state(monkeypatch, tmp_path):
     """Local state files (LOCALAPPDATA/stellaris_mcp: naval history, speed calibration, ...) go to a per-test folder, never
     the user's."""
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'localappdata'))
+    # the research cost tracker (sampled by watchlist collect, get_research, research_advice) writes next to the skill
+    from stellaris_mcp import actions_reports
+    track = tmp_path / 'research_cost_track.json'
+    monkeypatch.setattr(actions_reports, '_research_track_path', lambda: track)
 
 
 @pytest.fixture(autouse=True)

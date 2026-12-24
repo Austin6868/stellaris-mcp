@@ -1100,6 +1100,44 @@ class Snapshot:
         }
         current = research_queue(c)
         out['current'] = current
+        # Minister 2472.08: no cost or ETA anywhere - the save holds only the file cost's multiple. Estimated real cost, progress
+        # and months left at this month's area research (actions_reports.tech_cost_view); a failure there never breaks this read.
+        try:
+            from . import actions_reports as ar
+            size = _f(c.get('empire_size'))
+            try:
+                ar.track_research(self)  # one more sample for the measured progress rate (a record only)
+            except Exception:  # noqa: BLE001
+                pass
+            rates, samples, track = ar._research_rates(c), ar.research_samples(), ar.research_track()
+            keep = ('base_cost', 'cost_estimate', 'cost_at_least', 'progress_pct', 'eta_months', 'eta_is_lower_bound', 'repeatable')
+            for a in areas:
+                budget = rates.get(a) or 0.0
+                rows = current.get(a) or []
+                front = rows[0] if rows and rows[0].get('kind') != 'special_project' else {}
+                # what actually goes into the tech per month (research speed modifiers: not the budget income)
+                pr = ar.progress_rate(a, front.get('key'), front.get('progress') if front else None, getattr(self, 'date', None),
+                                      budget, track, since=front.get('since'))
+                for i, row in enumerate(rows):
+                    if row.get('kind') == 'special_project' or not row.get('key'):
+                        continue
+                    v = ar.tech_cost_view(row['key'], row.get('progress') or 0, pr['per_month'] if i == 0 else 0,
+                                          empire_size=size, samples=samples)
+                    row.update({k: v[k] for k in keep if v.get(k) is not None})
+                    if i == 0 and not row.get('waiting_behind_special_project'):
+                        row.update({'points_per_month': round(budget, 1), 'progress_per_month': pr['per_month'],
+                                    'rate_basis': pr['basis']})
+                    elif 'eta_months' in row:
+                        del row['eta_months']
+                for row in out['options'][a]:
+                    # the tech being researched is offered too: its progress is in the queue, not stored
+                    prog = front.get('progress') if row['key'] == front.get('key') else row.get('stored_progress')
+                    v = ar.tech_cost_view(row['key'], prog or 0, pr['per_month'], empire_size=size, samples=samples)
+                    row.update({k: v[k] for k in keep if v.get(k) is not None and k != 'progress_pct'})
+            out['empire_size'] = size
+            out['cost_note'] = ar.COST_NOTE + ' (options: ETA as if picked now, at the area\'s progress_per_month)'
+        except Exception as e:  # noqa: BLE001 - the estimate is extra; the research read must still work
+            out['cost_note'] = f'cost estimate unavailable: {type(e).__name__}: {e}'
         return out
 
     # ---------------- 事件与消息 ----------------

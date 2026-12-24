@@ -3773,3 +3773,21 @@ All unit-tested only; no live hit yet.
 - watchlist fleet check: a stall (alert_when_stalled) triggers only while at war unless stall_in_peace: true; power_below
   and expect_system are unchanged. Test pitfall: the first import of actions_registry reloads every part, which drops a
   monkeypatch set before it - import the registry first.
+
+## 2026-12-24 Tech cost and research ETA (minister 2472.08 gap: research_advice showed only the file cost, get_research no cost)
+- Verified (campaign 9 dump 2473.10 - 2474.02): the save holds no tech cost. `tech_status.<area>_queue` items carry only
+  technology / progress / date; the real cost is the file cost times a game multiplier (empire size above
+  EMPIRE_SIZE_BASE x EMPIRE_SIZE_TECH_COST_PENALTY, difficulty scaling, modifiers; not modelled term by term).
+- Method (`actions_reports.cost_multiplier` / `tech_cost_view`): multiplier = last progress / file cost of a completed tech
+  whose completion was seen within 60 days of that progress (a close lower bound), same tier first, scaled by the
+  empire-size term between the sample's size and now. Samples at the time: tier 5 science_nexus 4.141, tier 4
+  cruiser_hull_2 3.862, tier 3 mine_dark_matter 3.597. Estimates may run a little low. Repeatables: not estimated.
+- Verified: the budget's research income is NOT the rate that goes into the tech. Sentry array: 455/month income,
+  ~756/month measured progress over 92 days (2473.11.01 - 2474.02.01); society 385 vs 524, engineering 426 vs 708
+  (research speed modifiers, presumably). `progress_rate` prefers: tracker anchor >= 60 days old; budget x the speed
+  measured on the area's previous tech; average since the queue date; budget only.
+- Verified: progress is written to the save in lumps (0 change over 3 months, then +756 in 2 days), so rates are only
+  measured over >= 60 days.
+- The tracker (`track_research`) was sampled only by watchlist collect, which did not run for 3 game years
+  (2470.08 - 2473.10, war_loop play); get_research / research_advice now sample too. An older cached snapshot (<= 90
+  days behind) is skipped; a reload resets progress state but keeps completed samples and speeds.

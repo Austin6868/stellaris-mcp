@@ -106,6 +106,20 @@ def test_repair_gap():
     assert _gap({'movement_manager': {'coordinate': {'origin': 3}, 'state': 'move_idle'}}, {})['dock'] is None
 
 
+def test_repair_gap_trusts_the_games_repair_order_allied_docks_included():
+    # minister 2454: the 2nd 727 docked at starbase 468 in Sanach (an ally's, not ours) under the game's Repair order;
+    # war_map called it "no repairing starbase of ours"
+    order = {'repair_fleet_order': {'exclude_allied': 'no', 'home_base': 'no', 'can_reach': 'yes', 'order_id': '128'}}
+    ally = {'coordinate': {'origin': 21}, 'state': 'move_idle', 'orbit': {'orbitable': {'starbase': 468}}}
+    assert _gap({'movement_manager': ally, 'current_order': order}, _DOCK) is None
+    moving = {'coordinate': {'origin': 3}, 'state': 'move_galaxy', 'target_coordinate': {'origin': 21}}
+    assert _gap({'movement_manager': moving, 'current_order': order}, _DOCK) is None
+    assert 'no repairing starbase' in _gap({'movement_manager': moving}, _DOCK)['why']    # a plain move there still flags
+    blocked = {'repair_fleet_order': {**order['repair_fleet_order'], 'can_reach': 'no'}}
+    assert 'cannot reach its dock' in _gap({'movement_manager': moving, 'current_order': blocked}, _DOCK)['why']
+    assert actions_combat.game_repair_order({'current_order': {'orbit_planet_order': {}}}) is None
+
+
 def _sub_mm(nodes, date):
     return {'state': 'move_galaxy', 'coordinate': {'origin': 1, 'x': 0, 'y': 0}, 'target_coordinate': {'origin': 2},
             'path': {'node': [{'coordinate': c} for c in nodes], 'date': date}}

@@ -3497,3 +3497,13 @@ here is verified in game yet.
 - (d) A fleet already in combat at the threatened system answers that threat. It gets no SEND / move order.
 - Repair verified: after send_to_repair, the save showed FLEET_REPARATIONS_DONE for 150998267 at the Sol starbase,
   and its hull was full by 2454.06.09. This closes the 2026-12-24 repair item still to verify.
+
+## 2026-12-24 Repair at allied docks (minister 2454.08)
+- Verified live: send_to_repair works. 4th 150998267 hull 25.4 -> 100 by 2454.08.01 (armor 0 -> 100 by 08.19), 5th 33555151
+  43.1 -> 100, both docked at Sol.
+- The game's Repair order (`current_order = { repair_fleet_order = { exclude_allied = no home_base = no can_reach = yes ... } }`)
+  picks allied docks too: the 2nd 727 sat in Sanach (system 21), docked at `orbit = { orbitable = { starbase = 468 } }`,
+  a starbase that is not ours (fog denies its entry, so its level is unknown). While docked the order has no sub_order.
+- repair_gap / war_map REPAIR now trust a repair_fleet_order with can_reach != no (no REPAIR line); can_reach = no
+  is flagged. repair_status rows carry `game_repair_order` and `docked_at_other_starbase`.
+- TODO(RE): does repair_fleet_order clear itself once the fleet is fully repaired? It is assumed to.

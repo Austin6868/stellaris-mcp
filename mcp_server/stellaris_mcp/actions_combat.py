@@ -1053,14 +1053,31 @@ def _nearest_repair_dock(s, sysid, docks: dict, avoid: set | None = None) -> dic
             'planet_id': int(d['station_orbits_planet']), 'starbase_id': d['starbase_id'], 'level': d['level']}
 
 
+def game_repair_order(f: dict) -> dict | None:
+    """The game's own Repair order on a fleet (current_order.repair_fleet_order, what send_to_repair / the Repair button
+    issue), else None. The game picks the dock itself, allied ones included (exclude_allied = no): live 2454, the 2nd 727
+    docked at starbase 468 in Sanach, not ours (fog hides its level), under such an order. {can_reach, exclude_allied}."""
+    o = f.get('current_order')
+    r = o.get('repair_fleet_order') if isinstance(o, dict) else None
+    if not isinstance(r, dict):
+        return None
+    return {'can_reach': r.get('can_reach') != 'no', 'exclude_allied': r.get('exclude_allied') == 'yes'}
+
+
 def repair_gap(s, f: dict, fleets: dict, docks: dict) -> dict | None:
     """Why a (damaged) fleet of ours is not repairing by the game rule, or None when it is docked at / heads to a repairing
-    starbase of ours: {why, stuck, dock (nearest repairing starbase or None), as_of (snapshot date)}."""
+    starbase of ours, or is under the game's own Repair order that can reach its dock (the game's dock may be an ally's):
+    {why, stuck, dock (nearest repairing starbase or None), as_of (snapshot date)}."""
     from .gamestate import stuck_combat_record
     mm = f.get('movement_manager') or {}
     sysid = str((mm.get('coordinate') or {}).get('origin'))
     stuck = stuck_combat_record(f, fleets, s.date)
-    if mm.get('state') not in (None, 'move_idle'):
+    order = game_repair_order(f)
+    if order and order['can_reach']:
+        return None
+    if order:
+        why = "under the game's Repair order, but the game says it cannot reach its dock"
+    elif mm.get('state') not in (None, 'move_idle'):
         dest = str((mm.get('target_coordinate') or {}).get('origin'))
         if (docks.get(dest) or {}).get('can_repair'):
             return None
@@ -1145,9 +1162,15 @@ def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: fl
         stuck = stuck_combat_record(f, F, s.date)
         if stuck:
             row['stuck_combat_record'] = stuck
+        order = game_repair_order(f)
+        if order:
+            row['game_repair_order'] = order
+            docked = _orbit_starbase(f)
+            if docked and not (sb and docked == str(sb.get('starbase_id'))):
+                row['docked_at_other_starbase'] = int(docked)  # an ally's dock the game picked; fog hides its level
         if damaged:
             dest = str(((mm.get('target_coordinate') or {}).get('origin'))) if moving else sysid
-            if moving and dest in sb_by_sys and sb_by_sys[dest].get('can_repair'):
+            if (order and order['can_reach']) or (moving and dest in sb_by_sys and sb_by_sys[dest].get('can_repair')):
                 row['heading_to_repair_dock'] = True
             elif not (sb and sb.get('can_repair') and row.get('at_our_starbase')):
                 row['nearest_repair_dock'] = _nearest_repair_dock(s, sysid, sb_by_sys)

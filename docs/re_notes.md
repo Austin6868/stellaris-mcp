@@ -3829,3 +3829,6 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   colonized again from another yard; first real cancel by the minister settles it.
 - Tools: shipyard_queue colony rows + eta_days (slot scheduling at 1 progress/day) + after_game_end;
   colonize without starbase_id picks the soonest-ETA shipyard (c76ddfa).
+- 2026-12-24 verified live by the minister (2498.02, paused): a real `shipyard_cancel` refunds the full cost
+  (alloys / consumer goods / food +200 each) and drops the expansion_list entry - `colonize` of the same planet
+  from another yard then dry-runs clean. ship_ready_in_days matched the slot scheduling (423 days behind builds).

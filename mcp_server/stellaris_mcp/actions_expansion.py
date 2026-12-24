@@ -1615,6 +1615,14 @@ def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
                 why.setdefault(str(g.get('output', '')).replace('game rejected the research order: ', ''), []).append(f['fleet_id'])
         r['science_ships_that_can'] = ok
         r['others_rejected'] = {k: len(v) for k, v in why.items()}
+        far = next((v[0] for k, v in why.items() if _out_of_reach(k)), None)
+        if far is not None:  # one diagnosis per project (the first out-of-reach ship), our inference
+            try:
+                lr = _reach_reason(s, int(far), r['project_id'])
+                r['out_of_reach_check'] = {'fleet_id': int(far), 'check': lr.get('check'), 'verdict': lr.get('verdict'),
+                                           **({'try': lr['try']} if lr.get('try') else {})}
+            except Exception as e:
+                r['out_of_reach_check'] = {'error': f'{type(e).__name__}: {e}'}
     rows.sort(key=lambda r: (r['days_left'] is None, r['days_left'] or 0))
     return {'snapshot_date': s.date, 'projects': rows,
             'note': 'order: run_action research_project {fleet_id, project_id, append} (the ship flies there and researches; debris give tech '
@@ -1632,7 +1640,63 @@ def _list_special_projects(ctx, max_age_s: float = 120) -> dict:
 def _research_project(ctx, fleet_id, project_id, append: bool = False, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('fleet_research_project', fleet_id=int(fleet_id), project_id=int(project_id), append=bool(append),
                            dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
+    if not out['ok'] and _out_of_reach(out['output']):
+        try:
+            out['likely_reason'] = _reach_reason(ctx.snapshot(300), int(fleet_id), int(project_id))
+        except Exception as e:  # the diagnosis is advisory: never hide the game's own answer behind it
+            out['likely_reason'] = {'error': f'{type(e).__name__}: {e}'}
+    return out
+
+
+_OUT_OF_REACH = ('no way to reach this project', 'SPECIAL_PROJECT_OUT_OF_REACH')
+
+
+def _out_of_reach(text) -> bool:
+    return any(k in str(text or '') for k in _OUT_OF_REACH)
+
+
+def _reach_reason(s, fleet_id: int, project_id: int) -> dict:
+    """Why the game says SPECIAL_PROJECT_OUT_OF_REACH, as far as we can tell (our inference, not the game's words).
+    Static reading of the 4.6.2 check (re_notes 2026-12-24): the refusal comes from two tests - (a) the project's location
+    must resolve for the fleet owner's country, through an entry the country keeps for that project; if that entry says no
+    (what it tests is TODO(RE)) the location counts as 'no system'; (b) the fleet's own pathing to that system. (b) we can
+    check with our route search; (a) we cannot see."""
+    from .actions_war import _route
+    from .localisation import render
+    row = next((r for r in _special_projects(s) if r['project_id'] == project_id), None)
+    if row is None:
+        return {'check': 'project', 'verdict': f'{project_id} is not an open special project of ours on {s.date}'}
+    raw = (s._section('fleet') or {}).get(str(fleet_id)) or {}
+    at = str(((raw.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+    if at == '4294967295':  # on a hyperlane: no system
+        at = 'None'
+    dst = str(row.get('system_id')) if row.get('system_id') is not None else None
+    _, c = s.country(None)
+    sp = next((x for x in _as_list_any((c.get('events') or {}).get('special_project'))
+               if isinstance(x, dict) and str(x.get('id')) == str(project_id)), {})
+    scope = (sp.get('scope') or {}).get('type')
+    base = {'project': row.get('what'), 'project_system': row.get('system'), 'project_system_id': row.get('system_id'),
+            'planet': row.get('planet'), 'project_scope': scope, 'fleet_system_id': int(at) if at.isdigit() else None,
+            'source': f'our inference from the snapshot of {s.date}, not the game\'s words'}
+    if dst is None:
+        return {**base, 'check': 'unknown', 'coordinate_type': (sp.get('coordinate') or {}).get('type'),
+                'verdict': 'this tool cannot place the project in a system (not a planet coordinate), so it cannot check the route'}
+    if not at.isdigit():
+        return {**base, 'check': 'fleet_position',
+                'verdict': 'the ship is on a hyperlane; retry when it stands in a system'}
+    path, blocked_by, _owners = _route(s, at, dst)
+    if path is None:
+        names = {cid: render((s.country(cid)[1] or {}).get('name')) for cid in blocked_by}
+        return {**base, 'check': 'path', 'blocked_by': {f'{names.get(k)} ({k})': v for k, v in blocked_by.items()},
+                'verdict': 'no hyperlane route for this ship: closed borders on every way there (find_route shows the same)'}
+    return {**base, 'check': 'location_for_our_empire', 'route_jumps': len(path) - 1,
+            'verdict': ('a route exists, so it is not borders: the game does not resolve this project\'s location for our empire '
+                        '(the per-country entry it keeps for the project says no; what that entry tests is not known yet). '
+                        f'Projects with scope {scope!r} are where this has been seen (planet-scoped project 41 refused while '
+                        'ship / ambient-object scoped ones were accepted, 2476.05)'),
+            'try': (f'move the ship into {row.get("system")} ({dst}) and retry with dry_run=true; if it is still refused there, '
+                    'report it to the tool maker with the project id')}
 
 
 def _project_research_effect(s, row: dict) -> dict:

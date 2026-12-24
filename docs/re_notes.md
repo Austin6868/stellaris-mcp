@@ -3791,3 +3791,17 @@ All unit-tested only; no live hit yet.
 - The tracker (`track_research`) was sampled only by watchlist collect, which did not run for 3 game years
   (2470.08 - 2473.10, war_loop play); get_research / research_advice now sample too. An older cached snapshot (<= 90
   days behind) is skipped; a reload resets progress state but keeps completed samples and speeds.
+
+## 2026-12-24 SPECIAL_PROJECT_OUT_OF_REACH (minister 2476.05, static only, 4.6.2)
+- Seen live: `fleet_research_project` dry-run for project 41 GRIMACING_PLANET_PROJECT (scope planet 3418, a moon in system
+  291 of our subject with open borders) refused with "We have no way to reach this project"; projects 38 (scope
+  ambient_object) and 40 (scope ship) accepted the same ships. Our BFS route 171 -> 291 exists (5 jumps), so not borders.
+- The reason is emitted by sub_e06d10 (rcx project, rdx fleet, r8 reason PdxString); callers are the validate function
+  0xb5def0 (at 0xb5e235, 0xb5e4d4) and execute 0xb5d5d0 (at 0xb5d960). Two failure paths:
+  (a) sub_e07570(project, out, fleet): fleet owner (fleet+0x448 -> country table) -> scans country+0x2990 (count +0x299c)
+      for an item with +0x1c == project+0x28; item missing or its vtbl+0x38 false -> location system 0xffffffff -> refused;
+      otherwise sub_90d500 gives the coordinate. TODO(RE): what vtbl+0x38 tests (likely "location known / valid").
+  (b) sub_f5bd00(fleet+0x510, system, 0, 0): the fleet's path check (shares FLEET_NO_PATH_SYSTEM_LOCKED, calls sub_d8a660).
+- Tool: research_project adds `likely_reason` and list_special_projects `out_of_reach_check` when the game text is the
+  out-of-reach one: no route -> check 'path' with blocked_by; route -> 'location_for_our_empire' with a "move the ship into
+  the project's system and retry with dry_run" suggestion. Pending: the minister's retry from inside system 291.

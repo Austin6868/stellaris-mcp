@@ -3591,6 +3591,52 @@ WAR_MAP_REASSIGN_FARTHER = 3
 # minister 2457.09: 2nd Fleet 727 / Tsunami sat at Avar for weeks next to weaker hostile fleets while their moves were dropped.
 WAR_MAP_IDLE_NEAR_DAYS = 7   # a strong fleet idle longer than this with a no-stronger hostile fleet <= 1 jump: ALERT IDLE
 WAR_MAP_IDLE_REALERT_DAYS = 30  # the same fleet + hostile fleet pair is alerted again only after this long
+# emperor 2459.04.08: fleets of every size sat idle for months in wartime (no order, a finished move, a follow order that
+# went nowhere, parked abroad). ALERT IDLE FLEET, at war only, for any military fleet of ours that is not federation-owned
+# and not on fleet_hold (fleet_holds.json, reason + expiry required):
+WAR_MAP_FLEET_IDLE_DAYS = 30     # (a) no real order for this long in one system (leashed fleets exempt)
+WAR_MAP_FOLLOW_STALL_DAYS = 10   # (b) a follow / attack order whose fleet has not changed system for this long
+WAR_MAP_IDLE_ABROAD_DAYS = 7     # (c) no real order this long outside our territory (leashed fleets exempt)
+WAR_MAP_FLEET_IDLE_REALERT_DAYS = 15  # the same fleet + kind + system is alerted again only after this long (war_loop stops)
+_IDLE_ORDERS = {None, 'orbit_planet_order', 'move_to_system_point_order'}  # plus *_stance_fleet_order: no task of its own
+
+
+def _fleet_order(f) -> tuple:
+    """(order name, sub-order name) from a fleet's current_order, as list_fleets shows them."""
+    co = f.get('current_order') if isinstance(f, dict) else None
+    order = next(iter(co), None) if isinstance(co, dict) and co else None
+    sub = None
+    if order and isinstance(co.get(order), dict):
+        so = co[order].get('sub_order')
+        sub = next(iter(so), None) if isinstance(so, dict) and so else None
+    return order, sub
+
+
+def _fleet_order_kind(order) -> str:
+    """'idle' (no task: none, stance only, a finished orbit / move), 'follow' (follow / attack a fleet) or 'busy'."""
+    if order in _IDLE_ORDERS or str(order).endswith('_stance_fleet_order'):
+        return 'idle'
+    return 'follow' if 'follow' in str(order) else 'busy'
+
+
+def _fleet_holds_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'fleet_holds.json'
+
+
+def _fleet_holds_load() -> dict:
+    import json
+    try:
+        v = json.loads(_fleet_holds_path().read_text('utf-8'))
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _active_holds(holds: dict, date: str) -> dict:
+    """Holds whose until_date has not passed on this snapshot date."""
+    return {str(k): v for k, v in (holds or {}).items()
+            if isinstance(v, dict) and _date_days(v.get('until_date')) >= _date_days(date)}
 
 
 def _war_map_path():
@@ -3629,7 +3675,8 @@ def _war_map_memory(mem: dict, date: str, cur: dict) -> tuple[dict, dict, str | 
     return new, prev, prev_date
 
 
-def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: dict | None = None) -> dict:
+def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: dict | None = None,
+               holds: dict | None = None) -> dict:
     """Wartime map from one save. Pure: memory (war_map_last.json content) goes in, out['_memory'] is what to store.
 
     threats: visible hostile military fleets and transports in our territory or <= WAR_MAP_REACH jumps of it, with system,
@@ -3833,6 +3880,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     out['memory'] = {'compared_with': prev_date, 'note': 'moved = position differs from the previous snapshot date seen by '
                      'war_map (war_map_last.json); the same date compares with the same earlier one again'}
 
+    near_alerted = set()  # fleets with an ALERT IDLE (next to a weaker hostile fleet) this run: no second idle line
     for m in strong:
         f, stall = m['f'], m['stall']
         key = f"{m['id']}@{m['at']}"
@@ -3880,6 +3928,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
             f"{', ' + str(m['condition_pct']) + '%' if m['condition_pct'] is not None else ''}) idle {idays} days at "
             f"{name(m['at'])}{' (leashed)' if m['leashed'] else ''}, game order {okey or 'none'}, next to no-stronger hostile "
             f"fleet(s) {thr}: {hint}")
+        near_alerted.add(m['id'])
     # Transports / weak warfleets under way on a dangerous route (emperor 2458.12.23: TF21 / TF22 onto Werewolf 6.3k at Fuelia):
     # the rest of the save path from where the fleet is, extended by a route when that leg ends short of the destination
     for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
@@ -4068,8 +4117,117 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                                   'nearest_repair_dock': g['dock'], 'as_of': g.get('as_of'),
                                   'send_to_repair': {'fleet_id': int(m['id'])}})
     out['repair'].sort(key=lambda r: (r['condition_pct'], r['fleet_id']))
+    _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted, me, owners, hostile, docks, cname,
+                         _active_holds(_fleet_holds_load() if holds is None else holds, s.date), name)
     out['_memory'] = new_mem
     return out
+
+
+def fleet_positions(s, mine: list, mem: dict) -> tuple[dict, dict]:
+    """(pos_since, quiet_since) for our fleets: {fid: "system|date"} since the fleet is in that system / in it with no real
+    order (_fleet_order_kind 'idle', not moving, not fighting). A fleet in transit has no system. Same snapshot date: same answer."""
+    pos_old, quiet_old = dict(mem.get('pos_since') or {}), dict(mem.get('quiet_since') or {})
+    pos, quiet = {}, {}
+    for m in mine:
+        f = m['f']
+        if _fleet_in_transit(f) or not m.get('at'):
+            continue
+        key = f"{m['at']}|"
+        pos[m['id']] = pos_old[m['id']] if str(pos_old.get(m['id'], '')).startswith(key) else key + s.date
+        moving = m.get('dest') not in (None, m['at'])
+        if not moving and not m.get('combat') and _fleet_order_kind(_fleet_order(f)[0]) == 'idle':
+            quiet[m['id']] = quiet_old[m['id']] if str(quiet_old.get(m['id'], '')).startswith(key) else key + s.date
+    return pos, quiet
+
+
+def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted, me, owners, hostile, docks, cname, holds, name):
+    """ALERT IDLE FLEET lines (emperor 2459.04.08), see WAR_MAP_FLEET_IDLE_DAYS. Memory: pos_since / quiet_since /
+    idle_fleet_alerted. Each line says the next order: attack the nearest no-stronger hostile warfleet, else join the nearest
+    fleet of ours, else go to the nearest dock."""
+    from . import actions_combat
+    pos, quiet = fleet_positions(s, mine, mem)
+    new_mem['pos_since'], new_mem['quiet_since'] = pos, quiet
+    alerted_old = dict(mem.get('idle_fleet_alerted') or {})
+    alerted = {}
+
+    def since(v):
+        d = str(v or '').partition('|')[2]
+        return (d, max(0, _date_days(s.date) - _date_days(d))) if d else (None, None)
+    P = (s._section('planets') or {}).get('planet') or {}
+    hostile_planet = {str((p.get('coordinate') or {}).get('origin')) for p in P.values()
+                      if isinstance(p, dict) and str(p.get('controller', p.get('owner'))) in hostile}
+    threats = [r for r in out['threats'] if r['kind'] == 'military']
+    for m in mine:
+        fid, f = m['id'], m['f']
+        if m['fed'] or fid in holds or m['combat'] or fid in near_alerted or not m.get('at'):
+            continue
+        if holder.get(fid) == m['at']:  # sits at the threat war_map gives it
+            continue
+        order, sub = _fleet_order(f)
+        kind = _fleet_order_kind(order)
+        q_from, q_days = since(quiet.get(fid))
+        p_from, p_days = since(pos.get(fid))
+        abroad = owners.get(m['at']) != me
+        why = None
+        if (kind == 'follow' and sub is None and not _fleet_in_transit(f) and not m['stuck'] and not m['stall']
+                and p_days is not None and p_days >= WAR_MAP_FOLLOW_STALL_DAYS):
+            why = ('follow', f"on {order} with no sub-order and has not left since {p_from} ({p_days} days)")
+        elif q_days is not None and not m['leashed']:
+            if abroad and q_days >= WAR_MAP_IDLE_ABROAD_DAYS:
+                o = owners.get(m['at'])
+                where = "unclaimed space" if not o else f"territory of {cname(o)}"
+                why = ('abroad', f"idle in {where} since {q_from} ({q_days} days)")
+            elif q_days >= WAR_MAP_FLEET_IDLE_DAYS:
+                why = ('idle', f"idle since {q_from} ({q_days} days)")
+        if not why:
+            continue
+        akey = f"{fid}>{why[0]}@{m['at']}"
+        a = alerted_old.get(akey)
+        if a and a != s.date and _date_days(s.date) - _date_days(a) < WAR_MAP_FLEET_IDLE_REALERT_DAYS:
+            alerted[akey] = a
+            continue
+        alerted[akey] = a if a == s.date else s.date
+        d = dist.get(fid) or {}
+        hint = None
+        if why[0] == 'follow':
+            od = (f.get('current_order') or {}).get(order) or {}  # dump 2459: follow_order = { fleet=<target> coordinate ... }
+            tf = od.get('fleet') if isinstance(od, dict) else None
+            tf = str(tf) if tf is not None and str(tf) != '4294967295' else None
+            seen_t = {str(r['fleet_id']): str(r['system_id']) for r in out['threats']}  # fog: only a target we can see
+            tsid = seen_t.get(tf) or next((x['at'] for x in mine if x['id'] == tf), None) if tf else None
+            if tsid and tsid != m['at']:
+                hint = f"move_fleet {{fleet_id:{fid}, system_id:{tsid}}} (where its target {tf} is), then attack_fleet again"
+        if not hint and fid in holder:
+            hint = f"move_fleet {{fleet_id:{fid}, system_id:{holder[fid]}}} (its war_map assignment {name(holder[fid])})"
+        if not hint:
+            t = min((r for r in threats if r['power'] <= m['power'] and d.get(str(r['system_id'])) is not None
+                     and d[str(r['system_id'])] <= WAR_MAP_MAX_JUMPS),
+                    key=lambda r: (d[str(r['system_id'])], -r['power']), default=None)
+            if t:
+                hint = (f"attack_fleet {{fleet_id:{fid}, target_fleet_id:{t['fleet_id']}}} ({t['name']} {t['country']} "
+                        f"{t['power']} at {t['system']}, {d[str(t['system_id'])]}j)")
+        if not hint:
+            o = min((x for x in mine if x['id'] != fid and not x['fed'] and x.get('at') and d.get(x['at']) is not None),
+                    key=lambda x: (d[x['at']], -x['power']), default=None)
+            if o:
+                hint = (f"move_fleet {{fleet_id:{fid}, system_id:{o['at']}}} then merge_fleets {{fleet_ids:[{o['id']}, {fid}]}} "
+                        f"({o['name']} {round(o['power'])} at {name(o['at'])}, {d[o['at']]}j)")
+        if not hint:
+            docks = actions_combat._starbase_docks(s) if docks is None else docks
+            dk = min((sid for sid, v in docks.items() if v.get('can_repair') and d.get(str(sid)) is not None),
+                     key=lambda sid: d[str(sid)], default=None)
+            if dk is not None and m['condition_pct'] is not None and m['condition_pct'] < WAR_MAP_REPAIR_PCT:
+                hint = f"send_to_repair {{fleet_id:{fid}}} (nearest dock {name(dk)}, {d[str(dk)]}j)"
+            elif dk is not None:
+                hint = f"move_fleet {{fleet_id:{fid}, system_id:{dk}}} (nearest dock of ours, {d[str(dk)]}j)"
+        hint = hint or 'give it an order (no target, fleet or dock of ours in reach)'
+        note = ' (hostile planet here: if bombarding for an invasion, fleet_hold it)' if m['at'] in hostile_planet else ''
+        out['alerts'].append(
+            f"ALERT IDLE FLEET {fid} {m['name']} ({round(m['power'])}"
+            f"{', ' + str(m['condition_pct']) + '%' if m['condition_pct'] is not None else ''}) at {name(m['at'])}"
+            f"{' [abroad]' if abroad else ''}, game order {order or 'none'}: {why[1]}{note} -> {hint}; "
+            f"or fleet_hold {{fleet_id:{fid}, reason, until_date}} if it is there on purpose")
+    new_mem['idle_fleet_alerted'] = {k: v for k, v in alerted.items() if k.partition('>')[0] in pos}
 
 
 def _war_map_reassign(s, assignments: list, mine: list, dist: dict, holder: dict, ours: set, need_of) -> None:
@@ -4228,6 +4386,106 @@ def _war_map(ctx, max_age_s: float = 60) -> dict:
     _war_map_save(m.pop('_memory'))
     m['lines'] = war_map_lines(m)
     return m
+
+
+@action('fleet_hold', 'Mark a fleet of ours as idle on purpose (bombarding for an invasion, guarding a choke, waiting for a '
+        'refit): war_map then gives it no ALERT IDLE FLEET until until_date. 只记在本地文件 fleet_holds.json, '
+        'the game is not changed. reason and until_date (game date YYYY.MM.DD) are both required; remove=true clears it',
+        params={'fleet_id': 'our fleet id', 'reason': 'why it sits there (shown in fleet_roster)',
+                'until_date': 'game date the hold ends, e.g. 2460.01.01 (an expired hold no longer counts)',
+                'remove': 'true = clear the hold'})
+def _fleet_hold(ctx, fleet_id, reason: str = '', until_date: str = '', remove: bool = False) -> dict:
+    import json
+    import re
+    fid = str(int(fleet_id))
+    H = _fleet_holds_load()
+    if remove:
+        old = H.pop(fid, None)
+    else:
+        if not str(reason or '').strip():
+            raise ValueError('reason is required: say why the fleet sits there')
+        if not re.fullmatch(r'\d{4}\.\d{2}\.\d{2}', str(until_date or '')):
+            raise ValueError('until_date is required as a game date YYYY.MM.DD (holds expire; renew one if still needed)')
+        s = ctx.snapshot(300)
+        f = (s._section('fleet') or {}).get(fid)
+        _, c = s.country(str(s.player_country_id()))
+        owned = {str(r.get('fleet')) for r in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets'))
+                 if isinstance(r, dict)}
+        if not isinstance(f, dict) or fid not in owned:
+            raise ValueError(f'fleet {fid} is not one of ours')
+        if _date_days(until_date) < _date_days(s.date):
+            raise ValueError(f'until_date {until_date} is before the snapshot date {s.date}')
+        old = H.get(fid)
+        H[fid] = {'reason': str(reason).strip(), 'until_date': str(until_date), 'set_on': s.date,
+                  'system_id': _fleet_at(f)}
+    p = _fleet_holds_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(H, ensure_ascii=False, indent=1), 'utf-8')
+    return {'ok': True, 'fleet_id': int(fid), 'hold': H.get(fid), 'previous': old, 'holds': len(H),
+            'file': 'fleet_holds.json (local, not the game)'}
+
+
+def fleet_roster_of(s, memory: dict | None = None, holds: dict | None = None) -> dict:
+    """Every military fleet of ours: power, system, its owner, game order / sub-order, heading to, days in this system /
+    with no real order (memory pos_since / quiet_since, also updated here), federation flag, hold. Pure; '_memory' out."""
+    from .gamestate import is_federation_fleet, missing_in_action
+    from .localisation import render
+    me = str(s.player_country_id())
+    F = s._section('fleet') or {}
+    owners = {str(k): str(v) for k, v in _system_owners(s).items()}
+    countries = s.countries()
+    holds = _fleet_holds_load() if holds is None else holds
+    active = _active_holds(holds, s.date)
+    _, c = s.country(me)
+    ships_sec, designs = s._section('ships') or {}, s._section('ship_design') or {}
+    mine = []
+    for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+        f = F.get(fid) if fid else None
+        if not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military' or missing_in_action(f):
+            continue
+        mine.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': _f_float(f.get('military_power')),
+                     'at': _fleet_at(f), 'dest': _fleet_dest(f), 'combat': _fleet_in_combat(f, F),
+                     'fed': is_federation_fleet(f, ships_sec, designs), 'f': f})
+    mem = memory if isinstance(memory, dict) else {}
+    pos, quiet = fleet_positions(s, mine, mem)
+
+    def cname(cid):
+        x = countries.get(str(cid))
+        return (render(x.get('name')) if isinstance(x, dict) else None) or str(cid)
+
+    def days(v):
+        d = str(v or '').partition('|')[2]
+        return max(0, _date_days(s.date) - _date_days(d)) if d else None
+    rows = []
+    for m in mine:
+        order, sub = _fleet_order(m['f'])
+        o = owners.get(m['at']) if m['at'] else None
+        h = holds.get(m['id'])
+        rows.append({'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']),
+                     'system': f"{s._system_name(m['at'])}({m['at']})" if m['at'] else None,
+                     'in_transit': _fleet_in_transit(m['f']),
+                     'territory': 'ours' if o == me else (cname(o) if o else 'unclaimed'),
+                     'order': order, 'sub_order': sub, 'order_kind': _fleet_order_kind(order),
+                     'heading_to': f"{s._system_name(m['dest'])}({m['dest']})" if m['dest'] and m['dest'] != m['at'] else None,
+                     'in_combat': m['combat'], 'days_in_system': days(pos.get(m['id'])),
+                     'days_without_order': days(quiet.get(m['id'])), 'federation': m['fed'],
+                     'hold': (dict(h, active=m['id'] in active) if isinstance(h, dict) else None)})
+    rows.sort(key=lambda r: -r['power'])
+    new_mem = dict(mem, pos_since=pos, quiet_since=quiet)
+    return {'snapshot_date': s.date, 'fleets': rows, 'count': len(rows), '_memory': new_mem,
+            'note': 'days_* count from the first snapshot war_map / fleet_roster saw the fleet there (memory '
+                    'war_map_last.json); a fleet in transit has no system day count'}
+
+
+@action('fleet_roster', 'Every military fleet of ours in one table (read-only on the game; 只记在本地文件: the position memory '
+        'war_map_last.json): power, system, whose territory, game order / sub-order, heading to, days in this system, days '
+        'without a real order, federation fleet, fleet_hold. war_map alerts ALERT IDLE FLEET from the same memory in wartime',
+        params={'max_age_s': 'max snapshot age in seconds, default 60'})
+def _fleet_roster(ctx, max_age_s: float = 60) -> dict:
+    r = fleet_roster_of(ctx.snapshot(max_age_s), memory=_war_map_load())
+    _war_map_save(r.pop('_memory'))
+    return r
 
 
 WAR_MAP_HEADER = '【WAR MAP】'

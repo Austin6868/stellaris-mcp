@@ -242,31 +242,35 @@ def test_a_combat_record_vs_a_gone_fleet_is_not_a_battle():
 
 
 def test_war_map_alerts_a_fleet_ordered_away_that_has_not_left(monkeypatch):
+    # 11 idles abroad all along: its ALERT IDLE FLEET line is test_fleet_idle's business
+    def core(m):
+        return [a for a in m['alerts'] if not a.startswith('ALERT IDLE FLEET ')]
     fl = {'11': fleet(5, 10000), '14': _stale(fleet(1, 3000, dest=4, eta='2449.01.01'))}
     m1 = wmap(fl, memory={})
-    assert m1['alerts'] == [] and m1['_memory']['move_since']['14'] == '14@1>4|2448.12.09|2449.01.01'
+    assert core(m1) == [] and m1['_memory']['move_since']['14'] == '14@1>4|2448.12.09|2449.01.01'
     m2 = wmap(fl, memory=m1['_memory'], date='2448.12.20')  # 11 days: not yet
-    assert m2['alerts'] == []
+    assert core(m2) == []
     # minister 2451: 20 days in the same system with the game's own arrival date unchanged is a long wind-up, not stuck
     fl['14'] = _stale(fleet(1, 3000, dest=4, eta='2449.01.01'))
-    assert wmap(fl, memory=m2['_memory'], date='2448.12.29')['alerts'] == []
+    assert core(wmap(fl, memory=m2['_memory'], date='2448.12.29')) == []
     fl['14'] = _stale(fleet(1, 3000, dest=4, eta='2449.02.05'))  # the arrival date slipped 35 days: stuck
     m3 = wmap(fl, memory=m2['_memory'], date='2448.12.29')
-    assert len(m3['alerts']) == 1
-    a = m3['alerts'][0]
+    assert len(core(m3)) == 1
+    a = core(m3)[0]
     assert a.startswith('ALERT STUCK fleet 14 ') and 'at Sys1(1) ordered to Sys4(4) for 20 days' in a
     assert 'arrival date slipped from 2449.01.01 to 2449.02.05' in a
     assert '(stale combat record vs gone fleet(s) 16777532)' in a
+    assert a.replace('ALERT ', '', 1) in actions_war.war_map_lines(m3)
     assert actions_war.war_map_lines(m3)[0] == a.replace('ALERT ', '', 1)
     s14 = next(x for x in m3['strong'] if x['fleet_id'] == 14)
     assert s14['stuck_days'] == 20 and 'slipped' in s14['stuck_why']
     # the arrival date passed while it still sits there: stuck too
     fl['14'] = _stale(fleet(1, 3000, dest=4, eta='2448.12.01'))
-    assert any('arrival date has passed' in x for x in wmap(fl, memory=m2['_memory'], date='2448.12.29')['alerts'])
+    assert any('arrival date has passed' in x for x in core(wmap(fl, memory=m2['_memory'], date='2448.12.29')))
     # it left: the clock restarts
     fl['14'] = fleet(2, 3000, dest=4)
     m4 = wmap(fl, memory=m3['_memory'], date='2449.01.09')
-    assert m4['alerts'] == [] and m4['_memory']['move_since']['14'].startswith('14@2>4|2449.01.09|')
+    assert core(m4) == [] and m4['_memory']['move_since']['14'].startswith('14@2>4|2449.01.09|')
 
 
 def test_war_map_old_move_memory_without_eta_still_counts():

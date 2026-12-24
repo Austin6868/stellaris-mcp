@@ -55,4 +55,5 @@ app/node_modules/
 .claude/skills/stellaris-minister/merge_exempt.json
 .claude/skills/stellaris-minister/invasions.json
 .claude/skills/stellaris-minister/war_map_last.json
+.claude/skills/stellaris-minister/fleet_holds.json
 .claude/skills/stellaris-minister/unexplained_trade_skips.jsonl

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import actions_economy, actions_events, actions_fleets, actions_reports, actions_war
 from .actions_core import _as_list_any, _f_float, _system_controller, action
-from .gamestate import fleet_arrival, missing_in_action
+from .gamestate import combat_opponents, fleet_arrival, missing_in_action
 
 ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'leader_roster.json'
 
@@ -817,13 +817,13 @@ def _collect(ctx, s) -> list:
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
         f = F.get(fid) or {}
-        opp = _as_list_any((f.get('combat') or {}).get('in_combat_with'))
+        opp = combat_opponents(f, F)[0]  # live opponents only (minister 2449.07: a record vs a gone fleet stayed 50 days)
         if opp and f.get('ship_class') in (None, 'shipclass_military'):
-            fighting[fid] = {str(o.get('fleet') if isinstance(o, dict) else o) for o in opp}
+            fighting[fid] = set(opp)
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
         f = F.get(fid) or {}
-        opp = _as_list_any((f.get('combat') or {}).get('in_combat_with'))
+        opp = combat_opponents(f, F)[0]
         if opp and f.get('ship_class') in (None, 'shipclass_military'):
             # Minister 2437.06: 1st Fleet fought at Jolderuun for months (8207 -> 4466 power vs 4869) and nothing stopped:
             # war.battles only records finished battles. Opponents in combat with us are visible, so their power is fair.
@@ -850,7 +850,7 @@ def _collect(ctx, s) -> list:
         f = F.get(fid) or {}
         if f.get('ship_class') in (None, 'shipclass_military', 'shipclass_starbase'):
             continue
-        opp = [str(o.get('fleet') if isinstance(o, dict) else o) for o in _as_list_any((f.get('combat') or {}).get('in_combat_with'))]
+        opp = combat_opponents(f, F)[0]
         if opp:
             sid = str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
             who = ', '.join(f"{render((F.get(o) or {}).get('name')) or o} ({o}, power {_f_float((F.get(o) or {}).get('military_power')):.0f})" for o in opp)
@@ -1979,14 +1979,14 @@ def our_war_fleets(s) -> list:
         mm = f.get('movement_manager') or {}
         sysid = str((mm.get('coordinate') or {}).get('origin'))
         dest = str((mm.get('target_coordinate') or {}).get('origin'))
-        opp = [str(o.get('fleet')) for o in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(o, dict)]
+        opp, stale = combat_opponents(f, s._section('fleet'))
         gone = missing_in_action(f)
         rows.append({'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'class': f.get('ship_class', '').replace('shipclass_', ''),
                      'ships': len(_as_list_any(f.get('ships'))),
                      'system': 'in transit' if sysid == '4294967295' else s._system_name(sysid),
                      'destination': None if dest in ('4294967295', 'None', sysid) else s._system_name(dest),
                      'arrives': gone['back_on'] if gone else fleet_arrival(s.date, mm), 'order': next(iter(f.get('current_order') or {}), None),
-                     'in_combat_with': opp,
+                     'in_combat_with': opp, 'stale_combat': stale,
                      'mia': gone['type'] if gone else None,
                      'hp': actions_combat.hp_status(s, fid) if f.get('ship_class') == 'shipclass_military' else None})
     return rows
@@ -2007,6 +2007,8 @@ def war_fleets_text(s) -> str:
         bits.append(f"order {r['order']}")
         if r['in_combat_with']:
             bits.append(f"IN COMBAT vs {','.join(r['in_combat_with'])}")
+        if r.get('stale_combat'):
+            bits.append(f"STALE COMBAT vs gone {','.join(r['stale_combat'])} (not a battle)")
         if r['mia']:
             bits.append(f"MIA({r['mia']})")
         if r['hp']:
@@ -2417,7 +2419,7 @@ def mergeable_fleets(s) -> dict:
         cls = f.get('ship_class')
         if cls not in ('shipclass_military', 'shipclass_transport') or not _as_list_any(f.get('ships')):
             continue
-        if fid in exempt or fid in pending or _as_list_any((f.get('combat') or {}).get('in_combat_with')):
+        if fid in exempt or fid in pending or combat_opponents(f, F)[0]:
             continue
         mm = f.get('movement_manager') or {}
         sid = str((mm.get('coordinate') or {}).get('origin'))

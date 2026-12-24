@@ -149,6 +149,22 @@ def move_stall(s, fid) -> dict | None:
     return {'why': why, 'days_left': left, 'length': length, 'path_end': end, 'target': target}
 
 
+def combat_opponents(f: dict, fleets: dict) -> tuple[list, list]:
+    """(live, gone): opponent fleet ids in a fleet's combat.in_combat_with; gone = ids no longer in the save's fleet section.
+
+    Minister 2449.07-08: fleets 50334637 / 727 at Saphiban showed in combat vs 16777532 for 50 days after that fleet had left
+    the save; move_fleet warned "the move waits until the battle ends" and war_guard / war_map treated them as busy. Only live
+    opponents mean a fight. Whether the game itself still holds a move back on such a record is not known (TODO(RE))."""
+    fleets = fleets if isinstance(fleets, dict) else {}
+    live, gone = [], []
+    for x in _as_list(((f or {}).get('combat') or {}).get('in_combat_with')):
+        o = x.get('fleet') if isinstance(x, dict) else x
+        if o is None or str(o) in ('4294967295', 'None', ''):
+            continue
+        (live if isinstance(fleets.get(str(o)), dict) else gone).append(str(o))
+    return live, gone
+
+
 def missing_in_action(f: dict) -> dict | None:
     """{type, back_on} for a fleet that is off the map after a retreat, else None. The one place that decides this.
 
@@ -672,8 +688,10 @@ class Snapshot:
                 sub = next(iter(so), None) if isinstance(so, dict) and so else None
             dest = ((mm.get('target') or {}).get('coordinate') or {}).get('origin')
             # 【已核对 2411.10】正在交战的舰队存档里有 combat.in_combat_with = [{fleet: 对方舰队}]（交战结束就没有；combat.start_date 是上次交战，不能用）
-            icw = [str(x.get('fleet')) for x in _as_list((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict) and x.get('fleet')]
+            # an opponent that left the save is a stale record, not a fight (combat_opponents, minister 2449.08)
+            icw, stale = combat_opponents(f, fleets)
             out.append({'fleet_id': fid, 'name': render(f.get('name')), 'class': cls, 'in_combat_with': icw or None,
+                        **({'stale_combat_with': stale} if stale else {}),
                         'ships': len(_as_list(f.get('ships'))),
                         'military_power': _f(f.get('military_power')),
                         'system': self._system_name(loc),

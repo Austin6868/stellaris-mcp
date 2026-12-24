@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from . import actions_reports, actions_war
 from .actions_core import _as_list_any, _designs_of, _f_float, _system_controller, _system_controllers, _visible_systems, action
+from .gamestate import combat_opponents
 
 
 @action('fleet_orders', '我方所有舰队（含空间站）当前在执行什么指令；带领袖。科学船没有科学家时标 warning（不会勘测 / 自动化不动）',
@@ -152,9 +153,13 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
             _set_pursuit_leash(ctx, int(fleet_id), remove=True)
             warnings.append(f'这支舰队原来拴在 {s._system_name(L[str(int(fleet_id))])}（追击拴绳），已自动解除，否则 war_loop 会把它拉回去')
     # 交战中的舰队：移动命令会被接下但打完之前不执行（大臣 2411 报：打恒星基地时移动命令"悄悄不动"）
-    icw = [str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict) and x.get('fleet')]
+    icw, gone = combat_opponents(f, s._section('fleet'))
     if icw:
         warnings.append(f'这支舰队正在交战（对手舰队 {icw}）：移动命令要等战斗结束 / 脱离后才执行')
+    elif gone:
+        # minister 2449.07: a combat record against fleets no longer in the save stayed for 50 days
+        warnings.append(f'stale combat record: opponent fleet(s) {gone} are gone from the save, so this is not a live battle '
+                        'and the move should run; if the fleet has not left by the next snapshot, report it')
     # 运兵舰：路上有交战国的星系 / 敌对舰队，或目的地没有我方军舰护航
     if f.get('ship_class') == 'shipclass_transport' and src is not None and dst is not None:
         path, _, owners = actions_war._route(s, src, dst)
@@ -204,9 +209,12 @@ def _move_drop_reasons(s, f, path) -> list[str]:
             hz = []
         if hz:
             reasons.append(f'hostile fleets on the route: {[(h["name"], h["system"]) for h in hz]}')
-    icw = [x for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict)]
+    icw, gone = combat_opponents(f, s._section('fleet'))
     if icw:
         reasons.append('the fleet is in combat (a move waits until the battle ends)')
+    elif gone:
+        reasons.append(f'stale combat record vs gone fleet(s) {gone} (not a live battle; if the game still holds the move '
+                       'on it, that is a game-side record the tool cannot clear)')
     return reasons
 
 

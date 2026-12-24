@@ -108,7 +108,9 @@ def report(s) -> list:
 
     def combat(f):
         icw = ((f.get("combat") or {}).get("in_combat_with")) or []
-        return [str(x.get("fleet")) for x in (icw if isinstance(icw, list) else [icw]) if isinstance(x, dict) and x.get("fleet")]
+        # live opponents only: a record vs a fleet gone from the save is stale (minister 2449.07, 50 days at Saphiban)
+        return [str(x.get("fleet")) for x in (icw if isinstance(icw, list) else [icw])
+                if isinstance(x, dict) and x.get("fleet") and isinstance(fleets.get(str(x.get("fleet"))), dict)]
 
     mine, seen, my_sys = [], set(), set()
     for fid, f in fleets.items():

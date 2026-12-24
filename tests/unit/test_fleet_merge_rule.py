@@ -39,7 +39,7 @@ def _fleet(name, at, cls='shipclass_military', tgt=None, ships=('1',), order=Non
     return f
 
 
-def _snap(fleets):
+def _snap(fleets, others=None):  # others: fleets in the save that are not ours
     s = Snapshot.__new__(Snapshot)
     s.fog = True
     s.gs = _GS({'date': '2300.01.01', 'player': [{'name': 'x', 'country': '0'}],
@@ -48,7 +48,7 @@ def _snap(fleets):
                 'leaders': {}, 'galaxy': {},
                 'country': {'0': {'type': 'default', 'name': {'key': 'UNE'},
                                   'fleets_manager': {'owned_fleets': [{'fleet': k} for k in fleets]}}},
-                'fleet': fleets})
+                'fleet': {**fleets, **(others or {})}})
     return s
 
 
@@ -88,11 +88,13 @@ def test_moving_fleets_merge_only_with_the_same_target_and_the_call_moves_on():
 def test_military_and_transport_never_mix_and_combat_or_exempt_fleets_are_left_alone(_stores):
     fl = {'10': _fleet('A', '1'), '11': _fleet('T', '1', cls='shipclass_transport'),
           '12': _fleet('B', '1', combat=True), '13': _fleet('C', '1')}
-    assert [g['fleet_ids'] for g in actions_alerts.mergeable_fleets(_snap(fl))['groups']] == [[10, 13]]
+    enemy = {'999': _fleet('E', '3')}  # 12's opponent; a record vs a gone fleet is no battle (minister 2449.08)
+    assert [g['fleet_ids'] for g in actions_alerts.mergeable_fleets(_snap(fl, enemy))['groups']] == [[10, 13]]
+    assert [g['fleet_ids'] for g in actions_alerts.mergeable_fleets(_snap(fl))['groups']] == [[10, 12, 13]]
     _stores['exempt'] = {'13': 'picket'}
-    m = actions_alerts.mergeable_fleets(_snap(fl))
+    m = actions_alerts.mergeable_fleets(_snap(fl, enemy))
     assert m['groups'] == [] and m['exempt'] == {'13': 'picket'}
-    assert actions_alerts.mergeable_text(_snap(fl)) == ''
+    assert actions_alerts.mergeable_text(_snap(fl, enemy)) == ''
 
 
 def test_transports_with_different_escorts_are_not_one_group(_stores):

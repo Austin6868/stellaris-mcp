@@ -210,8 +210,49 @@ def test_war_map_counts_a_strong_enough_fleet_already_on_the_way_and_skips_leash
     assert a['status'] == 'answered' and a['move_fleet'] == [] and [f['fleet_id'] for f in a['fleets']] == [11]
     busy = fleet(1, 9000)
     busy['combat'] = {'in_combat_with': [{'fleet': 99}]}
-    m = wmap({'11': fleet(5, 10000), '12': busy}, leashes={'11': 5})
+    m = wmap({'11': fleet(5, 10000), '12': busy}, leashes={'11': 5}, enemy={'99': fleet(1, 100)})
     assert m['assignments'][0]['status'] == 'no_free_fleet'
+
+
+def test_combat_opponents_splits_live_and_gone_fleets():
+    f = {'combat': {'in_combat_with': [{'fleet': 21}, {'fleet': 16777532}, {'fleet': 4294967295}]}}
+    assert gamestate.combat_opponents(f, {'21': {}}) == (['21'], ['16777532'])
+    assert gamestate.combat_opponents({}, {}) == ([], [])
+
+
+def _stale(f):
+    f['combat'] = {'in_combat_with': [{'fleet': 16777532}]}  # that fleet is gone from the save
+    return f
+
+
+def test_a_combat_record_vs_a_gone_fleet_is_not_a_battle():
+    m = wmap({'11': fleet(5, 10000), '12': _stale(fleet(1, 9000))}, leashes={'11': 5})
+    a = m['assignments'][0]
+    assert a['status'] == 'send' and a['move_fleet'] == [{'fleet_id': 12, 'system_id': 3}]
+    s12 = next(x for x in m['strong'] if x['fleet_id'] == 12)
+    assert s12['stale_combat_with'] == ['16777532']
+    g = guard({'11': _stale(fleet(5, 10000))})
+    assert any('fleet 11 11 at Sys5(5): stale combat record vs gone fleet(s) 16777532' in x for x in g['info'])
+    f11 = [a for a in g['alerts'] if a.startswith('ALERT fleet 11 ')]
+    assert len(f11) == 1 and 'idle (no move order)' in f11[0] and '[stale combat record vs gone fleet(s) 16777532' in f11[0]
+
+
+def test_war_map_alerts_a_fleet_ordered_away_that_has_not_left(monkeypatch):
+    fl = {'11': fleet(5, 10000), '14': _stale(fleet(1, 3000, dest=4))}
+    m1 = wmap(fl, memory={})
+    assert m1['alerts'] == []
+    m2 = wmap(fl, memory=m1['_memory'], date='2448.12.20')  # 11 days: not yet
+    assert m2['alerts'] == []
+    m3 = wmap(fl, memory=m2['_memory'], date='2448.12.29')  # 20 days at Sys1 while ordered to Sys4
+    assert len(m3['alerts']) == 1
+    a = m3['alerts'][0]
+    assert a.startswith('ALERT STUCK fleet 14 ') and 'at Sys1(1) ordered to Sys4(4) for 20 days' in a
+    assert '(stale combat record vs gone fleet(s) 16777532)' in a
+    assert actions_war.war_map_lines(m3)[0] == a.replace('ALERT ', '', 1)
+    # it left: the clock restarts
+    fl['14'] = fleet(2, 3000, dest=4)
+    m4 = wmap(fl, memory=m3['_memory'], date='2449.01.09')
+    assert m4['alerts'] == [] and m4['_memory']['move_since']['14'].endswith('|2449.01.09')
 
 
 def test_war_map_remembers_positions_by_snapshot_date():

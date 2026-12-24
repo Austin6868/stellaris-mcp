@@ -573,7 +573,7 @@ def main():
         seen_battles = b
         if important:
             return stop("battle needs attention:\n" + "\n".join(important))
-        alerts = [l for l in ww if "ALERT" in l] + guard_alerts
+        alerts = [l for l in ww if "ALERT" in l] + guard_alerts + list((wm or {}).get("alerts") or [])  # war_map STUCK moves
         if alerts:
             return stop("alerts:\n" + "\n".join(alerts))
     print(f"DONE ({set_paused(True)}) {STEPS} steps without alerts")

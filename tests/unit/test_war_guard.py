@@ -265,6 +265,26 @@ def test_war_map_skips_damaged_fleets_and_fleets_too_far_away(monkeypatch):
     assert actions_war.war_map_lines(m)[0].endswith('none free (not picked: 11 damaged 30%, 12 2j)')
 
 
+def test_war_map_sends_a_damaged_fleet_whose_scaled_power_still_wins(monkeypatch):
+    # minister 2449: 3rd Fleet at 36%, 2 jumps from a 431 raid, was passed over for a fleet 18 jumps away
+    monkeypatch.setattr(actions_combat, 'hp_status',
+                        lambda s, fid: {'hull': 450, 'hull_max': 1000} if fid == '11' else None)
+    m = wmap({'11': fleet(5, 20000), '12': fleet(4, 3000)})  # 20000 x 45% = 9000 >= 7500; 12 alone is too weak
+    a = m['assignments'][0]
+    assert a['status'] == 'send' and a['move_fleet'] == [{'fleet_id': 11, 'system_id': 3}]
+    assert 'skipped_damaged' not in a
+    m = wmap({'11': fleet(5, 10000), '12': fleet(4, 3000)})  # 4500 < 7500: still skipped
+    assert m['assignments'][0]['skipped_damaged'][0]['fleet_id'] == 11
+
+
+def test_war_map_keeps_a_fleet_on_the_threat_it_already_answers():
+    # 11 sits in 4 facing 22: it answers 4 and is not pulled to 3 (taken first, ours); 12 goes to 3
+    m = wmap({'11': fleet(4, 10000), '12': fleet(1, 8000)}, enemy={'22': fleet(4, 1000)})
+    by = {a['system_id']: a for a in m['assignments']}
+    assert by[3]['status'] == 'send' and by[3]['move_fleet'] == [{'fleet_id': 12, 'system_id': 3}]
+    assert by[4]['status'] == 'answered' and [f['fleet_id'] for f in by[4]['fleets']] == [11]
+
+
 def test_war_map_combines_nearer_fleets_instead_of_one_far_winner(monkeypatch):
     monkeypatch.setattr(actions_war, 'WAR_MAP_FAR', 1)
     # 11 (10000) alone wins but is 2 jumps out (> FAR 1); 12 + 13 at 4, 1 jump out, together beat 7500

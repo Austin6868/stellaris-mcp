@@ -3527,11 +3527,13 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     order = sorted(groups, key=lambda sid: (sid not in ours, -groups[sid]['power']))
     held_by_hostile = {str(k) for k, v in _system_controllers(s).items() if str(v) in hostile}
     used, sig = set(), []
+    # a fleet sitting in / ordered to a threatened system is that system's answer, not a pick for another one
+    committed = {m['id']: t for t in order for m in mine if t in (m['at'], m['dest'])}
     for sid in order:
         g = groups[sid]
         need = max(WAR_MAP_MARGIN * g['power'], 1)
         free = [m for m in mine if m['id'] not in used and not m['leashed'] and not m['combat'] and m['at']
-                and dist[m['id']].get(sid) is not None]
+                and dist[m['id']].get(sid) is not None and committed.get(m['id'], sid) == sid]
         reach = {sid} | nbrs(sid)
         heading = [m for m in free if m['at'] == sid or m['dest'] in reach]
         # minister 2449: badly damaged fleets (power ignores damage) and fleets 20+ jumps out are not new picks
@@ -3539,12 +3541,14 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         too_far = [m for m in free if m not in heading and m not in damaged and dist[m['id']][sid] > WAR_MAP_MAX_JUMPS]
         rest = sorted((m for m in free if m not in heading and m not in damaged and m not in too_far),
                       key=lambda m: (dist[m['id']][sid], -m['power']))
-        # one fleet alone: the nearest; on equal jumps the weakest that still wins (keeps the big stacks free)
-        solo = sorted((m for m in rest if m['power'] >= need), key=lambda m: (dist[m['id']][sid], m['power']))
+        # one fleet alone: the nearest; on equal jumps the weakest that still wins (keeps the big stacks free). A damaged
+        # fleet counts here only with its power scaled by its condition (3rd Fleet at 36% still beats a 431 raid 2 jumps away)
+        solo = sorted([m for m in rest if m['power'] >= need]
+                      + [m for m in damaged if dist[m['id']][sid] <= WAR_MAP_MAX_JUMPS
+                         and m['power'] * m['condition_pct'] / 100 >= need],
+                      key=lambda m: (dist[m['id']][sid], m['power']))
         a = {'system_id': int(sid), 'system': s._system_name(sid), 'in_our_territory': sid in ours,
              'hostile_power': g['power'], 'hostile_fleets': g['fleets'], 'transports': g['transports'], 'need_power': round(need)}
-        if damaged:
-            a['skipped_damaged'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'condition_pct': m['condition_pct']} for m in damaged]
         if too_far:
             a['skipped_too_far'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'jumps': dist[m['id']][sid]} for m in too_far]
         have = sum(m['power'] for m in heading)
@@ -3567,6 +3571,9 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                     tot += m['power']
                 status = 'combine' if tot >= need else ('outmatched' if free else 'no_free_fleet')
         used.update(m['id'] for m in pick)
+        if [m for m in damaged if m not in pick]:
+            a['skipped_damaged'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'condition_pct': m['condition_pct']}
+                                    for m in damaged if m not in pick]
         a.update(status=status, our_power=round(sum(m['power'] for m in pick)),
                  fleets=[{'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']), 'at': name(m['at']),
                           'jumps': dist[m['id']].get(sid), 'already_there_or_ordered': m in heading} for m in pick],

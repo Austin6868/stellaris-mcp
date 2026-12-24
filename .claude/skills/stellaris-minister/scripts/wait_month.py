@@ -8,13 +8,14 @@ from tick_lib import war_lines, war_state, war_state_changes
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-USAGE = """Usage: python wait_month.py [N | Nd]
+USAGE = """Usage: python wait_month.py [N | Nd] [--allow-idle]
 
 UNPAUSES the game, lets it run, then PAUSES it again and prints 'paused <start date> -> <end date>'.
 
   (no argument)  wait for the game month to change once (same as 1)
   N              wait N game months, e.g. 3
   Nd             wait N game days, e.g. 10d (close combat); N must be at least 1
+  --allow-idle   start although a research slot is idle (it is reported, and only slots that fall idle later stop it)
   -h, --help     print this text and exit without connecting to the game
 
 Gives up after 600 s of real time. Stops early when the game pauses itself (its own pause flag, read a few seconds
@@ -25,6 +26,9 @@ Also stops early when the war / occupation state changes against the start (mini
 ends, one of our systems or colonies is taken or freed, or foreign armies land on one of our planets. That is read
 (war_status, one state dump) at the start and at each game-month change. The end line is followed by the WAR /
 OCCUPIED lines (none at peace with nothing held).
+Research slots (minister gap 2509.12, physics idle two months): a slot with nothing queued while it has options that
+are not dangerous is idle. Idle at the start -> nothing is waited for ('NOT STARTED', the game stays paused) unless
+--allow-idle; a slot falling idle during the wait stops it at the next game-month change ('research slot idle').
 A bad argument exits with status 2 without touching the game."""
 
 
@@ -46,10 +50,12 @@ def parse_args(argv):
 
 def cli(argv):
     """Entry point: sets the DAYS / MONTHS globals the helpers read, then runs the wait. --help / bad argument exit first."""
-    global DAYS, MONTHS
+    global DAYS, MONTHS, ALLOW_IDLE
     if any(a in ('-h', '--help') for a in argv):
         print(USAGE)
         sys.exit(0)
+    ALLOW_IDLE = '--allow-idle' in argv
+    argv = [a for a in argv if a != '--allow-idle']
     try:
         DAYS, MONTHS = parse_args(argv)
     except ValueError as e:
@@ -58,7 +64,7 @@ def cli(argv):
     asyncio.run(main())
 
 
-DAYS, MONTHS = None, 1
+DAYS, MONTHS, ALLOW_IDLE = None, 1, False
 
 def ym(d):
     if DAYS:
@@ -86,7 +92,30 @@ STOP_NOTES = {
     'frozen': '(STALLED: the date was read but did not move for %d s although the game reports running)',
     'no_date': '(NO DATE: no date could be read for %d s; the game may have advanced - read the date before acting)',
     'war_change': '(STOPPED: war / occupation changed - %s)',
+    'research_idle': '(STOPPED: research slot idle - %s; pick one with get_research / set_research)',
 }
+
+
+def idle_research_areas(research):
+    """get_research's result -> ['physics (5 options)', ...]: areas with nothing queued (current[area] empty) that still
+    have an option that is not dangerous. Pure. A slot whose only options are dangerous techs is left idle on purpose."""
+    out = []
+    if not isinstance(research, dict) or not isinstance(research.get('current'), dict):
+        return out
+    opts = research.get('options') if isinstance(research.get('options'), dict) else {}
+    for area, rows in research['current'].items():
+        if rows:
+            continue
+        ok = [o for o in (opts.get(area) or []) if not (isinstance(o, dict) and o.get('dangerous'))]
+        if ok:
+            out.append('%s (%d option%s)' % (area, len(ok), '' if len(ok) == 1 else 's'))
+    return out
+
+
+def new_idle(before, now):
+    """Entries of idle_research_areas now whose area was not idle in before (same pure format)."""
+    was = {x.split(' ', 1)[0] for x in before}
+    return [x for x in now if x.split(' ', 1)[0] not in was]
 
 
 class StallWatch:
@@ -128,6 +157,12 @@ async def _json_tool(s, name, args):
         return j if isinstance(j, dict) else {}
     except Exception:
         return {}
+
+
+async def research_status(s):
+    """get_research's result, {} when it cannot be read. Called right after war_status, so it reuses that fresh dump."""
+    j = await _json_tool(s, 'get_research', {'max_age_s': 60})
+    return j if isinstance(j.get('current'), dict) else {}
 
 
 async def war_status(s):
@@ -190,6 +225,12 @@ async def main():
         async with ClientSession(r, w) as s:
             await s.initialize()
             war0 = war_state(await war_status(s))   # read before the unpause: a paused game reuses its fresh dump
+            idle0 = idle_research_areas(await research_status(s))
+            if idle0 and not ALLOW_IDLE:
+                d = (await console(s, 'effect log = "mcp_month_probe"')).get('game_date') or '?'
+                print('NOT STARTED at %s (research slot idle - %s; pick one with get_research / set_research, or pass '
+                      '--allow-idle). The game was not unpaused.' % (d, '; '.join(idle0)))
+                return
             start = (await console(s, 'game_paused false')).get('game_date')
             for _ in range(5):                  # the unpause reply can lack the date (game.log not flushed yet)
                 if start:
@@ -221,6 +262,10 @@ async def main():
                     if war_diff:
                         why = 'war_change'
                         break
+                    idle_now = new_idle(idle0, idle_research_areas(await research_status(s)))
+                    if idle_now:
+                        why = 'research_idle'
+                        break
                 if not moved:
                     why = watch.verdict(now, await paused_flag(s))
                     if why:
@@ -236,6 +281,8 @@ async def main():
                 note = '(TIMEOUT: 600 s of real time without reaching the target date)'
             elif why == 'war_change':
                 note = STOP_NOTES[why] % '; '.join(war_diff)
+            elif why == 'research_idle':
+                note = STOP_NOTES[why] % '; '.join(idle_now)
             elif why:
                 note = STOP_NOTES[why]
                 if '%d' in note:
@@ -246,6 +293,8 @@ async def main():
                 print('WAR CHANGE ' + '; '.join(war_diff))
             for line in war_lines(ws):
                 print(line)
+            if idle0:
+                print('RESEARCH IDLE at the start (--allow-idle): ' + '; '.join(idle0))
 
 if __name__ == '__main__':
     cli(sys.argv[1:])

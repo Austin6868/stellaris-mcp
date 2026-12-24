@@ -9,6 +9,10 @@
       {"hooks": [{"type": "command", "timeout": 30,
         "command": "\"$USERPROFILE/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"$USERPROFILE/Desktop/Repos/stellaris-mcp/tools/watchlist.py\" check --hook UserPromptSubmit"}]}
     ],
+    "PreToolUse": [
+      {"matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell", "hooks": [{"type": "command", "timeout": 15,
+        "command": "\"$USERPROFILE/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"$USERPROFILE/Desktop/Repos/stellaris-mcp/tools/write_guard.py\" pretooluse"}]}
+    ],
     "PostToolUse": [
       {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "timeout": 30,
         "command": "\"$USERPROFILE/Desktop/Repos/stellaris-mcp/.venv/Scripts/python.exe\" \"$USERPROFILE/Desktop/Repos/stellaris-mcp/tools/watchlist.py\" check --hook PostToolUse"}]}

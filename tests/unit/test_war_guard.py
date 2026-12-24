@@ -608,3 +608,51 @@ def test_war_map_idle_alert_names_the_aggressive_stance_order():
     line = [a for a in wmap({'11': f}, memory=m['_memory'], date='2448.12.19')['alerts'] if a.startswith('ALERT IDLE fleet 11 ')]
     assert len(line) == 1 and 'game order aggressive_stance_fleet_order' in line[0] and '(same system)' in line[0]
     assert 'set_fleet_stance passive' not in line[0] and 'attack_fleet still works' in line[0]  # recipe withdrawn 2458.03
+
+
+# ---------------- minister 2459: hostile fleets next to systems we hold (not own) / next to our fleets ----------------
+def _held(monkeypatch, held):
+    monkeypatch.setattr(actions_war, '_our_held_systems', lambda s: set(held))
+    monkeypatch.setattr(actions_war, '_planets_held_systems', lambda s: set(held))
+
+
+def test_hostile_fleet_next_to_a_held_system_is_a_threat_and_alerts_once(monkeypatch):
+    _held(monkeypatch, {'6'})  # we occupy the enemy's 6; 7 is 4 jumps from our territory, 1 from 6
+    enemy = {'22': fleet(7, 5900)}
+    m = wmap({'12': fleet(1, 3000)}, enemy=enemy)
+    t = [r for r in m['threats'] if r['fleet_id'] == 22]
+    assert t and t[0]['where'] == '1 jump(s) from our territory'
+    a = [x for x in m['alerts'] if x.startswith('ALERT HOSTILE NEAR') and ' 22 ' in x]
+    assert len(a) == 1 and 'Sys7(7)' in a[0] and '1 jump from our territory / holdings' in a[0]
+    assert not any(x.startswith('ALERT HOSTILE NEAR') and ' 21 ' in x for x in m['alerts'])  # in our own 3: war_guard's
+    again = wmap({'12': fleet(1, 3000)}, enemy=enemy, memory=m['_memory'], date='2448.12.20')
+    assert not any(x.startswith('ALERT HOSTILE NEAR') for x in again['alerts'])  # deduped for 30 days
+    later = wmap({'12': fleet(1, 3000)}, enemy=enemy, memory=again['_memory'], date='2449.02.01')
+    assert any(x.startswith('ALERT HOSTILE NEAR') and ' 22 ' in x for x in later['alerts'])
+    g = actions_war.war_guard_of(_snap_with(enemy), WAR, {})
+    assert any('fleet 22 (5900) at Sys7(7) [next to a system we hold]' in x for x in g['threats'])
+
+
+def _snap_with(enemy):
+    s = snap({'12': fleet(1, 3000)})
+    s._section('fleet').update(enemy)
+    return s
+
+
+def test_hostile_fleet_next_to_our_fleet_far_from_home_alerts(monkeypatch):
+    _held(monkeypatch, set())
+    m = wmap({'11': fleet(6, 2500)}, enemy={'22': fleet(7, 4000)})  # 7: 4 jumps from home, next to 11
+    t = [r for r in m['threats'] if r['fleet_id'] == 22]
+    assert t and t[0]['where'] == 'next to our fleet(s) 11'
+    a = [x for x in m['alerts'] if x.startswith('ALERT HOSTILE NEAR') and ' 22 ' in x]
+    assert len(a) == 1 and 'next to our fleet(s) 11' in a[0] and 'our fleets within 1 jump: 2500 (weaker)' in a[0]
+    weak = wmap({'11': fleet(6, 2500)}, enemy={'22': fleet(7, 100)})  # below WAR_MAP_NEAR_MIN_POWER: listed, not alerted
+    assert any(r['fleet_id'] == 22 for r in weak['threats'])
+    assert not any(x.startswith('ALERT HOSTILE NEAR') and ' 22 ' in x for x in weak['alerts'])
+
+
+def test_hostile_transport_next_to_a_planet_we_hold_alerts(monkeypatch):
+    _held(monkeypatch, {'6'})
+    m = wmap({'12': fleet(1, 3000)}, enemy={'22': fleet(7, 0, ship_class='shipclass_transport')})
+    a = [x for x in m['alerts'] if x.startswith('ALERT HOSTILE NEAR hostile transport') and ' 22 ' in x]
+    assert len(a) == 1 and 'planet(s) we hold in Sys6(6)' in a[0]

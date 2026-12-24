@@ -7,6 +7,7 @@ import functools
 
 from . import actions_diplomacy, actions_fleets
 from .actions_core import _as_list_any, _designs_of, _dlc_requirements, _f_float, _game_keys, _planet_label, _strip_fmt_any, _system_controllers, _system_owners, _visible_systems, action
+from .actions_core import our_held_systems as _our_held_systems
 
 
 # ---------------- 战争（只读）+ 外交提案（命令层，和外交界面发提案一样：游戏校验、对方决定） ----------------
@@ -3217,6 +3218,34 @@ def _fleet_at(f):
     return at
 
 
+def _fleet_watch(s, G, F, c) -> dict:
+    """{system id: {our fleet ids}} for each of our warfleets / transports (not starbases, not MIA): the system the fleet
+    is in and its hyperlane neighbours. A hostile fleet there is a threat even far from our territory (minister 2459)."""
+    from .gamestate import missing_in_action
+    out = {}
+    for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+        f = F.get(fid) if fid else None
+        if (not isinstance(f, dict) or f.get('ship_class') not in ('shipclass_military', 'shipclass_transport')
+                or missing_in_action(f)):
+            continue
+        at = _fleet_at(f)
+        if not at or at in ('4294967295', 'None'):
+            continue
+        for sid in {at} | {str(h.get('to')) for h in _as_list_any((G.get(at) or {}).get('hyperlane'))
+                           if isinstance(h, dict) and h.get('to') is not None}:
+            out.setdefault(sid, set()).add(fid)
+    return out
+
+
+def _planets_held_systems(s) -> set:
+    """Systems with a planet we control (our colonies, and colonies we occupied)."""
+    me = str(s.player_country_id())
+    return {str((p.get('coordinate') or {}).get('origin')) for p in ((s._section('planets') or {}).get('planet') or {}).values()
+            if isinstance(p, dict) and str(p.get('controller') or p.get('owner')) == me
+            and (p.get('coordinate') or {}).get('origin') is not None}
+
+
 def _fleet_in_transit(f) -> bool:
     return str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')) in ('4294967295', 'None')
 
@@ -3543,14 +3572,17 @@ def war_guard_of(s, ws: dict | None = None, leashes: dict | None = None) -> dict
             reasons.append(f"in {cname(o)} territory while {name(t)} is unanswered, {dist[m['id']].get(t, '?')} jumps away")
         if reasons:
             out['alerts'].append(f"ALERT {head}: " + '; '.join(reasons) + " - move it, or set_pursuit_leash to hold it")
-    edge = set(ours)
-    for sid in ours:
+    held_sys = _our_held_systems(s) - ours  # minister 2459: occupied Navi counts (Werewolf next to it was not listed)
+    edge = ours | held_sys
+    for sid in ours | held_sys:
         edge |= nbrs(sid)
     for sid in sorted(set(hostile_in) & edge, key=lambda x: int(x) if x.isdigit() else 0):
         for fid, owner, p in hostile_in[sid]:
             far = ', '.join(f"{m['id']} {dist[m['id']].get(sid, '?')}" for m in sorted(strong, key=lambda m: -m['power']))
+            where = ('in our territory' if sid in ours else 'in a system we hold' if sid in held_sys
+                     else 'next to our territory' if nbrs(sid) & ours else 'next to a system we hold')
             out['threats'].append(f"threat: {cname(owner)} fleet {fid} ({p:.0f}) at {name(sid)} "
-                                  f"[{'in our territory' if sid in ours else 'next to our territory'}]; jumps from our fleets: {far or 'none strong'}")
+                                  f"[{where}]; jumps from our fleets: {far or 'none strong'}")
     return out
 
 
@@ -3591,6 +3623,7 @@ WAR_MAP_REASSIGN_FARTHER = 3
 # minister 2457.09: 2nd Fleet 727 / Tsunami sat at Avar for weeks next to weaker hostile fleets while their moves were dropped.
 WAR_MAP_IDLE_NEAR_DAYS = 7   # a strong fleet idle longer than this with a no-stronger hostile fleet <= 1 jump: ALERT IDLE
 WAR_MAP_IDLE_REALERT_DAYS = 30  # the same fleet + hostile fleet pair is alerted again only after this long
+WAR_MAP_NEAR_MIN_POWER = 300  # ALERT HOSTILE NEAR: hostile warfleets at least this strong within 1 jump of us (minister 2459)
 # emperor 2459.04.08: fleets of every size sat idle for months in wartime (no order, a finished move, a follow order that
 # went nowhere, parked abroad). ALERT IDLE FLEET, at war only, for any military fleet of ours that is not federation-owned
 # and not on fleet_hold (fleet_holds.json, reason + expiry required):
@@ -3751,8 +3784,9 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     strong = [m for m in mine if m['power'] >= GUARD_STRONG]
 
     ours = {sid for sid, o in owners.items() if o == me}
-    near = {sid: 0 for sid in ours}  # multi-source BFS: jumps from our territory, up to WAR_MAP_REACH
-    q = deque(ours)
+    held_sys = _our_held_systems(s) - ours  # minister 2459: Navi held (not owned) -> Werewolf at Almach next to it not listed
+    near = {sid: 0 for sid in ours | held_sys}  # multi-source BFS: jumps from our territory, up to WAR_MAP_REACH
+    q = deque(near)
     while q:
         a = q.popleft()
         if near[a] >= WAR_MAP_REACH:
@@ -3761,6 +3795,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
             if b not in near:
                 near[b] = near[a] + 1
                 q.append(b)
+    by_fleet = _fleet_watch(s, G, F, c)  # system -> our fleet ids there / one jump away
 
     vis = actions_combat._vision(s)
     cur_pos, seen = {}, []
@@ -3772,7 +3807,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                 continue
             kind = {'shipclass_military': 'military', 'shipclass_transport': 'transport'}.get(f.get('ship_class'))
             sid = _fleet_at(f)
-            if not kind or sid not in vis or sid not in near:
+            if not kind or sid not in vis or (sid not in near and sid not in by_fleet):
                 continue
             cur_pos[fid] = sid
             seen.append((fid, owner, kind, sid, f))
@@ -3870,7 +3905,9 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         row = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'country_id': owner, 'country': cname(owner),
                'kind': kind, 'power': round(p), 'system_id': int(sid), 'system': s._system_name(sid),
                'system_owner': cname(owners[sid]) if owners.get(sid) else None,
-               'where': 'our territory' if sid in ours else f"{near[sid]} jump(s) from our territory",
+               'where': ('our territory' if sid in ours else 'a system we hold' if sid in held_sys
+                         else f"{near[sid]} jump(s) from our territory" if sid in near
+                         else 'next to our fleet(s) ' + ', '.join(sorted(by_fleet[sid]))),
                'in_transit_to': name(sid) if _fleet_in_transit(f) else None,
                'moved_since_last': moved if moved in (None, False, 'new in sight') else True,
                'moved_from': name(was) if moved not in (None, False, 'new in sight') else None,
@@ -4082,6 +4119,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     sig =[f"{a['system_id']}:{a['status']}:" + ','.join(sorted(str(x['fleet_id']) for x in a['fleets']))
            for a in out['assignments']]
     out['assignment_signature'] = ';'.join(sig)
+    _war_map_hostile_near(s, out, new_mem, mem, mine, near, held_sys, by_fleet, nbrs, name, days_between)
 
     hostile_at = {}
     for r in out['threats']:
@@ -4138,6 +4176,61 @@ def fleet_positions(s, mine: list, mem: dict) -> tuple[dict, dict]:
         if not moving and not m.get('combat') and _fleet_order_kind(_fleet_order(f)[0]) == 'idle':
             quiet[m['id']] = quiet_old[m['id']] if str(quiet_old.get(m['id'], '')).startswith(key) else key + s.date
     return pos, quiet
+
+
+def _war_map_hostile_near(s, out, new_mem, mem, mine, near, held_sys, by_fleet, nbrs, name, days_between):
+    """ALERT HOSTILE NEAR (minister 2459: Werewolf 5.9k at Almach, 1 jump from our occupied Navi, never surfaced): a visible
+    hostile warfleet >= WAR_MAP_NEAR_MIN_POWER next to our territory, in / next to a system we hold, or next to a fleet of
+    ours (in our own territory war_guard (b) alerts); a hostile
+    transport in / next to a system with a planet we hold. Not when its system's assignment is already 'answered'. The same
+    hostile fleet in the same system is alerted again only after WAR_MAP_IDLE_REALERT_DAYS (memory hostile_near_alerted)."""
+    status = {str(a['system_id']): a for a in out['assignments']}
+    planets = _planets_held_systems(s)
+    planet_near = set(planets) | {b for p in planets for b in nbrs(p)}
+    done = dict(mem.get('hostile_near_alerted') or {})
+    by_id = {m['id']: m for m in mine}
+    keep = {}
+    for r in out['threats']:
+        sid, fid = str(r['system_id']), str(r['fleet_id'])
+        if r['kind'] == 'military':  # in our own territory war_guard (b) alerts already
+            own = near.get(sid) == 0 and sid not in held_sys
+            close = not own and r['power'] >= WAR_MAP_NEAR_MIN_POWER and (near.get(sid, 99) <= 1 or sid in by_fleet)
+        else:
+            close = sid in planet_near
+        if not close:
+            continue
+        key = f"{fid}>{sid}"
+        keep[key] = done.get(key, s.date)
+        a = status.get(sid) or {}
+        if a.get('status') == 'answered':
+            continue
+        prev = done.get(key)
+        if prev and prev != s.date and (days_between(prev, s.date) or 0) < WAR_MAP_IDLE_REALERT_DAYS:
+            continue
+        keep[key] = s.date
+        local = {sid} | nbrs(sid)
+        here = [m for m in mine if m['at'] in local]
+        ours_p = round(sum(m['power'] for m in here))
+        what = ('our territory' if near.get(sid) == 0 and sid not in held_sys else 'a system we hold' if sid in held_sys
+                else '1 jump from our territory / holdings' if near.get(sid) == 1 else None)
+        fl = sorted(by_fleet.get(sid) or ())
+        where = ', '.join(x for x in (what, ('next to our fleet(s) ' + ', '.join(
+            f"{x} {by_id[x]['name']}" if x in by_id else x for x in fl)) if fl else None) if x)
+        if r['kind'] == 'transport':
+            hp = [p for p in planets if p in local]
+            body = (f"hostile transport {r['name']} {fid} ({r['country']}) at {name(sid)} next to planet(s) we hold in "
+                    f"{', '.join(name(p) for p in hp)}: invasion risk - get a warfleet there or the transport intercepted")
+        else:
+            cmp_ = ('stronger' if ours_p > r['power'] else 'weaker' if ours_p else 'none')
+            body = (f"hostile fleet {r['name']} {fid} ({r['country']}, {r['power']}) at {name(sid)} - {where}; our fleets "
+                    f"within 1 jump: {ours_p} ({cmp_})")
+        plan = a.get('status')
+        if plan in ('send', 'combine'):
+            body += f"; war_map plan: {plan} " + ', '.join(f"{o['fleet_id']} {o['name']}" for o in a.get('fleets') or [])
+        elif plan:
+            body += f"; war_map plan: {plan}"
+        out['alerts'].append('ALERT HOSTILE NEAR ' + body)
+    new_mem['hostile_near_alerted'] = keep
 
 
 def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted, me, owners, hostile, docks, cname, holds, name):

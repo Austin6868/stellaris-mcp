@@ -902,9 +902,11 @@ def _planet_label(p: dict) -> str:
 
 
 def _visible_systems(s, sensor_jumps: int) -> dict:
-    """近似视野：我方星系（0）+ sensor_jumps 跳以内（跳数）+ 我方舰队所在星系（'fleet'）。"""
+    """近似视野：我方星系（0）+ sensor_jumps 跳以内（跳数）+ 我方舰队所在星系（'fleet'）。
+    我方星系 = owned_system_ids + systems we control now (an occupied enemy starbase gives its holder sensor range; minister
+    2459: Werewolf at Almach, 1 jump from Navi which we hold but the save still lists under its de-jure owner, was not seen)."""
     go = s._section('galactic_object')
-    owned = s.owned_system_ids()
+    owned = set(s.owned_system_ids()) | our_held_systems(s)
     seen = {sid: 0 for sid in owned}
     frontier = list(owned)
     for _ in range(int(sensor_jumps)):
@@ -1003,6 +1005,19 @@ def _system_controllers(s) -> dict:
         s._sys_controller_cache = out
     except AttributeError:
         pass
+    return out
+
+
+def our_held_systems(s) -> set:
+    """Systems we hold now but may not own de jure: star controlled by us (occupied starbase), or any planet in it controlled
+    by us (an invaded colony under a hostile starbase). Our own owned systems are not included unless they match too."""
+    me = str(s.player_country_id())
+    out = {str(k) for k, v in _system_controllers(s).items() if str(v) == me}
+    for p in ((s._section('planets') or {}).get('planet') or {}).values():
+        if isinstance(p, dict) and str(p.get('controller')) == me and str(p.get('owner')) != me:
+            sid = (p.get('coordinate') or {}).get('origin')
+            if sid is not None:
+                out.add(str(sid))
     return out
 
 

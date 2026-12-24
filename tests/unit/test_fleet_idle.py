@@ -192,3 +192,32 @@ def test_fleet_roster_lists_orders_days_and_holds(local_files):
     ctx.s.date = '2449.01.09'
     later = actions_war._fleet_roster(ctx)
     assert next(x for x in later['fleets'] if x['fleet_id'] == 11)['days_without_order'] == 30
+
+
+
+# ---------------- next-target hint (minister 2459: strong fleets idle in enemy space) ----------------
+def _idle_with(monkeypatch, known, vision):
+    from stellaris_mcp import actions_combat, actions_fleets
+    monkeypatch.setattr(actions_fleets, '_at_war_with', lambda s: {'9'})
+    monkeypatch.setattr(actions_combat, '_vision', lambda s: set(vision))
+    fl = {'11': fleet(5, 3000)}
+    mem = None
+    for date in (D0, '2448.12.17'):
+        s = snap(fl, enemy_fleets=())
+        s.date, s.known_system_ids = date, (lambda: set(known))
+        m = actions_war.war_map_of(s, CALM, {}, mem, holds={})
+        mem = m['_memory']
+    return idle_alerts(m, '11')
+
+
+def test_idle_abroad_at_war_points_at_the_nearest_known_enemy_held_system(monkeypatch):
+    a = _idle_with(monkeypatch, known=set(), vision={'5', '6'})
+    assert len(a) == 1 and 'move_fleet {fleet_id:11, system_id:6} (next target Sys6(6), held by CoM, 1j' in a[0]
+    a = _idle_with(monkeypatch, known={'2'}, vision={'5'})  # 6: out of sight, never explored - the hint skips it (fog)
+    assert 'move_fleet {fleet_id:11, system_id:2} (next target Sys2(2), held by CoM, 3j' in a[0]
+
+
+def test_idle_abroad_at_peace_has_no_target_hint():
+    fl = {'11': fleet(5, 3000)}
+    first = run(fl)
+    assert 'next target' not in idle_alerts(run(fl, memory=first['_memory'], date='2448.12.17'), '11')[0]

@@ -110,7 +110,7 @@ def test_enemy_targets_lists_known_enemy_systems_only(vision):
 
 
 def test_enemy_targets_gives_jumps_and_days_per_fleet(vision):
-    r = actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])))
+    r = actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])), compact=False)
     brius, dimm = r['targets']
     assert brius['routes']['7']['jumps'] == 2 and brius['routes']['7']['length'] == 100
     assert brius['routes']['7']['days_est'] == pytest.approx(50)        # median rate 0.5 x 100
@@ -128,8 +128,25 @@ def test_enemy_targets_by_war_id_and_unknown_war(vision):
 def test_enemy_targets_skips_fleets_in_transit(vision):
     fl = dict(_OUR_FLEETS)
     fl['9'] = {'name': {'key': 'Lane'}, 'ship_class': 'shipclass_military', 'movement_manager': _mm(TRANSIT, 'move_galaxy')}
-    r = actions_war._enemy_targets(_Ctx(_snap(fl, owned=['7', '8', '9'])))
+    r = actions_war._enemy_targets(_Ctx(_snap(fl, owned=['7', '8', '9'])), compact=False)
     assert 'error' in r['targets'][0]['routes']['9']
+
+
+def test_enemy_targets_compact_names_only_the_nearest_fleet(vision):
+    r = actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])))
+    brius, dimm = r['targets']
+    assert 'routes' not in brius
+    assert brius['nearest_fleet']['fleet_id'] == 7 and brius['nearest_fleet']['jumps'] == 2
+    assert brius['nearest_fleet']['days_est'] == pytest.approx(50)
+    assert dimm['nearest_fleet']['jumps'] == 3
+
+
+def test_enemy_targets_for_one_fleet_ranks_and_limits(vision):
+    r = actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])), fleet_id=8, limit=1)
+    assert len(r['targets']) == 1 and r['targets_omitted'] == 1
+    assert 'nearest_fleet' not in r['targets'][0] and 'jumps' in r['targets'][0]['route']
+    with pytest.raises(ValueError):
+        actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])), fleet_id=99)
 
 
 def test_campaign_plan_arrival_uses_the_game_path_date_and_ignores_a_stale_one():

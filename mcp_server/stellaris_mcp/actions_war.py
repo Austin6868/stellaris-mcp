@@ -3111,9 +3111,14 @@ def _list_occupied_colonies(ctx, max_age_s: float = 60) -> dict:
 # ---------------- Enemy targets (minister 2400.01: country / galactic_object queries are fog-denied, so no list of what we know) --
 @action('enemy_targets', '只读：交战敌国我方已知的星系（敌方持有或名义上属于敌方；在视野内，或我方探索过）- 恒星基地等级（只在视野内）、'
         '殖民地、occupied_by_us / ours_occupied 标记，以及我方每支军用舰队 / 运输舰队到那里的跳数、航道长度和天数估计'
-        '（同 list_shipyards 的 days_est）。按最近跳数排序',
-        params={'war_id': '只看这场战争的敌国（可选）', 'country_id': '只看这个敌国（可选）'})
-def _enemy_targets(ctx, war_id=None, country_id=None) -> dict:
+        '（同 list_shipyards 的 days_est）。按最近跳数排序。compact (default): each row names only the nearest fleet; '
+        'fleet_id: only that fleet\'s routes, its nearest targets first (top 10)',
+        params={'war_id': '只看这场战争的敌国（可选）', 'country_id': '只看这个敌国（可选）',
+                'fleet_id': 'rank targets by this fleet of ours (route + days for it only), default top 10',
+                'compact': 'true (default): per target only the nearest fleet (fleet_id, jumps, days_est); false: every '
+                           'military / transport fleet\'s route',
+                'limit': 'at most this many targets (default: all; 10 with fleet_id)'})
+def _enemy_targets(ctx, war_id=None, country_id=None, fleet_id=None, compact: bool = True, limit=None) -> dict:
     from . import actions_combat, actions_design
     from .localisation import render
     s = ctx.snapshot(60)
@@ -3147,6 +3152,12 @@ def _enemy_targets(ctx, war_id=None, country_id=None) -> dict:
     _, c = s.country(me)
     ours = [str(x.get('fleet')) for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)]
     ours = [f for f in ours if (F.get(f) or {}).get('ship_class') in ('shipclass_military', 'shipclass_transport')]
+    if fleet_id is not None:
+        if str(int(fleet_id)) not in ours:
+            raise ValueError(f'fleet {fleet_id} is not a military / transport fleet of ours (list_fleets)')
+        ours = [str(int(fleet_id))]
+        if limit is None:
+            limit = 10
     at = {f: actions_combat._combat_fleet_system(s, f) for f in ours}
     tc = actions_design.travel_calibration(s)
     known = s.known_system_ids()
@@ -3208,16 +3219,30 @@ def _enemy_targets(ctx, war_id=None, country_id=None) -> dict:
                 continue
             path, blocked, _ = _route(s, src, sid)
             routes[f] = actions_design.route_estimate(s, f, path, tc) if path is not None else {'error': 'no route', 'blocked_by': blocked}
-        row['routes'] = routes
         j = [r['jumps'] for r in routes.values() if 'jumps' in r]
         row['min_jumps'] = min(j) if j else None
+        if fleet_id is not None:
+            row['route'] = routes[ours[0]]
+        elif compact:
+            # Minister 2459: the per-fleet routes made the answer too long to read; the nearest fleet is what a plan needs
+            best = min(((f, r) for f, r in routes.items() if 'jumps' in r),
+                       key=lambda fr: (fr[1]['jumps'], fr[1].get('days_est') or 10 ** 6, int(fr[0])), default=None)
+            row['nearest_fleet'] = ({'fleet_id': int(best[0]), 'fleet': render((F.get(best[0]) or {}).get('name')),
+                                     'jumps': best[1]['jumps'], 'days_est': best[1].get('days_est')} if best else None)
+        else:
+            row['routes'] = routes
         out['targets'].append(row)
     out['targets'].sort(key=lambda t: (t['min_jumps'] if t['min_jumps'] is not None else 10 ** 6, t['system_id']))
+    if limit is not None and len(out['targets']) > int(limit):
+        out['targets_omitted'] = len(out['targets']) - int(limit)
+        out['targets'] = out['targets'][:int(limit)]
     if actions_design.stalled_note(tc):
         out['stalled_moves'] = actions_design.stalled_note(tc)
     out['note'] = ('fewest-jumps routes (the game routes by travel time); days_est as in list_shipyards (an estimate); '
                    'move_fleet / campaign_plan give the game ETA. Starbase level and defenders only for systems in sight: '
-                   'system_defenses {system_id}')
+                   'system_defenses {system_id}' + ('' if fleet_id is not None or not compact else
+                                                    '. compact: nearest fleet only; fleet_id ranks targets for one fleet, '
+                                                    'compact=false lists every fleet\'s route'))
     return out
 
 
@@ -4401,6 +4426,7 @@ def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted,
     hostile_planet = {str((p.get('coordinate') or {}).get('origin')) for p in P.values()
                       if isinstance(p, dict) and str(p.get('controller', p.get('owner'))) in hostile}
     threats = [r for r in out['threats'] if r['kind'] == 'military']
+    enemy_held = None  # system id -> holder, systems known to us held by an empire we are at war with (lazy)
     for m in mine:
         fid, f = m['id'], m['f']
         if m['fed'] or fid in holds or m['combat'] or fid in near_alerted or not m.get('at'):
@@ -4450,6 +4476,16 @@ def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted,
             if t:
                 hint = (f"attack_fleet {{fleet_id:{fid}, target_fleet_id:{t['fleet_id']}}} ({t['name']} {t['country']} "
                         f"{t['power']} at {t['system']}, {d[str(t['system_id'])]}j)")
+        if not hint and abroad and (m['condition_pct'] is None or m['condition_pct'] >= WAR_MAP_DAMAGED_PCT):
+            # Minister 2459: a strong fleet idle in enemy space got "join a fleet of ours" when the next enemy system was
+            # next door. Nearest system held by an empire at war with us that we know of (explored / in sight).
+            if enemy_held is None:
+                enemy_held = _war_map_enemy_held(s, me)
+            t = min((sid for sid in enemy_held if sid != m['at'] and d.get(sid) is not None and d[sid] <= WAR_MAP_MAX_JUMPS),
+                    key=lambda sid: (d[sid], int(sid)), default=None)
+            if t:
+                hint = (f"move_fleet {{fleet_id:{fid}, system_id:{t}}} (next target {name(t)}, held by {cname(enemy_held[t])}, "
+                        f"{d[t]}j; enemy_targets {{fleet_id:{fid}}} ranks more)")
         if not hint:
             o = min((x for x in mine if x['id'] != fid and not x['fed'] and x.get('at') and d.get(x['at']) is not None),
                     key=lambda x: (d[x['at']], -x['power']), default=None)
@@ -4472,6 +4508,17 @@ def _war_map_idle_fleets(s, out, new_mem, mem, mine, dist, holder, near_alerted,
             f"{' [abroad]' if abroad else ''}, game order {order or 'none'}: {why[1]}{note} -> {hint}; "
             f"or fleet_hold {{fleet_id:{fid}, reason, until_date}} if it is there on purpose")
     new_mem['idle_fleet_alerted'] = {k: v for k, v in alerted.items() if k.partition('>')[0] in pos}
+
+
+def _war_map_enemy_held(s, me: str) -> dict:
+    """{system id: holder id} for systems held (controller) by an empire at war with us that we know of (explored / visited /
+    in sight): the next-target hint of ALERT IDLE FLEET. Fog as in enemy_targets."""
+    from . import actions_combat, actions_fleets
+    at_war = actions_fleets._at_war_with(s) - {me}
+    if not at_war:
+        return {}
+    known = set(map(str, s.known_system_ids())) | set(map(str, actions_combat._vision(s)))
+    return {str(sid): str(c) for sid, c in _system_controllers(s).items() if str(c) in at_war and str(sid) in known}
 
 
 def _war_map_reassign(s, assignments: list, mine: list, dist: dict, holder: dict, ours: set, need_of) -> None:

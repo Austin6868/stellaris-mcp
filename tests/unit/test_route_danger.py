@@ -203,3 +203,20 @@ def test_move_stall_is_none_in_transit_or_in_combat(monkeypatch):
     f.pop('combat')
     f['movement_manager']['coordinate']['origin'] = 4294967295
     assert gamestate.move_stall(s, '11') is None
+
+
+# ---------------- move_fleet: target owner not at war (minister 2459) ----------------
+def test_target_owner_note_names_a_neutral_only_in_wartime(monkeypatch):
+    countries = {'5': {'name': 'Neutral'}, '9': {'name': 'CoM'}}
+    s = SimpleNamespace(player_country_id=lambda: 1, countries=lambda: countries)
+    monkeypatch.setattr(actions_fleets, '_system_controllers', lambda s: {'50': '5', '90': '9', '10': '1'})
+    monkeypatch.setattr(actions_war, '_system_owners', lambda s: {'50': '5', '90': '9', '10': '1'})
+    war = {'ship_class': 'shipclass_military'}
+    monkeypatch.setattr(actions_fleets, '_at_war_with', lambda s: {'9'})
+    n = actions_fleets._target_owner_note(s, war, '50')
+    assert n.startswith('target owner: Neutral (5) (not at war with us)')
+    assert actions_fleets._target_owner_note(s, war, '90') is None      # the enemy's: a real target
+    assert actions_fleets._target_owner_note(s, war, '10') is None      # ours
+    assert actions_fleets._target_owner_note(s, {'ship_class': 'shipclass_transport'}, '50') is None
+    monkeypatch.setattr(actions_fleets, '_at_war_with', lambda s: set())
+    assert actions_fleets._target_owner_note(s, war, '50') is None      # peacetime moves get no note

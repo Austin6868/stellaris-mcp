@@ -146,6 +146,9 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
                     'output': f'没有可走的航道：{s._system_name(src)} → {s._system_name(dst)} 被关闭的边境挡住（{"、".join(map(str, who))}）。'
                               '游戏会接下命令但寻路失败后悄悄取消，所以没有下令。查路线用 find_route；确实要试用 force=true'}
     warnings = ['fleet is on a hyperlane: route not pre-checked (find_route once it arrives)'] if in_transit else []
+    note = _target_owner_note(s, f, dst)
+    if note:
+        warnings.append(note)
     # Transports / weak warfleets: refuse a route into or next to hostile fleets or through enemy-held systems without an
     # escort (emperor 2458.12.23: TF21 / TF22 routed Rasalas -> Fuelia onto Werewolf 83889471, 6.3k). Append: from where it is.
     if dst is not None and str(src) != str(dst):
@@ -194,6 +197,25 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
         except Exception:  # noqa: BLE001 - an extra check, never fail the order on it
             pass
     return out
+
+
+def _target_owner_note(s, f, dst) -> str | None:
+    """Wartime, warfleet: 'target owner: X (not at war)' when the target system is held / owned by an empire we are not at
+    war with (minister 2459: a warfleet sent to a neutral's system to 'attack' it sat there; enemy_targets lists real targets)."""
+    if dst is None or f.get('ship_class') != 'shipclass_military':
+        return None
+    at_war = _at_war_with(s)
+    if not at_war:
+        return None
+    me = str(s.player_country_id())
+    holder, owner = _system_controllers(s).get(str(dst)), actions_war._system_owners(s).get(str(dst))
+    others = [c for c in dict.fromkeys((holder, owner)) if c is not None and c != me and c not in at_war]
+    if not others or holder in at_war:
+        return None
+    from .localisation import render
+    who = ', '.join(f'{render((s.countries().get(c) or {}).get("name")) or c} ({c})' for c in others)
+    return (f'target owner: {who} (not at war with us): the fleet will not fight there; enemy_targets lists the systems of '
+            'the empires we are at war with')
 
 
 def _move_drop_reasons(s, f, path) -> list[str]:

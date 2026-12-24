@@ -391,23 +391,51 @@ def capped_resources(s, st=None) -> list:
     return [(r, text + f' (full since {since[r]})') for r, text in out if _days(s.date) - _days(since[r]) >= CAPPED_FOR_DAYS]
 
 
-def cap_forecast(s, st=None) -> list:
+CAP_STALL_SHARE = 0.8  # a stock that stopped rising above this share of the estimate is taken as capped (cap unmodelled)
+
+
+def _prior_stock_record(s, ledger):
+    """Newest stock-ledger record at least one month before the snapshot, or None (no ledger / a load to an earlier date)."""
+    try:
+        now = actions_economy._month_index(s.date)
+    except (AttributeError, ValueError, TypeError):
+        return None
+    for rec in reversed(ledger or []):
+        try:
+            if 1 <= now - actions_economy._month_index(rec['date']):
+                return rec
+        except (KeyError, ValueError, TypeError):
+            continue
+    return None
+
+
+def cap_forecast(s, st=None, ledger=None) -> list:
     """Per stockpiled resource with a positive monthly net (monthly trades included): stock, estimated cap, net and months
     until the stock reaches the cap. Forward-looking twin of capped_resources, with no 'full for 90 days' delay
-    (minister 2489.02: alloys sat at the 35k cap for six months during a 6-month background wait)."""
+    (minister 2489.02: alloys sat at the 35k cap for six months during a 6-month background wait).
+    at_cap means the stock is at / over the estimate, or the stock ledger shows it stopped rising (then the stock is the real
+    cap); a stock that is still rising is never at_cap below the estimate (minister 2490.02: alloys 33517 -> 34524 at +335/mo
+    showed AT CAP under the old 95% band)."""
     if st is None:
         st = actions_economy.economy_state(s)
+    if ledger is None:
+        ledger = actions_economy._load_ledger()
+    prior = _prior_stock_record(s, ledger)
+    prior_stock = (prior or {}).get('stock') if isinstance((prior or {}).get('stock'), dict) else None
     rows = []
     for r, cap in sorted(_resource_caps(s).items()):
         have = _f_float(st['stock'].get(r, 0.0))
         net = _f_float(st['net'].get(r, 0.0)) + _f_float(st['monthly_trades_effect'].get(r, 0.0))
         if cap <= 0 or net <= 0:
             continue
-        # a stock sitting on a round 5000 above the estimate's 95% mark is the real cap (see capped_resources)
-        at_round = have >= 10000 and abs(have - round(have / 5000) * 5000) < 0.5
-        if at_round and have < 0.95 * cap:
+        before = None if prior_stock is None or r not in prior_stock else _f_float(prior_stock[r])
+        rising = before is not None and have > before + 1
+        stalled = before is not None and abs(have - before) <= 1
+        # a stock parked on a round 5000 is the real cap (see capped_resources) - unless the ledger shows it still rising
+        at_round = have >= 10000 and abs(have - round(have / 5000) * 5000) < 0.5 and not rising
+        if (at_round or (stalled and have >= CAP_STALL_SHARE * cap)) and have < cap:
             cap = have
-        at_cap = have >= 0.95 * cap or at_round
+        at_cap = have >= cap - 0.5
         rows.append({'resource': r, 'stock': round(have), 'cap_estimate': round(cap), 'net_per_month': round(net, 1),
                      'at_cap': at_cap, 'months_to_cap': 0.0 if at_cap else round(max(cap - have, 0.0) / net, 1)})
     return rows
@@ -421,7 +449,8 @@ def _stockpile_caps(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     rows = sorted(cap_forecast(s), key=lambda x: x['months_to_cap'])
     return {'snapshot_date': s.date, 'resources': rows,
-            'note': 'caps are estimates; at_cap = within 5% of the estimate or parked on a round 5000'}
+            'note': 'caps are estimates; at_cap = stock at / over the estimate, or stopped rising since last month '
+                    '(stock ledger) above 80% of it or on a round 5000 - then the stock is taken as the real cap'}
 
 
 LEADER_AGE_WARN_YEARS = 5  # warn this many years before the define age where leader death chances start rising

@@ -3507,3 +3507,11 @@ here is verified in game yet.
 - repair_gap / war_map REPAIR now trust a repair_fleet_order with can_reach != no (no REPAIR line); can_reach = no
   is flagged. repair_status rows carry `game_repair_order` and `docked_at_other_starbase`.
 - TODO(RE): does repair_fleet_order clear itself once the fleet is fully repaired? It is assumed to.
+
+### 2026-12-24 assign_envoy mission names (minister 2454)
+- Report: `assign_envoy {leader_id 67109186, country_id 33554459, mission improve_relations}` "printed nothing", envoy still idle.
+  Verified: the bridge log has no `assign_leader 67109186` line at all, so no order reached the game. `improve_relations`
+  (the save's assignment name that list_envoys prints) was not a valid mission and the call raised before the pipe.
+- Fix (d6e49ff): the save's names are aliases (improve_relations / harm_relations / spy_networks / first_contact_system),
+  case-insensitive; a bad mission or a missing country says "no order was sent"; improve / harm / recall results carry
+  `order` and `state` (as ordered, list_envoys shows it from the next snapshot / refused). Unit-tested only, not live.

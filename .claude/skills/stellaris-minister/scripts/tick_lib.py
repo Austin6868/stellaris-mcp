@@ -280,6 +280,12 @@ def _cap_text(x) -> str:
     return head + (' AT CAP - income wasted' if x.get('at_cap') else f" reaches the cap in ~{x['months_to_cap']:g} months")
 
 
+def near_cap_text(data) -> str:
+    """'trade: 70000/70000 CAPPED; alloys: 33000/35000' from stockpile_caps near_cap (stocks at >= 90% of the cap)."""
+    return '; '.join(f"{x['resource']}: {x['stock']}/{x['cap_estimate']}" + (' CAPPED' if x.get('capped') else '')
+                     for x in _g(data, 'caps').get('near_cap', []) or [])
+
+
 def _stock12(data) -> list[dict]:
     return _g(data, 'growth').get('empire', {}).get('stockpile_over_12_months_income', []) or []
 
@@ -430,6 +436,9 @@ def _economy(data) -> list[str]:
     if 'caps' in data:
         ca = caps_ahead(data)
         L.append(f"CAP AHEAD (<= {CAP_AHEAD_MONTHS} mo, sell / spend before the wait): {'; '.join(_cap_text(x) for x in ca) or 'none'}")
+        nc = near_cap_text(data)
+        if nc:
+            L.append(f"STOCK CAPS (a market trade into a capped stock is lost): {nc}")
     d = _g(data, 'deficits')
     if d.get('total_trade_per_month'):
         top = [(q['planet'], q['trade_per_month'], max(q['resources'], key=q['resources'].get)) for q in d.get('by_planet', [])[:4]]

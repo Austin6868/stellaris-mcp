@@ -168,7 +168,7 @@ def trade_order_prices(ctx, s) -> list:
     for o in actions_market._monthly_trades(s)[0]:
         oid, r, side, amt = str(o['id']), o['resource'], o['side'], o['amount'] or 0.0
         try:
-            m = actions_market._market(ctx, r, 1, side=side, dry_run=True)
+            m = actions_market._market_trade(ctx, r, 1, side=side, dry_run=True)
         except Exception:  # noqa: BLE001
             m = {}
         unit = m.get('trade_per_unit') if m.get('ok') else None
@@ -409,6 +409,50 @@ def _prior_stock_record(s, ledger):
     return None
 
 
+def _effective_cap(have: float, cap: float, before) -> float:
+    """The estimated cap, lowered to the stock when the stock shows it is the real cap: parked on a round 5000 (unless the
+    ledger shows it still rising) or stopped rising above CAP_STALL_SHARE of the estimate (see cap_forecast)."""
+    rising = before is not None and have > before + 1
+    stalled = before is not None and abs(have - before) <= 1
+    at_round = have >= 10000 and abs(have - round(have / 5000) * 5000) < 0.5 and not rising
+    if (at_round or (stalled and have >= CAP_STALL_SHARE * cap)) and have < cap:
+        return have
+    return cap
+
+
+def cap_estimates(s, st=None, ledger=None) -> dict:
+    """{resource: (stock, effective cap estimate)} for every resource with a cap, whatever its monthly net (market checks:
+    a one-off trade overflows a cap even when the stock is falling)."""
+    if st is None:
+        st = actions_economy.economy_state(s)
+    if ledger is None:
+        ledger = actions_economy._load_ledger()
+    prior = _prior_stock_record(s, ledger)
+    prior_stock = (prior or {}).get('stock') if isinstance((prior or {}).get('stock'), dict) else None
+    out = {}
+    for r, cap in _resource_caps(s).items():
+        if cap <= 0:
+            continue
+        have = _f_float(st['stock'].get(r, 0.0))
+        before = None if prior_stock is None or r not in prior_stock else _f_float(prior_stock[r])
+        out[r] = (have, _effective_cap(have, cap, before))
+    return out
+
+
+CAP_NEAR_SHARE = 0.9  # stockpile_caps 'near_cap': stocks at or above this share of the cap (tick STOCK CAPS line)
+
+
+def near_caps(caps: dict) -> list:
+    """[{resource, stock, cap_estimate, share, capped}] for stocks at >= CAP_NEAR_SHARE of their cap, whatever the net
+    (minister 2525.09: trade sat at 70000/70000 and a 9,354-trade sale was wasted; the tick showed no cap for trade)."""
+    rows = []
+    for r, (have, cap) in sorted(caps.items()):
+        if cap > 0 and have >= CAP_NEAR_SHARE * cap:
+            rows.append({'resource': r, 'stock': round(have), 'cap_estimate': round(cap), 'share': round(have / cap, 3),
+                         'capped': have >= cap - 0.5})
+    return sorted(rows, key=lambda x: -x['share'])
+
+
 def cap_forecast(s, st=None, ledger=None) -> list:
     """Per stockpiled resource with a positive monthly net (monthly trades included): stock, estimated cap, net and months
     until the stock reaches the cap. Forward-looking twin of capped_resources, with no 'full for 90 days' delay
@@ -418,23 +462,12 @@ def cap_forecast(s, st=None, ledger=None) -> list:
     showed AT CAP under the old 95% band)."""
     if st is None:
         st = actions_economy.economy_state(s)
-    if ledger is None:
-        ledger = actions_economy._load_ledger()
-    prior = _prior_stock_record(s, ledger)
-    prior_stock = (prior or {}).get('stock') if isinstance((prior or {}).get('stock'), dict) else None
     rows = []
-    for r, cap in sorted(_resource_caps(s).items()):
-        have = _f_float(st['stock'].get(r, 0.0))
+    # a stock parked on a round 5000 is the real cap (see capped_resources) - unless the ledger shows it still rising
+    for r, (have, cap) in sorted(cap_estimates(s, st, ledger).items()):
         net = _f_float(st['net'].get(r, 0.0)) + _f_float(st['monthly_trades_effect'].get(r, 0.0))
-        if cap <= 0 or net <= 0:
+        if net <= 0:
             continue
-        before = None if prior_stock is None or r not in prior_stock else _f_float(prior_stock[r])
-        rising = before is not None and have > before + 1
-        stalled = before is not None and abs(have - before) <= 1
-        # a stock parked on a round 5000 is the real cap (see capped_resources) - unless the ledger shows it still rising
-        at_round = have >= 10000 and abs(have - round(have / 5000) * 5000) < 0.5 and not rising
-        if (at_round or (stalled and have >= CAP_STALL_SHARE * cap)) and have < cap:
-            cap = have
         at_cap = have >= cap - 0.5
         rows.append({'resource': r, 'stock': round(have), 'cap_estimate': round(cap), 'net_per_month': round(net, 1),
                      'at_cap': at_cap, 'months_to_cap': 0.0 if at_cap else round(max(cap - have, 0.0) / net, 1)})
@@ -447,10 +480,14 @@ def cap_forecast(s, st=None, ledger=None) -> list:
         params={'max_age_s': 'max snapshot age in seconds, default 60'})
 def _stockpile_caps(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
-    rows = sorted(cap_forecast(s), key=lambda x: x['months_to_cap'])
-    return {'snapshot_date': s.date, 'resources': rows,
+    st = actions_economy.economy_state(s)
+    ledger = actions_economy._load_ledger()
+    rows = sorted(cap_forecast(s, st, ledger), key=lambda x: x['months_to_cap'])
+    return {'snapshot_date': s.date, 'resources': rows, 'near_cap': near_caps(cap_estimates(s, st, ledger)),
             'note': 'caps are estimates; at_cap = stock at / over the estimate, or stopped rising since last month '
-                    '(stock ledger) above 80% of it or on a round 5000 - then the stock is taken as the real cap'}
+                    '(stock ledger) above 80% of it or on a round 5000 - then the stock is taken as the real cap. '
+                    f'near_cap = every stock at >= {CAP_NEAR_SHARE:.0%} of its cap whatever the net: a one-off market trade '
+                    'into a capped stock is lost (market checks it)'}
 
 
 LEADER_AGE_WARN_YEARS = 5  # warn this many years before the define age where leader death chances start rising

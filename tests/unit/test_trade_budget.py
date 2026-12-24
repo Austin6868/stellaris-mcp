@@ -55,7 +55,7 @@ def test_unpriced_buy_is_quoted_from_the_market(tmp_path, monkeypatch):
     def fake(ctx, r, n, side, dry_run):
         calls.append((r, side))
         return {'ok': True, 'trade_per_unit': 9.0}
-    monkeypatch.setattr(actions_market, '_market', fake)
+    monkeypatch.setattr(actions_market, '_market_trade', fake)
     b = actions_market.monthly_buy_budget(mt._Snap(), object())
     assert b['unpriced_ids'] == [] and 6 in b['market_quoted_ids'] and ('consumer_goods', 'buy') in calls
     assert b['buys_cost_est'] == pytest.approx(60 + 20 + 20 + 45, abs=0.2) and b['short'] is True
@@ -63,7 +63,7 @@ def test_unpriced_buy_is_quoted_from_the_market(tmp_path, monkeypatch):
 
 def test_unpriced_buy_never_reports_short_false(tmp_path, monkeypatch):
     _prices(tmp_path, monkeypatch, {'1': 2.0, '4': 1.0, '5': 1.0})
-    monkeypatch.setattr(actions_market, '_market', lambda *a, **k: {'ok': False})
+    monkeypatch.setattr(actions_market, '_market_trade', lambda *a, **k: {'ok': False})
     b = actions_market.monthly_buy_budget(mt._Snap(), object())
     assert b['unpriced_ids'] == [6] and b['short'] is None
     assert 'order(s) 6 unpriced - budget incomplete' in b['note']

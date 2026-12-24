@@ -64,7 +64,7 @@ def test_alerts_record_the_latest_quote_and_keep_the_first(tmp_path, monkeypatch
     p = _rec(tmp_path, monkeypatch, {'6': {'date': '2200.01.01', 'unit': 0.5}})
     monkeypatch.setattr(actions_market, '_monthly_trades',
                         lambda s: ([{'id': 6, 'side': 'buy', 'resource': 'consumer_goods', 'amount': 5.0}], 7))
-    monkeypatch.setattr(actions_market, '_market', lambda ctx, r, n, side, dry_run: {'ok': True, 'trade_per_unit': 3.0})
+    monkeypatch.setattr(actions_market, '_market_trade', lambda ctx, r, n, side, dry_run: {'ok': True, 'trade_per_unit': 3.0})
     rows = actions_alerts.trade_order_prices(None, mt._Snap())
     assert rows[0]['unit_first'] == 0.5 and rows[0]['unit_now'] == 3.0
     assert json.loads(p.read_text(encoding='utf-8'))['6'] == {'date': '2200.01.01', 'unit': 0.5, 'unit_last': 3.0,

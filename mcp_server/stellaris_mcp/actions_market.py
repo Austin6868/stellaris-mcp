@@ -21,12 +21,83 @@ _LOT_UNITS_VERIFIED = {'minerals': 100, 'alloys': 25, 'consumer_goods': 50}
         'lots = 手数，每手单位数因资源而异：minerals 100、alloys 25、consumer_goods 50（已核对）；energy / food 记录是 100 但未逐一核对；'
         '其它资源 unverified——先 dry_run 看返回的 units / units_per_lot。'
         'dry_run=true 只问游戏能不能成交（不花钱）。'
-        '返回 units（实际成交单位数）、trade_cost / trade_gain（含 30% 手续费，卖出实得可能向下取整）和 trade_per_unit；价格随每次买卖浮动',
+        '返回 units（实际成交单位数）、trade_cost / trade_gain（含 30% 手续费，卖出实得可能向下取整）和 trade_per_unit；价格随每次买卖浮动。'
+        'Stockpile cap check: cap_check gives the receiving stock (trade for a sell, the resource for a buy), its estimated cap, '
+        'the stock after the trade and the overflow the game would throw away; cap_warning when overflow > 0 (with '
+        'lots_that_fit). A real trade that overflows is refused unless allow_over_cap=true',
         params={'resource': 'minerals / food / energy / alloys / consumer_goods …',
                 'lots': '手数（1～1000）；1 lot = minerals 100 / alloys 25 / consumer_goods 50 units (energy / food 100 per notes, '
                         'others unverified: dry_run first and read units)',
-                'side': 'buy 或 sell', 'dry_run': '只检查，默认 false'})
-def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) -> dict:
+                'side': 'buy 或 sell', 'dry_run': '只检查，默认 false',
+                'allow_over_cap': 'trade even though the receiving stock would pass its estimated cap (the overflow is lost); '
+                                  'default false'})
+def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False, allow_over_cap: bool = False) -> dict:
+    side = str(side).lower()
+    if side not in ('buy', 'sell'):
+        raise ValueError('side 只能是 buy / sell')
+    quote = _market_trade(ctx, resource, lots, side, True) if not dry_run else None
+    if quote is not None:
+        check = _market_cap_guard(ctx, resource, side, int(lots), quote)
+        if check.get('overflow', 0) > CAP_OVERFLOW_TOL and not allow_over_cap:
+            raise ValueError(check['cap_warning'] + ' - not traded. Trade lots_that_fit, spend the stock first, or pass '
+                                                    'allow_over_cap=true to trade anyway')
+    res = _market_trade(ctx, resource, lots, side, dry_run)
+    if quote is None:
+        check = _market_cap_guard(ctx, resource, side, int(lots), res)
+    res['cap_check'] = {k: v for k, v in check.items() if k != 'cap_warning'}
+    if check.get('cap_warning'):
+        res['cap_warning'] = check['cap_warning'] + (' (traded anyway: allow_over_cap)' if not dry_run else '')
+    return res
+
+
+CAP_OVERFLOW_TOL = 0.5
+
+
+def market_cap_check(resource: str, side: str, lots: int, quote: dict, stock: float, cap: float) -> dict:
+    """Does the trade push the receiving stock over its cap? A sell adds trade_gain to trade, a buy adds `units` of the
+    resource. The game drops what passes the cap without a word (minister 2525.09: 65,834 trade + a 9,354 gain left exactly
+    70,000; an earlier 15.8k sale lost ~11k). A stock above the estimate means some cap source is not modelled: no warning then.
+    lots_that_fit: buy = exact (fixed units per lot); sell = room / the average gain per lot of this quote, approximate (fewer
+    lots sell at a slightly better average price) - dry-run that number before trading."""
+    recv = 'trade' if side == 'sell' else str(resource)
+    adds = quote.get('trade_gain') if side == 'sell' else quote.get('units')
+    out = {'receives': recv, 'stock': round(stock, 1), 'cap_estimate': round(cap, 1)}
+    if adds is None:
+        out['note'] = 'the quote gave no amount: cap not checked'
+        return out
+    adds = float(adds)
+    out.update(adds=round(adds, 1), after=round(stock + adds, 1))
+    if stock > cap + CAP_OVERFLOW_TOL:
+        out['note'] = f'{recv} {stock:.0f} is above the estimated cap {cap:.0f}: the real cap is unknown, not checked'
+        return out
+    over = max(0.0, stock + adds - cap)
+    out['overflow'] = round(over, 1)
+    if over > CAP_OVERFLOW_TOL:
+        room = max(0.0, cap - stock)
+        per_lot = adds / lots if lots else 0.0
+        fit = int(room // per_lot) if per_lot > 0 else 0
+        out['lots_that_fit'] = fit
+        out['cap_warning'] = (f'{recv} {stock:.0f} + {adds:.0f} = {stock + adds:.0f} passes the cap ~{cap:.0f}: ~{over:.0f} '
+                              f'{recv} would be lost; {fit} lot(s) fit' + (' (approximate: dry-run it)' if side == 'sell' else ''))
+    return out
+
+
+def _market_cap_guard(ctx, resource: str, side: str, lots: int, quote: dict) -> dict:
+    """market_cap_check against the snapshot (60 s; a write marks it stale, so the stock after a trade is fresh)."""
+    from . import actions_alerts
+    recv = 'trade' if side == 'sell' else str(resource)
+    try:
+        caps = actions_alerts.cap_estimates(ctx.snapshot(60))
+    except Exception as e:  # noqa: BLE001
+        return {'receives': recv, 'note': f'cap not checked: {type(e).__name__}: {e}'}
+    if recv not in caps:
+        return {'receives': recv, 'note': f'no stockpile cap known for {recv}'}
+    stock, cap = caps[recv]
+    return market_cap_check(resource, side, lots, quote, stock, cap)
+
+
+def _market_trade(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) -> dict:
+    """One market command (or its dry run) and the parsed quote; no cap check (internal quotes: price curves, budgets)."""
     side = str(side).lower()
     if side not in ('buy', 'sell'):
         raise ValueError('side 只能是 buy / sell')
@@ -299,7 +370,7 @@ def monthly_buy_budget(s, ctx=None, trades=None) -> dict:
         unit, _, stale = _order_unit(prices.get(str(t['id'])), s.date)
         if not unit and ctx is not None and t['side'] in ('buy', 'sell'):
             try:
-                q = _market(ctx, t['resource'], 1, side=t['side'], dry_run=True)
+                q = _market_trade(ctx, t['resource'], 1, side=t['side'], dry_run=True)
                 unit, stale = (q.get('trade_per_unit') if q.get('ok') else None), False
             except Exception:  # noqa: BLE001
                 unit = None
@@ -498,7 +569,7 @@ def _cost_curve(ctx, resource: str, steps: int = 30) -> list:
     """[(units, trade cost)] from whole-order market dry-runs (fee and the order's own price push included), on a grid up to
     MONTHLY_MAX_UNITS. Stops at the first refused or non-increasing quote: a dry-run above our trade stock is refused or
     capped (2497.01: energy 300 / 400 lots quoted the same 17,250), so the curve only reaches what we can pay today."""
-    one = _market(ctx, resource, 1, side='buy', dry_run=True)
+    one = _market_trade(ctx, resource, 1, side='buy', dry_run=True)
     lot = one.get('units')
     if not one.get('ok') or not lot:
         return []
@@ -506,7 +577,7 @@ def _cost_curve(ctx, resource: str, steps: int = 30) -> list:
     grid = sorted({max(1, round(max_lots * (i + 1) / steps)) for i in range(steps)})
     out, prev = [], 0.0
     for n in grid:
-        m = _market(ctx, resource, n, side='buy', dry_run=True)
+        m = _market_trade(ctx, resource, n, side='buy', dry_run=True)
         cost = m.get('trade_cost')
         if not m.get('ok') or cost is None or cost <= prev:
             break

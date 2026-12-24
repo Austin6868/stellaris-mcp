@@ -75,7 +75,7 @@ def _quotes(ctx, resources) -> dict:
         q = {}
         for side in ('buy', 'sell'):
             try:
-                m = actions_market._market(ctx, r, 1, side=side, dry_run=True)
+                m = actions_market._market_trade(ctx, r, 1, side=side, dry_run=True)
                 q[side] = m.get('trade_per_unit') if m.get('ok') else None
             except Exception:  # noqa: BLE001
                 q[side] = None

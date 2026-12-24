@@ -3721,3 +3721,15 @@ All unit-tested only; no live hit yet.
   undated entries with the snapshot date (saved), so the 14-day stale / 30-day expiry runs without war_loop; war_loop
   runs enforce_merge_moves_live once at start too. Unit-tested only.
 - Checked: war_loop stops on ALERT HOLD BROKEN (war_map `alerts` list, end-of-step stop).
+
+## 2026-12-24 minister 2470.02.28: invasion "never landed" while the transport was still on its way
+- False positive: invasions.json marked Euterpe 658 never_landed 60 days after land_armies, while TF22 184551885 still had an
+  orbit_planet_order on 658 with a land_armies_order queued (fleet `order` block), was charging a jump, path.date 2470.03.30.
+- Fix (actions_war.update_invasions): before never_landed / unknown, `_invasion_still_under_way` looks through our owned fleets
+  for an orbit_planet_order or land_armies_order on the planet (current_order tree and the queued `order` block; target
+  orbitable.planet or planet). Such a fleet keeps the entry pending until INVASION_LATE_DAYS (30) past its
+  movement_manager.path.date (no date = keeps it), capped at INVASION_ORDER_MAX_DAYS (180) after the landing was recorded.
+  The never_landed text now says no fleet has such an order due. Unit-tested only (test_invasion_third_party.py).
+- Data point (no change): 727's orbit_planet_order on Euterpe 658 dropped for a 5th time, roughly every 1-2 months, with no
+  order from us. war_map HOLD BROKEN and NOT BOMBARDING caught it live each time. Cause not established (static-only guess:
+  the game clears orbit orders when the bombardment target changes state).

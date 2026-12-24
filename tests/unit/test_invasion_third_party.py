@@ -189,3 +189,43 @@ def test_third_party_in_a_ground_battle_with_the_owner_and_retreating_is_shown()
     assert r['fighting'] == 2 and r['retreating'] == 1 and r['retreat_by'] == '2349.07.29'
     w = actions_war.third_party_warning(s, 42)
     assert 'in a ground battle with the owner' in w and 'retreating by 2349.07.29' in w
+
+
+def _with_fleet(s, fleet):
+    s.gs.data['country']['0']['fleets_manager'] = {'owned_fleets': [{'fleet': '50'}]}
+    s.gs.data['fleet'] = {'50': fleet}
+    return s
+
+
+def _landing(date='2348.05.10'):
+    s0 = _snap({}, date=date)
+    return {'42': actions_war._invasion_entry(s0, 42, s0._section('planets')['planet']['42'], 'land_armies')}
+
+
+def test_transport_still_on_its_way_with_orbit_and_land_order_keeps_the_landing_pending():
+    # minister 2470.02: TF22 charging a jump, orbit_planet_order on Euterpe with land_armies_order queued, arrives in a month
+    tf = {'ship_class': 'shipclass_transport',
+          'current_order': {'orbit_planet_order': {'orbitable': {'planet': 42}, 'star': {'planet': 41}}},
+          'order': {'land_armies_order': {'order_id': 7, 'planet': 42}},
+          'movement_manager': {'state': 'move_wind_up', 'path': {'date': '2348.09.10'}}}
+    e = actions_war.update_invasions(_with_fleet(_snap({}, date='2348.08.15'), tf), _landing(), [], {'7'})['42']
+    assert 'result' not in e
+    # 30+ days past its arrival with the planet unchanged: the landing really never happened
+    e = actions_war.update_invasions(_with_fleet(_snap({}, date='2348.10.20'), tf), _landing(), [], {'7'})['42']
+    assert e['result'] == 'never_landed' and 'orbit / land_armies order' in actions_war.invasion_outcome_text(e)
+
+
+def test_queued_land_order_alone_or_an_orbit_without_a_date_counts_and_other_planets_do_not():
+    only_queued = {'current_order': {'move_to_system_point_order': {'coordinate': {'origin': '7'}}},
+                   'order': {'land_armies_order': [{'order_id': 3, 'planet': 99}, {'order_id': 4, 'planet': 42}]}}
+    assert 'result' not in actions_war.update_invasions(_with_fleet(_snap({}, date='2348.08.15'), only_queued),
+                                                        _landing(), [], {'7'})['42']
+    orbiting = {'current_order': {'orbit_planet_order': {'orbitable': {'planet': 42}}}, 'movement_manager': {'state': 'move_idle'}}
+    assert 'result' not in actions_war.update_invasions(_with_fleet(_snap({}, date='2348.08.15'), orbiting),
+                                                        _landing(), [], {'7'})['42']
+    # bounded: an order sitting there forever does not keep it pending past INVASION_ORDER_MAX_DAYS
+    assert actions_war.update_invasions(_with_fleet(_snap({}, date='2349.01.15'), orbiting),
+                                        _landing(), [], {'7'})['42']['result'] == 'never_landed'
+    elsewhere = {'current_order': {'orbit_planet_order': {'orbitable': {'planet': 99}}}}
+    assert actions_war.update_invasions(_with_fleet(_snap({}, date='2348.08.15'), elsewhere),
+                                        _landing(), [], {'7'})['42']['result'] == 'never_landed'

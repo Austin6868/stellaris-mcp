@@ -2716,6 +2716,54 @@ def _invasion_entry(s, pid, pl, how) -> dict:
             'started': s.date, 'how': how, 'fought': False}
 
 
+INVASION_LATE_DAYS = 30  # a fleet with an orbit / land order on the planet keeps the invasion pending until this long past its arrival
+INVASION_ORDER_MAX_DAYS = 3 * INVASION_PENDING_DAYS  # ... and never longer than this after the landing was recorded (no arrival date)
+
+
+def _planet_order_targets(order) -> set:
+    """Planet ids of every orbit_planet_order / land_armies_order in an order tree (orders nest through sub_order; the
+    queued `order` block holds one key per kind, repeats as a list). Target: orbitable.planet or planet."""
+    out, stack = set(), [order]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, list):
+            stack.extend(o)
+            continue
+        if not isinstance(o, dict):
+            continue
+        for k, v in o.items():
+            if k in ('orbit_planet_order', 'land_armies_order'):
+                for n in (v if isinstance(v, list) else [v]):
+                    if not isinstance(n, dict):
+                        continue
+                    orb = n.get('orbitable')
+                    p = orb.get('planet') if isinstance(orb, dict) else None
+                    if p is None and not isinstance(n.get('planet'), (dict, list)):
+                        p = n.get('planet')
+                    if p is not None:
+                        out.add(str(p))
+            if isinstance(v, (dict, list)):
+                stack.append(v)
+    return out
+
+
+def _invasion_still_under_way(s, planet_id, now) -> bool:
+    """True when one of our fleets still has an orbit_planet_order or land_armies_order on the planet (current or queued) and
+    is not more than INVASION_LATE_DAYS past its arrival date (movement_manager.path.date; no date = counted from today)."""
+    F = s._section('fleet') or {}
+    _, mc = s.country(str(s.player_country_id()))
+    for x in _as_list_any(((mc or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        f = F.get(str(x.get('fleet')) if isinstance(x, dict) else None)
+        if not isinstance(f, dict):
+            continue
+        if str(planet_id) not in (_planet_order_targets(f.get('current_order')) | _planet_order_targets(f.get('order'))):
+            continue
+        arr = ((f.get('movement_manager') or {}).get('path') or {}).get('date')
+        if not arr or now - _date_days(arr) <= INVASION_LATE_DAYS:
+            return True
+    return False
+
+
 def update_invasions(s, tracked: dict, battles: list, vision: set) -> dict:
     """Pure: tracked invasions {planet_id: entry} updated from snapshot s and the current battles (ground_combat_status rows).
     A tracked planet with no battle any more gets result / ended: won (owner or controller is us), went_to_other (controller
@@ -2760,6 +2808,8 @@ def update_invasions(s, tracked: dict, battles: list, vision: set) -> dict:
         elif seen and e.get('fought'):
             res = 'failed'
         elif now - _date_days(e.get('last_seen') or e['started']) > INVASION_PENDING_DAYS:
+            if now - _date_days(e['started']) <= INVASION_ORDER_MAX_DAYS and _invasion_still_under_way(s, k, now):
+                continue  # minister 2470.02: TF22 still on its way with orbit + land_armies on Euterpe, arrives 2470.03.30
             res = 'unknown' if not seen else ('failed' if e.get('fought') else 'never_landed')
         else:
             continue
@@ -2781,7 +2831,8 @@ def invasion_outcome_text(e: dict) -> str:
     if r == 'failed':
         return f"invasion of {p} FAILED: our armies are gone, {e.get('controller_after_name') or e.get('owner_after_name')} still holds it"
     if r == 'never_landed':
-        return f"landing on {p} never happened ({INVASION_PENDING_DAYS} days after land_armies): transport lost or order dropped?"
+        return (f"landing on {p} never happened ({INVASION_PENDING_DAYS}+ days after land_armies) and no fleet of ours has an "
+                f"orbit / land_armies order on it due within {INVASION_LATE_DAYS} days: transport lost or order dropped?")
     return f"invasion of {p}: outcome unknown (system out of sight); owner {e.get('owner_after_name')}"
 
 

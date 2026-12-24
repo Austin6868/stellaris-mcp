@@ -3811,3 +3811,6 @@ All unit-tested only; no live hit yet.
   next to "no way to reach". Likely cause: the ship was moving or on another order at .05, which fits path (b) (the fleet's
   pathing at that moment) better than (a). Not proven: no save was compared. The tool check was renamed
   `location_for_our_empire` -> `not_borders`; its hint is now "retry when the ship is idle".
+
+## 2026-12-24 dangerous research guard (minister 2480.08)
+Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_drive_1 ran to 75%). get_research now marks dangerous rows (from common/technology is_dangerous via _tech_defs) and lists dangerous_now [{area, tech, position, auto_research, progress_pct}]; tick WARN + alert, watchlist kind dangerous_research, set/switch_research refuse without allow_dangerous. Verified live 2481.04.02: the jump drive option carries dangerous:true.

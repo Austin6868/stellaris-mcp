@@ -3948,11 +3948,41 @@ def _active_holds(holds: dict, date: str) -> dict:
 WAR_MAP_HOLD_BROKEN_REALERT_DAYS = 30
 
 
+HOLD_KINDS = ('park', 'bombard')
+
+
+def _hold_system_planets(s, hs) -> set:
+    return {str(x) for x in _as_list_any(((s._section('galactic_object') or {}).get(str(hs)) or {}).get('planet'))}
+
+
+def _enemy_colonies_in(s, planets) -> set:
+    """Planets of `planets` that are colonies of a country we are at war with."""
+    from . import actions_fleets
+    enemies = {str(x) for x in (actions_fleets._at_war_with(s) or ())}
+    P = (s._section('planets') or {}).get('planet') or {}
+    return {pid for pid in planets if isinstance(P.get(pid), dict) and P[pid].get('colony') is not None
+            and str(P[pid].get('owner')) in enemies}
+
+
+def hold_kind(s, f, hold) -> str:
+    """'park' (sits there on purpose: only leaving the hold system breaks it), 'bombard' (an orbit order keeps it there) or
+    'transport' (held transports wait for a bombardment). Stored kind wins; an older hold without one is a park when its
+    system has no enemy colony (minister 2470.07: federation fleets parked at home got HOLD BROKEN for having no orbit)."""
+    k = str((hold or {}).get('kind') or '')
+    if k in HOLD_KINDS:
+        return k
+    hs = str((hold or {}).get('system_id') or '')
+    if not _enemy_colonies_in(s, _hold_system_planets(s, hs)):
+        return 'park'
+    return 'transport' if isinstance(f, dict) and f.get('ship_class') == 'shipclass_transport' else 'bombard'
+
+
 def hold_broken(s, f, hold) -> str | None:
     """Why an active fleet_hold no longer holds the fleet in place, or None (minister 2468: a fleet held "bombarding" had
     lost its orbit order and the hold kept every alert about it quiet). Broken: the fleet is neither at nor heading to the
-    hold's system, or it is there without an orbit_planet_order on a planet of that system (an orbit order is what keeps a
-    fleet - and a bombardment - in place). A hold with no system_id (older entries) is never broken here."""
+    hold's system, or (kind bombard) it is there without an orbit_planet_order on a planet of that system (an orbit order is
+    what keeps a fleet - and a bombardment - in place). A park hold breaks only by leaving its system (hold_kind). A hold
+    with no system_id (older entries) is never broken here."""
     from . import actions_alerts
     hs = str((hold or {}).get('system_id') or '')
     if not hs or hs == 'None' or not isinstance(f, dict):
@@ -3963,18 +3993,18 @@ def hold_broken(s, f, hold) -> str | None:
         if str(dest) == hs or _fleet_in_combat(f, s._section('fleet') or {}):
             return None
         return f"left its hold system {s._system_name(hs) or hs} (order {order or 'none'})"
-    planets = {str(x) for x in _as_list_any(((s._section('galactic_object') or {}).get(hs) or {}).get('planet'))}
-    if f.get('ship_class') != 'shipclass_transport':
+    kind = hold_kind(s, f, hold)
+    if kind == 'park':
+        return None
+    planets = _hold_system_planets(s, hs)
+    if kind == 'bombard' and f.get('ship_class') != 'shipclass_transport':
         if actions_alerts.bombard_order_planets(f.get('current_order')) & planets:
             return None
         return f"order {order or 'none'}, no orbit_planet_order on a planet here"
     # minister 2468.09: transports held "until 727's bombardment drops the defenders" stay put by themselves; their hold is
     # broken when no warfleet of ours keeps an orbit_planet_order on an enemy colony of the hold system (the bombardment stopped)
-    from . import actions_fleets
-    enemies = {str(x) for x in (actions_fleets._at_war_with(s) or ())}
     P = (s._section('planets') or {}).get('planet') or {}
-    colonies = {pid for pid in planets if isinstance(P.get(pid), dict) and P[pid].get('colony') is not None
-                and str(P[pid].get('owner')) in enemies}
+    colonies = _enemy_colonies_in(s, planets)
     if not colonies:
         return None
     F = s._section('fleet') or {}
@@ -5298,8 +5328,11 @@ def _war_map(ctx, max_age_s: float = 60) -> dict:
         'the game is not changed. reason and until_date (game date YYYY.MM.DD) are both required; remove=true clears it',
         params={'fleet_id': 'our fleet id', 'reason': 'why it sits there (shown in fleet_roster)',
                 'until_date': 'game date the hold ends, e.g. 2460.01.01 (an expired hold no longer counts)',
-                'remove': 'true = clear the hold'})
-def _fleet_hold(ctx, fleet_id, reason: str = '', until_date: str = '', remove: bool = False) -> dict:
+                'remove': 'true = clear the hold',
+                'kind': 'park = parked on purpose, only leaving the system breaks the hold; bombard = the hold needs an '
+                        'orbit_planet_order on a planet here (HOLD BROKEN when it drops). Default: bombard when the fleet '
+                        'has such an orbit order now, else park'})
+def _fleet_hold(ctx, fleet_id, reason: str = '', until_date: str = '', remove: bool = False, kind: str = '') -> dict:
     import json
     import re
     fid = str(int(fleet_id))
@@ -5320,9 +5353,16 @@ def _fleet_hold(ctx, fleet_id, reason: str = '', until_date: str = '', remove: b
             raise ValueError(f'fleet {fid} is not one of ours')
         if _date_days(until_date) < _date_days(s.date):
             raise ValueError(f'until_date {until_date} is before the snapshot date {s.date}')
+        kind = str(kind or '').strip().lower()
+        if kind and kind not in HOLD_KINDS:
+            raise ValueError(f'kind must be one of {", ".join(HOLD_KINDS)} (or empty for the default)')
+        if not kind:
+            from . import actions_alerts
+            here = _hold_system_planets(s, _fleet_at(f))
+            kind = 'bombard' if actions_alerts.bombard_order_planets(f.get('current_order')) & here else 'park'
         old = H.get(fid)
         H[fid] = {'reason': str(reason).strip(), 'until_date': str(until_date), 'set_on': s.date,
-                  'system_id': _fleet_at(f)}
+                  'system_id': _fleet_at(f), 'kind': kind}
     p = _fleet_holds_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(H, ensure_ascii=False, indent=1), 'utf-8')

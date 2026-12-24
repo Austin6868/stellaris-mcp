@@ -171,8 +171,12 @@ def test_fleet_hold_needs_reason_and_date_and_our_fleet(local_files):
     with pytest.raises(ValueError, match='before the snapshot date'):
         actions_war._fleet_hold(ctx, 11, reason='x', until_date='2448.01.01')
     r = actions_war._fleet_hold(ctx, 11, reason='bombarding Sys1', until_date='2449.06.01')
-    assert r['hold'] == {'reason': 'bombarding Sys1', 'until_date': '2449.06.01', 'set_on': D0, 'system_id': '1'}
+    assert r['hold'] == {'reason': 'bombarding Sys1', 'until_date': '2449.06.01', 'set_on': D0, 'system_id': '1',
+                         'kind': 'park'}  # no orbit order on a planet here: parked
     assert json.loads((local_files / 'fleet_holds.json').read_text('utf-8'))['11']['reason'] == 'bombarding Sys1'
+    with pytest.raises(ValueError, match='kind must be'):
+        actions_war._fleet_hold(ctx, 11, reason='x', until_date='2449.06.01', kind='camp')
+    assert actions_war._fleet_hold(ctx, 11, reason='x', until_date='2449.06.01', kind='Bombard')['hold']['kind'] == 'bombard'
     assert actions_war._fleet_hold(ctx, 11, remove=True)['holds'] == 0
 
 

@@ -3748,3 +3748,14 @@ All unit-tested only; no live hit yet.
   {fleet_id, planet_id}. Unit-tested only.
 - Data point (no change): Tsunami's orbit order on Mullineux dropped within 42 days, and 727's orbit order dropped for the
   6th time. HOLD BROKEN and NOT BOMBARDING fired correctly.
+
+## 2026-12-24 fleet_hold kind park / bombard (minister 2470.07.22)
+- Gap: two federation fleets held "deliberately parked" at home (no orbit order ever) got ALERT HOLD BROKEN ("no
+  orbit_planet_order on a planet here") and, because a broken hold stops silencing, ALERT IDLE FLEET.
+- Fix: holds carry `kind`. `park` = sits there on purpose, broken only by leaving the hold system (not heading back, not in
+  combat). `bombard` = needs an orbit_planet_order on a planet of the hold system (the 2468 rule). fleet_hold `kind` param;
+  default at set time: bombard when the fleet has an orbit order on a planet of its system, else park. Older holds without a
+  kind (`hold_kind`): park when the hold system has no enemy colony, else bombard (transports: the 2468.09 rule).
+- Data point (minister, static observation only): Tsunami's orbit on Mullineux 560 (Sanopel 264), re-issued 2470.06.06, had
+  decayed to aggressive_stance by 2470.07.22 (~45 days), the same pattern as 727's orbit drops. Cause still unknown.
+- Unit-tested only; live hit owed on the next war_map with the two parked federation fleets.

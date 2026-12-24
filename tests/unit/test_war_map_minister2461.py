@@ -206,7 +206,7 @@ def test_claim_system_dry_run_gives_the_estimate_and_a_real_claim_reads_the_spen
 
 # --- minister 2468: HOLD BROKEN -----------------------------------------------------------------------------------------
 
-def hb_run(fl, hold_sys=6, order=None, memory=None, date=D0, reason='bombard Kamak'):
+def hb_run(fl, hold_sys=6, order=None, memory=None, date=D0, reason='bombard Kamak', kind=None):
     """nb_run's world, system 6 lists planets 60 / 61; fleet 11 held there."""
     if order is not None:
         fl['11']['current_order'] = order
@@ -226,7 +226,7 @@ def hb_run(fl, hold_sys=6, order=None, memory=None, date=D0, reason='bombard Kam
         return v
     s._section = sec
     s.date = date
-    held = {'11': {'reason': reason, 'until_date': '2460.01.01', 'system_id': str(hold_sys)}}
+    held = {'11': {'reason': reason, 'until_date': '2460.01.01', 'system_id': str(hold_sys), **({'kind': kind} if kind else {})}}
     return actions_war.war_map_of(s, {'wars': [{'war_id': '7'}], 'occupied_systems': []}, {}, memory, holds=held)
 
 
@@ -264,13 +264,55 @@ def test_hold_left_behind_is_broken_unless_heading_back(at_war):
 
 def test_fleet_roster_flags_a_broken_hold(at_war):
     s = snap({'11': fleet(6, 3000)})
-    held = {'11': {'reason': 'guard', 'until_date': '2460.01.01', 'system_id': '6'}}
+    held = {'11': {'reason': 'guard', 'until_date': '2460.01.01', 'system_id': '6', 'kind': 'bombard'}}
     r = actions_war.fleet_roster_of(s, holds=held)
     h = next(x for x in r['fleets'] if x['fleet_id'] == 11)['hold']
     assert h['active'] and 'no orbit_planet_order' in h['broken']
     # an older hold entry without system_id is never broken
     r = actions_war.fleet_roster_of(s, holds={'11': {'reason': 'guard', 'until_date': '2460.01.01'}})
     assert 'broken' not in next(x for x in r['fleets'] if x['fleet_id'] == 11)['hold']
+
+
+# --- minister 2470.07: parked holds -------------------------------------------------------------------------------------
+# federation fleets 50332321 / 134220014 were held "deliberately parked" at home, never had an orbit order, and got HOLD BROKEN
+# and IDLE FLEET. A park hold breaks only by leaving its system.
+
+def test_park_hold_without_orbit_is_kept_and_silences_idle(at_war):
+    m = hb_run({'11': fleet(6, 3000)}, kind='park', reason='federation fleet, deliberately parked')
+    assert hb_alerts(m) == []
+    later = hb_run({'11': fleet(6, 3000)}, kind='park', memory=m['_memory'], date='2449.06.01')
+    assert hb_alerts(later) == [] and idle_alerts(later) == []
+    # leaving the hold system still breaks a park hold
+    (a,) = hb_alerts(hb_run({'11': fleet(5, 3000)}, kind='park'))
+    assert 'left its hold system' in a
+
+
+def test_older_hold_without_kind_in_a_system_with_no_enemy_colony_is_a_park(at_war):
+    s = snap({'11': fleet(6, 3000)})  # system 6 has no enemy colony here
+    hold = {'reason': 'federation fleet, parked', 'until_date': '2460.01.01', 'system_id': '6'}
+    assert actions_war.hold_kind(s, s._section('fleet')['11'], hold) == 'park'
+    r = actions_war.fleet_roster_of(s, holds={'11': hold})
+    assert 'broken' not in next(x for x in r['fleets'] if x['fleet_id'] == 11)['hold']
+    # with an enemy colony there, an older hold still expects the orbit (minister 2468)
+    (a,) = hb_alerts(hb_run({'11': fleet(6, 3000)}))
+    assert 'no orbit_planet_order' in a
+
+
+def test_fleet_hold_default_kind_follows_the_orbit_order(at_war, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(actions_war, '_fleet_holds_path', lambda: tmp_path / 'fleet_holds.json')
+    s = snap({'11': dict(fleet(6, 3000), current_order=copy.deepcopy(ORBIT60))})
+    base = s._section
+
+    def sec(k):
+        v = base(k)
+        if k == 'galactic_object':
+            v = copy.deepcopy(v or {})
+            v.setdefault('6', {})['planet'] = [60, 61]
+        return v
+    s._section = sec
+    ctx = SimpleNamespace(snapshot=lambda *_a, **_k: s)
+    assert actions_war._fleet_hold(ctx, 11, reason='bombard', until_date='2460.01.01')['hold']['kind'] == 'bombard'
 
 
 # minister 2468.09: the held fleets were transports waiting for warfleet 727's bombardment of Nugaan II; 727 lost its orbit

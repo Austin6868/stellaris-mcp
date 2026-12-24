@@ -3584,3 +3584,16 @@ here is verified in game yet.
 - war_loop's normal exhaustion prints "LOOP ENDED - restart me".
 - Verified: stdin payload with a main-checkout cwd blocked on the paused campaign (2458.12); worktree cwd passed; a 1-minute
   hold passed. Not live: the Stop entry in `.claude/settings.json` was refused by auto mode (config change); needs the user.
+
+## 2026-12-24 Idle-fleet alerts (minister 2459.04.08, 2ae126b) - unit-tested, not yet seen live
+- war_map emits `ALERT IDLE FLEET <id> ...` for an own military fleet (not federation, not transports) that has no
+  order (or only `_IDLE_ORDERS` kinds) for 30 days in own territory or 7 days abroad, or that follows a fleet whose
+  position has not changed for 10 days. Days come from war_map_last.json `pos_since` / `quiet_since`; with empty
+  memory the clock starts at the first run, so nothing fires before the thresholds pass. Re-alert every 15 days.
+- Follow target is `fleet.<id>.current_order.follow_order.fleet` (not `.target.fleet`); the target's position is
+  used only if it is visible (fog guard).
+- Each line names a remedy: the fleet's war_map assignment (move_fleet), an attackable visible threat, or
+  `fleet_hold {fleet_id, reason, until_date}` which writes the local, gitignored
+  `.claude/skills/stellaris-minister/fleet_holds.json` (remove=true clears; expired holds are ignored).
+- `fleet_roster` lists every own military fleet: position, order kind, days in place, hold, and refreshes the same
+  position memory.

@@ -3630,3 +3630,16 @@ here is verified in game yet.
 - `gamestate.move_stall` is None in a live battle or in transit (coordinate origin 4294967295): no "re-issue the
   move" advice for a fleet held by a battle.
 - Live smoke on dump 2464.02.01: war_map runs, no starbase rows (no fleet of ours at / heading to / fighting one).
+
+## 2026-12-24 war_map slow responders, ALERT SLOW MOVE, stale merge-moves (minister 2459) - 52f9661
+- war_map: each own fleet gets `eta_days` (snapshot date -> game path arrival date). A fleet heading to a threat whose
+  `eta_days > WAR_MAP_SLOW_ETA_DAYS` (120) keeps its order but no longer answers the threat: the assignment lists it as
+  `slow_responders` (line suffix `(too slow: <id> arrives <date> (<N>d))`) and picks a nearer fleet.
+- Any move (not in combat, dest != at) arriving after `WAR_MAP_VERY_SLOW_ETA_DAYS` (180): `ALERT SLOW MOVE fleet <id>
+  <name> at <sys> -> <dest> arrives <date> (<N> days, <hops> jumps)`; deduped per `fid>dest` for 30 days
+  (memory `slow_move_alerted`, forgotten once the move ends or changes).
+- merge_moves.json entries: war_loop's live check (`enforce_merge_moves_live` with a base snapshot) stamps `since`;
+  after `MERGE_MOVE_STALE_DAYS` (14) the entry no longer exempts its fleets from stalled / scattered / mergeable alerts
+  (`actions_fleets.active_merge_move_fleets`); after `MERGE_MOVE_EXPIRE_DAYS` (30) with >1 fleet left it is dropped
+  with status `merge never landed in N days, move dropped`. The manual `enforce_merge_moves` passes no base: no stamping.
+- Live smoke on dump 2465.01.19: war_map runs; Tsunami 158-day move (under 180) not alerted, no threats to assign.

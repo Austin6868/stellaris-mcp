@@ -3673,3 +3673,14 @@ here is verified in game yet.
 - These three sections run in their own try: a fault is `section_errors` + a "WAR_MAP SECTION ERROR" line, war_map
   carries on (a minimal test snapshot without owned_system_ids broke all of war_map before this).
 - Unit tests only (8 new); live hit owed. CI 5bce167.
+
+## 2026-12-24 leader_vacancies founder official, strategic_buy_short (minister 2459)
+- `leader_vacancies` adds `founder_official_recruitable` (the highest-level founder-species `official` in the pool) only when a
+  council seat or a governorship is empty; `vacancy_lines` prints `founder-species official recruitable for the empty
+  council seat / governorship: <name> #<id> L<n> <species>, <cost> unity [recruit_leader {leader_id}, then assign]`.
+  Founder species = same species name as `founder_species_ref` (`_same_kind_as_founder`).
+- Alert `strategic_buy_short` (HIGH): a monthly BUY of rare_crystals / volatile_motes / exotic_gases
+  (`actions_economy.STRATEGIC`) whose last-month fill is under half the order while that stock is under 20; orders newer
+  than the grace period are skipped. It replaces `monthly_trade_not_filled` / `_alternating` for that row (no duplicate).
+  Logic in `actions_alerts.strategic_buy_short_text`. Unit-tested only (tests/unit/test_leader_trade_advice.py); no live hit yet.
+- Still open: leader-pool alert dedupe and the trade part-fill reason, waiting for the minister's example.

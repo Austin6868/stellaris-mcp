@@ -3232,7 +3232,13 @@ def _enemy_targets(ctx, war_id=None, country_id=None, fleet_id=None, compact: bo
         else:
             row['routes'] = routes
         out['targets'].append(row)
-    out['targets'].sort(key=lambda t: (t['min_jumps'] if t['min_jumps'] is not None else 10 ** 6, t['system_id']))
+    # Smoke 2465.07: systems we already hold (0 jumps, a fleet sitting there) filled the top of the list; still targets
+    # (the enemy owns them) but not the next move, so they rank after every system still held by the enemy
+    out['targets'].sort(key=lambda t: (bool(t.get('occupied_by_us')),
+                                       t['min_jumps'] if t['min_jumps'] is not None else 10 ** 6, t['system_id']))
+    held = sum(1 for t in out['targets'] if t.get('occupied_by_us'))
+    if held:
+        out['occupied_by_us_count'] = held
     if limit is not None and len(out['targets']) > int(limit):
         out['targets_omitted'] = len(out['targets']) - int(limit)
         out['targets'] = out['targets'][:int(limit)]

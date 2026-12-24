@@ -149,6 +149,16 @@ def test_enemy_targets_for_one_fleet_ranks_and_limits(vision):
         actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])), fleet_id=99)
 
 
+def test_enemy_targets_ranks_systems_we_hold_last(vision, monkeypatch):
+    # smoke 2465.07: occupied enemy systems (0 jumps, our fleet there) filled the top of the list
+    s = _snap(_OUR_FLEETS, owned=['7', '8'])
+    real = actions_war._system_controllers
+    monkeypatch.setattr(actions_war, '_system_controllers', lambda snap: {**real(snap), '3': '0'})
+    r = actions_war._enemy_targets(_Ctx(s))
+    assert [t['system'] for t in r['targets']][-1] == 'Brius' and r['targets'][-1]['occupied_by_us']
+    assert r['occupied_by_us_count'] == 1
+
+
 def test_campaign_plan_arrival_uses_the_game_path_date_and_ignores_a_stale_one():
     moving = _snap(_OUR_FLEETS, owned=['7', '8'])
     row = actions_war._arrival_row(moving, '8', '3')

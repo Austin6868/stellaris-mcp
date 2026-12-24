@@ -3643,3 +3643,16 @@ here is verified in game yet.
   (`actions_fleets.active_merge_move_fleets`); after `MERGE_MOVE_EXPIRE_DAYS` (30) with >1 fleet left it is dropped
   with status `merge never landed in N days, move dropped`. The manual `enforce_merge_moves` passes no base: no stamping.
 - Live smoke on dump 2465.01.19: war_map runs; Tsunami 158-day move (under 180) not alerted, no threats to assign.
+
+## 2026-12-24 Targeting: enemy_targets compact / fleet_id / limit, idle next-target hint, move_fleet target owner (minister 2459)
+- `enemy_targets` defaults to compact: each target row carries `nearest_fleet` {fleet_id, fleet, jumps, days_est}
+  instead of every fleet's `routes` (compact=false restores them). `fleet_id` (one of our military / transport fleets,
+  else ValueError) gives each row `route` for that fleet only, default limit 10; `limit` trims and sets `targets_omitted`.
+- Ranking: (occupied_by_us, min_jumps, system_id). Systems we already hold still count as targets (the enemy owns
+  them) but go last; `occupied_by_us_count` says how many. Found in the live smoke on 2465.07.16: the first three rows
+  were Davassa / Almach / Nugaan, all occupied by us with a fleet sitting there.
+- war_map ALERT IDLE FLEET: an undamaged fleet abroad now gets "move_fleet {fleet_id, system_id} (next target ...,
+  held by ..., Nj)" from `_war_map_enemy_held` (systems held by an empire at war with us that we know of or see).
+- move_fleet (military fleets, wartime only): target system held / owned by an empire neither us nor at war with us
+  -> warning "target owner ... (not at war with us): the fleet will not fight there".
+- Verified live (read-only): enemy_targets {limit:3} and {fleet_id:727, limit:3} on 2465.07-08 dumps. CI 842346e green.

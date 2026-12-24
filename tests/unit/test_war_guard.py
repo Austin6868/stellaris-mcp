@@ -16,9 +16,12 @@ LANES = {1: [2], 2: [1, 3], 3: [2, 4], 4: [3, 5], 5: [4, 6], 6: [5, 7], 7: [6]}
 OWNERS = {'1': ME, '2': ME, '3': ME, '5': NEUTRAL, '6': ENEMY}
 
 
-def fleet(at, power, dest=None, ship_class='shipclass_military'):
+def fleet(at, power, dest=None, ship_class='shipclass_military', eta='2460.01.01', path_end=None):
     mm = {'state': 'move_idle' if dest is None else 'move_galaxy', 'coordinate': {'origin': at},
           'target_coordinate': {'origin': 4294967295 if dest is None else dest}}
+    if dest is not None:  # the game's path: nodes up to the destination (or path_end), arrival date eta
+        mm['path'] = {'date': eta, 'node': [{'coordinate': {'origin': at}},
+                                            {'coordinate': {'origin': dest if path_end is None else path_end}}]}
     return {'ship_class': ship_class, 'military_power': power, 'movement_manager': mm}
 
 
@@ -239,21 +242,101 @@ def test_a_combat_record_vs_a_gone_fleet_is_not_a_battle():
 
 
 def test_war_map_alerts_a_fleet_ordered_away_that_has_not_left(monkeypatch):
-    fl = {'11': fleet(5, 10000), '14': _stale(fleet(1, 3000, dest=4))}
+    fl = {'11': fleet(5, 10000), '14': _stale(fleet(1, 3000, dest=4, eta='2449.01.01'))}
     m1 = wmap(fl, memory={})
-    assert m1['alerts'] == []
+    assert m1['alerts'] == [] and m1['_memory']['move_since']['14'] == '14@1>4|2448.12.09|2449.01.01'
     m2 = wmap(fl, memory=m1['_memory'], date='2448.12.20')  # 11 days: not yet
     assert m2['alerts'] == []
-    m3 = wmap(fl, memory=m2['_memory'], date='2448.12.29')  # 20 days at Sys1 while ordered to Sys4
+    # minister 2451: 20 days in the same system with the game's own arrival date unchanged is a long wind-up, not stuck
+    fl['14'] = _stale(fleet(1, 3000, dest=4, eta='2449.01.01'))
+    assert wmap(fl, memory=m2['_memory'], date='2448.12.29')['alerts'] == []
+    fl['14'] = _stale(fleet(1, 3000, dest=4, eta='2449.02.05'))  # the arrival date slipped 35 days: stuck
+    m3 = wmap(fl, memory=m2['_memory'], date='2448.12.29')
     assert len(m3['alerts']) == 1
     a = m3['alerts'][0]
     assert a.startswith('ALERT STUCK fleet 14 ') and 'at Sys1(1) ordered to Sys4(4) for 20 days' in a
+    assert 'arrival date slipped from 2449.01.01 to 2449.02.05' in a
     assert '(stale combat record vs gone fleet(s) 16777532)' in a
     assert actions_war.war_map_lines(m3)[0] == a.replace('ALERT ', '', 1)
+    s14 = next(x for x in m3['strong'] if x['fleet_id'] == 14)
+    assert s14['stuck_days'] == 20 and 'slipped' in s14['stuck_why']
+    # the arrival date passed while it still sits there: stuck too
+    fl['14'] = _stale(fleet(1, 3000, dest=4, eta='2448.12.01'))
+    assert any('arrival date has passed' in x for x in wmap(fl, memory=m2['_memory'], date='2448.12.29')['alerts'])
     # it left: the clock restarts
     fl['14'] = fleet(2, 3000, dest=4)
     m4 = wmap(fl, memory=m3['_memory'], date='2449.01.09')
-    assert m4['alerts'] == [] and m4['_memory']['move_since']['14'].endswith('|2449.01.09')
+    assert m4['alerts'] == [] and m4['_memory']['move_since']['14'].startswith('14@2>4|2449.01.09|')
+
+
+def test_war_map_old_move_memory_without_eta_still_counts():
+    fl = {'11': fleet(5, 10000), '14': fleet(1, 3000, dest=4, eta='2449.03.01')}
+    m = wmap(fl, memory={'date': '2448.11.01', 'move_since': {'14': '14@1>4|2448.11.01'}}, date='2448.12.09')
+    assert m['alerts'] == [] and m['_memory']['move_since']['14'] == '14@1>4|2448.11.01|2449.03.01'
+
+
+def test_war_map_no_path_in_transit_and_path_ending_short(monkeypatch):
+    nopath = fleet(1, 3000, dest=4)
+    del nopath['movement_manager']['path']
+    m = wmap({'11': fleet(5, 10000), '14': nopath})
+    assert any(a.startswith('ALERT STUCK fleet 14 ') and 'holds no path' in a for a in m['alerts'])
+    in_transit = actions_war._fleet_in_transit
+    monkeypatch.setattr(actions_war, '_fleet_in_transit', lambda f: f is nopath)
+    assert wmap({'11': fleet(5, 10000), '14': nopath})['alerts'] == []  # between systems: not stuck
+    monkeypatch.setattr(actions_war, '_fleet_in_transit', in_transit)
+    short = wmap({'11': fleet(5, 10000), '14': fleet(1, 3000, dest=4, path_end=2)})
+    assert short['alerts'] == [] and short['short_paths'][0]['path_ends_at'] == 'Sys2(2)'
+    assert any(x.startswith('PATH SHORT 14 ') for x in actions_war.war_map_lines(short))
+    assert next(x for x in short['strong'] if x['fleet_id'] == 14)['path_ends_short'] == 'Sys2(2)'
+
+
+def test_war_map_does_not_pick_a_stuck_fleet():
+    nopath = fleet(5, 10000, dest=7)  # ordered away from the threat, the game holds no path: not a new pick
+    del nopath['movement_manager']['path']
+    m = wmap({'11': nopath, '15': fleet(1, 9000)})
+    a = m['assignments'][0]
+    assert a['move_fleet'] == [{'fleet_id': 15, 'system_id': 3}]
+    assert a['skipped_stuck'] == [{'fleet_id': 11, 'name': '11', 'why': 'no path'}]
+    alone = wmap({'11': nopath})  # the skip shows on the line only where it changes the answer
+    assert alone['assignments'][0]['status'] == 'no_free_fleet'
+    assert any('(not picked: 11 stuck: no path)' in x for x in actions_war.war_map_lines(alone))
+
+
+def test_war_map_a_suggested_move_that_ends_short_is_not_suggested_again():
+    # minister 2451: the same unreachable pick every snapshot. 15 (9000) is the weakest that wins on equal jumps.
+    m1 = wmap({'11': fleet(5, 10000), '15': fleet(1, 9000)})
+    assert m1['assignments'][0]['move_fleet'] == [{'fleet_id': 15, 'system_id': 3}]
+    short = {'11': fleet(5, 10000), '15': fleet(1, 9000, dest=3, path_end=2)}  # the order went in, the path stops at 2
+    m2 = wmap(short, memory=m1['_memory'], date='2448.12.19')
+    a = m2['assignments'][0]
+    assert a['move_fleet'] == [{'fleet_id': 11, 'system_id': 3}]
+    assert a['skipped_bad_route'] == [{'fleet_id': 15, 'name': '15', 'since': '2448.12.19'}]
+    m3 = wmap(short, memory=m2['_memory'], date='2449.01.09')  # remembered ...
+    assert m3['assignments'][0]['skipped_bad_route'][0]['since'] == '2448.12.19'
+    m4 = wmap({'11': fleet(5, 10000), '15': fleet(1, 9000)}, memory=m3['_memory'], date='2449.03.25')  # ... for 90 days
+    assert m4['assignments'][0]['move_fleet'] == [{'fleet_id': 15, 'system_id': 3}] and 'skipped_bad_route' not in m4['assignments'][0]
+    alone = wmap({'15': fleet(1, 9000)}, memory=m2['_memory'], date='2449.01.09')
+    assert any('(not picked: 15 no route (since 2448.12.19))' in x for x in actions_war.war_map_lines(alone))
+
+
+def test_war_map_keeps_last_runs_pick_unless_another_is_more_than_two_jumps_nearer():
+    fl = {'11': fleet(5, 10000), '16': fleet(4, 9000)}  # 16 sits next to the threat (1 jump), 11 is 2 jumps out
+    assert wmap(fl)['assignments'][0]['move_fleet'] == [{'fleet_id': 16, 'system_id': 3}]
+    kept = wmap(fl, memory={'date': '2448.12.01', 'assign': {'11': '3'}})
+    assert kept['assignments'][0]['move_fleet'] == [{'fleet_id': 11, 'system_id': 3}]
+    assert kept['_memory']['assign'] == {'11': '3'}
+
+
+def test_war_map_jumps_go_around_closed_borders(monkeypatch):
+    monkeypatch.setitem(LANES, 7, [6, 1])  # a detour 6-7-1-2-3 next to the short way 6-5-4-3
+    monkeypatch.setitem(LANES, 1, [2, 7])
+    assert wmap({'11': fleet(6, 10000)})['threats'][0]['jumps_from_strong'] == {'11': 3}
+    s = snap({'11': fleet(6, 10000)})
+    s.countries()[NEUTRAL]['relations_manager'] = {'relation': [{'country': 1, 'closed_borders': 'yes'}]}
+    m = actions_war.war_map_of(s, WAR, {}, None)
+    assert m['threats'][0]['jumps_from_strong'] == {'11': 4}  # the neutral's 5 is closed to us
+    g = actions_war.war_guard_of(s, WAR, {})
+    assert 'jumps from our fleets: 11 4' in g['threats'][0]
 
 
 def test_war_map_remembers_positions_by_snapshot_date():

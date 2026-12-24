@@ -1786,12 +1786,10 @@ def _claim_system(ctx, system_id, dry_run: bool = False) -> dict:
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
 
 
-def _route(s, src, dst):
-    """我方舰队从 src 到 dst 的超空间航道路线（BFS，按跳数）。禁行：对我方关闭边境、且没在和我方打仗的国家的星系。
-    不算虫洞 / 星门 / L-gate；游戏实际按距离寻路，这里只判断"有没有路"和大致经过哪些星系。"""
-    from collections import deque
+def _passable(s):
+    """ok(system_id) -> may our warships enter it: not held by a country with closed borders towards us (or that made us its
+    rival) unless we are at war with it or it is hostile by type. Shared by find_route, war_map and war_guard jump counts."""
     me = str(s.player_country_id())
-    G = s._section('galactic_object')
     owners = _system_controllers(s)  # who holds it now: occupation flips passability (minister 2394.06)
     closed, war = set(), set()
     for cid, c in s.countries().items():
@@ -1817,7 +1815,16 @@ def _route(s, src, dst):
     def ok(sysid):
         o = owners.get(str(sysid))
         return o is None or o == me or o in war or o in hostile or o not in closed
+    return ok
 
+
+def _route(s, src, dst):
+    """我方舰队从 src 到 dst 的超空间航道路线（BFS，按跳数）。禁行：对我方关闭边境、且没在和我方打仗的国家的星系。
+    不算虫洞 / 星门 / L-gate；游戏实际按距离寻路，这里只判断"有没有路"和大致经过哪些星系。"""
+    from collections import deque
+    G = s._section('galactic_object')
+    owners = _system_controllers(s)
+    ok = _passable(s)
     src, dst = str(src), str(dst)
     prev = {src: None}
     q = deque([src])
@@ -3128,8 +3135,9 @@ GUARD_STRONG = 2000  # military power from which a fleet of ours is expected to 
 GUARD_STAGING_JUMPS = 2  # a group gathering this close to a raided / held system answers it (war_map COMBINE rally)
 
 
-def _jumps_from(G: dict, start) -> dict:
-    """{system: hyperlane jumps} from start over every lane in the save (closed borders / gateways not considered)."""
+def _jumps_from(G: dict, start, ok=None) -> dict:
+    """{system: hyperlane jumps} from start over the lanes in the save (gateways not considered). ok (from _passable): systems
+    it refuses are not entered, so closed borders count (minister 2451: a 'nearest' fleet behind a closed border)."""
     from collections import deque
     start = str(start)
     dist, q = {start: 0}, deque([start])
@@ -3137,7 +3145,7 @@ def _jumps_from(G: dict, start) -> dict:
         a = q.popleft()
         for h in _as_list_any((G.get(a) or {}).get('hyperlane')):
             b = str(h.get('to')) if isinstance(h, dict) and h.get('to') is not None else None
-            if b is not None and b not in dist:
+            if b is not None and b not in dist and (ok is None or ok(b)):
                 dist[b] = dist[a] + 1
                 q.append(b)
     return dist
@@ -3242,7 +3250,8 @@ def war_guard_of(s, ws: dict | None = None, leashes: dict | None = None) -> dict
             out['info'].append(f"fleet {m['id']} {m['name']} at {name(m['at']) if m['at'] else '?'}: stale combat record vs gone "
                                f"fleet(s) {', '.join(m['stale'])}, not a live battle (treated as free)")
     strong = [m for m in mine if m['power'] >= GUARD_STRONG]
-    dist = {m['id']: _jumps_from(G, m['at']) if m['at'] else {} for m in strong}
+    ok = _passable(s)  # jumps our warships can actually make (closed borders refused)
+    dist = {m['id']: _jumps_from(G, m['at'], ok) if m['at'] else {} for m in strong}
 
     from . import actions_combat
     vis = actions_combat._vision(s)
@@ -3352,6 +3361,9 @@ def _war_guard(ctx, max_age_s: float = 60) -> dict:
 WAR_MAP_REACH = 3      # hostile fleets within this many jumps of our territory are listed
 WAR_MAP_MARGIN = 1.5   # a threat is answered by fleets with power >= margin x its visible power
 WAR_MAP_STUCK_DAYS = 20  # ordered elsewhere but in the same system this long between snapshots: ALERT STUCK (minister 2449.07)
+WAR_MAP_ETA_SLIP_DAYS = 30  # ... and only if the game's arrival date slipped this much (or half the wait) - minister 2451
+WAR_MAP_BAD_ROUTE_DAYS = 90  # a suggested move whose path ended short / stalled is not suggested again for this long
+WAR_MAP_HYSTERESIS_JUMPS = 2  # last run's holder of a threat keeps it unless another fleet is more than this much nearer
 WAR_MAP_FAR = 10      # a send / combine whose fleets are further than this gets a far_jumps flag (minister 2449: 18-26 jump picks)
 WAR_MAP_MAX_JUMPS = 20  # fleets further than this are never picked (minister 2449: Typhoon suggested for a raid 31 jumps away)
 WAR_MAP_DAMAGED_PCT = 50  # fleets below this % of their max hit points are not picked (military_power ignores damage)
@@ -3412,7 +3424,10 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     skipped_too_far): fleets below WAR_MAP_DAMAGED_PCT of their max hit points, fleets > WAR_MAP_MAX_JUMPS out. A lone
     winner > WAR_MAP_FAR jumps out gives way to a combine of nearer fleets when those together are enough.
     holdings: our occupied systems / colonies with the nearest hostile fleet and the nearest strong fleet of ours.
-    Jumps are hyperlane counts over every lane (closed borders not considered: check find_route)."""
+    Jumps from our fleets are hyperlane counts over passable systems (_passable: closed borders / war / hostile, as find_route).
+    Not new picks: fleets that are stalled, stuck (ETA slipping) or ordered without a path (skipped_stuck), and a fleet whose
+    earlier suggested move to a threat ended short / stalled (skipped_bad_route, WAR_MAP_BAD_ROUTE_DAYS). Last run's holder
+    of a threat keeps it unless another fleet is more than WAR_MAP_HYSTERESIS_JUMPS nearer."""
     from collections import deque
 
     from . import actions_combat
@@ -3463,7 +3478,8 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         cond = round(100 * sum((h or {}).get(k) or 0 for k in ('hull', 'armor', 'shields')) / mx) if mx else None
         mine.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': p, 'at': _fleet_at(f), 'dest': _fleet_dest(f),
                      'combat': _fleet_in_combat(f, F), 'stale': _stale_combat(f, F), 'leashed': fid in leashes, 'condition_pct': cond, 'f': f})
-    dist = {m['id']: _jumps_from(G, m['at']) if m['at'] else {} for m in mine}
+    ok = _passable(s)  # minister 2451: jumps through closed borders made a fleet that cannot get there the 'nearest'
+    dist = {m['id']: _jumps_from(G, m['at'], ok) if m['at'] else {} for m in mine}
     strong = [m for m in mine if m['power'] >= GUARD_STRONG]
 
     ours = {sid for sid, o in owners.items() if o == me}
@@ -3496,9 +3512,80 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     mem = memory if isinstance(memory, dict) else {}
     ours_now = {m['id']: m['at'] for m in strong}
     new_mem, prev, prev_date = _war_map_memory(mem, s.date, cur_pos)
+
+    def last(key):  # the previous run's value, same-date rule of _war_map_memory (repeated calls on one dump agree)
+        v = mem.get('prev_' + key) if mem.get('date') == s.date else mem.get(key)
+        return v if isinstance(v, dict) else {}
+    prev_suggested, prev_assign = last('suggested'), last('assign')
     idle_since = dict(mem.get('idle_since') or {})
     stall_since = dict(mem.get('stall_since') or {})
     move_since = dict(mem.get('move_since') or {})
+    bad_route = {k: v for k, v in (mem.get('bad_route') or {}).items()
+                 if (days_between(v, s.date) or 0) < WAR_MAP_BAD_ROUTE_DAYS}
+    by_id = {m['id']: m for m in mine}
+
+    # Moves of every fleet of ours (minister 2451: STUCK fired on fleets in a long but healthy sublight wind-up, and missed
+    # orders the game holds no path for). Not a new pick (m['stuck']): no path, stalled, or sitting while the game's own
+    # arrival date slips / has passed / the path ends where it is.
+    out['short_paths'] = []
+    for m in mine:
+        f, mm = m['f'], m['f'].get('movement_manager') or {}
+        m['stall'] = move_stall(s, m['id'])
+        m['eta'] = fleet_arrival(s.date, mm)
+        nodes = [str((n.get('coordinate') or {}).get('origin')) for n in _as_list_any((mm.get('path') or {}).get('node'))
+                 if isinstance(n, dict)]
+        nodes = [n for n in nodes if n not in ('4294967295', 'None')]
+        m['path_end'] = nodes[-1] if nodes else None
+        m['stuck'], m['stuck_days'], m['path_ends_short'] = ('move stalled' if m['stall'] else None), None, None
+        if not (m['at'] and m['dest'] and m['dest'] != m['at']) or m['combat']:
+            move_since.pop(m['id'], None)
+            continue
+        if not nodes:
+            if not _fleet_in_transit(f):
+                m['stuck'] = 'no path'
+                out['alerts'].append(f"ALERT STUCK fleet {m['id']} {m['name']} at {name(m['at'])} ordered to {name(m['dest'])} "
+                                     "but the game holds no path for it: check find_route, then re-issue move_fleet")
+            move_since.pop(m['id'], None)
+            continue
+        if m['path_end'] != m['dest']:
+            m['path_ends_short'] = m['path_end']
+            out['short_paths'].append({'fleet_id': int(m['id']), 'name': m['name'], 'at': name(m['at']),
+                                       'destination': name(m['dest']), 'path_ends_at': name(m['path_end'])})
+        if _fleet_in_transit(f) or m['stall']:  # between systems it has left; a stall has its own STALLED line
+            move_since.pop(m['id'], None)
+            continue
+        mkey = f"{m['id']}@{m['at']}>{m['dest']}"
+        old = str(move_since.get(m['id']) or '')
+        if old.startswith(mkey + '|'):
+            parts = old.split('|')
+            since = parts[1]
+            first_eta = (parts[2] if len(parts) > 2 else m['eta']) or None  # an entry from before 2451 has no eta: start now
+            move_since[m['id']] = f"{mkey}|{since}|{first_eta or ''}"
+        else:
+            since, first_eta = s.date, m['eta']
+            move_since[m['id']] = f"{mkey}|{since}|{first_eta or ''}"
+        dwell = days_between(since, s.date) or 0
+        why = None
+        if dwell >= WAR_MAP_STUCK_DAYS:
+            if m['path_end'] == m['at']:
+                why = 'its path ends where it is'
+            elif m['eta'] is None:
+                why = "the game's arrival date has passed"
+            elif first_eta and (days_between(first_eta, m['eta']) or 0) >= max(WAR_MAP_ETA_SLIP_DAYS, dwell / 2):
+                why = f"its arrival date slipped from {first_eta} to {m['eta']}"
+        if why:
+            m['stuck'], m['stuck_days'] = why, dwell
+            out['alerts'].append(
+                f"ALERT STUCK fleet {m['id']} {m['name']} at {name(m['at'])} ordered to {name(m['dest'])} for {dwell} days and "
+                f"has not left: {why}" + (f" (stale combat record vs gone fleet(s) {', '.join(m['stale'])})" if m['stale'] else '')
+                + ": re-issue move_fleet; if it still sits there next snapshot, report it to Tooling")
+    # A move war_map suggested last time whose path now ends short of it / stalls / is missing: that fleet does not get that
+    # target again for WAR_MAP_BAD_ROUTE_DAYS (minister 2451: the same unreachable pick every snapshot).
+    for key, target in prev_suggested.items():
+        fid, _, to = str(key).partition('>')
+        m = by_id.get(fid)
+        if m and m['dest'] == to and (m['stall'] or m['path_ends_short'] or m['stuck'] == 'no path'):
+            bad_route.setdefault(f"{fid}>{target}", s.date)
 
     for fid, owner, kind, sid, f in seen:
         p = _f_float(f.get('military_power'))
@@ -3518,8 +3605,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                      'war_map (war_map_last.json); the same date compares with the same earlier one again'}
 
     for m in strong:
-        f = m['f']
-        stall = move_stall(s, m['id'])
+        f, stall = m['f'], m['stall']
         key = f"{m['id']}@{m['at']}"
         if m['dest'] is None and not m['combat']:
             idle_since[m['id']] = idle_since.get(m['id']) if str(idle_since.get(m['id'], '')).startswith(key + '|') else f"{key}|{s.date}"
@@ -3530,37 +3616,24 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         else:
             stall_since.pop(m['id'], None)
         idle_from = str(idle_since.get(m['id']) or '').split('|')[-1] or None
-        # Ordered elsewhere but still in the same system snapshot after snapshot (minister 2449.07-08: Saphiban, 50 days,
-        # combat record vs a gone fleet). move_stall reads the game's own path; this one only needs the position.
-        mkey = f"{m['id']}@{m['at']}>{m['dest']}"
-        stuck_days = None
-        if m['at'] and m['dest'] and m['dest'] != m['at'] and not m['combat'] and not stall:
-            move_since[m['id']] = move_since.get(m['id']) if str(move_since.get(m['id'], '')).startswith(mkey + '|') else f"{mkey}|{s.date}"
-            stuck_days = days_between(str(move_since[m['id']]).split('|')[-1], s.date)
-            if stuck_days is not None and stuck_days >= WAR_MAP_STUCK_DAYS:
-                out['alerts'].append(
-                    f"ALERT STUCK fleet {m['id']} {m['name']} at {name(m['at'])} ordered to {name(m['dest'])} for {stuck_days} "
-                    "days and has not left" + (f" (stale combat record vs gone fleet(s) {', '.join(m['stale'])})" if m['stale'] else '')
-                    + ": re-issue move_fleet; if it still sits there next snapshot, report it to Tooling")
-            else:
-                stuck_days = None
-        else:
-            move_since.pop(m['id'], None)
         o = owners.get(m['at'])
         out['strong'].append({
             'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']), 'at': name(m['at']),
             'order': (f.get('movement_manager') or {}).get('state') or 'move_idle', 'destination': name(m['dest']) if m['dest'] else None,
-            'eta': fleet_arrival(s.date, f.get('movement_manager')), 'in_combat': m['combat'], 'leashed': m['leashed'],
+            'eta': m['eta'], 'in_combat': m['combat'], 'leashed': m['leashed'],
             'condition_pct': m['condition_pct'],
             'territory': 'ours' if o == me else (cname(o) if o else 'unclaimed'), 'foreign_territory': o not in (None, me),
             'idle_since': idle_from, 'idle_days': days_between(idle_from, s.date) if idle_from else None,
             'stalled': stall['why'] if stall else None, 'stalled_since': stall_since.get(m['id']),
             'stalled_days': days_between(stall_since.get(m['id']), s.date) if stall else None,
-            **({'stuck_days': stuck_days} if stuck_days else {}),
+            **({'stuck_days': m['stuck_days'], 'stuck_why': m['stuck']} if m['stuck_days'] else {}),
+            **({'path_ends_short': name(m['path_ends_short'])} if m['path_ends_short'] else {}),
             **({'stale_combat_with': m['stale']} if m['stale'] else {})})
+    ids = {m['id'] for m in mine}
     new_mem['idle_since'] = {k: v for k, v in idle_since.items() if k in ours_now}
-    new_mem['move_since'] = {k: v for k, v in move_since.items() if k in ours_now}
+    new_mem['move_since'] = {k: v for k, v in move_since.items() if k in ids}
     new_mem['stall_since'] = {k: v for k, v in stall_since.items() if k in ours_now}
+    new_mem['bad_route'] = {k: v for k, v in bad_route.items() if k.partition('>')[0] in ids}
 
     groups = {}
     for r in out['threats']:
@@ -3581,21 +3654,36 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         need = max(WAR_MAP_MARGIN * g['power'], 1)
         free = [m for m in mine if m['id'] not in used and not m['leashed'] and not m['combat'] and m['at']
                 and dist[m['id']].get(sid) is not None and committed.get(m['id'], sid) == sid]
+        # minister 2451: a move war_map suggested before whose path ends short / stalls is not suggested again
+        bad = [m for m in free if f"{m['id']}>{sid}" in bad_route and m['at'] != sid]
+        free = [m for m in free if m not in bad]
         reach = {sid} | nbrs(sid)
         heading = [m for m in free if m['at'] == sid or m['dest'] in reach]
+        # a fleet that is stuck / stalled / has no path keeps its place when already on the way, but is no new pick
+        stuck = [m for m in free if m not in heading and m['stuck']]
+        free = [m for m in free if m not in stuck]
+
+        def sk(m, sid=sid):  # hysteresis: last run's holder keeps the threat unless another is > 2 jumps nearer (2451)
+            d = dist[m['id']][sid]
+            return d - WAR_MAP_HYSTERESIS_JUMPS if prev_assign.get(m['id']) == sid else d
         # minister 2449: badly damaged fleets (power ignores damage) and fleets 20+ jumps out are not new picks
         damaged = [m for m in free if m not in heading and (m['condition_pct'] or 100) < WAR_MAP_DAMAGED_PCT]
         too_far = [m for m in free if m not in heading and m not in damaged and dist[m['id']][sid] > WAR_MAP_MAX_JUMPS]
         rest = sorted((m for m in free if m not in heading and m not in damaged and m not in too_far),
-                      key=lambda m: (dist[m['id']][sid], -m['power']))
+                      key=lambda m: (sk(m), -m['power']))
         # one fleet alone: the nearest; on equal jumps the weakest that still wins (keeps the big stacks free). A damaged
         # fleet counts here only with its power scaled by its condition (3rd Fleet at 36% still beats a 431 raid 2 jumps away)
         solo = sorted([m for m in rest if m['power'] >= need]
                       + [m for m in damaged if dist[m['id']][sid] <= WAR_MAP_MAX_JUMPS
                          and m['power'] * m['condition_pct'] / 100 >= need],
-                      key=lambda m: (dist[m['id']][sid], m['power']))
+                      key=lambda m: (sk(m), m['power']))
         a = {'system_id': int(sid), 'system': s._system_name(sid), 'in_our_territory': sid in ours,
              'hostile_power': g['power'], 'hostile_fleets': g['fleets'], 'transports': g['transports'], 'need_power': round(need)}
+        if stuck:
+            a['skipped_stuck'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'why': m['stuck']} for m in stuck]
+        if bad:
+            a['skipped_bad_route'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'since': bad_route[f"{m['id']}>{sid}"]}
+                                      for m in bad]
         if too_far:
             a['skipped_too_far'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'jumps': dist[m['id']][sid]} for m in too_far]
         have = sum(m['power'] for m in heading)
@@ -3653,7 +3741,11 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         out['assignments'].append(a)
         holder.update({m['id']: sid for m in pick})
     _war_map_reassign(s, out['assignments'], mine, dist, holder, ours, need_of=lambda a: max(WAR_MAP_MARGIN * a['hostile_power'], 1))
-    sig = [f"{a['system_id']}:{a['status']}:" + ','.join(sorted(str(x['fleet_id']) for x in a['fleets']))
+    new_mem['prev_suggested'], new_mem['prev_assign'] = prev_suggested, prev_assign
+    new_mem['suggested'] = {f"{o['fleet_id']}>{o['system_id']}": str(a['system_id'])
+                            for a in out['assignments'] for o in a['move_fleet']}
+    new_mem['assign'] = {fid: t for fid, t in holder.items() if fid in ids}
+    sig =[f"{a['system_id']}:{a['status']}:" + ','.join(sorted(str(x['fleet_id']) for x in a['fleets']))
            for a in out['assignments']]
     out['assignment_signature'] = ';'.join(sig)
 
@@ -3710,7 +3802,8 @@ def _war_map_reassign(s, assignments: list, mine: list, dist: dict, holder: dict
         cands = []
         for fid, other in holder.items():
             m, o = info.get(fid), by_sid.get(other)
-            if other == sid or not m or o is None or o['status'] == 'reassign' or m['leashed'] or m['combat'] or not m['at']:
+            if (other == sid or not m or o is None or o['status'] == 'reassign' or m['leashed'] or m['combat'] or not m['at']
+                    or m.get('stuck')):
                 continue
             here, there = dist[fid].get(sid), dist[fid].get(other)
             if here is None or here > WAR_MAP_MAX_JUMPS or (m['condition_pct'] or 100) < WAR_MAP_DAMAGED_PCT:
@@ -3796,6 +3889,8 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         far = f" FAR {a['far_jumps']}j" if a.get('far_jumps') else ''
         skip = [f"{x['fleet_id']} damaged {x['condition_pct']}%" for x in a.get('skipped_damaged') or []]
         skip += [f"{x['fleet_id']} {x['jumps']}j" for x in a.get('skipped_too_far') or []]
+        skip += [f"{x['fleet_id']} stuck: {x['why']}" for x in a.get('skipped_stuck') or []]
+        skip += [f"{x['fleet_id']} no route (since {x['since']})" for x in a.get('skipped_bad_route') or []]
         if skip and (a['status'] in ('combine', 'outmatched', 'no_free_fleet') or a.get('far_jumps')):
             then += f" (not picked: {', '.join(skip[:4])})"  # only where a skipped fleet would have changed the answer
         if a.get('reassigned_from'):
@@ -3804,6 +3899,9 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         if a.get('released'):
             then += ' (gave ' + ', '.join(f"{x['fleet_id']} to {x['to_system']}({x['to_system_id']})" for x in a['released']) + ')'
         lines.append(f"{a['status'].upper()}{far} {where}: {fl}" + (f" -> {orders}" if orders else '') + then)
+    for p in (m.get('short_paths') or [])[:3]:  # not an alert either
+        lines.append(f"PATH SHORT {p['fleet_id']} {p['name']} at {p['at']} ordered to {p['destination']}: the game's path ends at "
+                     f"{p['path_ends_at']} (closed border / blocked?) - check find_route")
     for r in (m.get('repair') or [])[:3]:  # not an alert: war_loop does not stop on these
         dock = r.get('nearest_repair_dock')
         to = f", nearest dock {dock['system']}({dock['system_id']}) {dock['jumps']}j" if dock else ', no repairing starbase reachable'

@@ -171,3 +171,20 @@ def test_war_watch_enemy_in_transit_is_not_in_our_system(monkeypatch, tmp_path):
     assert 'ALERT' not in lines and 'no longer in sight' not in lines
     hist = json.loads((tmp_path / 'war_watch_hist.json').read_text(encoding='utf-8'))
     assert hist['2000']['sys'] == '2' and not hist['2000'].get('gone')
+
+
+def test_war_watch_transport_is_not_our_fleet_and_the_tag_names_our_fleet(monkeypatch, tmp_path):
+    """Minister 2451: a lone transport made an enemy 'next to our fleets' (ALERT), and the tag did not say which fleet."""
+    import tempfile
+    ww = _war_watch()
+    monkeypatch.setattr(tempfile, 'gettempdir', lambda: str(tmp_path))
+    enemy = {'2000': {'name': {'key': 'Raiders'}, 'ship_class': 'shipclass_military', 'military_power': 500, 'ships': ['1', '2'],
+                      'movement_manager': _mm('2')}}
+    transport = {'9': {'name': {'key': 'Troops'}, 'ship_class': 'shipclass_transport', 'ships': ['91'], 'movement_manager': _mm('1')}}
+    lines = '\n'.join(ww.report(_snap({**transport, **enemy}, owned=['9'], enemy_owned=['2000'])))
+    assert '[in sight]' in lines and 'next to our' not in lines
+    (tmp_path / 'war_watch_hist.json').unlink()
+    guard = {'7': {**_OUR_FLEETS['7'], 'military_power': 900}}
+    lines = '\n'.join(ww.report(_snap({**guard, **transport, **enemy}, owned=['7', '9'], enemy_owned=['2000'])))
+    assert '[next to our fleet 7 Home Guard at Home]' in lines
+    assert 'ALERT new enemy fleet in sight: 2000' in lines

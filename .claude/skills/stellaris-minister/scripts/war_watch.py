@@ -46,6 +46,26 @@ def _level(power, my_best, where) -> str:
     return "ALERT" if where != "in sight" or not my_best or power >= MINOR_SHARE * my_best else "info"
 
 
+def _note_ours(ours_at, sid, power, fid, name):
+    """Keep the strongest of our warships per system: sid -> (power, id, name)."""
+    if sid not in ours_at or power > ours_at[sid][0]:
+        ours_at[sid] = (power, str(fid), name)
+
+
+def _where_text(where, sid, ours_at, neighbours, sysname) -> str:
+    """The [where] tag naming our fleet (minister 2451: 'next to our fleets' did not say which). The category itself stays in
+    the history file, so a change of which fleet of ours is near does not re-trigger 'moved'."""
+    if where == "our system" and sid in ours_at:
+        _p, fid, nm = ours_at[sid]
+        return f"our system: our fleet {fid} {nm}"
+    if where == "next to our fleets":
+        cands = [(ours_at[n], n) for n in neighbours(sid) if n in ours_at]
+        if cands:
+            (_p, fid, nm), n = max(cands, key=lambda c: c[0][0])
+            return f"next to our fleet {fid} {nm} at {sysname(n)}"
+    return where
+
+
 def _ids(v):
     if isinstance(v, list):
         return [str(x) for x in v]
@@ -112,7 +132,7 @@ def report(s) -> list:
         return [str(x.get("fleet")) for x in (icw if isinstance(icw, list) else [icw])
                 if isinstance(x, dict) and x.get("fleet") and isinstance(fleets.get(str(x.get("fleet"))), dict)]
 
-    mine, seen, my_sys = [], set(), set()
+    mine, seen, my_sys, ours_at = [], set(), set(), {}
     for fid, f in fleets.items():
         if not isinstance(f, dict) or owner_of.get(fid) != ME:
             continue
@@ -121,8 +141,10 @@ def report(s) -> list:
             seen.add(sid)
         cls = f.get("ship_class", "")
         if cls in ("shipclass_military", "shipclass_transport"):
-            if sid != TRANSIT:
+            # only warships make "our system" / "next to our fleets" (minister 2451: a lone transport raised ALERTs)
+            if sid != TRANSIT and cls == "shipclass_military":
                 my_sys.add(sid)
+                _note_ours(ours_at, sid, float(f.get("military_power") or 0), fid, render(f.get("name")))
             mm = f.get("movement_manager") or {}
             gone = missing_in_action(f)
             eta = gone["back_on"] if gone else fleet_arrival(s.date, mm)  # an idle fleet keeps an old path date
@@ -216,12 +238,12 @@ def report(s) -> list:
         icw = combat(f)
         hp = A.actions_combat.hp_text(A.actions_combat.hp_status(s, fid)) if A.actions_combat.hp_visible(s, fid, our_fighting) else ""
         print(f"  {fid} {names.get(own, own)} {render(f.get('name'))} x{n_ships} power {power:.0f}{hp}"
-              f" at {sysname(sid)}({sid}) [{where}]{ratio}{' IN COMBAT' if icw else ''}")
+              f" at {sysname(sid)}({sid}) [{_where_text(where, sid, ours_at, neighbours, sysname)}]{ratio}{' IN COMBAT' if icw else ''}")
         old = hist.get(fid)
         if old is not None and old.get("gone"):
             # seen before, out of sight for a while (or out of this view): not 'new'; alert only for a new system near us
             if old.get("sys") != sid and where != "in sight":
-                print(f"  ALERT enemy fleet {fid} ({power:.0f}) re-sighted {where}: {sysname(sid)}")
+                print(f"  ALERT enemy fleet {fid} ({power:.0f}) re-sighted {_where_text(where, sid, ours_at, neighbours, sysname)}: {sysname(sid)}")
             old = None if old.get("sys") != sid else old
             if old is None:
                 print(f"  info: enemy fleet {fid} x{n_ships} power {power:.0f} re-sighted at {sysname(sid)}")
@@ -236,7 +258,7 @@ def report(s) -> list:
             elif old.get("close") and not close:
                 print(f"  info: enemy fleet {fid} no longer close to our best fleet ({power:.0f} vs {my_best:.0f})")
             if where != "in sight" and (old.get("where") != where or old.get("sys") != sid):
-                print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {where}: {sysname(sid)}")
+                print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {_where_text(where, sid, ours_at, neighbours, sysname)}: {sysname(sid)}")
         if old is None and close:
             print(f"  ALERT enemy fleet {fid} is within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
     for fid, old in hist.items():
@@ -277,7 +299,12 @@ def report_live(ctx, base) -> list:
         hl = (systems.get(str(sid)) or {}).get("hyperlane") or []
         return {str(h["to"]) for h in (hl if isinstance(hl, list) else [hl]) if isinstance(h, dict) and h.get("to") is not None}
     mine = [f for f in live["fleets"] if str(f["owner"]) == me and f.get("class") in ("shipclass_military", "shipclass_transport", None)]
-    my_sys = {str(f["system"]) for f in mine if f["system"] is not None}
+    # only warships make "our system" / "next to our fleets" (minister 2451: a lone transport raised ALERTs)
+    ours_at = {}
+    for f in mine:
+        if f["system"] is not None and f.get("class") in ("shipclass_military", None):
+            _note_ours(ours_at, str(f["system"]), float(f["power"] or 0), str(f["id"]), f.get("name"))
+    my_sys = set(ours_at)
     near = set(my_sys)
     for sid in my_sys:
         near |= neighbours(sid)
@@ -302,11 +329,12 @@ def report_live(ctx, base) -> list:
         close = bool(power and my_best and my_best / power < CLOSE_RATIO)
         where = "our system" if sid in my_sys else ("next to our fleets" if sid in near else "in sight")
         seen_now[fid] = {"ships": n_ships, "power": power, "close": close, "where": where, "sys": sid}
-        print(f"  enemy {fid} {f['owner_name']} x{n_ships} power {power:.0f} at {sysname(sid)} [{where}]{' IN COMBAT' if f['combat'] else ''}")
+        print(f"  enemy {fid} {f['owner_name']} x{n_ships} power {power:.0f} at {sysname(sid)}"
+              f" [{_where_text(where, sid, ours_at, neighbours, sysname)}]{' IN COMBAT' if f['combat'] else ''}")
         old = hist.get(fid)
         if old is not None and old.get("gone"):
             if old.get("sys") != sid and where != "in sight":
-                print(f"  ALERT enemy fleet {fid} ({power:.0f}) re-sighted {where}: {sysname(sid)}")
+                print(f"  ALERT enemy fleet {fid} ({power:.0f}) re-sighted {_where_text(where, sid, ours_at, neighbours, sysname)}: {sysname(sid)}")
             elif old.get("sys") != sid:
                 print(f"  info: enemy fleet {fid} x{n_ships} power {power:.0f} re-sighted at {sysname(sid)}")
             continue
@@ -320,7 +348,7 @@ def report_live(ctx, base) -> list:
         if close and not old.get("close"):
             print(f"  ALERT enemy fleet {fid} is now within 15% of our best fleet ({power:.0f} vs {my_best:.0f})")
         if where != "in sight" and (old.get("where") != where or old.get("sys") != sid):
-            print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {where}: {sysname(sid)}")
+            print(f"  ALERT enemy fleet {fid} ({power:.0f}) moved {_where_text(where, sid, ours_at, neighbours, sysname)}: {sysname(sid)}")
     for fid, old in hist.items():
         if fid not in seen_now:
             if not old.get("gone"):

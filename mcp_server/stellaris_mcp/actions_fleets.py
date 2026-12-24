@@ -898,6 +898,17 @@ def victory_end_days(s) -> int | None:
         return None
 
 
+def game_end_days(s) -> int | None:
+    """The end date late orders are judged against: victory_end_days while it is still ahead, None once the game is past
+    it (the game keeps running while a crisis country lives - victory_status victory_blocked_by - and there is no fixed
+    end any more; minister 2527.09: colonize refused a ship landing 2529 as 'after the game end 2500.01.01')."""
+    from .gamestate import _date_days
+    end, today = victory_end_days(s), _date_days(s.date)
+    if end is None or (today is not None and today >= end):
+        return None
+    return end
+
+
 def shipyard_parallel(s, queue_id, entry=None) -> int:
     """How many items a shipyard builds at once: the queue's own `simultaneous` (dump 2497.06: Sol queue 3 simultaneous=2,
     2 shipyard modules, the first 2 items progressing), else the number of shipyard modules, at least 1."""
@@ -926,7 +937,7 @@ def shipyard_queue_rows(s, queue_id, parallel: int = 1, src_system=None, flight_
     designs = s._section('ship_design') or {}
     targets = expansion_targets(s)
     planets = (s._section('planets') or {}).get('planet') or {}
-    today, end = _date_days(s.date), victory_end_days(s)
+    today, end = _date_days(s.date), game_end_days(s)
     slots = [0.0] * max(1, int(parallel))
     rows = []
     for iid in _as_list_any(q.get('items')):
@@ -1133,10 +1144,13 @@ def _shipyard_queue_action(ctx, starbase_id=None, max_age_s: float = 60) -> dict
                    'the last seconds may not show yet.'}
     if basis:
         res['flight_basis'] = basis
-    end = victory_end_days(s)
+    end, vend = game_end_days(s), victory_end_days(s)
+    from .actions_war import _days_to_date
     if end is not None:
-        from .actions_war import _days_to_date
         res['game_end'] = _days_to_date(end)
+    elif vend is not None:
+        res['game_end'] = (f'none: the victory year {_days_to_date(vend)} has passed and the game runs on (victory_status '
+                           'victory_blocked_by); after_game_end is not judged')
     if starbase_id is None:
         res['empty_shipyards'] = empty
         if not out:

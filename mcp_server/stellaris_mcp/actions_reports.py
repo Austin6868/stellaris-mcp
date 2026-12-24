@@ -674,6 +674,17 @@ def victory_blockers(s, known: set, crisis_types=None) -> dict:
                              'Crisis = country type with end_game_crisis / mid_game_crisis (static reading, TODO(RE))')}
 
 
+def victory_years(end_year: int, date) -> dict:
+    """years_left to the victory year while it is ahead; once past it (minister 2527.09: years_left -27.7 read as a deadline
+    long gone) years_left None + years_past_victory_year: the game runs on until a victory is possible
+    (victory_possible / victory_blocked_by) and there is no fixed end date any more."""
+    y, mo = str(date).split('.')[:2]
+    left = round(end_year - float(y) - (float(mo) - 1) / 12, 1)
+    if left > 0:
+        return {'years_left': left}
+    return {'years_left': None, 'years_past_victory_year': -left, 'past_victory_year': True}
+
+
 @action('victory_status', '胜利分 / 排名（只读，等同"胜利"界面）：我方名次和分数构成（经济实力 ×1、科技实力 ×0.25、人口 ×0.02、殖民地 ×50、星系 ×10，'
         '军力不计分；联邦成员额外 +0.1 × 全体成员基础分之和），已接触国家的名次和分数，胜利年份还剩几年；'
         'victory_possible / victory_blocked_by = why the game will not end at the victory year (crisis country alive, '
@@ -734,7 +745,7 @@ def _victory_status(ctx, max_age_s: float = 120) -> dict:
             vy = int(m.group(1))
             end = 2200 + vy
             out['victory_year'] = end
-            out['years_left'] = round(end - float(str(s.date).split('.')[0]) - (float(str(s.date).split('.')[1]) - 1) / 12, 1)
+            out.update(victory_years(end, s.date))
     except Exception as e:  # noqa: BLE001
         out['victory_year_error'] = str(e)
     try:

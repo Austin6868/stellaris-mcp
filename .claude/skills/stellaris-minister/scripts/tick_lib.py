@@ -608,8 +608,10 @@ def _victory_line(vs: dict) -> str:
     if us.get('rank_among_regular_empires') is not None:
         parts.append(f"rank_among_regular_empires {us['rank_among_regular_empires']}")
     parts.append(f"score {_n(us.get('score'))}")
-    if 'years_left' in vs:
+    if vs.get('years_left') is not None:
         parts.append(f"years_left {_n(vs['years_left'])}")
+    elif vs.get('past_victory_year'):
+        parts.append(f"past victory year +{_n(vs.get('years_past_victory_year'))}y (game runs on)")
     parts.append(f'points {pts}')
     eco = [f'{k} {_n(eb[k])}' for k in ('saved_economy_power', 'computed', 'computed_last_month', 'saved_minus_last_month')
            if k in eb]
@@ -618,7 +620,8 @@ def _victory_line(vs: dict) -> str:
     since = (us.get('history') or {}).get('since_previous')
     if since:
         parts.append(f'since_previous {since}')
-    rest = {k: v for k, v in vs.items() if k not in ('note', 'formula', 'us', 'years_left')}
+    rest = {k: v for k, v in vs.items() if k not in ('note', 'formula', 'us', 'years_left',
+                                                   'years_past_victory_year', 'past_victory_year')}
     return f"VICTORY: {', '.join(parts)} | {json.dumps(rest, ensure_ascii=False)[:300]}"
 
 

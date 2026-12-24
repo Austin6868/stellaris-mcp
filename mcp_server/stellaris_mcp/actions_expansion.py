@@ -351,7 +351,7 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_i
                              'build a shipyard module first (list_starbase_options / starbase_build)')
         eta = actions_fleets.new_item_eta_days(s, e['entry'], _COLONY_SHIP_DAYS)
         flight = actions_fleets.colony_flight(s, e.get('system_id'), planet_id, rate=rate)
-    today, end = _date_days(s.date), actions_fleets.victory_end_days(s)
+    today, end = _date_days(s.date), actions_fleets.game_end_days(s)  # None once past the victory year (game runs on)
     arrive = eta + flight['flight_days'] if eta is not None and flight.get('flight_days') is not None else None
     late = today is not None and end is not None and (
         (arrive is not None and today + arrive >= end) or (eta is not None and today + eta >= end))

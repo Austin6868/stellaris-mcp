@@ -455,6 +455,9 @@ def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool
 # 首次接触记录编号逐条相等（22 → 22、28 → 28…），记录自己的 location 才是星系。
 # 【坑】游戏校验连不存在的国家都放行，这里只允许已接触、非我方的国家。
 _ENVOY_TASK = {'improve': 0, 'harm': 1}
+_ENVOY_MISSION_ALIASES = {'improve_relations': 'improve', 'improve_relation': 'improve', 'harm_relations': 'harm',
+                          'harm_relation': 'harm', 'damage_relations': 'harm', 'spy_networks': 'spy_network',
+                          'build_spy_network': 'spy_network', 'first_contact_system': 'first_contact'}
 
 
 
@@ -548,6 +551,9 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
         raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
     if mine[lid].get('class') != 'envoy':
         raise ValueError(f'领袖 {lid} 是 {mine[lid].get("class")}，不是使节（envoy）')
+    # 2026-12-24 (minister 2454): list_envoys shows the save's assignment names (improve_relations, ...); passing one
+    # back raised before any order reached the game. Accept those names as aliases.
+    mission = _ENVOY_MISSION_ALIASES.get(str(mission).strip().lower(), str(mission).strip().lower())
     if recall:
         ty, task, target = 0, 10, 0xffffffff
     else:
@@ -587,9 +593,10 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
             r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=7, target=int(net), task=8, dry_run=bool(dry_run))
             return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'spy_network_id': int(net)}
         if mission not in _ENVOY_TASK:
-            raise ValueError("mission 只能是 improve / harm / first_contact / spy_network")
+            raise ValueError(f'unknown mission {mission!r}: use improve / harm / first_contact / spy_network '
+                             f'(improve_relations / harm_relations also accepted); no order was sent')
         if country_id is None:
-            raise ValueError('要给 country_id（或 recall=true）')
+            raise ValueError('give country_id (or recall=true); no order was sent')
         cid = str(int(country_id))
         if cid == str(s.player_country_id()) or cid not in s.known_country_ids():
             raise ValueError(f'国家 {cid} 不是已接触的他国')
@@ -601,7 +608,15 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
                              f'mission "first_contact" (first_contact_id {fc["first_contact_id"]}); improve / harm wait until it finishes')
         ty, task, target = 4, _ENVOY_TASK[mission], int(cid)
     r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
+           'order': {'leader_id': int(lid), 'mission': 'recall' if recall else mission,
+                     'country_id': None if recall else int(target)}}
+    if r.get('game_ok') and not dry_run:
+        # list_envoys reads a snapshot: one taken before the order still shows the old post
+        out['state'] = 'as ordered; list_envoys shows it from the next snapshot (max_age_s 0 forces one)'
+    elif not r.get('game_ok'):
+        out['state'] = 'the game refused the order; the envoy keeps its old post'
+    return out
 
 
 @action('list_council', '议会（只读）：元首 + 各议会席位（Head of Research 等）、现任、空缺、能任的职业和我方空闲的合适人选；当前议程进度',

@@ -584,7 +584,7 @@ def test_war_map_idle_alert_for_a_strong_fleet_next_to_a_weaker_hostile():
     m = wmap(base, memory=m['_memory'], date='2448.12.19')
     line = idle_lines(m)
     assert len(line) == 1 and 'idle 10 days at Sys4(4)' in line[0] and '21 (CoM, 5000) at Sys3 (1 jump)' in line[0]
-    assert 'attack_fleet the target or move_fleet' in line[0]
+    assert 'attack_fleet the target' in line[0] and 'attack_fleet still works' in line[0]  # minister 2458.03
     assert idle_lines(wmap(base, memory=m['_memory'], date='2448.12.19'))  # the same snapshot again agrees
     m = wmap(base, memory=m['_memory'], date='2448.12.29')
     assert idle_lines(m) == []  # alerted 10 days ago
@@ -603,4 +603,4 @@ def test_war_map_idle_alert_names_the_aggressive_stance_order():
     m = wmap({'11': f})
     line = [a for a in wmap({'11': f}, memory=m['_memory'], date='2448.12.19')['alerts'] if a.startswith('ALERT IDLE fleet 11 ')]
     assert len(line) == 1 and 'game order aggressive_stance_fleet_order' in line[0] and '(same system)' in line[0]
-    assert 'set_fleet_stance passive, move_fleet' in line[0]
+    assert 'set_fleet_stance passive' not in line[0] and 'attack_fleet still works' in line[0]  # recipe withdrawn 2458.03

@@ -52,7 +52,8 @@ _MOVING = {'name': {'key': 'Transport Fleet 17'}, 'ship_class': 'shipclass_trans
 
 def test_dropped_move_order_is_not_confirmed():
     r = actions_fleets.move_post_check(_snap(_IDLE), fleet_id=17, dst='301', append=False, reasons=['x'])
-    assert 'order_dropped_warning' in r and 'TODO(RE)' not in r['order_dropped_warning'] and 'x' in r['order_dropped_warning']
+    w = r['order_dropped_warning']  # a known reason comes first, the unexplained drop (TODO(RE), minister 2458.03) last
+    assert 'causes: x; otherwise: the game drops some moves' in w
     r = actions_fleets.move_post_check(_snap(_IDLE), fleet_id=17, dst='301', append=False, reasons=[])
     assert 'TODO(RE)' in r['order_dropped_warning']
 
@@ -130,8 +131,13 @@ def test_dropped_move_under_the_aggressive_stance_order_says_so_and_how_to_retry
         'target': '4294967295', 'bombard_target': '4294967295', 'return_coordinate': {'target': {'type': '2', 'id': '63'}},
         'can_reach': 'yes'}})
     r = actions_fleets.move_post_check(_snap(f), fleet_id=17, dst='301', append=False, reasons=[])
-    assert r['game_order'] == {'order': 'aggressive_stance_fleet_order', 'fleet_stance': 'aggressive', 'returns_to': 'planet 63'}
+    g = r['game_order']
+    assert g['order'] == 'aggressive_stance_fleet_order' and g['fleet_stance'] == 'aggressive' and g['returns_to'] == 'planet 63'
+    assert 'target' not in g  # 4294967295 = none
     w = r['order_dropped_warning']
-    assert 'current order: aggressive_stance_fleet_order' in w and 'set_fleet_stance passive FIRST' in w and 'TODO(RE)' not in w
+    assert 'current order: aggressive_stance_fleet_order' in w and 'attack_fleet' in w and 'TODO(RE)' in w
+    # minister 2458.03: the passive recipe failed (no order at all, 55 days); it is withdrawn, game_order is still echoed
+    assert 'passive FIRST' not in w and 'stance did not help' in w
     r = actions_fleets.move_post_check(_snap(_IDLE), fleet_id=17, dst='301', append=False, reasons=[])
-    assert 'game_order' not in r and 'set_fleet_stance passive' not in r['order_dropped_warning']
+    assert r['game_order']['order'] is None and 'fleet_stance' in r['game_order']
+    assert 'no current order' in r['order_dropped_warning'] and 'attack_fleet' in r['order_dropped_warning']

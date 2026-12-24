@@ -243,28 +243,27 @@ def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, **_) -
         why = list(reasons or ())
         co = f.get('current_order') if isinstance(f.get('current_order'), dict) else {}
         okey = next(iter(co), None)
-        if okey:
-            body = co.get(okey) if isinstance(co.get(okey), dict) else {}
-            ret = ((body.get('return_coordinate') or {}).get('target') or {}) if isinstance(body.get('return_coordinate'), dict) else {}
-            out['game_order'] = {'order': okey, 'fleet_stance': f.get('fleet_stance') or 'passive',
-                                 **({'target': body.get('target')}
-                                    if str(body.get('target')) not in ('None', '4294967295') else {}),
-                                 **({'returns_to': f"{'planet' if str(ret.get('type')) == '2' else 'object'} {ret.get('id')}"}
-                                    if ret.get('id') else {})}
-        if okey == 'aggressive_stance_fleet_order':
-            # minister 2457.09: 2nd Fleet 727 and Tsunami 251661517 (aggressive, at Avar with hostile planet 63) were ordered
-            # one jump into Navi; rc=1 in the bridge log, then the save held aggressive_stance_fleet_order {target none,
-            # return_coordinate planet 63} and no path. Not verified that the stance order replaces the move: TODO(RE).
-            why.insert(0, 'the fleet holds aggressive_stance_fleet_order, the order the game gives an aggressive fleet that '
-                          'engages hostiles in its system; it seems to replace a move out of the system (seen 2457.09, not '
-                          'verified). Retry: set_fleet_stance passive FIRST, then move_fleet, then set_fleet_stance '
-                          'aggressive after it arrives (a stance change after the move in the same pause cancels the move); '
-                          'or attack_fleet on the hostile fleet you want')
+        body = co.get(okey) if okey and isinstance(co.get(okey), dict) else {}
+        ret = ((body.get('return_coordinate') or {}).get('target') or {}) if isinstance(body.get('return_coordinate'), dict) else {}
+        # Always echoed on a drop, also when the fleet holds no order at all (minister 2458.03: passive 727 had none)
+        out['game_order'] = {'order': okey, 'fleet_stance': f.get('fleet_stance') or 'passive',
+                             'order_id': f.get('order_id'), 'state': mm.get('state'),
+                             **({'target': body.get('target')}
+                                if str(body.get('target')) not in ('None', '4294967295') else {}),
+                             **({'returns_to': f"{'planet' if str(ret.get('type')) == '2' else 'object'} {ret.get('id')}"}
+                                if ret.get('id') else {})}
+        # minister 2457.09 / 2458.03: 2nd Fleet 727 and Tsunami 251661517 at Avar (2) were ordered into Navi (310, enemy
+        # starhold 41, direct lane): every move rc=1 and dropped, first under aggressive_stance_fleet_order, then with the
+        # fleet set passive first (no order at all, 55 days). attack_fleet on a hostile fleet elsewhere (follow_order) moved
+        # it at once, through enemy Furud. So the stance is not the cause; why the game drops the move is TODO(RE).
+        why.append(('otherwise: ' if why else '') + 'the game drops some moves for a reason the tool cannot see (TODO(RE); seen 2457-2458: 727 / Tsunami into '
+                   'Navi, aggressive and passive alike). What worked there: attack_fleet on a hostile fleet (the game paths to '
+                   'it); also try a move to a neighbouring system first. Changing the stance did not help')
         out['order_dropped_warning'] = (
             'the game accepted the move but the fleet holds no order towards the target (' +
-            ('current order: ' + str(next(iter(f.get('current_order')))) if has_order else 'no current order') +
-            '). Likely: ' + ('; '.join(why) if why else 'cause unknown, TODO(RE)') +
-            '. Pick another route / clear the way and re-issue; if it moves after unpausing anyway, tell the tool maker')
+            ('current order: ' + str(okey) if has_order else 'no current order') +
+            '). Possible causes: ' + '; '.join(why) +
+            '. If it moves after unpausing anyway, tell the tool maker')
     return out
 
 

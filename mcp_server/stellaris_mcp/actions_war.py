@@ -1445,6 +1445,7 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
                 seen.add(str(h.get('to')))
     transport = next((f['fleet_id'] for f in own_fleets if f.get('class') == 'shipclass_transport'), None)
     owners = _system_owners(s)
+    sys_ctrl = _system_controllers(s)
     A = s._section('army') or {}
     names = s.countries()
     pipe = ctx.pipe()
@@ -1465,6 +1466,9 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
                'controller': pl.get('controller'), 'system_id': int(sysid), 'system': s._system_name(sysid),
                'system_owner': render((names.get(str(owners.get(sysid))) or {}).get('name')) if owners.get(sysid) else None,
                'in_sight': sysid in seen}
+        sc = sys_ctrl.get(sysid)
+        if sc and str(sc) != str(owners.get(sysid)):
+            row['system_controller'] = render((names.get(str(sc)) or {}).get('name'))  # occupied starbase (minister 2458.03)
         if sysid in seen:
             row['defenders'] = len(defenders)
             row['defender_health'] = round(sum(float(a.get('health') or 0) for a in defenders))
@@ -1874,8 +1878,16 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
         return {'reachable': False, 'from': s._system_name(from_system), 'to': s._system_name(to_system),
                 'blocked_by': [{'country_id': o, 'country': cname(o), 'systems_seen': len(v)} for o, v in blocked.items()],
                 'note': '没有不经过关闭边境的航道。办法：外交让对方开放边境（action_open_borders 由对方决定）/ 与其交战 / 走别的路'}
+    # owners from _route are controllers (an occupied starbase counts for the occupier); show the true owner as owner and
+    # the controller apart, as list_invasion_targets does (minister 2458.03: Avar 'UNE' here, 'CoM' there)
+    true_owner = _system_owners(s)
+
+    def hop(x):
+        o, c = true_owner.get(str(x)), owners.get(str(x))
+        return {'system_id': int(x), 'system': s._system_name(x), 'owner': cname(o),
+                **({'controller': cname(c)} if str(c) != str(o) else {})}
     out = {'reachable': True, 'jumps': len(path) - 1,
-           'path': [{'system_id': int(x), 'system': s._system_name(x), 'owner': cname(owners.get(x))} for x in path],
+           'path': [hop(x) for x in path],
            'note': 'fewest jumps; the game routes by travel time and may take another way (move_fleet reports game_route)'}
     dst_owner = owners.get(str(to_system))
     if dst_owner and dst_owner in actions_fleets._at_war_with(s) | _hostile_owner_ids(s):
@@ -3655,10 +3667,8 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                 idle_alerted[f"{m['id']}>{r['fleet_id']}"] = s.date
         co = f.get('current_order') if isinstance(f.get('current_order'), dict) else {}
         okey = next(iter(co), None)
-        hint = ('it holds aggressive_stance_fleet_order, which seems to keep it on the hostiles of its own system (moves out '
-                'were dropped 2457.09, not verified): attack_fleet the target, or set_fleet_stance passive, move_fleet, then '
-                'aggressive on arrival' if okey == 'aggressive_stance_fleet_order' else
-                'attack_fleet the target or move_fleet to its system')
+        # attack_fleet moved 727 when its moves were dropped (minister 2458.03); passive -> move did not help
+        hint = 'attack_fleet the target (if a move_fleet there gets dropped, attack_fleet still works)'
         thr = ', '.join(f"{r['name']} {r['fleet_id']} ({r['country']}, {r['power']}) at {r['system']}"
                         f"{' (same system)' if r['jumps_from_strong'].get(m['id']) == 0 else ' (1 jump)'}" for r in near_t)
         out['alerts'].append(

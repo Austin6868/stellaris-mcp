@@ -3481,3 +3481,19 @@ here is verified in game yet.
   i.e. the game picked our Sol star fortress (starbase 0, 2 shipyards) and moves to dock at it, `orbit` emptied while
   moving. Still to verify after unpause: orbit becomes `{starbase = 0}` and the hull rises. The minister's other
   non-repairing fleets (1st Fleet orbiting Procyon A planet 403 next to starbase 69) fit the same planet-orbit cause.
+
+## 2026-12-24 war_map / merge fixes from minister report 2454 a-d (ffc144d)
+- (a) PATH SHORT is now flagged only when there is no lane route from the end of the fleet's movement path to its
+  destination. Verified on dump 2454.08.19: six fleets in `move_wind_up` carried one-jump `movement_manager` paths
+  (the game stores only the leg ahead, not the full route), so a short path is normal and not a sign of a bad order.
+- (b) move_stall: for a partial path, the allowed time now includes the rest of the lane route from the path end
+  (`_lane_route` + `STALL_SUBLIGHT_PER_JUMP`), so a fleet whose path is shorter than its route is not called STALLED.
+- (c) Federation fleets. Marker verified: the fleet's ship designs carry `ship_owner_type = federation`
+  (`gamestate.is_federation_fleet`). The game refuses a mixed merge with "You cannot merge your own fleets with
+  Federation fleets" (minister's live merge_fleets). In the dump, Typhoon 184552736, Tsunami 251661517, 100666675 and
+  150998267 are federation fleets; our fleets 727, 33555151 and 50334637 are not. war_map COMBINE now issues one merge per kind
+  (own / federation), and scattered_fleets / mergeable_fleets group them by kind. TODO(RE): can two federation fleets
+  merge with each other? Not tested live; the tools assume yes.
+- (d) A fleet already in combat at the threatened system answers that threat. It gets no SEND / move order.
+- Repair verified: after send_to_repair, the save showed FLEET_REPARATIONS_DONE for 150998267 at the Sol starbase,
+  and its hull was full by 2454.06.09. This closes the 2026-12-24 repair item still to verify.

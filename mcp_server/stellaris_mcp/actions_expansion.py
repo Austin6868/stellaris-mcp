@@ -325,11 +325,14 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
         '（扣的资源 = 殖民船设计的造价，随帝国和设计变，`changes` 里有实际扣的数），造好后自动飞去殖民。dry_run=true 只校验',
         params={'planet_id': '目标星球 ID（list_colony_targets 里的）', 'designation': '规划方向（col_mining / col_city / … ，默认自动）',
                 'starbase_id': 'shipyard starbase that builds the colony ship; default = our shipyard (in a system we control) '
-                               'where it would be ready first, given what is queued there and its parallel builds; the result '
-                               'names it with ship_ready_in_days and warns when that is after the game end', 'species_id': '殖民物种 ID，默认创始物种',
-                'design_id': '殖民船设计 ID，默认本国 colonizer 设计', 'dry_run': '只校验，默认 false'})
+                               'whose colony ship would LAND first (build queue + parallel builds + flight over the lanes); the '
+                               'result gives ship_ready_in_days, route_jumps, flight_days, arrival_in_days / arrival_date',
+                'species_id': '殖民物种 ID，默认创始物种',
+                'design_id': '殖民船设计 ID，默认本国 colonizer 设计', 'dry_run': '只校验，默认 false',
+                'allow_after_end': 'a real order whose colony ship would land after the game end (victory year) is refused '
+                                   'unless this is true; default false (dry_run only warns)'})
 def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_id=None, design_id=None,
-              dry_run: bool = False) -> dict:
+              dry_run: bool = False, allow_after_end: bool = False) -> dict:
     s = ctx.snapshot(300)
     _, c = s.country(None)
     # The colony ship is built at a shipyard. Minister 2349: every refusal came back generic - the only shipyard (Sol) was
@@ -337,15 +340,29 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_i
     from . import actions_fleets, actions_war
     from .gamestate import _date_days
     picked = starbase_id is None
+    rate, basis = actions_fleets.colony_flight_rate(s)
     if picked:
-        # The yard where a colony ship queued now finishes first (raises with a hint when there is no free shipyard)
-        starbase_id, eta = actions_war._soonest_shipyard(s, _COLONY_SHIP_DAYS)
+        # The yard whose colony ship queued now lands first (raises with a hint when there is no free shipyard)
+        starbase_id, eta, flight = actions_fleets.soonest_landing_shipyard(s, planet_id, _COLONY_SHIP_DAYS, rate)
     else:
         e = actions_fleets._our_starbases(s).get(str(int(starbase_id)))
         if not e or not actions_war.has_shipyard(e['entry']):
             raise ValueError(f'starbase {starbase_id} has no shipyard (colony ships are built at a shipyard); '
                              'build a shipyard module first (list_starbase_options / starbase_build)')
         eta = actions_fleets.new_item_eta_days(s, e['entry'], _COLONY_SHIP_DAYS)
+        flight = actions_fleets.colony_flight(s, e.get('system_id'), planet_id, rate=rate)
+    today, end = _date_days(s.date), actions_fleets.victory_end_days(s)
+    arrive = eta + flight['flight_days'] if eta is not None and flight.get('flight_days') is not None else None
+    late = today is not None and end is not None and (
+        (arrive is not None and today + arrive >= end) or (eta is not None and today + eta >= end))
+    if late and not dry_run and not allow_after_end:
+        when = f'land in ~{round(arrive)} days' if arrive is not None else f'be ready in ~{round(eta)} days'
+        raise ValueError(f'the colony ship from starbase {starbase_id} would {when}, after the game end '
+                         f'({actions_war._days_to_date(end)}); ' + (
+                             f"build {round(eta)} + flight {flight['flight_days']} days over {flight['route_jumps']} jumps. "
+                             if arrive is not None else '') +
+                         'Pick a closer / emptier shipyard (shipyard_queue empty_shipyards) or a closer planet, or pass '
+                         'allow_after_end=true to order it anyway')
     designs = _colonizer_designs(s)
     if design_id is None:
         if not designs:
@@ -359,14 +376,22 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_i
     r = ctx.pipe().colonize(int(planet_id), int(species_id), int(design_id), int(starbase_id), str(designation or ''),
                             dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'starbase_id': int(starbase_id),
-           'shipyard': 'picked: the one that finishes it first' if picked else 'given'}
+           'shipyard': 'picked: the one whose colony ship lands first' if picked else 'given'}
     warn = []
     if eta is not None:
         out['ship_ready_in_days'] = round(eta)
-        today, end = _date_days(s.date), actions_fleets.victory_end_days(s)
-        if today is not None and end is not None and today + eta >= end:
-            warn.append(f'the colony ship would be ready in ~{round(eta)} days, after the game end '
-                        f'({actions_war._days_to_date(end)}): pick an emptier shipyard (shipyard_queue empty_shipyards) or skip it')
+    out.update({k: v for k, v in flight.items() if k != 'flight_basis'})
+    out['flight_basis'] = basis if flight.get('flight_days') is not None else flight.get('flight_basis')
+    if arrive is not None:
+        out['arrival_in_days'] = round(arrive)
+        if today is not None:
+            out['arrival_date'] = actions_war._days_to_date(int(round(today + arrive)))
+    if late:
+        when = f'land in ~{round(arrive)} days' if arrive is not None else f'be ready in ~{round(eta)} days'
+        out['after_game_end'] = True
+        warn.append(f'the colony ship would {when}, after the game end ({actions_war._days_to_date(end)}): pick a '
+                    'closer / emptier shipyard (shipyard_queue empty_shipyards), a closer planet, or skip it' +
+                    (' (ordered anyway: allow_after_end)' if not dry_run else ''))
     p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
     fe = s.fallen_empire_text(str((p.get('coordinate') or {}).get('origin')))
     if fe:

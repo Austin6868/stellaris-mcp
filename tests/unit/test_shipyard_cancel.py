@@ -33,18 +33,31 @@ EXPANSION = [{'target_planet': str(6260 + i), 'construction_queue': '3', 'constr
 COUNTRY = {'modules': {'standard_expansion_module': {'expansion_list': EXPANSION}}, 'founder_species_ref': '5'}
 
 
+def _lanes(*pairs):
+    out = {}
+    for a, b, n in pairs:
+        out.setdefault(a, []).append({'to': b, 'length': str(n)})
+        out.setdefault(b, []).append({'to': a, 'length': str(n)})
+    return out
+
+
 class _Snap:
     date = '2497.06.01'
 
-    def __init__(self, items=None):
+    def __init__(self, items=None, lanes=None):
         self.items = ITEMS if items is None else items
+        self.lanes = lanes or {}
 
     def _section(self, name):
+        go = {'1': {'starbases': ['0']}, '2': {'starbases': ['28']}, '3': {'starbases': ['4', '8']}}
+        for k, v in self.lanes.items():
+            go[k] = dict(go.get(k) or {}, hyperlane=v)
         return {'construction': {'item_mgr': {'items': self.items}, 'queue_mgr': {'queues': QUEUES}},
-                'galactic_object': {'1': {'starbases': ['0']}, '2': {'starbases': ['28']}, '3': {'starbases': ['4', '8']}},
+                'galactic_object': go,
                 'starbase_mgr': {'starbases': STARBASES}, 'ship_design': {'77': {'name': 'Colony Ship'}},
                 'galaxy': {'victory_year': '300'},
-                'planets': {'planet': {str(6260 + i): {'name': f'Hab {i}', 'coordinate': {'origin': '1'}} for i in range(5)}},
+                'planets': {'planet': dict({str(6260 + i): {'name': f'Hab {i}', 'coordinate': {'origin': '1'}} for i in range(5)},
+                                           **{'7000': {'name': 'Far', 'coordinate': {'origin': '9'}}})},
                 }.get(name)
 
     def countries(self):
@@ -149,3 +162,48 @@ def test_colonize_tie_prefers_the_capital(monkeypatch):
     monkeypatch.setattr(actions_expansion, '_colonizer_designs', lambda s: [77])
     out = actions_expansion._colonize(_Ctx(_Snap(items={})), planet_id=6260, dry_run=True)
     assert out['starbase_id'] == 0
+
+
+# Minister 2499.02: build time alone said "before the game end" while 7 of 8 colony ships landed after 2500.01.01 (11 jumps
+# took 629 days). Lanes: 1-2 = 50, 2-3 = 50, 1-3 = 300 (the long direct lane loses to the two short ones), 3-9 = 400.
+LANES = _lanes(('1', '2', 50), ('2', '3', 50), ('1', '3', 300), ('3', '9', 400))
+
+
+def test_lane_route_takes_the_shortest_length_not_the_fewest_jumps():
+    path, length = actions_fleets.lane_route(_Snap(lanes=LANES), '3', '1')
+    assert path == ['3', '2', '1'] and length == 100
+
+
+def test_colony_rows_add_flight_and_judge_the_landing(monkeypatch):
+    rows = actions_fleets.shipyard_queue_rows(_Snap(lanes=LANES), '3', parallel=2, src_system='3', flight_rate=4.0)
+    assert rows[0]['route_jumps'] == 2 and rows[0]['route_length'] == 100 and rows[0]['flight_days'] == 400
+    assert [r['arrival_days'] for r in rows] == [660, 660, 1020, 1020, 1380]
+    assert rows[0]['arrival_date'] == '2499.04.01'
+    # built in time (620 < 930) but landing after 2500.01.01
+    assert [bool(r.get('after_game_end')) for r in rows] == [False, False, True, True, True]
+
+
+def test_colonize_default_picks_the_yard_that_lands_first(monkeypatch):
+    monkeypatch.setattr(actions_expansion, '_colonizer_designs', lambda s: [77])
+    monkeypatch.setattr(actions_fleets, 'colony_flight_rate', lambda s, tc=None: (2.0, 'test rate'))
+    ctx = _Ctx(_Snap(lanes=LANES))
+    out = actions_expansion._colonize(ctx, planet_id=6260, dry_run=True)
+    # Sol: 980 + 0; Saphiban 28 (system 2): 360 + 50 x 2; Twaxdar 4 (system 3): 360 + 100 x 2
+    assert out['starbase_id'] == 28 and out['ship_ready_in_days'] == 360 and out['flight_days'] == 100
+    assert out['arrival_in_days'] == 460 and out['route_jumps'] == 1 and out['flight_basis'] == 'test rate'
+    assert 'warning' not in out
+
+
+def test_colonize_refuses_a_real_order_that_lands_after_the_end(monkeypatch):
+    monkeypatch.setattr(actions_expansion, '_colonizer_designs', lambda s: [77])
+    monkeypatch.setattr(actions_fleets, 'colony_flight_rate', lambda s, tc=None: (2.0, 'test rate'))
+    # Far (system 9): best is Twaxdar 4, 360 + 400 x 2 = 1160 days > 930
+    ctx = _Ctx(_Snap(lanes=LANES))
+    with pytest.raises(ValueError, match='after the game end.*allow_after_end'):
+        actions_expansion._colonize(ctx, planet_id=7000)
+    assert ctx.p.calls == []
+    dry = actions_expansion._colonize(ctx, planet_id=7000, dry_run=True)
+    assert dry['starbase_id'] == 4 and dry['arrival_in_days'] == 1160 and dry['after_game_end']
+    assert 'land in ~1160 days' in dry['warning']
+    forced = actions_expansion._colonize(_Ctx(_Snap(lanes=LANES)), planet_id=7000, allow_after_end=True)
+    assert forced['ok'] and 'ordered anyway' in forced['warning']

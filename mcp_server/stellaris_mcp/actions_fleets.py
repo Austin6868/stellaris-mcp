@@ -909,13 +909,15 @@ def shipyard_parallel(s, queue_id, entry=None) -> int:
     return max(1, n)
 
 
-def shipyard_queue_rows(s, queue_id, parallel: int = 1) -> list[dict]:
+def shipyard_queue_rows(s, queue_id, parallel: int = 1, src_system=None, flight_rate=None) -> list[dict]:
     """What one shipyard queue holds, in queue order. Save: construction.queue_mgr.queues.<qid>.items = item ids in order
     (no items key when empty); construction.item_mgr.items.<id> = 'none' (placeholder) or {progress, progress_needed,
     resources, buildable_<kind> {...}}. buildable_ship {ship_design_implementation {design}, orbitable {starbase}};
     buildable_colony_ship (dump 2497.06) adds colonization_data {species}, the target planet is in expansion_targets.
     Other kinds (reinforcement) are listed with their kind only. eta_days: rough finish, `parallel` items at a time in queue
-    order at 1 progress a day (progress_needed of a colony ship = 360 = days at base speed; build speed modifiers ignored)."""
+    order at 1 progress a day (progress_needed of a colony ship = 360 = days at base speed; build speed modifiers ignored).
+    With src_system (the shipyard's system) and flight_rate (colony_flight_rate) a colony row also gets its route,
+    flight_days and arrival_days = eta_days + flight_days; after_game_end then means the landing, not the launch."""
     from .gamestate import _date_days
     from .localisation import render
     cons = s._section('construction') or {}
@@ -957,10 +959,110 @@ def shipyard_queue_rows(s, queue_id, parallel: int = 1) -> list[dict]:
             i = slots.index(min(slots))
             slots[i] += max(0.0, need - done)
             row['eta_days'] = round(slots[i])
-            if today is not None and end is not None and today + slots[i] >= end:
+            finish = slots[i]
+            if row.get('target_planet_id') is not None and src_system is not None:
+                fl = colony_flight(s, src_system, row['target_planet_id'], rate=flight_rate)
+                row.update({k: v for k, v in fl.items() if k != 'flight_basis'})
+                if fl.get('flight_days') is not None:
+                    finish += fl['flight_days']
+                    row['arrival_days'] = round(finish)
+                    if today is not None:
+                        row['arrival_date'] = actions_war._days_to_date(int(round(today + finish)))
+            if today is not None and end is not None and today + finish >= end:
                 row['after_game_end'] = True
         rows.append(row)
     return rows
+
+
+def lane_route(s, src, dst) -> tuple[list | None, float | None]:
+    """(systems, total lane length) of the shortest route by lane length from src to dst through systems our ships may
+    enter (actions_war._passable), (None, None) when there is none. The game paths by distance; wormholes / gateways are
+    not counted."""
+    import heapq
+    G = s._section('galactic_object') or {}
+    ok = actions_war._passable(s)
+    src, dst = str(src), str(dst)
+    best, prev, todo = {src: 0.0}, {src: None}, [(0.0, src)]
+    while todo:
+        d, cur = heapq.heappop(todo)
+        if cur == dst:
+            break
+        if d > best.get(cur, float('inf')):
+            continue
+        for h in _as_list_any((G.get(cur) or {}).get('hyperlane')):
+            if not isinstance(h, dict):
+                continue
+            nxt = str(h.get('to'))
+            nd = d + max(0.0, _f_float(h.get('length')))
+            if nd < best.get(nxt, float('inf')) and (nxt == dst or ok(nxt)):
+                best[nxt], prev[nxt] = nd, cur
+                heapq.heappush(todo, (nd, nxt))
+    if dst not in prev:
+        return None, None
+    path, cur = [], dst
+    while cur is not None:
+        path.append(cur)
+        cur = prev[cur]
+    return path[::-1], best[dst]
+
+
+def colony_flight_rate(s, tc: dict | None = None) -> tuple[float | None, str]:
+    """(days per lane length unit, basis) for a new colony ship: the median of our colony ships under way now (save fleet
+    ship_class shipclass_colonizer; 2499.03: 10 of them, 1.89-2.57, median ~2.2 = ~70 days a jump), else the median of all
+    our moving fleets, else the stored calibration. Rough: wind-up and in-system travel are folded in."""
+    from statistics import median
+    from . import actions_design
+    tc = tc if tc is not None else actions_design.travel_calibration(s)
+    F = s._section('fleet') or {}
+    col = [r for f, r in tc['rates'].items() if (F.get(str(f)) or {}).get('ship_class') == 'shipclass_colonizer']
+    if col:
+        return median(col), f'median of our {len(col)} colony ship(s) under way'
+    if tc.get('med') is not None:
+        return tc['med'], f"median of our {len(tc['rates'])} moving fleet(s) (no colony ship under way) - rough"
+    cal = tc.get('cal') or {}
+    if cal.get('days_per_length_median'):
+        return cal['days_per_length_median'], f"no fleet of ours is moving: fleets measured on {cal.get('date')} - rough"
+    return None, 'no fleet of ours is moving and no earlier measurement'
+
+
+def colony_flight(s, src_system, planet_id, tc: dict | None = None, rate=None) -> dict:
+    """Route of a new colony ship from the shipyard's system to the planet: {route_jumps, route_length, flight_days,
+    flight_basis}; flight_days None when there is no route or no rate. Minister 2499.02: build time alone said 'before the
+    game end' while 7 of 8 colony ships landed after 2500.01.01 (11 jumps took 629 days)."""
+    p = ((s._section('planets') or {}).get('planet') or {}).get(str(planet_id)) or {}
+    dst = (p.get('coordinate') or {}).get('origin')
+    if dst is None or src_system is None:
+        return {'flight_days': None, 'flight_basis': 'planet or shipyard system unknown'}
+    path, length = lane_route(s, src_system, dst)
+    if path is None:
+        return {'flight_days': None, 'flight_basis': 'no route our ships may take (closed borders on every way)'}
+    basis = None
+    if rate is None:
+        rate, basis = colony_flight_rate(s, tc)
+    out = {'route_jumps': len(path) - 1, 'route_length': round(length, 1)}
+    out['flight_days'] = round(length * rate) if rate is not None else None
+    out['flight_basis'] = basis or 'given rate'
+    return out
+
+
+def soonest_landing_shipyard(s, planet_id, need: float = 360, rate=None) -> tuple[int, float, dict]:
+    """(starbase id, build eta days, colony_flight row) of our free shipyard whose colony ship queued now would land on the
+    planet first (build queue + flight); yards without a route or a rate rank after the others by build time alone; ties
+    go to the capital (0), then the lowest id. Minister 2499.02: the soonest-built ship was 11 jumps (629 days) away."""
+    mine = _our_starbases(s)
+    best = None
+    for sid, entry in actions_war._free_shipyards(s).items():
+        eta = new_item_eta_days(s, entry, need)
+        if eta is None:
+            continue
+        fl = colony_flight(s, (mine.get(str(sid)) or {}).get('system_id'), planet_id, rate=rate)
+        fd = fl.get('flight_days')
+        key = (fd is None, eta + (fd or 0), sid != 0, sid)
+        if best is None or key < best[0]:
+            best = (key, sid, eta, fl)
+    if best is None:
+        raise ValueError('no shipyard of ours in a system we control')
+    return best[1], best[2], best[3]
 
 
 def new_item_eta_days(s, entry, need: float = 360) -> float | None:
@@ -998,6 +1100,9 @@ def _shipyard_queue_action(ctx, starbase_id=None, max_age_s: float = 60) -> dict
     else:
         ids = sorted(mine, key=int)
     out, empty = [], []
+    rate = basis = None
+    if expansion_targets(s):
+        rate, basis = colony_flight_rate(s)
     for sid in ids:
         info = mine[sid]
         e = info['entry'] or {}
@@ -1009,7 +1114,7 @@ def _shipyard_queue_action(ctx, starbase_id=None, max_age_s: float = 60) -> dict
             row.update(shipyard=False, queue=[], note='this starbase has no shipyard module')
         else:
             par = shipyard_parallel(s, e['shipyard_build_queue'], e)
-            rows = shipyard_queue_rows(s, e['shipyard_build_queue'], par)
+            rows = shipyard_queue_rows(s, e['shipyard_build_queue'], par, src_system=info['system_id'], flight_rate=rate)
             if not rows and starbase_id is None:
                 empty.append({'starbase_id': int(sid), 'system': row['system'], 'parallel_builds': par})
                 continue
@@ -1021,9 +1126,13 @@ def _shipyard_queue_action(ctx, starbase_id=None, max_age_s: float = 60) -> dict
     res = {'snapshot_date': s.date, 'starbases': out,
            'note': 'queue = items in the order the save lists them (position 1 first); an empty queue is queue: [] (nothing is '
                    'being built there). parallel_builds = items built at once (the queue\'s simultaneous count); eta_days = rough '
-                   'finish at 1 progress a day in queue order (build speed modifiers ignored); after_game_end = would finish '
-                   'after the victory year. Colony ships name target_planet (the expansion plan). shipyard_cancel removes an '
-                   'item. Data is the save snapshot, so an order placed in the last seconds may not show yet.'}
+                   'finish at 1 progress a day in queue order (build speed modifiers ignored). Colony ships name target_planet '
+                   '(the expansion plan) and the flight: route_jumps / route_length (shortest passable lanes), flight_days, '
+                   'arrival_days = eta_days + flight_days, arrival_date. after_game_end = would finish (colony ship: land) '
+                   'after the victory year. shipyard_cancel removes an item. Data is the save snapshot, so an order placed in '
+                   'the last seconds may not show yet.'}
+    if basis:
+        res['flight_basis'] = basis
     end = victory_end_days(s)
     if end is not None:
         from .actions_war import _days_to_date

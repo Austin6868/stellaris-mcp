@@ -3837,3 +3837,7 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - Colonizer fleets (`fleet.ship_class == 'shipclass_colonizer'`) under way ran 1.89-2.57 game days per hyperlane length unit, median ~2.2 (probe 2499.03, 9 ships); about 70 days a jump on our lanes. Build time alone (360 progress, ~1 a day) badly underestimates the landing: minister 2499.02 had 7 of 8 ships judged in time land after 2500.01.01.
 - `colony_flight` = Dijkstra over hyperlane `length` through `actions_war._passable` (destination always allowed), rate = median of our moving colonizers from `travel_calibration`, else the calibration median. Live 2499.08 dry runs: Gilprim 7 jumps / 181 length -> 439 days flight, Zaurak 6 / 136.9 -> 332 days (~2.4 days/length).
 - A fleet's UNDER WAY ETA (`fleet_arrival`) is the game's own `path.date`; the game re-estimates it as the path is recomputed (Hope 2501.03 -> 2500.11 seen), so a moving ETA is the game, not a tool bug.
+
+### 2026-12-24 victory score: market buys and the economy figure (minister, campaign 9 end, verified live)
+- The economy figure used by the end-game score did not follow monthly market buys: it updated once in the closing months (2499.10 -> 2499.11, 43.2k -> 58.2k score), then stayed at 12,145 in both 2499.12 and 2500.01 although the 2499.12.01 buys put last month's economy figure at 34,394. A final buying burst must land several months before the end date; trade stock itself scores nothing.
+- Campaign 9 final (2500.01.01): rank 4 of 19, score 44,464, 2nd among regular empires.

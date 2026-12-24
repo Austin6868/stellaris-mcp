@@ -656,3 +656,37 @@ def test_hostile_transport_next_to_a_planet_we_hold_alerts(monkeypatch):
     m = wmap({'12': fleet(1, 3000)}, enemy={'22': fleet(7, 0, ship_class='shipclass_transport')})
     a = [x for x in m['alerts'] if x.startswith('ALERT HOSTILE NEAR hostile transport') and ' 22 ' in x]
     assert len(a) == 1 and 'planet(s) we hold in Sys6(6)' in a[0]
+
+
+# ---------------- minister 2459 (Entropy's Maw 276): hostile starbases on our fleets' way ----------------
+def _with_starbase(s, sid=6, fid='61'):
+    s._section('galactic_object')[str(sid)]['starbases'] = [50]
+    extra = {'starbase_mgr': {'starbases': {'50': {'station': 900, 'level': 'starbase_level_starhold'}}},
+             'ships': {'900': {'fleet': int(fid)}}}
+    orig = s._section
+    s._section = lambda k: extra[k] if k in extra else orig(k)
+    return s
+
+
+def test_war_map_lists_a_hostile_starbase_our_fleet_heads_to_without_idle_or_near_alerts(monkeypatch):
+    _held(monkeypatch, set())
+    s = _with_starbase(snap({'11': fleet(5, 8000, dest=6)}, enemy_fleets=('21', '61')))
+    s._section('fleet')['61'] = fleet(6, 3972, ship_class='shipclass_starbase')
+    m = actions_war.war_map_of(s, WAR, {}, None)
+    t = [r for r in m['threats'] if r['fleet_id'] == 61]
+    assert t and t[0]['kind'] == 'starbase' and t[0]['where'].startswith('starbase in ')
+    txt = '\n'.join(actions_war.war_map_lines(m, limit=50))
+    assert 'STARBASE CoM 61 (3972) at Sys6(6): our fleet(s) there or heading there' in txt
+    assert not any(' 61 ' in a for a in m['alerts'])
+    far = _with_starbase(snap({'11': fleet(1, 8000)}, enemy_fleets=('21', '61')))
+    far._section('fleet')['61'] = fleet(6, 3972, ship_class='shipclass_starbase')
+    assert not any(r['fleet_id'] == 61 for r in actions_war.war_map_of(far, WAR, {}, None)['threats'])
+
+
+def test_war_map_lists_whatever_fights_our_fleet_with_combat_since(monkeypatch):
+    _held(monkeypatch, set())
+    s = snap({'11': dict(fleet(6, 8000), combat={'in_combat_with': [{'fleet': 61}]})}, enemy_fleets=('21', '61'))
+    s._section('fleet')['61'] = dict(fleet(6, 3972, ship_class='shipclass_starbase'), combat={'start_date': '2448.11.30'})
+    m = actions_war.war_map_of(s, WAR, {}, None)
+    t = [r for r in m['threats'] if r['fleet_id'] == 61]
+    assert t and t[0]['kind'] == 'starbase' and t[0]['fighting_us'] and t[0]['combat_since'] == '2448.11.30'

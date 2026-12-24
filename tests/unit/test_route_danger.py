@@ -141,3 +141,65 @@ def test_war_map_alerts_a_transport_moving_into_danger(monkeypatch):
     assert d and [x['system_id'] for x in d['danger']] == [4] and d['path'] == ['Sys1', 'Sys2', 'Sys3', 'Sys4']
     line = 'ALERT TRANSPORT DANGER ' + actions_war.route_danger_text(d)
     assert line.startswith('ALERT TRANSPORT DANGER transport 31 route Sys1 -> Sys4 is dangerous: Sys4(4)')
+
+
+# ---------------- minister 2459 (Entropy's Maw 276): hostile starbases and whatever fights our fleets ----------------
+STARHOLD = {'61': fleet(6, 3972, ship_class='shipclass_starbase')}
+
+
+def with_starbase(s, sid=6, fid='61', level='starbase_level_starhold'):
+    """Wire starbase fleet fid into system sid the way the save does: galactic_object.starbases -> starbase_mgr -> ships."""
+    s._section('galactic_object')[str(sid)]['starbases'] = [50]
+    extra = {'starbase_mgr': {'starbases': {'50': {'station': 900, 'level': level}}}, 'ships': {'900': {'fleet': int(fid)}}}
+    orig = s._section
+    s._section = lambda k: extra[k] if k in extra else orig(k)
+    return s
+
+
+def sb_danger(fleets, fid, dst, enemy=STARHOLD, **kw):
+    return actions_war.transport_route_danger(with_starbase(snap(fleets, enemy)), fid, dst, **kw)
+
+
+def test_hostile_starbase_rows_name_the_controller_and_de_jure_owner(world):
+    rows = actions_war._hostile_starbases(with_starbase(snap({}, STARHOLD)), {'6'})
+    assert rows == [{'fleet_id': 61, 'name': '61', 'country_id': ENEMY, 'country': 'CoM', 'system': 'Sys6', 'system_id': 6,
+                     'power': 3972, 'starbase': True, 'level': 'starhold'}]
+    world['6'] = ME  # we took the system: no longer hostile
+    assert actions_war._hostile_starbases(with_starbase(snap({}, STARHOLD)), {'6'}) == []
+    world['6'], world['5'] = NEUTRAL, ENEMY  # the enemy occupies the neutral's 5 and its starbase there
+    rows = actions_war._hostile_starbases(with_starbase(snap({}, STARHOLD), sid=5), {'5'})
+    assert rows[0]['country'] == 'CoM' and rows[0]['de_jure_owner'] == 'Neutral'
+
+
+def test_transport_into_a_hostile_starbase_system_is_refused_but_next_to_one_is_not():
+    d = sb_danger({'31': transport(4)}, '31', 6)
+    assert d and d['danger'][-1]['system_id'] == 6
+    why = d['danger'][-1]['why']
+    assert any(w.startswith('hostile starbase in the system (starhold, power 3972; system controlled by CoM') for w in why)
+    assert 61 in [h['fleet_id'] for h in d['danger'][-1]['fleets']]
+    assert sb_danger({'31': transport(4)}, '31', 5) is None  # 5 is next to the starbase in 6: a starbase does not move
+
+
+def test_a_fleet_fighting_ours_is_danger_whoever_owns_it():
+    ours = {'31': transport(4), '11': fleet(5, 500)}
+    ours['11']['combat'] = {'in_combat_with': [{'fleet': 71}], 'start_date': '2458.12.01'}
+    d = danger(ours, '31', 5, enemy={'71': fleet(5, 2000, ship_class='shipclass_starbase')})
+    assert d and 'fighting our fleet(s) here' in d['danger'][-1]['why']
+    row = [h for h in d['danger'][-1]['fleets'] if h['fleet_id'] == 71][0]
+    assert row['country'] == 'CoM' and row['power'] == 2000
+    foe = actions_war._foe_row(snap(ours, {'71': dict(fleet(5, 2000, ship_class='shipclass_starbase'),
+                                                       combat={'start_date': '2458.12.01'})}), 71, 5)
+    assert foe['fighting_us'] and foe['starbase'] and foe['combat_since'] == '2458.12.01'
+
+
+def test_move_stall_is_none_in_transit_or_in_combat(monkeypatch):
+    monkeypatch.undo()
+    f = fleet(4, 500, dest=6)
+    f['movement_manager']['path']['date'] = '2470.01.01'
+    s = snap({'11': f}, {'21': fleet(4, 900)})
+    assert gamestate.move_stall(s, '11') is not None  # 11 years left for 2 jumps: stalled
+    f['combat'] = {'in_combat_with': [{'fleet': 21}]}
+    assert gamestate.move_stall(s, '11') is None
+    f.pop('combat')
+    f['movement_manager']['coordinate']['origin'] = 4294967295
+    assert gamestate.move_stall(s, '11') is None

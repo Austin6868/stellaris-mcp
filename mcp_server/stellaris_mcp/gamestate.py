@@ -169,9 +169,14 @@ def move_stall(s, fid) -> dict | None:
     Minister 2408.04: fleets 727 / 1514 sat at Feggor for 5 months in state move_wind_up; path.date lay 4 years ahead for a
     path of lane length 22 (65.9 days per unit; healthy trips measure 0.5-3), the path ended at Furud while the target was
     Nomotar, and every days_est calibrated on them came out ~100x too slow. The game's reason is not known (TODO(RE))."""
-    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    F = s._section('fleet') or {}
+    f = F.get(str(fid)) or {}
     mm = f.get('movement_manager') or {}
     if not mm.get('state') or mm.get('state') == 'move_idle':
+        return None
+    # minister 2459 (Entropy's Maw 276): a fleet held in a live battle (a hostile starbase) or between systems it has left
+    # is not a stalled order; "re-issue move_fleet" would be wrong advice there.
+    if str((mm.get('coordinate') or {}).get('origin')) in ('4294967295', 'None') or combat_opponents(f, F)[0]:
         return None
     left = _days_until(s.date, (mm.get('path') or {}).get('date'))
     if left is None or left < STALL_MIN_DAYS:

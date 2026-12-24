@@ -1979,6 +1979,87 @@ def _enemy_warfleets(s, systems: set) -> list:
     return out
 
 
+def _hostile_starbases(s, systems: set) -> list:
+    """Visible armed starbases (military_power > 0) of countries hostile to us in these systems. Minister 2459 (Entropy's
+    Maw 276, starbase fleet 285213299): transports were routed past a hostile starbase and war_map listed no threat there.
+    Whose starbase it is = the system's controller (_system_controllers: the star's controller), not the save's
+    owned_fleets owner, which keeps the de-jure owner of an occupied starbase. Rows like _enemy_warfleets plus
+    starbase=True, level and de_jure_owner (when it differs)."""
+    from . import actions_combat
+    from .localisation import render
+    vis = actions_combat._vision(s)
+    me = str(s.player_country_id())
+    hostile = {str(x) for x in hostile_to_us(s)}
+    ctrl = {str(k): str(v) for k, v in _system_controllers(s).items()}
+    owners = {str(k): str(v) for k, v in _system_owners(s).items()}
+    G = s._section('galactic_object') or {}
+    F = s._section('fleet') or {}
+    S = s._section('ships') or {}
+    SB = (s._section('starbase_mgr') or {}).get('starbases') or {}
+    countries = s.countries()
+    out = []
+    for sid in sorted({str(x) for x in systems} & vis):
+        c = ctrl.get(sid)
+        if c is None or c == me or c not in hostile:
+            continue
+        for sb in _as_list_any((G.get(sid) or {}).get('starbases')):
+            rec = SB.get(str(sb)) or {}
+            fid = str((S.get(str(rec.get('station'))) or {}).get('fleet'))
+            f = F.get(fid)
+            if not isinstance(f, dict) or _f_float(f.get('military_power')) <= 0:
+                continue
+            row = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'country_id': c,
+                   'country': render((countries.get(c) or {}).get('name')) or c, 'system': s._system_name(sid),
+                   'system_id': int(sid), 'power': round(_f_float(f.get('military_power'))), 'starbase': True,
+                   'level': str(rec.get('level') or '').replace('starbase_level_', '') or None}
+            o = owners.get(sid)
+            if o and o != c:
+                row['de_jure_owner'] = render((countries.get(o) or {}).get('name')) or o
+            out.append(row)
+    return out
+
+
+def _combat_foes(s) -> dict:
+    """Fleet id -> system id of every live fleet (warfleet, starbase, monster ...) that a fleet of ours is in combat with.
+    A fleet fighting ours is in sight whatever its owner; war_map / the route guard count it as danger (minister 2459)."""
+    from .gamestate import combat_opponents
+    F = s._section('fleet') or {}
+    _, c = s.country(str(s.player_country_id()))
+    mine = {str(r.get('fleet')) for r in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets'))
+            if isinstance(r, dict)}
+    out = {}
+    for fid in mine:
+        f = F.get(fid)
+        if not isinstance(f, dict):
+            continue
+        for o in combat_opponents(f, F)[0]:
+            if o not in mine:
+                sid = _fleet_at(F.get(o) or {})
+                if sid:
+                    out[o] = sid
+    return out
+
+
+def _foe_row(s, fid, sid) -> dict:
+    """A threat row (like _enemy_warfleets) for a fleet fighting ours: owner from owned_fleets, power, combat start."""
+    from .localisation import render
+    fid, sid = str(fid), str(sid)
+    f = (s._section('fleet') or {}).get(fid) or {}
+    owner = None
+    for cid, c in s.countries().items():
+        if isinstance(c, dict) and any(isinstance(r, dict) and str(r.get('fleet')) == fid for r in
+                                       _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets'))):
+            owner = (str(cid), render(c.get('name')) or str(cid))
+            break
+    row = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'country_id': owner[0] if owner else None,
+           'country': owner[1] if owner else '?', 'system': s._system_name(sid), 'system_id': int(sid),
+           'power': round(_f_float(f.get('military_power'))), 'fighting_us': True,
+           'combat_since': (f.get('combat') or {}).get('start_date')}
+    if f.get('ship_class') == 'shipclass_starbase':
+        row['starbase'] = True
+    return row
+
+
 def _hostile_presence(s, systems: set) -> list:
     """这些星系里非帝国（type 不是 default）国家的军用舰队（怪物、事件陨石、海盗…）。只看存档位置，不判断外交关系。"""
     from .localisation import render
@@ -3350,6 +3431,18 @@ def transport_route_danger(s, fleet_id, dst, path=None, src=None, follow_target=
         if str(h.get('fleet_id')) in skip:
             continue
         foes.setdefault(str(h.get('system_id')), []).append(h)
+    # minister 2459 (Entropy's Maw 276): a hostile starbase shoots at a transport in its system, and so does whatever is
+    # already fighting one of our fleets there (any owner: monsters, starbases). Both count like rule (a), not (b).
+    listed = {str(h['fleet_id']) for v in foes.values() for h in v}
+    bases = {}
+    for h in _hostile_starbases(s, set(G)):
+        if str(h['fleet_id']) not in skip:
+            bases.setdefault(str(h['system_id']), []).append(h)
+            listed.add(str(h['fleet_id']))
+    fights = {}
+    for fid, sid in _combat_foes(s).items():
+        if fid not in skip and fid not in listed:
+            fights.setdefault(str(sid), []).append(_foe_row(s, fid, sid))
     ours = _own_warfleets(s)
     escorted = (follow_target is not None and any(o['id'] == str(follow_target) for o in ours)) or any(
         o['at'] == src and o['dest'] == dst for o in ours)
@@ -3363,8 +3456,15 @@ def transport_route_danger(s, fleet_id, dst, path=None, src=None, follow_target=
         if here:
             why.append('hostile warfleet in the system')
             fl += here
+        for h in bases.get(sid) or []:
+            why.append(f"hostile starbase in the system ({h.get('level') or 'starbase'}, power {h['power']}; system controlled "
+                       f"by {h['country']}" + (f", de jure {h['de_jure_owner']}" if h.get('de_jure_owner') else '') + ')')
+            fl.append(h)
+        if fights.get(sid):
+            why.append('fighting our fleet(s) here')
+            fl += fights[sid]
         if not escape:
-            nxt = [h for n in sorted(nbrs(sid)) for h in foes.get(n) or [] if 'owner_type' not in h]
+            nxt = [h for n in sorted(nbrs(sid)) for h in foes.get(n) or [] if 'owner_type' not in h and not h.get('starbase')]
             if nxt and cover(sid) < max(h['power'] for h in nxt):
                 why.append('next to an enemy warfleet')
                 fl += nxt
@@ -3811,6 +3911,22 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                 continue
             cur_pos[fid] = sid
             seen.append((fid, owner, kind, sid, f))
+    # minister 2459 (Entropy's Maw 276): a hostile starbase our fleet fights, sits with or is heading to was no threat row.
+    # Starbases are kind 'starbase' (no HOSTILE NEAR / IDLE alert: they do not move); whatever fights a fleet of ours is
+    # listed whoever owns it (fighting_us).
+    foes = _combat_foes(s)
+    ours_at = {x for m in mine for x in (m['at'], m['dest']) if x}
+    listed = {x[0] for x in seen}
+    for h in _hostile_starbases(s, set(G)):
+        fid, sid = str(h['fleet_id']), str(h['system_id'])
+        if fid not in listed and (fid in foes or sid in ours_at):
+            listed.add(fid)
+            seen.append((fid, h['country_id'], 'starbase', sid, F.get(fid) or {}))
+    for fid, sid in foes.items():
+        if fid not in listed:
+            r = _foe_row(s, fid, sid)
+            listed.add(fid)
+            seen.append((fid, r['country_id'], 'starbase' if r.get('starbase') else 'military', str(sid), F.get(fid) or {}))
 
     mem = memory if isinstance(memory, dict) else {}
     ours_now = {m['id']: m['at'] for m in strong}
@@ -3907,11 +4023,17 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                'system_owner': cname(owners[sid]) if owners.get(sid) else None,
                'where': ('our territory' if sid in ours else 'a system we hold' if sid in held_sys
                          else f"{near[sid]} jump(s) from our territory" if sid in near
-                         else 'next to our fleet(s) ' + ', '.join(sorted(by_fleet[sid]))),
+                         else 'next to our fleet(s) ' + ', '.join(sorted(by_fleet[sid])) if sid in by_fleet
+                         else 'on the way of our fleet(s)'),
                'in_transit_to': name(sid) if _fleet_in_transit(f) else None,
                'moved_since_last': moved if moved in (None, False, 'new in sight') else True,
                'moved_from': name(was) if moved not in (None, False, 'new in sight') else None,
                'jumps_from_strong': {m['id']: dist[m['id']].get(sid) for m in strong}}
+        if fid in foes:
+            row['fighting_us'] = True
+            row['combat_since'] = (f.get('combat') or {}).get('start_date')
+        if kind == 'starbase':
+            row['where'] = 'starbase in ' + ('our way' if row['where'] == 'on the way of our fleet(s)' else row['where'])
         out['threats'].append(row)
     out['threats'].sort(key=lambda r: (r['system_id'] not in {int(x) for x in ours}, -r['power']))
     out['memory'] = {'compared_with': prev_date, 'note': 'moved = position differs from the previous snapshot date seen by '
@@ -4451,7 +4573,11 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         asof = f" [as of {r['as_of']}]" if r.get('as_of') else ''
         lines.append(f"REPAIR {r['fleet_id']} {r['name']} {r['condition_pct']}% at {r['at']}: {r['why']}{to}{asof}"
                      f" -> send_to_repair {{fleet_id:{r['fleet_id']}}}")
-    moved = [t for t in m.get('threats') or [] if t.get('moved_since_last')]
+    for t in [t for t in m.get('threats') or [] if t['kind'] == 'starbase'][:3]:  # not an alert: war_loop stops on combat itself
+        lines.append(f"STARBASE {t['country']} {t['fleet_id']} ({t['power']}) at {t['system']}({t['system_id']}): "
+                     + (f"fighting our fleet(s) since {t.get('combat_since') or '?'}" if t.get('fighting_us')
+                        else 'our fleet(s) there or heading there') + '; transports are refused through it without escort')
+    moved = [t for t in m.get('threats') or [] if t.get('moved_since_last') and t['kind'] != 'starbase']
     for t in moved[:4]:
         frm = f" from {t['moved_from']}" if t.get('moved_from') else ' (new in sight)'
         lines.append(f"moved: {t['country']} {t['kind']} {t['fleet_id']} ({t['power']}) now {t['system']}({t['system_id']}){frm}")

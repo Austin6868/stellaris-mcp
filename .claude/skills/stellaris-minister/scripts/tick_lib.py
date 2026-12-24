@@ -470,11 +470,30 @@ def _idle_report_line(data, domain, always=False) -> list[str]:
     return [f"IDLE REPORT: {json.dumps({'count': len(items), 'todo': items}, ensure_ascii=False)[:600]}"]
 
 
+def _dangerous_research(rs) -> list[dict]:
+    """get_research dangerous_now (servers before it: the dangerous flag on the queue rows)."""
+    if isinstance(rs.get('dangerous_now'), list):
+        return [x for x in rs['dangerous_now'] if isinstance(x, dict)]
+    auto = rs.get('auto_research') or {}
+    return [{'area': a, 'tech': r.get('key'), 'position': i, 'auto_research': bool(auto.get(a)), 'progress_pct': r.get('progress_pct')}
+            for a, rows in (rs.get('current') or {}).items() for i, r in enumerate(rows or [])
+            if isinstance(r, dict) and r.get('dangerous')]
+
+
+def _dangerous_text(x) -> str:
+    where = 'being researched' if not x.get('position') else f"queued #{x['position'] + 1}"
+    pct = f", {x['progress_pct']}%" if x.get('progress_pct') is not None else ''
+    auto = 'auto-research ON (it picked this by AI weight)' if x.get('auto_research') else 'auto-research off'
+    return f"DANGEROUS research in {x['area']}: {x['tech']} ({where}{pct}); {auto}"
+
+
 def _science(data) -> list[str]:
     L = []
     rs = _g(data, 'research')
     idle = [k for k, v in (rs.get('current') or {}).items() if not v]
     L.append(f'RESEARCH idle: {idle}')
+    for x in _dangerous_research(rs):
+        L.append('WARN ' + _dangerous_text(x))
     for k in idle:
         L.append(f"   {k} {[o['key'] for o in (rs.get('options') or {}).get(k, [])]}")
     tr = _g(data, 'traditions')
@@ -671,6 +690,9 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
         for k, v in (rs.get('current') or {}).items():
             if not v:
                 out.append(_a('science', f'research_idle:{k}', f'research slot {k} idle ({len((rs.get("options") or {}).get(k, []))} options)', 'get_research'))
+        for x in _dangerous_research(rs):
+            out.append(_a('science', f"dangerous_research:{x['area']}:{x['tech']}", _dangerous_text(x),
+                          'run_action switch_research (and set_auto_research on:false)'))
     if 'traditions' in data:
         tr = _g(data, 'traditions')
         cost = _next_cost(tr)

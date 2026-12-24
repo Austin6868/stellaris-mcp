@@ -1138,6 +1138,20 @@ class Snapshot:
             out['cost_note'] = ar.COST_NOTE + ' (options: ETA as if picked now, at the area\'s progress_per_month)'
         except Exception as e:  # noqa: BLE001 - the estimate is extra; the research read must still work
             out['cost_note'] = f'cost estimate unavailable: {type(e).__name__}: {e}'
+        # Minister 2480.08: auto-research ran the dangerous tech_jump_drive_1 to 75% unseen. Flag is_dangerous techs on the
+        # queue and the options; dangerous_now = the queued ones (tick WARN, watchlist dangerous_research).
+        try:
+            from . import actions_reports as ar
+            defs = ar._tech_defs()
+            for rows in list(current.values()) + list(out['options'].values()):
+                for row in rows or []:
+                    if isinstance(row, dict) and row.get('kind') != 'special_project' and ar.is_dangerous_tech(row.get('key'), defs):
+                        row['dangerous'] = True
+            out['dangerous_now'] = ar.dangerous_research(out, defs)
+            if out['dangerous_now']:
+                out['dangerous_note'] = ar.DANGEROUS_NOTE
+        except Exception as e:  # noqa: BLE001
+            out['dangerous_note'] = f'dangerous-tech check unavailable: {type(e).__name__}: {e}'
         return out
 
     # ---------------- 事件与消息 ----------------

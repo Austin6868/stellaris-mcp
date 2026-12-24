@@ -13,7 +13,8 @@ from .actions_core import _as_list_any, _f_float, _f_int, _system_owners, action
         '{check: runway, resource, min_months} / {check: stockpile, resource, below?, above?} / '
         '{check: fleet, fleet_id, power_below?, expect_system?} / {check: pact, country_id, pact: defensive_pact|research_agreement|commercial_pact|embassy…} / '
         '{check: situation, situation_id|type, progress_above?, alert_when_gone?} / {check: war, war_id, side: ours|theirs, exhaustion_above} / '
-        '{check: queued, build_kind: building|district|ship, planet_id?|starbase_id?, type?} / {check: peace, country_id, acceptance_above}'
+        '{check: queued, build_kind: building|district|ship, planet_id?|starbase_id?, type?} / {check: peace, country_id, acceptance_above} / '
+        '{check: dangerous_research, area?: physics|society|engineering, queued?: true}'
         '（求和 AI 接受度，读实时游戏）；不给 check = 每轮都列出的纯提醒。只记在本地文件 watchlist.json，不改游戏',
         params={'note': '这一条要盯什么（中文可）', 'check': '检查条件（dict，kind 见说明），可省略; free text = plain reminder, not evaluated', 'until': '到这个游戏日期提醒（"2295.01.01"），可省略'})
 def _watchlist_add(ctx, note: str, check: dict | str | None = None, until: str | None = None) -> dict:
@@ -1154,6 +1155,47 @@ def _loc_key(k):
         return k
 
 
+DANGEROUS_NOTE = ('is_dangerous tech (AI-rebellion / contingency / unbidden risk lines): auto-research picks these by AI weight '
+                  'without asking (minister 2480.08: tech_jump_drive_1 to 75%). Keep it only on purpose; otherwise '
+                  'set_auto_research {area, on:false} and switch_research to another option (progress is kept)')
+
+
+def is_dangerous_tech(tech, defs: dict | None = None) -> bool:
+    """common/technology is_dangerous = yes. Unknown key (or no game files) = False: never invent a danger."""
+    try:
+        d = (defs if defs is not None else _tech_defs()).get(str(tech)) or {}
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(d.get('dangerous'))
+
+
+def dangerous_research(research: dict, defs: dict | None = None) -> list[dict]:
+    """Dangerous techs in the research queues of the research() block: [{area, tech, name, position, auto_research,
+    progress_pct?}], position 0 = being researched now (a tech waiting behind a special project counts as queued)."""
+    out = []
+    auto = research.get('auto_research') or {}
+    for a, rows in (research.get('current') or {}).items():
+        for i, row in enumerate(rows or []):
+            if not isinstance(row, dict) or row.get('kind') == 'special_project' or not row.get('key'):
+                continue
+            if row.get('dangerous') or is_dangerous_tech(row['key'], defs):
+                hit = {'area': a, 'tech': row['key'], 'name': row.get('name'), 'position': i,
+                       'auto_research': bool(auto.get(a))}
+                if row.get('progress_pct') is not None:
+                    hit['progress_pct'] = row['progress_pct']
+                out.append(hit)
+    return out
+
+
+def dangerous_pick_refusal(tech, allow_dangerous: bool = False, defs: dict | None = None) -> dict | None:
+    """set_research / switch_research guard: a refusal dict for a dangerous tech without allow_dangerous, else None."""
+    if allow_dangerous or not is_dangerous_tech(tech, defs):
+        return None
+    return {'ok': False, 'accepted': False, 'refused_by_tool': True, 'tech': str(tech), 'dangerous': True,
+            'output': f'refused: {tech} is a dangerous tech (is_dangerous = yes in common/technology)',
+            'hint': 'pick another option, or allow_dangerous=true if the emperor explicitly wants this one'}
+
+
 def research_refusal_hint(research: dict, tech: str) -> str | None:
     """Why the game refused a plain research pick, as far as the snapshot's research block can tell; None when it cannot
     (never invent a cause). The game's own check wants the tech's area idle, and its refusal text does not say so."""
@@ -1172,8 +1214,12 @@ def research_refusal_hint(research: dict, tech: str) -> str | None:
 
 @action('switch_research', '【会改动游戏】中途换研究——和科技界面先取消当前研究再点新选项一样。tech 必须在该领域当前三选一里；'
         '领域正忙时 set_research 必被拒（游戏的"能否研究"检查要求领域空着），用这个。原项目进度保留（stored_techpoints_for_tech，2215 实测）',
-        params={'tech': '要换成的科技键（research_advice / get_research 的选项）', 'dry_run': '只校验，默认 false'})
-def _switch_research(ctx, tech, dry_run: bool = False) -> dict:
+        params={'tech': '要换成的科技键（research_advice / get_research 的选项）', 'dry_run': '只校验，默认 false',
+                'allow_dangerous': 'a dangerous tech (is_dangerous, get_research dangerous: true) is refused unless true; default false'})
+def _switch_research(ctx, tech, dry_run: bool = False, allow_dangerous: bool = False) -> dict:
+    refused = dangerous_pick_refusal(tech, allow_dangerous)
+    if refused:
+        return refused
     s = ctx.snapshot(0)
     r = s.research()
     area = next((a for a, opts in (r.get('options') or {}).items() if tech in [o['key'] for o in opts]), None)

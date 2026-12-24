@@ -368,10 +368,17 @@ def _player_cmd(op: str, **fields) -> dict:
 
 @mcp.tool()
 @_guard
-def set_research(tech_key: str) -> dict:
+def set_research(tech_key: str, allow_dangerous: bool = False) -> dict:
     """选一项研究（和在科技界面点选完全一样）。tech_key 必须是 get_research 返回的 options 里的 key，
     如 "tech_lasers_2"。accepted=false 表示游戏拒绝（不在当前选项里等）；领域正在研究别的项目时必被拒，
-    换研究用 run_action switch_research。"""
+    换研究用 run_action switch_research。A dangerous tech (get_research dangerous: true) is refused by the tool unless
+    allow_dangerous=true."""
+    try:  # the guard lives in the hot-reloaded registry; if it is missing (older registry) the pick goes through as before
+        refused = globals()['actions_registry'].dangerous_pick_refusal(tech_key, allow_dangerous)
+    except Exception:  # noqa: BLE001
+        refused = None
+    if refused:
+        return refused
     out = _player_cmd('research', tech=tech_key)
     if not out['accepted']:
         try:  # the hint is optional: whatever goes wrong here, the game's refusal still reaches the caller

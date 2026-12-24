@@ -13,6 +13,8 @@ check（可选，按 check 字段区分类型）：
   war           {check: war, war_id, side: ours|theirs, exhaustion_above}   厌战度超过 N%
   queued        {check: queued, build_kind: building|district|ship, planet_id?, type?, starbase_id?}
   peace         {check: peace, country_id, acceptance_above}   对方 AI 接受"求和"的分数超过 N（游戏 dry-run action_offer_peace，读实时游戏）   排的单从建造队列里消失了（建成或悄悄失败，去核对）
+  dangerous_research {check: dangerous_research, area?, queued?}   an is_dangerous tech is being researched (area = physics /
+                society / engineering, default all three; queued: true also counts techs further down the queue)
   (无 check)    纯提醒：每轮都列出
 until（游戏日期 "2295.01.01"）：到期提醒。
 评估只读存档快照（不触发导出），结果带快照日期。
@@ -25,7 +27,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 STORE = ROOT / '.claude' / 'skills' / 'stellaris-minister' / 'watchlist.json'
-KINDS = ('runway', 'stockpile', 'fleet', 'pact', 'situation', 'war', 'queued', 'peace')
+KINDS = ('runway', 'stockpile', 'fleet', 'pact', 'situation', 'war', 'queued', 'peace', 'dangerous_research')
+RESEARCH_AREAS = ('physics', 'society', 'engineering')
 
 
 def _read() -> dict:
@@ -73,6 +76,8 @@ def _parse_check(note: str, check: dict | str | None) -> tuple[str, dict | None,
         if check['check'] not in KINDS:
             raise ValueError(f"unknown check kind {check['check']!r}: use one of {', '.join(KINDS)}, "
                              'or omit check for a plain reminder')
+        if check['check'] == 'dangerous_research' and check.get('area') not in (None, *RESEARCH_AREAS):
+            raise ValueError(f"dangerous_research area must be one of {', '.join(RESEARCH_AREAS)} (or omitted for all three)")
     return note, check, not_evaluated
 
 
@@ -259,6 +264,22 @@ def evaluate(s, item: dict) -> dict:
                 msgs.append(f'{c.get("type") or bk} 已不在建造队列（建成了？还是悄悄失败？去核对）')
             else:
                 msgs.append(f'{c.get("type") or bk} 仍在队列（{n} 个）')
+        elif k == 'dangerous_research':
+            from . import actions_reports
+            r = s.research()
+            hits = r.get('dangerous_now')
+            if not isinstance(hits, list):
+                hits = actions_reports.dangerous_research(r)
+            hits = [h for h in hits if (c.get('area') in (None, h.get('area'))) and (c.get('queued') or not h.get('position'))]
+            if hits:
+                trig = True
+                msgs += [f"dangerous research {h['area']}: {h['tech']}"
+                         + (' (being researched' if not h.get('position') else f" (queued #{h['position'] + 1}")
+                         + (f", {h['progress_pct']}%" if h.get('progress_pct') is not None else '')
+                         + ('; auto-research ON)' if h.get('auto_research') else ')') for h in hits]
+                msgs.append('switch_research to another option (allow_dangerous only on purpose); set_auto_research on:false')
+            else:
+                msgs.append(f"no dangerous tech in research ({c.get('area') or 'all areas'})")
     except Exception as e:  # noqa: BLE001
         trig, msgs = True, msgs + [f'检查出错：{type(e).__name__}: {e}']
     return {'triggered': trig, 'status': '; '.join(msgs)}

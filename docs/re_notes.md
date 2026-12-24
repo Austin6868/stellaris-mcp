@@ -3597,3 +3597,16 @@ here is verified in game yet.
   `.claude/skills/stellaris-minister/fleet_holds.json` (remove=true clears; expired holds are ignored).
 - `fleet_roster` lists every own military fleet: position, order kind, days in place, hold, and refreshes the same
   position memory.
+
+## 2026-12-24 Threat blind spot: held systems and our fleets (minister 2459, 88ea381) - unit-tested, not yet seen live
+- Case: a Werewolf-class hostile fleet sat next to the Navi systems we had occupied; war_map / war_guard only watched
+  owned territory + N jumps, so nothing fired.
+- `actions_core.our_held_systems(s)`: systems whose starbase we control plus systems with a planet we control but do
+  not own. `_visible_systems` now seeds from owned | held (feeds combat `_vision`, `nearby_fleets`, warsum).
+- war_map: threat BFS seeds from owned | held; a hostile fleet in or one jump from a system holding our military or
+  transport fleet is a threat too (`where` = "a system we hold" / "next to our fleet(s) ...").
+- `ALERT HOSTILE NEAR`: hostile warfleet >= 300 power outside our owned territory (war_guard covers that) within one
+  jump of a held system or next to our fleet; or a hostile transport in / next to a held planet's system. Skipped
+  when war_map already answered that system. Re-alert after 30 days (memory `hostile_near_alerted`, `fid>sid`).
+  Line carries our power within one jump (stronger / weaker / none) and the war_map plan.
+- war_guard: threat edge includes held systems and their neighbours ("in a system we hold" / "next to a system we hold").

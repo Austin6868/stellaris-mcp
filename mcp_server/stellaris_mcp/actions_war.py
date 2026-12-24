@@ -3332,6 +3332,8 @@ def _war_guard(ctx, max_age_s: float = 60) -> dict:
 WAR_MAP_REACH = 3      # hostile fleets within this many jumps of our territory are listed
 WAR_MAP_MARGIN = 1.5   # a threat is answered by fleets with power >= margin x its visible power
 WAR_MAP_FAR = 10       # a send / combine whose fleets are further than this gets a far_jumps flag (minister 2449: 18-26 jump picks)
+WAR_MAP_MAX_JUMPS = 20  # fleets further than this are never picked (minister 2449: Typhoon suggested for a raid 31 jumps away)
+WAR_MAP_DAMAGED_PCT = 50  # fleets below this % of their max hit points are not picked (military_power ignores damage)
 
 
 def _war_map_path():
@@ -3380,7 +3382,9 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     assignments: per threatened system (visible hostile power summed; our territory first, then power) the nearest unused,
     unleashed fleet of ours not in combat with power >= WAR_MAP_MARGIN x ('send'; equal jumps: the weakest that wins);
     fleets already in it or ordered to it or a neighbour that reach it are 'answered'. Otherwise the nearest fleets that
-    together reach it ('combine'), else 'outmatched' / 'no_free_fleet'.
+    together reach it ('combine'), else 'outmatched' / 'no_free_fleet'. Never picked (listed as skipped_damaged /
+    skipped_too_far): fleets below WAR_MAP_DAMAGED_PCT of their max hit points, fleets > WAR_MAP_MAX_JUMPS out. A lone
+    winner > WAR_MAP_FAR jumps out gives way to a combine of nearer fleets when those together are enough.
     holdings: our occupied systems / colonies with the nearest hostile fleet and the nearest strong fleet of ours.
     Jumps are hyperlane counts over every lane (closed borders not considered: check find_route)."""
     from collections import deque
@@ -3428,8 +3432,11 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         p = _f_float(f.get('military_power'))
         if p <= 0:
             continue
+        h = actions_combat.hp_status(s, fid) if p >= GUARD_STRONG else None  # weak fleets: not worth the ship reads
+        mx = sum((h or {}).get(k + '_max') or 0 for k in ('hull', 'armor', 'shields'))
+        cond = round(100 * sum((h or {}).get(k) or 0 for k in ('hull', 'armor', 'shields')) / mx) if mx else None
         mine.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': p, 'at': _fleet_at(f), 'dest': _fleet_dest(f),
-                     'combat': _fleet_in_combat(f), 'leashed': fid in leashes, 'f': f})
+                     'combat': _fleet_in_combat(f), 'leashed': fid in leashes, 'condition_pct': cond, 'f': f})
     dist = {m['id']: _jumps_from(G, m['at']) if m['at'] else {} for m in mine}
     strong = [m for m in mine if m['power'] >= GUARD_STRONG]
 
@@ -3501,6 +3508,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
             'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']), 'at': name(m['at']),
             'order': (f.get('movement_manager') or {}).get('state') or 'move_idle', 'destination': name(m['dest']) if m['dest'] else None,
             'eta': fleet_arrival(s.date, f.get('movement_manager')), 'in_combat': m['combat'], 'leashed': m['leashed'],
+            'condition_pct': m['condition_pct'],
             'territory': 'ours' if o == me else (cname(o) if o else 'unclaimed'), 'foreign_territory': o not in (None, me),
             'idle_since': idle_from, 'idle_days': days_between(idle_from, s.date) if idle_from else None,
             'stalled': stall['why'] if stall else None, 'stalled_since': stall_since.get(m['id']),
@@ -3526,17 +3534,28 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                 and dist[m['id']].get(sid) is not None]
         reach = {sid} | nbrs(sid)
         heading = [m for m in free if m['at'] == sid or m['dest'] in reach]
-        rest = sorted((m for m in free if m not in heading), key=lambda m: (dist[m['id']][sid], -m['power']))
+        # minister 2449: badly damaged fleets (power ignores damage) and fleets 20+ jumps out are not new picks
+        damaged = [m for m in free if m not in heading and (m['condition_pct'] or 100) < WAR_MAP_DAMAGED_PCT]
+        too_far = [m for m in free if m not in heading and m not in damaged and dist[m['id']][sid] > WAR_MAP_MAX_JUMPS]
+        rest = sorted((m for m in free if m not in heading and m not in damaged and m not in too_far),
+                      key=lambda m: (dist[m['id']][sid], -m['power']))
         # one fleet alone: the nearest; on equal jumps the weakest that still wins (keeps the big stacks free)
         solo = sorted((m for m in rest if m['power'] >= need), key=lambda m: (dist[m['id']][sid], m['power']))
         a = {'system_id': int(sid), 'system': s._system_name(sid), 'in_our_territory': sid in ours,
              'hostile_power': g['power'], 'hostile_fleets': g['fleets'], 'transports': g['transports'], 'need_power': round(need)}
+        if damaged:
+            a['skipped_damaged'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'condition_pct': m['condition_pct']} for m in damaged]
+        if too_far:
+            a['skipped_too_far'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'jumps': dist[m['id']][sid]} for m in too_far]
         have = sum(m['power'] for m in heading)
         pick, status = [], None
+        near_tot = have + sum(m['power'] for m in rest if dist[m['id']][sid] <= WAR_MAP_FAR)
         if heading and have >= need:
             pick, status = heading, 'answered'
         else:
             one = solo[0] if solo else None
+            if one and dist[one['id']][sid] > WAR_MAP_FAR and near_tot >= need:
+                one = None  # the only lone winner is far away but nearer fleets together win: combine them instead
             if one:  # one fleet alone beats it: send it and leave the weaker ones already on the way free
                 pick, status = [one], 'send'
             else:
@@ -3638,6 +3657,9 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         if a['status'] == 'combine' and not rally:
             then = '; no safe rally within 2 jumps: they arrive one by one'
         far = f" FAR {a['far_jumps']}j" if a.get('far_jumps') else ''
+        skip = [f"{x['fleet_id']} damaged {x['condition_pct']}%" for x in a.get('skipped_damaged') or []]
+        skip += [f"{x['fleet_id']} {x['jumps']}j" for x in a.get('skipped_too_far') or []]
+        then += f" (not picked: {', '.join(skip[:4])})" if skip else ''
         lines.append(f"{a['status'].upper()}{far} {where}: {fl}" + (f" -> {orders}" if orders else '') + then)
     moved = [t for t in m.get('threats') or [] if t.get('moved_since_last')]
     for t in moved[:4]:

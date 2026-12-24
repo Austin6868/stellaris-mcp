@@ -243,6 +243,34 @@ def test_war_map_at_peace_is_empty():
     assert actions_war.war_map_lines(m) == []
 
 
+def test_war_map_skips_damaged_fleets_and_fleets_too_far_away(monkeypatch):
+    # minister 2449: war_map picked fleets at 30% hit points (military_power ignores damage) and one 31 jumps away
+    hp = {'11': (300, 1000), '12': (900, 1000)}
+    monkeypatch.setattr(actions_combat, 'hp_status',
+                        lambda s, fid: {'hull': hp[fid][0], 'hull_max': hp[fid][1]} if fid in hp else None)
+    m = wmap({'11': fleet(5, 10000), '12': fleet(1, 8000)})
+    a = m['assignments'][0]
+    assert a['status'] == 'send' and a['move_fleet'] == [{'fleet_id': 12, 'system_id': 3}]
+    assert a['skipped_damaged'] == [{'fleet_id': 11, 'name': '11', 'condition_pct': 30}]
+    assert next(x for x in m['strong'] if x['fleet_id'] == 11)['condition_pct'] == 30
+    assert 'not picked: 11 damaged 30%' in actions_war.war_map_lines(m)[0]
+    monkeypatch.setattr(actions_war, 'WAR_MAP_MAX_JUMPS', 1)
+    m = wmap({'11': fleet(4, 4000), '12': fleet(1, 8000)})  # 12 is 2 jumps out: too far now; 11 (1 jump) is too weak
+    a = m['assignments'][0]
+    assert a['status'] == 'outmatched' and a['skipped_too_far'] == [{'fleet_id': 12, 'name': '12', 'jumps': 2}]
+
+
+def test_war_map_combines_nearer_fleets_instead_of_one_far_winner(monkeypatch):
+    monkeypatch.setattr(actions_war, 'WAR_MAP_FAR', 1)
+    # 11 (10000) alone wins but is 2 jumps out (> FAR 1); 12 + 13 at 4, 1 jump out, together beat 7500
+    m = wmap({'11': fleet(1, 10000), '12': fleet(4, 4000), '13': fleet(4, 4000)})
+    a = m['assignments'][0]
+    assert a['status'] == 'combine' and {f['fleet_id'] for f in a['fleets']} == {12, 13}
+    # nearer fleets too weak together: the far winner is still sent
+    m = wmap({'11': fleet(1, 10000), '12': fleet(4, 4000)})
+    assert m['assignments'][0]['status'] == 'send' and m['assignments'][0]['move_fleet'][0]['fleet_id'] == 11
+
+
 def test_war_map_prefers_the_weakest_winner_on_equal_jumps_and_names_no_free_fleet():
     m = wmap({'11': fleet(1, 30000), '12': fleet(1, 8000)})  # both 2 jumps from 3; 8000 >= 7500 is enough
     assert m['assignments'][0]['move_fleet'] == [{'fleet_id': 12, 'system_id': 3}]

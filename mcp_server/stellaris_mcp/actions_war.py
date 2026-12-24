@@ -2764,14 +2764,32 @@ def _invasion_still_under_way(s, planet_id, now) -> bool:
     return False
 
 
+def _our_armies_aboard(s) -> dict:
+    """{system_id: number of our armies on our ships there} ('4294967295' = in transit). Save: army.ship when embarked."""
+    ships, fleets, me = s._section('ships') or {}, s._section('fleet') or {}, str(s.player_country_id())
+    out = {}
+    for a in (s._section('army') or {}).values():
+        if not isinstance(a, dict) or a.get('ship') is None or str(a.get('owner')) != me:
+            continue
+        fl = fleets.get(str((ships.get(str(a.get('ship'))) or {}).get('fleet'))) or {}
+        sysid = str(((fl.get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+        out[sysid] = out.get(sysid, 0) + 1
+    return out
+
+
 def update_invasions(s, tracked: dict, battles: list, vision: set) -> dict:
     """Pure: tracked invasions {planet_id: entry} updated from snapshot s and the current battles (ground_combat_status rows).
     A tracked planet with no battle any more gets result / ended: won (owner or controller is us), went_to_other (controller
-    is a third country), owner_changed, failed (we fought and the old controller still holds it), never_landed (recorded by
-    land_armies, nothing happened for INVASION_PENDING_DAYS), unknown (out of sight). Old finished entries are dropped."""
+    is a third country), owner_changed, ended_by_peace (its owner / controller was at war with us while tracked and no
+    longer is: minister 2470.08 a status-quo peace was reported as 'FAILED: our armies are gone'), failed (we fought and the
+    old controller still holds it), never_landed (recorded by land_armies, nothing happened for INVASION_PENDING_DAYS),
+    unknown (out of sight). armies_aboard_in_system = our armies still on our ships in its system. Old finished entries
+    are dropped."""
     me = str(s.player_country_id())
     P = (s._section('planets') or {}).get('planet') or {}
     now = _date_days(s.date)
+    enemies = {str(x) for x in actions_fleets._at_war_with(s)}
+    aboard = None
     out = {k: dict(v) for k, v in tracked.items() if isinstance(v, dict)}
     for b in battles:
         if b.get('planet_id') is None:
@@ -2798,10 +2816,13 @@ def update_invasions(s, tracked: dict, battles: list, vision: set) -> dict:
             if now - _date_days(e['ended']) > 3 * INVASION_SHOW_DAYS:
                 del out[k]
             continue
-        if k in live:
-            continue
         pl = P.get(k) or {}
         owner, ctrl = str(pl.get('owner')), str(pl.get('controller') or pl.get('owner'))
+        sides = {e.get('owner_before'), e.get('controller_before'), owner, ctrl} - {me, 'None', None}
+        if sides & enemies:
+            e['at_war'] = True  # its holder is at war with us now (a pre-FTL invasion never is)
+        if k in live:
+            continue
         seen = e.get('system_id') in vision
         if owner == me or (seen and ctrl == me):
             res = 'won'
@@ -2809,6 +2830,8 @@ def update_invasions(s, tracked: dict, battles: list, vision: set) -> dict:
             res = 'went_to_other'
         elif owner != e['owner_before']:
             res = 'owner_changed'
+        elif e.get('at_war') and not (sides & enemies):
+            res = 'ended_by_peace'
         elif seen and e.get('fought'):
             res = 'failed'
         elif now - _date_days(e.get('last_seen') or e['started']) > INVASION_PENDING_DAYS:
@@ -2817,6 +2840,9 @@ def update_invasions(s, tracked: dict, battles: list, vision: set) -> dict:
             res = 'unknown' if not seen else ('failed' if e.get('fought') else 'never_landed')
         else:
             continue
+        if res in ('failed', 'ended_by_peace', 'never_landed'):
+            aboard = _our_armies_aboard(s) if aboard is None else aboard
+            e['armies_aboard_in_system'] = aboard.get(str(e.get('system_id')), 0)
         e.update(result=res, ended=s.date, owner_after=owner, controller_after=ctrl if seen else None,
                  owner_after_name=render((names.get(owner) or {}).get('name')) or owner,
                  controller_after_name=(render((names.get(ctrl) or {}).get('name')) or ctrl) if seen else None)
@@ -2832,8 +2858,16 @@ def invasion_outcome_text(e: dict) -> str:
                 'a third party had armies there (third_party_armies / land_armies warnings)')
     if r == 'owner_changed':
         return f"invasion of {p}: the planet now belongs to {e.get('owner_after_name')}"
+    n = int(e.get('armies_aboard_in_system') or 0)
+    aboard = f"; {n} of our armies still aboard transports in its system" if n else ''
+    if r == 'ended_by_peace':
+        return (f"invasion of {p} ended by peace: we are no longer at war with "
+                f"{e.get('controller_after_name') or e.get('owner_after_name')}, who keeps it{aboard}")
     if r == 'failed':
-        return f"invasion of {p} FAILED: our armies are gone, {e.get('controller_after_name') or e.get('owner_after_name')} still holds it"
+        who = e.get('controller_after_name') or e.get('owner_after_name')
+        if n:
+            return f"invasion of {p} FAILED: no ground fight any more and {who} still holds it{aboard} - land_armies again?"
+        return f"invasion of {p} FAILED: our armies are gone, {who} still holds it"
     if r == 'never_landed':
         return (f"landing on {p} never happened ({INVASION_PENDING_DAYS}+ days after land_armies) and no fleet of ours has an "
                 f"orbit / land_armies order on it due within {INVASION_LATE_DAYS} days: transport lost or order dropped?")

@@ -238,3 +238,44 @@ def test_a_never_landed_entry_is_reopened_while_a_fleet_is_still_under_way():
           'movement_manager': {'state': 'move_wind_up', 'path': {'date': '2348.09.10'}}}
     e = actions_war.update_invasions(_with_fleet(_snap({}, date='2348.08.20'), tf), t, [], {'7'})['42']
     assert 'result' not in e and 'ended' not in e
+
+
+def _at_peace(s):
+    s.gs.data['war'] = {}
+    return s
+
+
+def test_status_quo_peace_ends_the_invasion_by_peace_and_counts_our_armies_still_aboard():
+    # minister 2470.08: status-quo peace with CoM, TF22 in orbit of Euterpe with 28 armies; reported 'FAILED: our armies are gone'
+    s0 = _snap({}, date='2348.05.10')
+    t = actions_war.update_invasions(s0, {}, [_battle()], {'7'})
+    assert t['42']['at_war'] is True
+    armies = {str(i): _army('0', 100, ship='71') for i in range(3)}
+    armies['9'] = _army('0', 100, colony='800')  # ours, on a planet: not aboard
+    s1 = _at_peace(_snap(armies, {'70': {'ships': ['71'], 'movement_manager': {'coordinate': {'origin': '7'}}}},
+                         date='2348.05.16'))
+    s1.gs.data['ships'] = {'71': {'fleet': '70'}}
+    e = actions_war.update_invasions(s1, t, [], {'7'})['42']
+    assert e['result'] == 'ended_by_peace' and e['armies_aboard_in_system'] == 3
+    txt = actions_war.invasion_outcome_text(e)
+    assert 'ended by peace' in txt and 'Defender' in txt and '3 of our armies still aboard' in txt and 'FAILED' not in txt
+
+
+def test_failed_with_armies_still_aboard_says_so_instead_of_armies_gone():
+    s0 = _snap({}, date='2348.05.10')
+    t = actions_war.update_invasions(s0, {}, [_battle()], {'7'})
+    s1 = _snap({'1': _army('0', 100, ship='71')}, {'70': {'ships': ['71'], 'movement_manager': {'coordinate': {'origin': '7'}}}},
+               date='2348.05.16')
+    s1.gs.data['ships'] = {'71': {'fleet': '70'}}
+    e = actions_war.update_invasions(s1, t, [], {'7'})['42']
+    assert e['result'] == 'failed' and e['armies_aboard_in_system'] == 1
+    assert 'land_armies again' in actions_war.invasion_outcome_text(e)
+    assert 'our armies are gone' in actions_war.invasion_outcome_text(_outcome({}))
+
+
+def test_an_invasion_never_at_war_is_not_ended_by_peace():
+    s0 = _snap({}, date='2348.05.10', wars=('9',))  # target owner 5 not at war with us (e.g. pre-FTL)
+    t = actions_war.update_invasions(s0, {}, [_battle()], {'7'})
+    assert not t['42'].get('at_war')
+    e = actions_war.update_invasions(_at_peace(_snap({}, date='2348.05.16')), t, [], {'7'})['42']
+    assert e['result'] == 'failed'

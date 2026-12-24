@@ -54,7 +54,7 @@ except Exception:
 from stellaris_mcp import actions_registry as A  # noqa: E402
 from stellaris_mcp import server  # noqa: E402
 import war_watch  # noqa: E402
-from tick_lib import war_lines, war_state as tick_war_state, war_state_changes  # noqa: E402
+from tick_lib import peace_lines, war_lines, war_names, war_state as tick_war_state, war_state_changes  # noqa: E402
 from stellaris_mcp import actions_war  # noqa: E402
 
 STEPS = int(sys.argv[1]) if len(sys.argv) > 1 else 6
@@ -195,6 +195,27 @@ def main():
         return None
 
     war_state = {}
+    known_wars = {}   # war id -> name of the wars we are in (war_status), for the PEACE stop
+
+    def peace_stop(snap, ws=None):
+        """'PEACE: ...' when a war in known_wars is gone from war_status (checked before the ground / invasion verdicts:
+        2470.08 a status-quo peace showed up as 'invasion FAILED: our armies are gone' 20 days later); keeps known_wars."""
+        ws = war_status_safe(snap) if ws is None else ws
+        try:
+            msgs = (snap.events() or {}).get("messages") or []
+        except Exception:  # noqa: BLE001
+            msgs = []
+        lines = peace_lines(known_wars, ws, msgs, snap.date)
+        names = war_names(ws)
+        if names or (isinstance(ws, dict) and "wars" in ws):
+            known_wars.clear()
+            known_wars.update(names)
+        if not lines:
+            return None
+        if not names:
+            lines.append("no war left: war_loop ended - back to the peacetime loop (wait_month)")
+        return "\n".join(lines)
+
     transports = {}   # our transport fleet id -> last live system (a vanished transport = its armies landed)
     # planets where ground combat was already reported; kept in a file so a restart does not re-stop for the same fight
     # (load_game clears it)
@@ -370,6 +391,13 @@ def main():
         except Exception as e:  # noqa: BLE001
             print(f"wars_live failed: {e}")
             return None
+        # a war we were in is gone from the live list: confirm on one dump, then stop with PEACE (minister 2470.08)
+        live_ids = {str(w["id"]) for w in wars}
+        if any(wid not in live_ids for wid in known_wars):
+            base = ctx.snapshot(0)
+            why = peace_stop(base)
+            if why:
+                return why
         new_battle = False
         for w in wars:
             wid = str(w["id"])
@@ -447,7 +475,9 @@ def main():
     except Exception as e:  # noqa: BLE001
         print(f"(merge-moves not checked: {e})")
     seen_battles, _ = battles(REUSE)
-    war_prev = war_state_of(base)
+    ws0 = war_status_safe(base)
+    war_prev = tick_war_state(ws0)
+    known_wars.update(war_names(ws0))
     m0 = war_map_step(base)
     map_sig = m0.get('assignment_signature') if m0 else None
     # game alerts (actions_alerts: the top alert bar, reconstructed): list what is active at the start, no stop for those
@@ -560,12 +590,15 @@ def main():
         for war in ctx.pipe().request("wars_live").get("wars") or []:  # memory read, ~2 ms (list_wars took ~4 s)
             print(f"war {war['id']} exhaustion attacker/defender: {war['attacker_exhaustion'] * 100:.1f}% / "
                   f"{war['defender_exhaustion'] * 100:.1f}%")
+        ws = due["ws"] if due["ws"] is not None else war_status_safe(s)
+        why = peace_stop(s, ws)  # before the ground report: a peace explains any invasion that stopped (minister 2470.08)
+        if why:
+            return stop(why)
         why = ground_report(s, "")
         if why:
             return stop(why)
         # minister 2442.12: occupation was invisible. Print what others hold of ours; a war starting / ending stops, and once
         # we are at peace any of our systems / colonies flipping control stops too (while at war it is printed only).
-        ws = due["ws"] if due["ws"] is not None else war_status_safe(s)
         for line in war_lines(ws):
             if line.startswith("OCCUPIED") or line.startswith("WAR ?"):
                 print(line)

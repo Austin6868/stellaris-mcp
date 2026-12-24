@@ -313,6 +313,42 @@ def war_state(ws: dict | None) -> dict | None:
             'armies_landed_on': sorted({str(a.get('planet_id')) for a in ws.get('enemy_armies_landed') or []})}
 
 
+def war_names(ws: dict | None) -> dict:
+    """{war_id: war name} of the wars in a war_status result ({} when unreadable)."""
+    if not isinstance(ws, dict) or 'wars' not in ws:
+        return {}
+    return {str(w.get('war_id')): str(w.get('name') or w.get('war_id')) for w in ws.get('wars') or []}
+
+
+# the game's message types for a war ending (common/message_types/00_message_types.txt)
+PEACE_MESSAGE_TYPES = ('WAR_ENDED', 'DIPLO_ACTION_OFFER_PEACE')
+
+
+def peace_lines(prev_names: dict, ws: dict | None, messages=None, date=None, days: int = 90) -> list[str]:
+    """'PEACE: war <name> ended (<outcome>)' per war in prev_names that war_status no longer lists (minister 2470.08: a
+    status-quo peace was only noticed 20 days later, through a false 'invasion FAILED'). Outcome = the text of our
+    WAR_ENDED / DIPLO_ACTION_OFFER_PEACE messages of the last `days` days; [] when war_status is unreadable."""
+    if not isinstance(ws, dict) or 'wars' not in ws:
+        return []
+    now = war_names(ws)
+    gone = [(wid, name) for wid, name in (prev_names or {}).items() if wid not in now]
+    if not gone:
+        return []
+    today = _day_no(date) if date else None
+    texts = []
+    for m in messages or []:
+        if not isinstance(m, dict) or str(m.get('type')) not in PEACE_MESSAGE_TYPES or not m.get('text'):
+            continue
+        md = _day_no(m.get('date')) if m.get('date') else None
+        if today is not None and md is not None and not (0 <= today - md <= days):
+            continue
+        t = f"{m.get('date')}: {' '.join(str(m.get('text')).split())[:160]}"
+        if t not in texts:
+            texts.append(t)
+    outcome = '; '.join(texts[-3:]) if texts else 'outcome not in our messages - get_events'
+    return [f"PEACE: war {name} ({wid}) ended ({outcome})" for wid, name in gone]
+
+
 def fleet_side(owner_id, ws: dict | None) -> str:
     """warsum label for a foreign empire's fleet: EN = enemy in one of our wars, AL = ally in one, NB = empire not in
     a war with us (or the war status is unknown), ?? = owner unknown (minister 2442.12: allies were all shown as EN)."""

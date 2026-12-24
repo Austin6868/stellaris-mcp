@@ -3759,3 +3759,17 @@ All unit-tested only; no live hit yet.
 - Data point (minister, static observation only): Tsunami's orbit on Mullineux 560 (Sanopel 264), re-issued 2470.06.06, had
   decayed to aggressive_stance by 2470.07.22 (~45 days), the same pattern as 727's orbit drops. Cause still unknown.
 - Unit-tested only; live hit owed on the next war_map with the two parked federation fleets.
+
+## 2026-12-24 status-quo peace gap (minister 2470.08, campaign 9) - unit-tested only
+- The CoM war ended 2470.08.10 in a status quo; war_loop ran on until 08.30 and stopped on a false "invasion of Euterpe FAILED:
+  our armies are gone" (TF22 sat in orbit with 28 armies).
+- war_loop: `known_wars` (war_status names) is kept from the start; `peace_stop` (tick_lib.peace_lines) stops with
+  "PEACE: war <name> (<id>) ended (<WAR_ENDED / DIPLO_ACTION_OFFER_PEACE message texts of the last 90 days>)", plus
+  "no war left: back to the peacetime loop" at 0 wars. Runs before ground_report and on the live-war check. An unreadable
+  war_status never counts as peace. Message type names are from common/message_types/00_message_types.txt.
+- update_invasions: an entry is marked at_war while its owner / controller is at war with us; result ended_by_peace when
+  that is no longer so. failed / ended_by_peace / never_landed record armies_aboard_in_system (our embarked armies:
+  army.ship -> ships.fleet -> movement_manager.coordinate.origin); "FAILED ... our armies are gone" only when there are none.
+- watchlist fleet check: a stall (alert_when_stalled) triggers only while at war unless stall_in_peace: true; power_below
+  and expect_system are unchanged. Test pitfall: the first import of actions_registry reloads every part, which drops a
+  monkeypatch set before it - import the registry first.

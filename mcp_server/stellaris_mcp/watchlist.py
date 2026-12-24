@@ -5,7 +5,8 @@
 check（可选，按 check 字段区分类型）：
   runway        {check: runway, resource, min_months}            库存 / 月支出 < min_months 个月时提醒（月收入 >= 0 不提醒）
   stockpile     {check: stockpile, resource, below?, above?}        库存低于 / 高于
-  fleet         {check: fleet, fleet_id, power_below?, expect_system?}   舰队没了 / 战力低于 / 不在指定星系
+  fleet         {check: fleet, fleet_id, power_below?, expect_system?, alert_when_stalled?, stall_in_peace?}
+                舰队没了 / 战力低于 / 不在指定星系 / stalled (only while at war unless stall_in_peace: true)
   pact          {check: pact, country_id, pact}   和某国的协定没了（pact = defensive_pact / research_agreement / commercial_pact / embassy …，
                                                   = 存档 relation 里的布尔字段名）
   situation     {check: situation, situation_id? | type?, progress_above?, alert_when_gone?}   局势进度超过 N / 局势结束
@@ -192,8 +193,14 @@ def evaluate(s, item: dict) -> dict:
                     days = actions_alerts._days(s.date) - actions_alerts._days(p.get('since'))
                     if p.get('since') and days >= actions_alerts.STALL_DAYS:
                         msgs.append(f'自 {p["since"]} 起停在这里（{days} 天没换星系）')
-                        if c.get('alert_when_stalled', True):
+                        # a stall is a war-guard signal: at peace fleets sit at home by design (minister 2470.08: WAR GUARD
+                        # items kept alerting after the status-quo peace); stall_in_peace: true keeps it at peace
+                        from . import actions_fleets
+                        at_war = bool(actions_fleets._at_war_with(s))
+                        if c.get('alert_when_stalled', True) and (at_war or c.get('stall_in_peace')):
                             trig = True
+                        elif not at_war:
+                            msgs.append('at peace: stall not alerted (stall_in_peace: true to alert anyway)')
                 except Exception:  # noqa: BLE001
                     pass
         elif k == 'pact':

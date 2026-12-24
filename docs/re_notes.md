@@ -3711,3 +3711,13 @@ All unit-tested only; no live hit yet.
   A held transport needs no orbit of its own. Its hold is broken when no warfleet of ours keeps an orbit_planet_order on an
   enemy colony of the hold system ("the bombardment it waits for stopped"). war_map's `mine` lists warfleets only, so held
   transports are read from the fleet section. Unit-tested only.
+
+### 2026-12-24 minister 2469: undated merge-move pinned "pending merge-move" for 2 years
+- TF31 83886737 sat ALERT-BAR stalled with reason "pending merge-move" from 2467.12 on. merge_moves.json held
+  `{fleet_ids: [83886737, 134219900], system_id: 581}` with no `since`: merge_fleets registered it undated and only
+  war_loop's 2-day live enforce stamped dates, so `merge_move_active` (undated = active) never let it go stale.
+  By 2469.11 both fleet ids were gone from list_fleets (merged / regrouped by hand); why the merge never landed is not known.
+- Fix: merge_fleets stamps `since` from the live console date at registration; `active_merge_move_fleets` stamps
+  undated entries with the snapshot date (saved), so the 14-day stale / 30-day expiry runs without war_loop; war_loop
+  runs enforce_merge_moves_live once at start too. Unit-tested only.
+- Checked: war_loop stops on ALERT HOLD BROKEN (war_map `alerts` list, end-of-step stop).

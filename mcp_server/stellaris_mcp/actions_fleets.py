@@ -529,7 +529,14 @@ def _merge_fleets(ctx, fleet_ids, dry_run: bool = False, then_move_to_system=Non
         # marks the fleets and the real merge happens on the next game day (inferred, not verified). Register the move;
         # war_loop's 2-day live check (enforce_merge_moves_live) issues it once only one of the fleets is left.
         moves = _load_merge_moves()
-        moves.append({'fleet_ids': ids, 'system_id': then_move_to_system, 'planet_id': then_move_to_planet})
+        entry = {'fleet_ids': ids, 'system_id': then_move_to_system, 'planet_id': then_move_to_planet}
+        try:  # minister 2469: an entry without a date stayed "pending merge-move" for 2 years (stale / expiry never counted)
+            since = ctx.console.exec_lines(['effect log = "merge_move_probe"']).game_date
+            if since:
+                entry['since'] = since
+        except Exception:  # noqa: BLE001 - active_merge_move_fleets stamps it on the next alert check instead
+            pass
+        moves.append(entry)
         _merge_moves_path().write_text(__import__('json').dumps(moves), 'utf-8')
         out['pending_move'] = True
         out['warning'] = ('7 秒内没看到合并落地（游戏暂停时合并要等下一个游戏日）：移动令已登记，合并落地后 war_loop 每 2 个游戏日的实时检查会补发；'
@@ -1567,8 +1574,19 @@ def merge_move_active(m, today) -> bool:
 
 
 def active_merge_move_fleets(today) -> set:
-    """Fleet ids (str) named in an active pending merge-move."""
-    return {str(i) for m in _load_merge_moves() if merge_move_active(m, today) for i in (m.get('fleet_ids') or [])}
+    """Fleet ids (str) named in an active pending merge-move. An entry without a date gets today's (saved), so the
+    MERGE_MOVE_STALE_DAYS clock runs even when war_loop's enforce never stamps it (minister 2469: TF31 sat 'pending
+    merge-move' in the stall bar from 2467.12 on, its merge never landing)."""
+    moves = _load_merge_moves()
+    if today and any(isinstance(m, dict) and not m.get('since') for m in moves):
+        for m in moves:
+            if isinstance(m, dict) and not m.get('since'):
+                m['since'] = today
+        try:
+            _merge_moves_path().write_text(__import__('json').dumps(moves), 'utf-8')
+        except OSError:
+            pass
+    return {str(i) for m in moves if merge_move_active(m, today) for i in (m.get('fleet_ids') or [])}
 
 
 def enforce_merge_moves_live(ctx, base=None, live=None) -> list:

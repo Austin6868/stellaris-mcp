@@ -191,3 +191,34 @@ def test_merge_move_goes_stale_then_expires(tmp_path, monkeypatch):
     acts = actions_fleets.enforce_merge_moves_live(None, base=SimpleNamespace(date='2459.02.01'), live=live)
     assert len(acts) == 1 and acts[0]['fleet_ids'] == [3, 4] and 'merge never landed in 30 days' in acts[0]['status']
     assert [m['fleet_ids'] for m in json.loads(p.read_text('utf-8'))] == [[1, 2]]
+
+
+def test_undated_merge_move_stamped_by_alert_check_then_stale(tmp_path, monkeypatch):
+    # minister 2469: TF31's undated entry kept 'pending merge-move' in the stall bar from 2467.12 to 2469 (war_loop's
+    # enforce, the only stamper, never ran on it) - the alert check stamps it now, so the 14-day stale clock runs
+    p = tmp_path / 'merge_moves.json'
+    monkeypatch.setattr(actions_fleets, '_merge_moves_path', lambda: p)
+    monkeypatch.setattr(actions_fleets, '_load_merge_moves', _REAL_LOAD_MERGE_MOVES)
+    p.write_text(json.dumps([{'fleet_ids': [83886737, 134219900], 'system_id': 581, 'planet_id': None}]), 'utf-8')
+    assert actions_fleets.active_merge_move_fleets('2467.12.01') == {'83886737', '134219900'}
+    assert json.loads(p.read_text('utf-8'))[0]['since'] == '2467.12.01'
+    assert actions_fleets.active_merge_move_fleets('2468.01.01') == set()  # stale: the stall bar names the real cause
+
+
+def test_merge_fleets_registration_stamps_since(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    p = tmp_path / 'merge_moves.json'
+    monkeypatch.setattr(actions_fleets, '_merge_moves_path', lambda: p)
+    monkeypatch.setattr(actions_fleets, '_load_merge_moves', _REAL_LOAD_MERGE_MOVES)
+    monkeypatch.setattr('time.sleep', lambda s: None)
+
+    class Pipe:
+        def request(self, op, **kw):
+            if op == 'fleet_merge':
+                return {'game_ok': True, 'output': 'ok'}
+            return {'fleets': [{'id': 5}, {'id': 6}]}  # merge not landed (game paused)
+    ctx = SimpleNamespace(pipe=lambda: Pipe(),
+                          console=SimpleNamespace(exec_lines=lambda lines: SimpleNamespace(game_date='2469.11.01')))
+    out = actions_fleets._merge_fleets(ctx, [5, 6], then_move_to_system=9)
+    assert out['pending_move']
+    assert json.loads(p.read_text('utf-8')) == [{'fleet_ids': [5, 6], 'system_id': 9, 'planet_id': None, 'since': '2469.11.01'}]

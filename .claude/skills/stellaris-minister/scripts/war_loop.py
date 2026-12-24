@@ -441,6 +441,11 @@ def main():
     cur = set_paused(False)
     print(f"running from {cur}, {STEPS} steps of {STEP}")
     base = ctx.snapshot(0)
+    try:  # once at the start too: a loop that stops before its first 2-day poll never ran it (minister 2469)
+        for a in A.enforce_merge_moves_live(ctx, base):
+            print(f"merge-move (start): {a}")
+    except Exception as e:  # noqa: BLE001
+        print(f"(merge-moves not checked: {e})")
     seen_battles, _ = battles(REUSE)
     war_prev = war_state_of(base)
     m0 = war_map_step(base)

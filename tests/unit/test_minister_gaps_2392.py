@@ -122,3 +122,16 @@ def test_war_watch_uses_the_idle_aware_arrival():
     src = (Path(__file__).resolve().parents[2] / '.claude/skills/stellaris-minister/scripts/war_watch.py').read_text(encoding='utf-8')
     assert 'fleet_arrival(' in src and '(mm.get("path") or {}).get("date")' not in src
     assert 'hp from the save of' in src
+
+
+def test_dropped_move_under_the_aggressive_stance_order_says_so_and_how_to_retry():
+    # minister 2457.09: 727 / Tsunami (aggressive, at Avar with hostile planet 63): rc=1, then the save held this order
+    f = dict(_IDLE, fleet_stance='aggressive', current_order={'aggressive_stance_fleet_order': {
+        'target': '4294967295', 'bombard_target': '4294967295', 'return_coordinate': {'target': {'type': '2', 'id': '63'}},
+        'can_reach': 'yes'}})
+    r = actions_fleets.move_post_check(_snap(f), fleet_id=17, dst='301', append=False, reasons=[])
+    assert r['game_order'] == {'order': 'aggressive_stance_fleet_order', 'fleet_stance': 'aggressive', 'returns_to': 'planet 63'}
+    w = r['order_dropped_warning']
+    assert 'current order: aggressive_stance_fleet_order' in w and 'set_fleet_stance passive FIRST' in w and 'TODO(RE)' not in w
+    r = actions_fleets.move_post_check(_snap(_IDLE), fleet_id=17, dst='301', append=False, reasons=[])
+    assert 'game_order' not in r and 'set_fleet_stance passive' not in r['order_dropped_warning']

@@ -241,6 +241,25 @@ def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, **_) -
     kept = at == str(dst) or str(dst) in targets or (route and route[-1] == str(dst)) or (append and (has_order or bool(f.get('order'))))
     if not kept:
         why = list(reasons or ())
+        co = f.get('current_order') if isinstance(f.get('current_order'), dict) else {}
+        okey = next(iter(co), None)
+        if okey:
+            body = co.get(okey) if isinstance(co.get(okey), dict) else {}
+            ret = ((body.get('return_coordinate') or {}).get('target') or {}) if isinstance(body.get('return_coordinate'), dict) else {}
+            out['game_order'] = {'order': okey, 'fleet_stance': f.get('fleet_stance') or 'passive',
+                                 **({'target': body.get('target')}
+                                    if str(body.get('target')) not in ('None', '4294967295') else {}),
+                                 **({'returns_to': f"{'planet' if str(ret.get('type')) == '2' else 'object'} {ret.get('id')}"}
+                                    if ret.get('id') else {})}
+        if okey == 'aggressive_stance_fleet_order':
+            # minister 2457.09: 2nd Fleet 727 and Tsunami 251661517 (aggressive, at Avar with hostile planet 63) were ordered
+            # one jump into Navi; rc=1 in the bridge log, then the save held aggressive_stance_fleet_order {target none,
+            # return_coordinate planet 63} and no path. Not verified that the stance order replaces the move: TODO(RE).
+            why.insert(0, 'the fleet holds aggressive_stance_fleet_order, the order the game gives an aggressive fleet that '
+                          'engages hostiles in its system; it seems to replace a move out of the system (seen 2457.09, not '
+                          'verified). Retry: set_fleet_stance passive FIRST, then move_fleet, then set_fleet_stance '
+                          'aggressive after it arrives (a stance change after the move in the same pause cancels the move); '
+                          'or attack_fleet on the hostile fleet you want')
         out['order_dropped_warning'] = (
             'the game accepted the move but the fleet holds no order towards the target (' +
             ('current order: ' + str(next(iter(f.get('current_order')))) if has_order else 'no current order') +

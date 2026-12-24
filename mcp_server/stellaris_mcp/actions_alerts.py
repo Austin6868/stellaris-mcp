@@ -2294,12 +2294,19 @@ def _bombardment_status(ctx) -> dict:
             continue
         orb = (f.get('movement_manager') or {}).get('orbit') or {}
         pid = str((orb.get('orbitable') or {}).get('planet')) if isinstance(orb, dict) else None
-        rows.append({'fleet_id': int(fid), 'name': render(f.get('name')), 'stance': f.get('ground_support_stance') or 'selective',
+        # minister 2457.09 asked for a per-fleet bombardment stance: the save field below has no fleet button in 4.x and is
+        # not what decides the bombardment (the empire policy does), so it is shown under its save name only.
+        rows.append({'fleet_id': int(fid), 'name': render(f.get('name')), 'fleet_stance': f.get('fleet_stance') or 'passive',
+                     'save_ground_support_stance': f.get('ground_support_stance'),
                      'orbiting': render((P.get(pid) or {}).get('name')) if pid else None})
     pol = next((x.get('selected') for x in _as_list_any(mc.get('active_policies'))
                 if isinstance(x, dict) and x.get('policy') == 'orbital_bombardment'), None)
     return {'snapshot_date': s.date, 'policy_orbital_bombardment': pol,
             'change_with': 'set_policy {policy: orbital_bombardment, option: orbital_bombardment_<stance>} (empire policy, not per fleet)',
+            'fleets_note': 'there is no per-fleet bombardment stance to set: policy_orbital_bombardment applies to every fleet. '
+                           'save_ground_support_stance is a raw save field with no fleet button; fleet_stance (set_fleet_stance) '
+                           'is engagement (passive / evasive / aggressive); a warfleet orbiting an enemy colony bombards it '
+                           '(move_fleet to the planet)',
             'fleets': rows, 'stances': bombard_stances(), 'targets': invasion_targets(s),
             'our_planets_bombarded': hostile_bombardment(s)}
 

@@ -3372,6 +3372,9 @@ WAR_MAP_REPAIR_PCT = 90  # uncommitted fleets below this % that are not repairin
 # "OUTMATCHED none free". A fleet committed to a threat this many times smaller, or this many times farther, is reassigned.
 WAR_MAP_REASSIGN_SMALLER = 4
 WAR_MAP_REASSIGN_FARTHER = 3
+# minister 2457.09: 2nd Fleet 727 / Tsunami sat at Avar for weeks next to weaker hostile fleets while their moves were dropped.
+WAR_MAP_IDLE_NEAR_DAYS = 7   # a strong fleet idle longer than this with a no-stronger hostile fleet <= 1 jump: ALERT IDLE
+WAR_MAP_IDLE_REALERT_DAYS = 30  # the same fleet + hostile fleet pair is alerted again only after this long
 
 
 def _war_map_path():
@@ -3520,6 +3523,11 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         return v if isinstance(v, dict) else {}
     prev_suggested, prev_assign = last('suggested'), last('assign')
     idle_since = dict(mem.get('idle_since') or {})
+    idle_alerted = dict(mem.get('idle_alerted') or {})
+
+    def idle_due(fid, r):  # never alerted, alerted on this same snapshot date (hook / war_loop / repeats agree), or long ago
+        a = idle_alerted.get(f"{fid}>{r['fleet_id']}")
+        return not a or a == s.date or (days_between(a, s.date) or 0) >= WAR_MAP_IDLE_REALERT_DAYS
     stall_since = dict(mem.get('stall_since') or {})
     move_since = dict(mem.get('move_since') or {})
     bad_route = {k: v for k, v in (mem.get('bad_route') or {}).items()
@@ -3634,7 +3642,34 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
             **({'stuck_days': m['stuck_days'], 'stuck_why': m['stuck']} if m['stuck_days'] else {}),
             **({'path_ends_short': name(m['path_ends_short'])} if m['path_ends_short'] else {}),
             **({'stale_combat_with': m['stale']} if m['stale'] else {})})
+        idays = days_between(idle_from, s.date) if idle_from else None
+        cond_ok = m['condition_pct'] is None or m['condition_pct'] >= WAR_MAP_DAMAGED_PCT
+        if idays is None or idays <= WAR_MAP_IDLE_NEAR_DAYS or not cond_ok or stall:
+            continue
+        near_t = [r for r in out['threats'] if r['kind'] == 'military' and r['power'] <= m['power']
+                  and r['jumps_from_strong'].get(m['id']) in (0, 1)]
+        if not any(idle_due(m['id'], r) for r in near_t):
+            continue
+        for r in near_t:
+            if idle_due(m['id'], r):
+                idle_alerted[f"{m['id']}>{r['fleet_id']}"] = s.date
+        co = f.get('current_order') if isinstance(f.get('current_order'), dict) else {}
+        okey = next(iter(co), None)
+        hint = ('it holds aggressive_stance_fleet_order, which seems to keep it on the hostiles of its own system (moves out '
+                'were dropped 2457.09, not verified): attack_fleet the target, or set_fleet_stance passive, move_fleet, then '
+                'aggressive on arrival' if okey == 'aggressive_stance_fleet_order' else
+                'attack_fleet the target or move_fleet to its system')
+        thr = ', '.join(f"{r['name']} {r['fleet_id']} ({r['country']}, {r['power']}) at {r['system']}"
+                        f"{' (same system)' if r['jumps_from_strong'].get(m['id']) == 0 else ' (1 jump)'}" for r in near_t)
+        out['alerts'].append(
+            f"ALERT IDLE fleet {m['id']} {m['name']} ({round(m['power'])}"
+            f"{', ' + str(m['condition_pct']) + '%' if m['condition_pct'] is not None else ''}) idle {idays} days at "
+            f"{name(m['at'])}{' (leashed)' if m['leashed'] else ''}, game order {okey or 'none'}, next to no-stronger hostile "
+            f"fleet(s) {thr}: {hint}")
     ids = {m['id'] for m in mine}
+    seen_ids = {str(r['fleet_id']) for r in out['threats']}
+    new_mem['idle_alerted'] = {k: v for k, v in idle_alerted.items()
+                               if k.partition('>')[0] in ours_now and k.partition('>')[2] in seen_ids}
     new_mem['idle_since'] = {k: v for k, v in idle_since.items() if k in ours_now}
     new_mem['move_since'] = {k: v for k, v in move_since.items() if k in ids}
     new_mem['stall_since'] = {k: v for k, v in stall_since.items() if k in ours_now}

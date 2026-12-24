@@ -572,3 +572,35 @@ def test_war_map_a_fleet_fighting_at_the_threat_answers_it():
     m = wmap({'11': fighting, '12': fleet(1, 9000)})
     a = m['assignments'][0]
     assert a['status'] == 'answered' and a['move_fleet'] == [] and [f['fleet_id'] for f in a['fleets']] == [11]
+
+
+def test_war_map_idle_alert_for_a_strong_fleet_next_to_a_weaker_hostile():
+    # minister 2457.09: 2nd Fleet / Tsunami sat at Avar for weeks next to weaker hostiles while their moves were dropped
+    def idle_lines(m):
+        return [a for a in m['alerts'] if a.startswith('ALERT IDLE fleet 11 ')]
+    base = {'11': fleet(4, 10000)}  # 1 jump from the 5000 raid in 3
+    m = wmap(base)
+    assert idle_lines(m) == []  # idle since this snapshot: 0 days
+    m = wmap(base, memory=m['_memory'], date='2448.12.19')
+    line = idle_lines(m)
+    assert len(line) == 1 and 'idle 10 days at Sys4(4)' in line[0] and '21 (CoM, 5000) at Sys3 (1 jump)' in line[0]
+    assert 'attack_fleet the target or move_fleet' in line[0]
+    assert idle_lines(wmap(base, memory=m['_memory'], date='2448.12.19'))  # the same snapshot again agrees
+    m = wmap(base, memory=m['_memory'], date='2448.12.29')
+    assert idle_lines(m) == []  # alerted 10 days ago
+    assert idle_lines(wmap(base, memory=m['_memory'], date='2449.01.25'))  # 36 days on: again
+    strong_enemy = {'21': fleet(3, 15000)}
+    m = wmap(base, enemy=strong_enemy)
+    assert idle_lines(wmap(base, memory=m['_memory'], date='2448.12.19', enemy=strong_enemy)) == []  # hostile is stronger
+    far = {'11': fleet(5, 10000)}  # 2 jumps out
+    m = wmap(far)
+    assert idle_lines(wmap(far, memory=m['_memory'], date='2448.12.19')) == []
+
+
+def test_war_map_idle_alert_names_the_aggressive_stance_order():
+    f = fleet(3, 10000)
+    f['current_order'] = {'aggressive_stance_fleet_order': {'target': 4294967295, 'return_coordinate': {'target': {'type': 2, 'id': 63}}}}
+    m = wmap({'11': f})
+    line = [a for a in wmap({'11': f}, memory=m['_memory'], date='2448.12.19')['alerts'] if a.startswith('ALERT IDLE fleet 11 ')]
+    assert len(line) == 1 and 'game order aggressive_stance_fleet_order' in line[0] and '(same system)' in line[0]
+    assert 'set_fleet_stance passive, move_fleet' in line[0]

@@ -3516,3 +3516,22 @@ here is verified in game yet.
   case-insensitive; a bad mission or a missing country says "no order was sent"; improve / harm / recall results carry
   `order` and `state` (as ordered, list_envoys shows it from the next snapshot / refused). Unit-tested only, not live.
 - Verified live 2026-12-24: the same call returned ok, output "leader 67109186 assigned", order mission improve; list_envoys (max_age_s 0) shows 67109186 on improve_relations with 33554459.
+
+## Moves dropped under aggressive_stance_fleet_order; war_map ALERT IDLE; bombardment stance (2026-12-24, minister 2457.09)
+- Seen (bridge log + save, not verified as cause): 2nd Fleet 727 and Tsunami 251661517, `fleet_stance aggressive`, at Avar (2)
+  with the hostile planet Avar Prime 63, were ordered one jump into Navi (185 / 188) with the game running: every
+  `move_fleet` came back rc=1, then the save held `current_order = aggressive_stance_fleet_order {target 4294967295,
+  bombard_target 4294967295, return_coordinate {target {type 2, id 63}}, can_reach yes}`, state move_idle orbiting 63, no
+  path. Hypothesis TODO(RE): the order the game gives an aggressive fleet engaging hostiles in its system replaces a player
+  move out of it. Untested retry: set_fleet_stance passive first, then move_fleet, aggressive again on arrival (a stance
+  change after the move in the same pause cancels the move - known pitfall). Dump 2458.03.03: 727, Tsunami and Typhoon
+  still at Avar under that order, 67-140 days idle, no hostile fleet in sight.
+- `move_post_check` now echoes `game_order` (order key, fleet_stance, target, returns_to) on a dropped move and, for
+  aggressive_stance_fleet_order, puts the retry recipe first in order_dropped_warning.
+- war_map `ALERT IDLE`: a strong fleet idle > 7 days (WAR_MAP_IDLE_NEAR_DAYS), >= 50% condition, not stalled, with a visible
+  hostile military fleet of no more power in its system or 1 jump out; per fleet+hostile pair at most every 30 days (memory
+  `idle_alerted`; the same snapshot date always repeats it, so hook / war_loop / reruns agree). Names the game order and the
+  stance hint. Fleets only: hostile planets / starbases next to an idle fleet are not covered.
+- Per-fleet bombardment stance: none to set in 4.x. `fleet.ground_support_stance` is a save field with no fleet button;
+  `bombardment_status` used to print it as `stance` (default 'selective'), which read as a per-fleet setting. Rows now show
+  `fleet_stance` and `save_ground_support_stance` and a fleets_note: the empire policy `orbital_bombardment` governs.

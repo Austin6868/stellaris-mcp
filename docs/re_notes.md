@@ -3572,3 +3572,15 @@ here is verified in game yet.
 - Save fact: movement_manager path.node lists a system more than once (Rasalas twice in a row); dedupe before per-system logic.
 - Known: a forced transport re-alerts on every war_map / war_loop step until it is out of danger. Positions come from the
   snapshot, so an escort ordered seconds earlier only counts after a fresh snapshot.
+
+## 2026-12-24 Minister Stop guard (paused and idle) - built, hook NOT registered yet
+- Minister 2458.12.23: three turns in a row ended with the game paused and no war_loop / wait_month running.
+- `tools/stop_guard.py stop` is a Stop hook: blocks (`{"decision":"block","reason":...}`) when role = minister
+  (compact_hooks.role_of), lifecycle_status says in_game + paused, no hold, and no python process whose command line has
+  war_loop.py / wait_month.py (Get-CimInstance Win32_Process, ~1.3 s). Passes on stop_hook_active (the second stop of a turn,
+  after the minister answered), pipe down, front end, running game, unknown pause, failed process scan, any exception.
+- Hold: `tools/stop_guard.py hold "<reason>" [--minutes N]` writes `.claude/skills/stellaris-minister/hold.json`
+  (gitignored), capped at 30 min; `release` ends it; `status` prints what the hook would decide.
+- war_loop's normal exhaustion prints "LOOP ENDED - restart me".
+- Verified: stdin payload with a main-checkout cwd blocked on the paused campaign (2458.12); worktree cwd passed; a 1-minute
+  hold passed. Not live: the Stop entry in `.claude/settings.json` was refused by auto mode (config change); needs the user.

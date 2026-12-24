@@ -577,6 +577,7 @@ def main():
         if alerts:
             return stop("alerts:\n" + "\n".join(alerts))
     print(f"DONE ({set_paused(True)}) {STEPS} steps without alerts")
+    print("LOOP ENDED - restart me (steps ran out without a stop reason; the game is paused)")
 
 
 if __name__ == "__main__":

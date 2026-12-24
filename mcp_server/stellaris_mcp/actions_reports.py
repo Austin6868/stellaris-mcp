@@ -622,8 +622,62 @@ def _score_history(s, mine: dict) -> dict:
             'since_first': {'from': hist[0]['date'], **delta(hist[0], row)} if i > 0 else None}
 
 
+# Timed victory (2026-12-24, campaign 9 ran past 2500.01.01 with no end screen): common/game_rules can_win_timed_victory =
+# NOT any_country { is_crisis_faction = yes, NOT awakened_marauders } AND NOT global flag war_in_heaven_ongoing.
+# is_crisis_faction is undocumented in script_documentation; read here as "country type with end_game_crisis = yes or
+# mid_game_crisis = yes" (the rule's explicit awakened_marauders exception has mid_game_crisis = yes, which fits).
+# TODO(RE): whether is_crisis_faction also covers a player-made crisis (Become the Crisis) - not modelled.
+_CRISIS_TYPES_FALLBACK = frozenset({'swarm', 'extradimensional', 'extradimensional_2', 'extradimensional_3', 'ai_empire',
+                                    'synth_queen_storm', 'synth_queen', 'awakened_synth_queen', 'the_reckoning', 'gray_goo'})
+_CRISIS_TYPES: set = set()
+
+
+def _crisis_country_types() -> set:
+    if _CRISIS_TYPES:
+        return _CRISIS_TYPES
+    from . import config
+    from .clausewitz import parse_script
+    found = set()
+    for f in sorted((config.GAME_DIR / 'common' / 'country_types').glob('*.txt')):
+        try:
+            d = parse_script(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else ()):
+            if isinstance(v, dict) and 'yes' in (v.get('end_game_crisis'), v.get('mid_game_crisis')):
+                found.add(k)
+    found.discard('awakened_marauders')
+    _CRISIS_TYPES.update(found or _CRISIS_TYPES_FALLBACK)
+    return _CRISIS_TYPES
+
+
+def victory_blockers(s, known: set, crisis_types=None) -> dict:
+    """What keeps the game from ending at the victory year (the game's own can_win_timed_victory rule). Crisis countries
+    are named only when contacted; an uncontacted one is only counted (the game's victory tooltip shows the same refusal)."""
+    types = set(crisis_types) if crisis_types is not None else _crisis_country_types()
+    named, unknown = [], 0
+    from .localisation import render
+    for cid, c in s.countries().items():
+        if not isinstance(c, dict) or c.get('type') not in types:
+            continue
+        if str(cid) in known:
+            named.append({'country_id': int(cid), 'name': render(c.get('name')), 'type': c.get('type')})
+        else:
+            unknown += 1
+    flags = s.gs.section('flags')
+    wih = isinstance(flags, dict) and 'war_in_heaven_ongoing' in flags
+    blocked = (['crisis'] if named or unknown else []) + (['war_in_heaven'] if wih else [])
+    return {'victory_possible': not blocked, 'victory_blocked_by': blocked, 'crisis_countries': named,
+            'uncontacted_crisis_countries': unknown, 'war_in_heaven': wih,
+            'victory_rule': ('the game ends at the victory year only while no crisis country exists and no War in Heaven is '
+                             'running (game_rules can_win_timed_victory); past the year it presumably ends once both are gone (not verified). '
+                             'Crisis = country type with end_game_crisis / mid_game_crisis (static reading, TODO(RE))')}
+
+
 @action('victory_status', '胜利分 / 排名（只读，等同"胜利"界面）：我方名次和分数构成（经济实力 ×1、科技实力 ×0.25、人口 ×0.02、殖民地 ×50、星系 ×10，'
-        '军力不计分；联邦成员额外 +0.1 × 全体成员基础分之和），已接触国家的名次和分数，胜利年份还剩几年；history = 和上次 / 第一次调用相比各项变了多少'
+        '军力不计分；联邦成员额外 +0.1 × 全体成员基础分之和），已接触国家的名次和分数，胜利年份还剩几年；'
+        'victory_possible / victory_blocked_by = why the game will not end at the victory year (crisis country alive, '
+        'War in Heaven running), crisis_countries named only when contacted；history = 和上次 / 第一次调用相比各项变了多少'
         '（分数历史只记在本地文件 score_history.json）',
         params={'max_age_s': '快照最大陈旧秒数，默认 120'})
 def _victory_status(ctx, max_age_s: float = 120) -> dict:
@@ -683,6 +737,10 @@ def _victory_status(ctx, max_age_s: float = 120) -> dict:
             out['years_left'] = round(end - float(str(s.date).split('.')[0]) - (float(str(s.date).split('.')[1]) - 1) / 12, 1)
     except Exception as e:  # noqa: BLE001
         out['victory_year_error'] = str(e)
+    try:
+        out.update(victory_blockers(s, known))
+    except Exception as e:  # noqa: BLE001
+        out['victory_blockers_error'] = str(e)
     out['note'] = ('computed 是按 defines 权重自己算的基础分（2212 核对：普通帝国全部和存档 victory_score 差 < 0.2）；federation_points = 分数 - 基础分，'
                    '2413 核对：联邦成员分数 = 基础分 + 0.1 × 全体成员基础分之和（含自己），所以盟友变强也给我们加分。'
                    '堕落帝国分数极高（科技实力巨大）排在最前，它们算不算到期胜利没核实——先盯 rank_among_regular_empires。'

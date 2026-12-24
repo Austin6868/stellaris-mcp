@@ -3656,3 +3656,20 @@ here is verified in game yet.
 - move_fleet (military fleets, wartime only): target system held / owned by an empire neither us nor at war with us
   -> warning "target owner ... (not at war with us): the fleet will not fight there".
 - Verified live (read-only): enemy_targets {limit:3} and {fleet_id:727, limit:3} on 2465.07-08 dumps. CI 842346e green.
+
+## 2026-12-24 war_map: occupied unclaimed, bombard stalled, idle constructors (minister 2459)
+- `_list_claim_targets` now includes distance 0 (systems we occupy), so claim_system can price them.
+- `occupied_unclaimed`: enemy systems we control (occupation ctx, fog as list_wars) without our claim. Only claimed
+  occupations change hands at a status-quo peace. `claim_cost_estimate` = base claim cost from the defines
+  (`_CLAIM_DEFINES`), times (1 + CLAIM_COST_MULT_OFFENSIVE_WAR) when we attack the owner, capped by CLAIM_COST_MAX;
+  before modifiers, so claim_system {dry_run:true} has the real number. ALERT CLAIM AFFORDABLE (war_loop stops) when
+  influence >= estimate, once per system per 30 days (memory `claim_affordable_alerted`).
+- `bombard_stalled`: our warfleet in orbit of an enemy colony for 30d+ (`pos_since`) whose planet `last_bombardment`
+  is older than 15d or never (a date starting '0.' = never). Shows in_combat, hostile starbase in system, fleet_stance,
+  the orbital_bombardment policy and orbital_devastation; not an alert.
+- `idle_constructors`: shipclass_constructor fleets, not moving, order idle or automate_fleet_order with no sub-order,
+  30d+ in the same system (memory `constructor_idle_since` "sys|date", restarts when the system changes). The tick's
+  IDLE civil-ship line does not run inside war_loop, so these went unseen in wartime.
+- These three sections run in their own try: a fault is `section_errors` + a "WAR_MAP SECTION ERROR" line, war_map
+  carries on (a minimal test snapshot without owned_system_ids broke all of war_map before this).
+- Unit tests only (8 new); live hit owed. CI 5bce167.

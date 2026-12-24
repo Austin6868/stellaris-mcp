@@ -3708,6 +3708,9 @@ def _war_guard(ctx, max_age_s: float = 60) -> dict:
 # ---------------- War map (minister 2449: one call for threats, what moved, our strong fleets, suggested orders) ----------------
 WAR_MAP_REACH = 3      # hostile fleets within this many jumps of our territory are listed
 WAR_MAP_MARGIN = 1.5   # a threat is answered by fleets with power >= margin x its visible power
+WAR_MAP_SLOW_ETA_DAYS = 120  # a fleet on the way that arrives later than this does not answer a threat (picks a nearer one)
+WAR_MAP_VERY_SLOW_ETA_DAYS = 180  # any move arriving later than this: ALERT SLOW MOVE (minister 2459)
+WAR_MAP_SLOW_REALERT_DAYS = 30  # the same fleet + destination is alerted again only after this long (war_loop stops)
 WAR_MAP_STUCK_DAYS = 20  # ordered elsewhere but in the same system this long between snapshots: ALERT STUCK (minister 2449.07)
 WAR_MAP_ETA_SLIP_DAYS = 30  # ... and only if the game's arrival date slipped this much (or half the wait) - minister 2451
 WAR_MAP_BAD_ROUTE_DAYS = 90  # a suggested move whose path ended short / stalled is not suggested again for this long
@@ -3944,6 +3947,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         return not a or a == s.date or (days_between(a, s.date) or 0) >= WAR_MAP_IDLE_REALERT_DAYS
     stall_since = dict(mem.get('stall_since') or {})
     move_since = dict(mem.get('move_since') or {})
+    slow_alerted, slow_seen = dict(mem.get('slow_move_alerted') or {}), set()
     bad_route = {k: v for k, v in (mem.get('bad_route') or {}).items()
                  if (days_between(v, s.date) or 0) < WAR_MAP_BAD_ROUTE_DAYS}
     by_id = {m['id']: m for m in mine}
@@ -3960,6 +3964,20 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                  if isinstance(n, dict)]
         nodes = [n for n in nodes if n not in ('4294967295', 'None')]
         m['path_end'] = nodes[-1] if nodes else None
+        m['eta_days'] = days_between(s.date, m['eta']) if m['eta'] else None
+        if (m['eta_days'] or 0) > WAR_MAP_VERY_SLOW_ETA_DAYS and m['dest'] and m['dest'] != m['at'] and not m['combat']:
+            # minister 2459: very long trips went unnoticed until the fleet arrived far too late
+            k = f"{m['id']}>{m['dest']}"
+            a = slow_alerted.get(k)
+            if not a or a == s.date or (days_between(a, s.date) or 0) >= WAR_MAP_SLOW_REALERT_DAYS:
+                slow_alerted[k] = s.date
+                hops = len(_route(s, m['at'], m['dest'])[0] or [None]) - 1 if m['at'] else None
+                out['alerts'].append(
+                    f"ALERT SLOW MOVE fleet {m['id']} {m['name']} at {name(m['at']) if m['at'] else 'in transit'} -> "
+                    f"{name(m['dest'])} arrives {m['eta']} ({m['eta_days']} days"
+                    + (f", {hops} jumps" if hops and hops > 0 else '') + "): a nearer fleet, a closer target or "
+                    "a faster route (gateway / wormhole) may serve better - re-check before it commits")
+            slow_seen.add(k)
         m['stuck'], m['stuck_days'], m['path_ends_short'] = ('move stalled' if m['stall'] else None), None, None
         if not (m['at'] and m['dest'] and m['dest'] != m['at']) or m['combat']:
             move_since.pop(m['id'], None)
@@ -4118,6 +4136,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                                if k.partition('>')[0] in ours_now and k.partition('>')[2] in seen_ids}
     new_mem['idle_since'] = {k: v for k, v in idle_since.items() if k in ours_now}
     new_mem['move_since'] = {k: v for k, v in move_since.items() if k in ids}
+    new_mem['slow_move_alerted'] = {k: v for k, v in slow_alerted.items() if k in slow_seen}  # move done / changed: forget
     new_mem['stall_since'] = {k: v for k, v in stall_since.items() if k in ours_now}
     new_mem['bad_route'] = {k: v for k, v in bad_route.items() if k.partition('>')[0] in ids}
 
@@ -4147,6 +4166,13 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
         # minister 2454: our fleets already fighting AT the threat are its answer (they got a second SEND before); no move for them
         fighting = [m for m in mine if m['combat'] and m['at'] == sid and m['id'] not in used and not m['leashed']]
         heading = fighting + [m for m in free if m['at'] == sid or m['dest'] in reach]
+        # a fleet on the way that arrives after WAR_MAP_SLOW_ETA_DAYS keeps its order but does not answer the threat: the
+        # assignment looks for a nearer one (minister 2459)
+        slow = [m for m in heading if m not in fighting and m['at'] != sid
+                and (m.get('eta_days') or 0) > WAR_MAP_SLOW_ETA_DAYS]
+        heading = [m for m in heading if m not in slow]
+        free = [m for m in free if m not in slow]
+        used.update(m['id'] for m in slow)
         # a fleet that is stuck / stalled / has no path keeps its place when already on the way, but is no new pick
         stuck = [m for m in free if m not in heading and m['stuck']]
         free = [m for m in free if m not in stuck]
@@ -4167,6 +4193,9 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
                       key=lambda m: (sk(m), m['power']))
         a = {'system_id': int(sid), 'system': s._system_name(sid), 'in_our_territory': sid in ours,
              'hostile_power': g['power'], 'hostile_fleets': g['fleets'], 'transports': g['transports'], 'need_power': round(need)}
+        if slow:
+            a['slow_responders'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'power': round(m['power']),
+                                     'arrives': m['eta'], 'days': m['eta_days']} for m in slow]
         if stuck:
             a['skipped_stuck'] = [{'fleet_id': int(m['id']), 'name': m['name'], 'why': m['stuck']} for m in stuck]
         if bad:
@@ -4557,6 +4586,9 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         skip += [f"{x['fleet_id']} no route (since {x['since']})" for x in a.get('skipped_bad_route') or []]
         if skip and (a['status'] in ('combine', 'outmatched', 'no_free_fleet') or a.get('far_jumps')):
             then += f" (not picked: {', '.join(skip[:4])})"  # only where a skipped fleet would have changed the answer
+        if a.get('slow_responders'):  # on the way but too late to count (always shown: it explains a SEND next to a heading fleet)
+            then += ' (too slow: ' + ', '.join(f"{x['fleet_id']} arrives {x['arrives']} ({x['days']}d)"
+                                               for x in a['slow_responders'][:3]) + ')'
         if a.get('reassigned_from'):
             then += ' (' + '; '.join(f"{x['fleet_id']} off {x['from_system']}({x['from_system_id']}) hostile "
                                      f"{x['from_hostile_power']}, {x['jumps_there']}j" for x in a['reassigned_from']) + ')'

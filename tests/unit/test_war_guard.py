@@ -16,7 +16,7 @@ LANES = {1: [2], 2: [1, 3], 3: [2, 4], 4: [3, 5], 5: [4, 6], 6: [5, 7], 7: [6]}
 OWNERS = {'1': ME, '2': ME, '3': ME, '5': NEUTRAL, '6': ENEMY}
 
 
-def fleet(at, power, dest=None, ship_class='shipclass_military', eta='2460.01.01', path_end=None):
+def fleet(at, power, dest=None, ship_class='shipclass_military', eta='2449.01.10', path_end=None):
     mm = {'state': 'move_idle' if dest is None else 'move_galaxy', 'coordinate': {'origin': at},
           'target_coordinate': {'origin': 4294967295 if dest is None else dest}}
     if dest is not None:  # the game's path: nodes up to the destination (or path_end), arrival date eta
@@ -690,3 +690,32 @@ def test_war_map_lists_whatever_fights_our_fleet_with_combat_since(monkeypatch):
     m = actions_war.war_map_of(s, WAR, {}, None)
     t = [r for r in m['threats'] if r['fleet_id'] == 61]
     assert t and t[0]['kind'] == 'starbase' and t[0]['fighting_us'] and t[0]['combat_since'] == '2448.11.30'
+
+
+def test_war_map_a_slow_responder_does_not_answer_the_threat():
+    # minister 2459: 12 (9000 >= 7500) heads to the threat but arrives in ~170 days: 11 is sent instead, 12 keeps its order
+    m = wmap({'11': fleet(5, 10000), '12': fleet(1, 9000, dest=3, eta='2449.06.01')})
+    a = m['assignments'][0]
+    assert a['status'] == 'send' and a['move_fleet'] == [{'fleet_id': 11, 'system_id': 3}]
+    assert [x['fleet_id'] for x in a['slow_responders']] == [12] and a['slow_responders'][0]['arrives'] == '2449.06.01'
+    assert 'too slow: 12 arrives 2449.06.01 (172d)' in actions_war.war_map_lines(m)[0]
+    assert not any(x.startswith('ALERT SLOW MOVE') for x in m['alerts'])  # under 180 days: no alert
+    # the same fleet arriving soon answers it
+    m = wmap({'11': fleet(5, 10000), '12': fleet(1, 9000, dest=3, eta='2449.01.10')})
+    assert m['assignments'][0]['status'] == 'answered' and 'slow_responders' not in m['assignments'][0]
+
+
+def test_war_map_alerts_a_very_slow_move_once_per_30_days():
+    def slow(m):
+        return [x for x in m['alerts'] if x.startswith('ALERT SLOW MOVE')]
+    fl = {'11': fleet(5, 10000), '14': fleet(1, 3000, dest=4, eta='2449.12.01')}
+    m1 = wmap(fl, memory={})
+    assert len(slow(m1)) == 1 and slow(m1)[0].startswith('ALERT SLOW MOVE fleet 14 ')
+    assert 'at Sys1(1) -> Sys4(4) arrives 2449.12.01 (352 days, 3 jumps)' in slow(m1)[0]
+    assert m1['_memory']['slow_move_alerted'] == {'14>4': '2448.12.09'}
+    m2 = wmap(fl, memory=m1['_memory'], date='2448.12.20')
+    assert slow(m2) == [] and m2['_memory']['slow_move_alerted'] == {'14>4': '2448.12.09'}
+    assert len(slow(wmap(fl, memory=m2['_memory'], date='2449.01.09'))) == 1  # 30 days on: again
+    fl['14'] = fleet(1, 3000, dest=4, eta='2449.01.01')  # rerouted, arrives soon: no alert, memory forgets it
+    m3 = wmap(fl, memory=m2['_memory'], date='2448.12.21')
+    assert slow(m3) == [] and m3['_memory']['slow_move_alerted'] == {}

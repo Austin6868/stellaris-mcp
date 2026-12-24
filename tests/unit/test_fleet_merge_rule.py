@@ -11,6 +11,7 @@ from stellaris_mcp import actions_alerts, actions_core, actions_fleets, actions_
 from stellaris_mcp.gamestate import Snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
+_REAL_LOAD_MERGE_MOVES = actions_fleets._load_merge_moves
 
 
 class _GS:
@@ -170,3 +171,23 @@ def test_own_and_federation_fleets_are_never_one_merge_group():
     assert groups == {(10, 12): False, (11, 13): True}
     scat = {tuple(g['fleet_ids']) for g in actions_alerts.scattered_fleets(s)}
     assert scat == {(10, 12), (11, 13)}
+
+
+def test_merge_move_goes_stale_then_expires(tmp_path, monkeypatch):
+    # minister 2459: a merge that never landed kept its fleets exempt from idle / merge alerts forever
+    from types import SimpleNamespace
+    assert actions_fleets.merge_move_active({'fleet_ids': [1, 2]}, '2459.01.01')  # undated: active until stamped
+    assert actions_fleets.merge_move_active({'fleet_ids': [1, 2], 'since': '2459.01.01'}, '2459.01.10')
+    assert not actions_fleets.merge_move_active({'fleet_ids': [1, 2], 'since': '2459.01.01'}, '2459.01.20')
+    p = tmp_path / 'merge_moves.json'
+    monkeypatch.setattr(actions_fleets, '_merge_moves_path', lambda: p)
+    monkeypatch.setattr(actions_fleets, '_load_merge_moves', _REAL_LOAD_MERGE_MOVES)  # the fixture stubs it to []
+    p.write_text(json.dumps([{'fleet_ids': [1, 2], 'system_id': 7}, {'fleet_ids': [3, 4], 'system_id': 8, 'since': '2459.01.01'}]), 'utf-8')
+    assert actions_fleets.active_merge_move_fleets('2459.01.20') == {'1', '2'}
+    live = {'fleets': [{'id': i} for i in (1, 2, 3, 4)]}
+    acts = actions_fleets.enforce_merge_moves_live(None, base=SimpleNamespace(date='2459.01.20'), live=live)
+    assert acts == []  # 19 days: kept (stale only), the undated one stamped
+    assert json.loads(p.read_text('utf-8'))[0]['since'] == '2459.01.20'
+    acts = actions_fleets.enforce_merge_moves_live(None, base=SimpleNamespace(date='2459.02.01'), live=live)
+    assert len(acts) == 1 and acts[0]['fleet_ids'] == [3, 4] and 'merge never landed in 30 days' in acts[0]['status']
+    assert [m['fleet_ids'] for m in json.loads(p.read_text('utf-8'))] == [[1, 2]]

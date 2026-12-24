@@ -1883,7 +1883,7 @@ def stalled_fleets(s) -> list:
     pos = track_positions(s)
     F = s._section('fleet') or {}
     escorts = actions_fleets._load_escorts()
-    merging = {str(i) for m in actions_fleets._load_merge_moves() for i in m.get('fleet_ids') or []}
+    merging = actions_fleets.active_merge_move_fleets(s.date)
     # Fleets named in an open plan step (fleet_ids) are intentional holds: no stall alarm (minister 2419; the wartime monitor
     # line shows the step instead). MIA after a retreat still alarms.
     try:
@@ -2328,8 +2328,7 @@ def scattered_fleets(s) -> list:
     plan_of = actions_plans.fleet_steps()
     intentional = {str(k) for k in actions_fleets._load_leashes()} | {str(k) for k in actions_fleets._load_escorts()} | \
         {str(v) for v in actions_fleets._load_escorts().values()}
-    for mv in actions_fleets._load_merge_moves():
-        intentional |= {str(x) for x in (mv.get('fleet_ids') or [])} if isinstance(mv, dict) else set()
+    intentional |= actions_fleets.active_merge_move_fleets(s.date)  # a stale merge-move (never landed) exempts nothing
     fleets = []
     for x in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
         fid = str(x.get('fleet')) if isinstance(x, dict) else None
@@ -2419,9 +2418,7 @@ def mergeable_fleets(s) -> dict:
     ships_sec, designs = s._section('ships') or {}, s._section('ship_design') or {}
     exempt = actions_fleets._load_merge_exempt()
     escorts = {str(k): str(v) for k, v in actions_fleets._load_escorts().items()}
-    pending = set()
-    for mv in actions_fleets._load_merge_moves():
-        pending |= {str(x) for x in (mv.get('fleet_ids') or [])} if isinstance(mv, dict) else set()
+    pending = actions_fleets.active_merge_move_fleets(s.date)
     keep_first = {str(k) for k in actions_fleets._load_leashes()} | set(escorts.values()) | \
         {str(k) for k in actions_plans.fleet_steps()}  # fleets other records name: put them first so the merge keeps them
     rows = []

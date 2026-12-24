@@ -1437,17 +1437,44 @@ def _load_merge_moves() -> list:
         return []
 
 
+MERGE_MOVE_STALE_DAYS = 14   # a pending merge-move this old no longer exempts its fleets from idle / merge alerts
+MERGE_MOVE_EXPIRE_DAYS = 30  # ... and this old with the merge still not landed it is dropped (the fleets are idle again)
+
+
+def merge_move_active(m, today) -> bool:
+    """A pending merge-move entry younger than MERGE_MOVE_STALE_DAYS (an entry without a date counts as active until
+    war_loop's live check stamps one). Before this, a merge that never landed kept its fleets exempt from idle alerts forever."""
+    since = m.get('since') if isinstance(m, dict) else None
+    if not since or not today:
+        return True
+    return actions_war._date_days(today) - actions_war._date_days(since) < MERGE_MOVE_STALE_DAYS
+
+
+def active_merge_move_fleets(today) -> set:
+    """Fleet ids (str) named in an active pending merge-move."""
+    return {str(i) for m in _load_merge_moves() if merge_move_active(m, today) for i in (m.get('fleet_ids') or [])}
+
+
 def enforce_merge_moves_live(ctx, base=None, live=None) -> list:
     """Issue moves registered by merge_fleets {then_move_to_*} whose merge has landed (exactly one of the fleets left).
-    Reads the live fleet table (memory); entries whose fleets are all gone are dropped."""
+    Reads the live fleet table (memory); entries whose fleets are all gone are dropped, and so are entries older than
+    MERGE_MOVE_EXPIRE_DAYS (by the base snapshot's date, which also stamps entries that have none)."""
     moves = _load_merge_moves()
     if not moves:
         return []
     mine = {int(f['id']) for f in (live['fleets'] if live else (ctx.pipe().request('fleets_live', systems='').get('fleets') or []))}
+    today = getattr(base, 'date', None)
     keep, acts = [], []
     for m in moves:
         left = [i for i in m['fleet_ids'] if i in mine]
         if len(left) > 1:
+            if today and not m.get('since'):
+                m['since'] = today
+            age = actions_war._date_days(today) - actions_war._date_days(m['since']) if today and m.get('since') else 0
+            if age >= MERGE_MOVE_EXPIRE_DAYS:
+                acts.append({'fleet_ids': m['fleet_ids'], 'status': f'merge never landed in {age} days, move dropped: '
+                             'the fleets are free again (merge_fleets them again if still wanted)'})
+                continue
             keep.append(m)
             continue
         if not left:

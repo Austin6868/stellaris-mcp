@@ -294,3 +294,59 @@ def test_held_transport_breaks_when_the_bombardment_stops(at_war):
           '12': dict(fleet(6, 3000), current_order={'aggressive_stance_fleet_order': {}})}
     later = hb_run(fl, memory=m['_memory'], date='2448.12.20')
     assert any(x.startswith('ALERT NOT BOMBARDING 12 ') for x in nb_alerts(later))
+
+
+# --- minister 2470.04: LANDING STALLED ----------------------------------------------------------------------------------
+# TF22 reached Euterpe with a land_armies_order queued behind its orbit and did not land for 12 days; re-issuing landed it.
+
+LAND60 = {'land_armies_order': {'planet': 60}}
+
+
+def ls_alerts(m):
+    return [a for a in m['alerts'] if a.startswith('ALERT LANDING STALLED')]
+
+
+def transport(at=6, current=None, queued=None):
+    tr = fleet(at, 0, ship_class='shipclass_transport')
+    if current is not None:
+        tr['current_order'] = copy.deepcopy(current)
+    if queued is not None:
+        tr['order'] = copy.deepcopy(queued)
+    return tr
+
+
+def test_landing_stalled_after_5_days_and_dedupe(at_war):
+    first = nb_run({'11': transport(current=ORBIT60, queued=LAND60)})
+    assert ls_alerts(first) == [] and first['_memory']['landing_wait_since'] == {'11': f'60|{D0}'}
+    m4 = nb_run({'11': transport(current=ORBIT60, queued=LAND60)}, memory=first['_memory'], date='2448.12.13')
+    assert ls_alerts(m4) == []
+    m5 = nb_run({'11': transport(current=ORBIT60, queued=LAND60)}, memory=m4['_memory'], date='2448.12.14')
+    (a,) = ls_alerts(m5)
+    assert a.startswith('ALERT LANDING STALLED 11 ') and 'Kamak 60 queued behind orbit_planet_order' in a
+    assert f'waiting since {D0} (5 days)' in a and 're-issue land_armies {fleet_id:11, planet_id:60}' in a
+    m9 = nb_run({'11': transport(current=ORBIT60, queued=LAND60)}, memory=m5['_memory'], date='2448.12.18')
+    assert ls_alerts(m9) == []  # 4 days after the alert
+    m15 = nb_run({'11': transport(current=ORBIT60, queued=LAND60)}, memory=m9['_memory'], date='2448.12.24')
+    assert len(ls_alerts(m15)) == 1
+
+
+def test_landing_stalled_active_order_and_what_is_left_alone(at_war, monkeypatch):
+    m = nb_run({'11': transport(current=LAND60)}, memory={'landing_wait_since': {'11': '60|2448.12.01'}})
+    (a,) = ls_alerts(m)
+    assert 'Kamak 60 active' in a and '(8 days)' in a
+    old = {'landing_wait_since': {'11': '60|2448.12.01'}}
+    # a warfleet, a transport elsewhere / moving, a landing order on another system's planet: no alert
+    assert ls_alerts(nb_run({'11': dict(fleet(6, 3000), current_order=copy.deepcopy(LAND60))}, memory=old)) == []
+    assert ls_alerts(nb_run({'11': transport(at=5, current=LAND60)}, memory=old)) == []
+    moving = transport(current=LAND60)
+    moving['movement_manager'] = fleet(5, 0, dest=6)['movement_manager']
+    assert ls_alerts(nb_run({'11': moving}, memory=old)) == []
+    # a ground battle on the planet: landed
+    monkeypatch.setattr(actions_war, 'ground_combat_status', lambda s: [{'planet_id': 60}])
+    m = nb_run({'11': transport(current=LAND60)}, memory=old)
+    assert ls_alerts(m) == [] and m['_memory']['landing_wait_since'] == {}
+
+
+def test_landing_stalled_memory_resets_on_a_new_target(at_war):
+    m = nb_run({'11': transport(current=LAND60)}, memory={'landing_wait_since': {'11': '61|2448.11.01'}})
+    assert ls_alerts(m) == [] and m['_memory']['landing_wait_since'] == {'11': f'60|{D0}'}

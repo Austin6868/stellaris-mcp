@@ -3733,3 +3733,18 @@ All unit-tested only; no live hit yet.
 - Data point (no change): 727's orbit_planet_order on Euterpe 658 dropped for a 5th time, roughly every 1-2 months, with no
   order from us. war_map HOLD BROKEN and NOT BOMBARDING caught it live each time. Cause not established (static-only guess:
   the game clears orbit orders when the bombardment target changes state).
+
+## 2026-12-24 minister 2470.04.11: landing stalled with the order still on the fleet
+- Seen: TF22 184551885 arrived at Euterpe 658 on 2470.03.30 with an orbit_planet_order current and a land_armies_order
+  queued (fleet `order` block). It did not land for 12 days and no ground battle started. Re-issuing land_armies landed it
+  at once. Why the game sat on the queued order is not established (TODO(RE); a static-only guess is that an
+  orbit_planet_order never completes, so a queued order behind it never starts).
+- Tool (actions_war._war_map_landing_stalled, war_map advisory section `landing_stalled`): ALERT LANDING STALLED for our
+  transport that is not in transit, moving or in combat, and has a land_armies_order (current or queued) on a planet in its
+  system. The planet must be neither owned nor controlled by us, with no ground battle there (ground_combat_status), for
+  WAR_MAP_LANDING_STALL_DAYS (5). The waiting time is counted from the first war_map run that saw this (memory
+  landing_wait_since "planet|date"). path.date is only shown, because a fleet that sat in the system before the order would
+  otherwise alert at once. Re-alert after 10 days (landing_stalled_alerted). The alert names the remedy land_armies
+  {fleet_id, planet_id}. Unit-tested only.
+- Data point (no change): Tsunami's orbit order on Mullineux dropped within 42 days, and 727's orbit order dropped for the
+  6th time. HOLD BROKEN and NOT BOMBARDING fired correctly.

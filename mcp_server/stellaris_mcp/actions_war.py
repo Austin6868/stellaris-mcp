@@ -2720,9 +2720,9 @@ INVASION_LATE_DAYS = 30  # a fleet with an orbit / land order on the planet keep
 INVASION_ORDER_MAX_DAYS = 3 * INVASION_PENDING_DAYS  # ... and never longer than this after the landing was recorded (no arrival date)
 
 
-def _planet_order_targets(order) -> set:
-    """Planet ids of every orbit_planet_order / land_armies_order in an order tree (orders nest through sub_order; the
-    queued `order` block holds one key per kind, repeats as a list). Target: orbitable.planet or planet."""
+def _planet_order_targets(order, kinds=('orbit_planet_order', 'land_armies_order')) -> set:
+    """Planet ids of every orbit_planet_order / land_armies_order (or just `kinds`) in an order tree (orders nest through
+    sub_order; the queued `order` block holds one key per kind, repeats as a list). Target: orbitable.planet or planet."""
     out, stack = set(), [order]
     while stack:
         o = stack.pop()
@@ -2732,7 +2732,7 @@ def _planet_order_targets(order) -> set:
         if not isinstance(o, dict):
             continue
         for k, v in o.items():
-            if k in ('orbit_planet_order', 'land_armies_order'):
+            if k in kinds:
                 for n in (v if isinstance(v, list) else [v]):
                     if not isinstance(n, dict):
                         continue
@@ -4566,6 +4566,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     for sec, fn in (('occupied_unclaimed', lambda: _war_map_unclaimed(s, out, new_mem, mem, me, name, cname)),
                      ('bombard_stalled', lambda: _war_map_bombard_stalled(s, out, new_mem, mine, me, name, cname, c)),
                      ('not_bombarding', lambda: _war_map_not_bombarding(s, out, new_mem, mem, mine, active_holds, pos, name)),
+                     ('landing_stalled', lambda: _war_map_landing_stalled(s, out, new_mem, mem, name, c, F)),
                      ('idle_constructors', lambda: _war_map_idle_constructors(s, out, new_mem, mem, name, c, F))):
         try:  # advisory sections: a fault in one is reported, war_map (and war_loop's stop rules) carry on
             fn()
@@ -4812,6 +4813,70 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
             f"ALERT NOT BOMBARDING {m['id']} {m['name']} at {name(sid)}: {where} - move_fleet {{fleet_id:{m['id']}, "
             f"planet_id:{pid}}} ({render(p.get('name')) or pid}){more}; {why}")
     new_mem['not_bombarding_alerted'] = keep
+
+
+WAR_MAP_LANDING_STALL_DAYS = 5
+WAR_MAP_LANDING_STALL_REALERT_DAYS = 10
+
+
+def _war_map_landing_stalled(s, out, new_mem, mem, name, country, F):
+    """ALERT LANDING STALLED (minister 2470.04: TF22 reached Euterpe 03.30 with a land_armies_order queued behind its orbit
+    and did not land for 12 days; re-issuing land_armies landed it). Our transport, not in transit / moving / in combat,
+    with a land_armies_order (current or queued) on planet X in the system it is in, X neither owned nor controlled by us,
+    no ground battle on X (ground_combat_status), for >= WAR_MAP_LANDING_STALL_DAYS since war_map first saw it so (memory
+    landing_wait_since, "planet|date"; the arrival date path.date is only shown: a fleet that sat here before the order
+    was given would alert at once). Alerted again after WAR_MAP_LANDING_STALL_REALERT_DAYS (memory
+    landing_stalled_alerted). Why the game sits on the order is not known (TODO(RE))."""
+    from .localisation import render
+    me = str(s.player_country_id())
+    wait_old, old = dict(mem.get('landing_wait_since') or {}), dict(mem.get('landing_stalled_alerted') or {})
+    wait, keep = {}, {}
+    new_mem['landing_wait_since'], new_mem['landing_stalled_alerted'] = wait, keep
+    P = (s._section('planets') or {}).get('planet') or {}
+    today = _date_days(s.date)
+    battles = None
+    kinds = ('land_armies_order',)
+    for ref in _as_list_any(((country or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(ref.get('fleet')) if isinstance(ref, dict) else None
+        f = F.get(fid) if fid else None
+        if not isinstance(f, dict) or f.get('ship_class') != 'shipclass_transport':
+            continue
+        at = _fleet_at(f)
+        if not at or _fleet_in_transit(f) or _fleet_dest(f) not in (None, at) or _fleet_in_combat(f, F):
+            continue
+        cur = _planet_order_targets(f.get('current_order'), kinds)
+        queued = _planet_order_targets(f.get('order'), kinds) - cur
+        for pid in sorted(cur | queued, key=lambda x: int(x) if x.isdigit() else 0):
+            p = P.get(pid)
+            if not isinstance(p, dict) or str((p.get('coordinate') or {}).get('origin')) != str(at):
+                continue
+            if me in (str(p.get('owner')), str(p.get('controller', p.get('owner')))):
+                continue
+            if battles is None:
+                battles = {str(b.get('planet_id')) for b in ground_combat_status(s)}
+            if pid in battles:
+                continue
+            seen_pid, _, seen = str(wait_old.get(fid, '')).partition('|')
+            since = seen if seen_pid == pid and seen else s.date
+            wait[fid] = f"{pid}|{since}"
+            days = today - _date_days(since)
+            if days < WAR_MAP_LANDING_STALL_DAYS:
+                break
+            key = f"{fid}>{pid}"
+            a = old.get(key)
+            if a and a != s.date and today - _date_days(a) < WAR_MAP_LANDING_STALL_REALERT_DAYS:
+                keep[key] = a
+                break
+            keep[key] = s.date
+            arr = ((f.get('movement_manager') or {}).get('path') or {}).get('date')
+            arr_s = f", arrived {arr}" if arr and _date_days(arr) <= today else ''
+            state = ('active' if pid in cur
+                     else f"queued behind {_fleet_order(f)[0] or 'another order'}")
+            out['alerts'].append(
+                f"ALERT LANDING STALLED {fid} {render(f.get('name')) or fid} at {name(at)}: land_armies_order on "
+                f"{render(p.get('name')) or pid} {pid} {state}, waiting since {since} ({days} days{arr_s}), no ground "
+                f"battle - re-issue land_armies {{fleet_id:{fid}, planet_id:{pid}}}")
+            break  # one planet per transport
 
 
 WAR_MAP_CONSTRUCTOR_IDLE_DAYS = 30

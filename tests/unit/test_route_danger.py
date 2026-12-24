@@ -137,7 +137,7 @@ def test_move_fleet_refuses_without_force_and_attack_fleet_ignores_a_weaker_targ
 
 def test_war_map_alerts_a_transport_moving_into_danger(monkeypatch):
     s = snap({'31': transport(1, 4)}, WEREWOLF)
-    d = actions_war.transport_route_danger(s, 31, 4, path=['1', '2', '3', '4'])
-    assert d
+    d = actions_war.transport_route_danger(s, 31, 4, path=['1', '2', '2', '3', '3', '4', '4'])  # save nodes repeat systems
+    assert d and [x['system_id'] for x in d['danger']] == [4] and d['path'] == ['Sys1', 'Sys2', 'Sys3', 'Sys4']
     line = 'ALERT TRANSPORT DANGER ' + actions_war.route_danger_text(d)
     assert line.startswith('ALERT TRANSPORT DANGER transport 31 route Sys1 -> Sys4 is dangerous: Sys4(4)')

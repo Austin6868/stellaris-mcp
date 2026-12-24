@@ -3299,7 +3299,8 @@ def transport_route_danger(s, fleet_id, dst, path=None, src=None, follow_target=
         return None
     if path is None:
         path = _route(s, src, dst)[0] if src != dst else [src]
-    path = [str(x) for x in (path or []) if str(x) not in ('4294967295', 'None')]
+    # the save's path.node repeats a system (several nodes inside one system; live 2458.12.23: Rasalas twice): keep each once
+    path = list(dict.fromkeys(str(x) for x in (path or []) if str(x) not in ('4294967295', 'None')))
     if not path:
         return None
     if path[0] != src:

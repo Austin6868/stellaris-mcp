@@ -3412,3 +3412,27 @@ here is verified in game yet.
 - `far_jumps` / `far_note` on SEND / COMBINE whose moving fleets are > WAR_MAP_FAR (10) jumps away; lines show `FAR Nj`.
 - Verified on dump 2448.12.09 (pure read): Zoldiore combine rallies at Zaurak (2 jumps, slowest 11); Sarack / Xraneax /
   Tendor sends flagged FAR 18 / 20 / 26. Jumps still ignore closed borders (find_route for the real path).
+
+### 2026-12-24 Repair: the starbase rule, stuck combat records, send_to_repair; STALLED counts sublight (minister 2450.12)
+- Repair rule (verified, `common/defines` / `00_rules.txt:1559` `can_orbitable_repair_ships`): a starbase repairs at
+  starport level or above, or as citadel / juggernaut / mercenary enclave / arkship, or with module
+  `waystation_repair_bay`, and only while its station is not disabled (save: the station ship has `disabled = yes`).
+  Outposts never repair. Mega shipyards also repair (not modelled). `actions_combat._starbase_docks` applies it
+  (`can_repair`, `station_orbits_planet` = the planet a fleet must orbit).
+- Stuck combat record (CORRELATION ONLY, TODO(RE)): an ordinary fight resets `fleet.combat.start_date` to 0.01.01 when it
+  ends. Campaign 9 dump 2451.05.18: Black Tide 33557205 kept start_date 2441.04.27 (begun in system 472, now at Sol),
+  Typhoon 184552736 2434.02.15, 3rd Fleet 1514 2449.12.15, no opponent in `in_combat_with`; none of them regained hull or
+  armor for years, not even component regen, while Storm Surge beside them (record reset) did.
+  `gamestate.stuck_combat_record` = record >= 30 days old with no live opponent. The old gamestate comment "start_date is
+  the last fight, unusable" was wrong and is corrected.
+- `send_to_repair {fleet_id, dock_system_id?, dry_run?}`: normal record -> move_fleet to the dock's planet; stuck record
+  -> `fleet_split` of ALL ships into a new fleet (fresh record; the pipe accepts an all-ships split, verified by dry run;
+  Python `split_fleet` still refuses it), new fleet found by diffing `fleets_live`, then moved. A split loses the fleet name
+  and template. Real send not yet verified (owed: does the new fleet repair).
+- war_map `repair` / lines `REPAIR <id> <name> <cond>% at <sys>: <why>, nearest dock X(id) Nj -> send_to_repair`: our fleets
+  not in combat, not leashed, not committed to an assignment, below 90% condition, for which `repair_gap` says they are not
+  repairing. Not alerts (war_loop does not stop on them). Smoke on dump 2452.02.16: Black Tide 43% at Sol listed.
+- move_stall false STALLED on 1st / 2nd Fleet: short trips are dominated by sublight travel inside systems, ~0.11-0.14 days
+  per sublight unit (94 days for lane 41 + sublight 691; 60 days for lane 46 + sublight 468). Allowed days now
+  10 x lane + 0.5 x sublight (`STALL_DAYS_PER_SUBLIGHT`); the row has `sublight`. Smoke 2452.02.16: 727 / 50334637 / Typhoon
+  no longer flagged; the Feggor 2408 case (1440 days for lane 22) still is.

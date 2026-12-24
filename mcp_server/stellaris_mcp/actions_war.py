@@ -3355,6 +3355,7 @@ WAR_MAP_STUCK_DAYS = 20  # ordered elsewhere but in the same system this long be
 WAR_MAP_FAR = 10      # a send / combine whose fleets are further than this gets a far_jumps flag (minister 2449: 18-26 jump picks)
 WAR_MAP_MAX_JUMPS = 20  # fleets further than this are never picked (minister 2449: Typhoon suggested for a raid 31 jumps away)
 WAR_MAP_DAMAGED_PCT = 50  # fleets below this % of their max hit points are not picked (military_power ignores damage)
+WAR_MAP_REPAIR_PCT = 90  # uncommitted fleets below this % that are not repairing get a REPAIR line (minister 2450.12)
 # minister 2450.06: 2nd Fleet (18k, 2 jumps) answered a 431 raid 15 jumps away while a 9.9k pair sat in our Peudeanus as
 # "OUTMATCHED none free". A fleet committed to a threat this many times smaller, or this many times farther, is reassigned.
 WAR_MAP_REASSIGN_SMALLER = 4
@@ -3673,6 +3674,22 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
             'nearest_hostile': (f"{sum(r['power'] for r in hostile_at[h])} power at {name(h)}, {d.get(h)} jumps" if h else None),
             'nearest_strong': (f"{best['id']} {best['name']} ({best['power']:.0f}) at {name(best['at'])}, "
                                f"{dist[best['id']].get(sid, '?')} jumps" if best else None)})
+    # minister 2450.12: damaged fleets sat for years without repairing (stuck combat record, outpost / no dock). Fleets that
+    # an assignment uses stay where it sends them; the rest below WAR_MAP_REPAIR_PCT that the game rule says do not repair.
+    docks = None
+    out['repair'] = []
+    for m in mine:
+        if (m['combat'] or m['leashed'] or m['id'] in holder or m['condition_pct'] is None
+                or m['condition_pct'] >= WAR_MAP_REPAIR_PCT):
+            continue
+        if docks is None:
+            docks = actions_combat._starbase_docks(s)
+        g = actions_combat.repair_gap(s, m['f'], F, docks)
+        if g:
+            out['repair'].append({'fleet_id': int(m['id']), 'name': m['name'], 'condition_pct': m['condition_pct'],
+                                  'at': name(m['at']), 'why': g['why'], 'stuck_combat_record': g['stuck'],
+                                  'nearest_repair_dock': g['dock'], 'send_to_repair': {'fleet_id': int(m['id'])}})
+    out['repair'].sort(key=lambda r: (r['condition_pct'], r['fleet_id']))
     out['_memory'] = new_mem
     return out
 
@@ -3787,6 +3804,11 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
         if a.get('released'):
             then += ' (gave ' + ', '.join(f"{x['fleet_id']} to {x['to_system']}({x['to_system_id']})" for x in a['released']) + ')'
         lines.append(f"{a['status'].upper()}{far} {where}: {fl}" + (f" -> {orders}" if orders else '') + then)
+    for r in (m.get('repair') or [])[:3]:  # not an alert: war_loop does not stop on these
+        dock = r.get('nearest_repair_dock')
+        to = f", nearest dock {dock['system']}({dock['system_id']}) {dock['jumps']}j" if dock else ', no repairing starbase reachable'
+        lines.append(f"REPAIR {r['fleet_id']} {r['name']} {r['condition_pct']}% at {r['at']}: {r['why']}{to}"
+                     + (f" -> send_to_repair {{fleet_id:{r['fleet_id']}}}" if dock else ''))
     moved = [t for t in m.get('threats') or [] if t.get('moved_since_last')]
     for t in moved[:4]:
         frm = f" from {t['moved_from']}" if t.get('moved_from') else ' (new in sight)'

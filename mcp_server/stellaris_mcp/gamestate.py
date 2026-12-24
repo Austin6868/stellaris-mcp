@@ -100,7 +100,39 @@ def fleet_arrival(today, mm) -> str | None:
 
 
 STALL_DAYS_PER_LENGTH = 10.0  # healthy journeys measure ~0.5-3 days per lane length unit, wind-up included
+# Sublight legs inside systems (fleet position -> jump point, arrival point -> target) dominate short trips: 2451.11 one-jump
+# trips measured 94 days for lane 41 + sublight 691 and 60 days for 46 + 468, an 11-jump trip 469 days for 241 + 4112 (about
+# 0.11-0.14 days per sublight unit overall). Lane length alone flagged one-jump trips as stalled (minister 2450.12, 1st / 2nd Fleet).
+STALL_DAYS_PER_SUBLIGHT = 0.5
 STALL_MIN_DAYS = 120
+
+
+def _path_distances(mm: dict, G: dict) -> tuple:
+    """(systems, lane length or None when a lane is unknown, sublight distance inside systems) of a movement_manager path."""
+    import math
+    start = mm.get('coordinate') or {}
+    pts = [start] + [n.get('coordinate') or {} for n in _as_list((mm.get('path') or {}).get('node')) if isinstance(n, dict)]
+    pts = [p for p in pts if str(p.get('origin')) not in ('4294967295', 'None')]
+    systems, lane, sub = [], 0.0, 0.0
+    for p in pts:
+        if str(p.get('origin')) not in systems:
+            systems.append(str(p.get('origin')))
+    for a, b in zip(pts, pts[1:]):
+        oa, ob = str(a.get('origin')), str(b.get('origin'))
+        if oa == ob:
+            try:
+                sub += math.hypot(float(a.get('x')) - float(b.get('x')), float(a.get('y')) - float(b.get('y')))
+            except (TypeError, ValueError):
+                pass
+        elif lane is not None:
+            h = next((h for h in _as_list((G.get(oa) or {}).get('hyperlane')) if isinstance(h, dict) and str(h.get('to')) == ob), None)
+            try:
+                lane += float(h.get('length') or 0) if h else float('nan')
+            except (TypeError, ValueError):
+                lane = None
+            if lane is not None and lane != lane:
+                lane = None
+    return systems, lane, sub
 
 
 def move_stall(s, fid) -> dict | None:
@@ -116,37 +148,24 @@ def move_stall(s, fid) -> dict | None:
     left = _days_until(s.date, (mm.get('path') or {}).get('date'))
     if left is None or left < STALL_MIN_DAYS:
         return None
-    at = str((mm.get('coordinate') or {}).get('origin'))
-    nodes = [str((n.get('coordinate') or {}).get('origin')) for n in _as_list((mm.get('path') or {}).get('node')) if isinstance(n, dict)]
-    systems = []
-    for o in [at] + nodes:
-        if o not in systems and o not in ('4294967295', 'None'):
-            systems.append(o)
-    G = s._section('galactic_object') or {}
-    length = 0.0
-    for a, b in zip(systems, systems[1:]):
-        lane = next((h for h in _as_list((G.get(a) or {}).get('hyperlane')) if isinstance(h, dict) and str(h.get('to')) == b), None)
-        if lane is None:
-            length = None
-            break
-        try:
-            length += float(lane.get('length') or 0)
-        except (TypeError, ValueError):
-            length = None
-            break
+    systems, length, sub = _path_distances(mm, s._section('galactic_object') or {})
     target = str((mm.get('target_coordinate') or {}).get('origin'))
-    rate = left / length if length else None
-    if rate is not None and rate <= STALL_DAYS_PER_LENGTH:
-        return None
-    if rate is None and left < 720:
-        return None  # lanes unknown: only a two-year eta counts as stalled
-    why = (f"the game's arrival date is {left} days away for {length:.0f} lane length ({rate:.0f} days per unit, healthy "
-           f"journeys take 0.5-3)" if rate is not None else f"the game's arrival date is {left} days away")
+    if length is None:
+        if left < 720:
+            return None  # lanes unknown: only a two-year eta counts as stalled
+        allowed = None
+    else:
+        allowed = STALL_DAYS_PER_LENGTH * length + STALL_DAYS_PER_SUBLIGHT * sub
+        if left <= allowed:
+            return None
+    why = (f"the game's arrival date is {left} days away for {length:.0f} lane length + {sub:.0f} sublight distance (at most "
+           f"{allowed:.0f} days expected; healthy trips take 0.5-3 days per lane unit + ~0.15 per sublight unit)"
+           if allowed is not None else f"the game's arrival date is {left} days away")
     end = systems[-1] if systems else None
     if end and target not in ('4294967295', 'None') and end != target:
         why += f'; its path ends at {s._system_name(end) or end}, not at the target {s._system_name(target) or target}'
     why += f" (state {mm.get('state')})"
-    return {'why': why, 'days_left': left, 'length': length, 'path_end': end, 'target': target}
+    return {'why': why, 'days_left': left, 'length': length, 'sublight': round(sub), 'path_end': end, 'target': target}
 
 
 def combat_opponents(f: dict, fleets: dict) -> tuple[list, list]:
@@ -184,6 +203,36 @@ def stale_mia_record(f: dict) -> str | None:
     """The mia_type a fleet still carries although it is back on the map (missing_in_action says no), else None.
     Common and normally harmless; repair_status lists it as one candidate when a fleet does not repair."""
     return f.get('mia_type') if f.get('mia_type') and missing_in_action(f) is None else None
+
+
+STUCK_COMBAT_MIN_DAYS = 30
+
+
+def _date_days(d) -> int | None:
+    try:
+        y, m, dd = (int(x) for x in str(d).split('.'))
+        return y * 360 + (m - 1) * 30 + (dd - 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def stuck_combat_record(f: dict, fleets: dict, today) -> dict | None:
+    """{start_date, start_system, days} for a fleet whose combat record never closed, else None.
+
+    An ordinary fight resets fleet.combat.start_date to 0.01.01 when it ends. Campaign 9 (dump 2451.05.18): Black Tide kept
+    start_date 2441.04.27 (begun in system 472, now at Sol), Typhoon 2434.02.15, 3rd Fleet 2449.12.15, with no opponent in
+    in_combat_with, and none of them regained hull or armor for years, not even component regen, while Storm Surge beside
+    them (start 0.01.01) did. Correlation only: that the record is what blocks repair is TODO(RE). A record younger than
+    STUCK_COMBAT_MIN_DAYS or with a live opponent is a battle, not a stuck record."""
+    c = (f or {}).get('combat') or {}
+    sd = c.get('start_date')
+    start, now = _date_days(sd), _date_days(today)
+    if start is None or start <= 0 or now is None or now - start < STUCK_COMBAT_MIN_DAYS:
+        return None
+    if combat_opponents(f, fleets)[0]:
+        return None
+    o = str((c.get('start_coordinate') or {}).get('origin'))
+    return {'start_date': sd, 'start_system': int(o) if o.isdigit() and o != '4294967295' else None, 'days': now - start}
 
 
 def research_queue(c: dict) -> dict:
@@ -687,7 +736,7 @@ class Snapshot:
                 so = order[order_name].get('sub_order')
                 sub = next(iter(so), None) if isinstance(so, dict) and so else None
             dest = ((mm.get('target') or {}).get('coordinate') or {}).get('origin')
-            # 【已核对 2411.10】正在交战的舰队存档里有 combat.in_combat_with = [{fleet: 对方舰队}]（交战结束就没有；combat.start_date 是上次交战，不能用）
+            # 【已核对 2411.10】正在交战的舰队存档里有 combat.in_combat_with = [{fleet: 对方舰队}]（交战结束就没有；combat.start_date 战后重置为 0.01.01，一直不重置的见 stuck_combat_record）
             # an opponent that left the save is a stale record, not a fight (combat_opponents, minister 2449.08)
             icw, stale = combat_opponents(f, fleets)
             out.append({'fleet_id': fid, 'name': render(f.get('name')), 'class': cls, 'in_combat_with': icw or None,

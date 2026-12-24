@@ -929,12 +929,28 @@ def _repair_expectation(row: dict) -> dict:
     low = min(x for x in (row.get('hull_pct'), row.get('armor_pct'), 100.0) if x is not None)
     if low >= 99.5:
         return {}
-    if row.get('moving'):
-        return {'repair_expected': False, 'repair_reason': 'moving: shipyard repairs need the fleet in orbit'}
-    if not row.get('our_starbase_here'):
-        return {'repair_expected': False, 'repair_reason': 'no starbase of ours in this system (component Daily Regen only)'}
+    if row.get('moving') and not row.get('stuck_combat_record'):
+        return {'repair_expected': False, 'repair_reason': 'moving: shipyard repairs need the fleet in orbit'
+                + ('' if row.get('heading_to_repair_dock') else '; the destination is not a repairing starbase of ours')}
+    fix = 'run_action send_to_repair {"fleet_id": %s}' % row.get('fleet_id', '<fleet_id>')
+    if not row.get('our_starbase_here') and not row.get('stuck_combat_record'):
+        return {'repair_expected': False, 'fix': fix,
+                'repair_reason': 'no starbase of ours in this system (component Daily Regen only)'}
+    stuck = row.get('stuck_combat_record')
+    if stuck:
+        return {'repair_expected': False, 'fix': fix,
+                'repair_reason': f"the fleet's combat record never closed (combat started {stuck['start_date']}, {stuck['days']} "
+                                 'days ago, no opponent left): fleets with such a record have not repaired anywhere, not even '
+                                 'component regen (campaign 9, correlation; TODO(RE)). send_to_repair moves the ships into a '
+                                 'new fleet (fresh record) and sends it to the nearest repairing starbase'}
+    sb = row['our_starbase_here']
+    if not sb.get('can_repair', True):  # rows without the field (older callers) keep the old answer
+        why = ('its station is disabled' if sb.get('station_disabled') else
+               f"{sb.get('level')} does not repair: the game repairs at starport level or above, or with a waystation repair bay")
+        return {'repair_expected': False, 'fix': fix, 'repair_reason': f'our starbase here does not repair ships ({why})'}
     if not row.get('at_our_starbase'):
-        return {'repair_expected': False, 'repair_reason': "not orbiting the planet our starbase orbits: move to the starbase's planet"}
+        return {'repair_expected': False, 'fix': fix,
+                'repair_reason': "not orbiting the planet our starbase orbits: move to the starbase's planet"}
     days = math.ceil((100 - low) / ORBIT_REPAIR_PCT_PER_DAY)
     out = {'repair_expected': True, 'repair_reason': f'orbiting our starbase: at least {ORBIT_REPAIR_PCT_PER_DAY:g}% of max '
                                                        'hull / armor per day out of combat', 'expected_full_in_days': days}
@@ -985,32 +1001,21 @@ def _repair_date_days(d) -> int | None:
         return None
 
 
-@action('repair_status', 'Fleet repair (read-only): per military fleet of ours, hull / armor / shields % of max, damaged ships, days since '
-        'the last damage and the last combat, where it is (moving or orbiting what), whether that system has a starbase of ours '
-        '(level, repair-type buildings) and whether the fleet orbits the starbase, plus the hull / armor % history of earlier '
-        'calls (repairing = rising). The exact rule for when the game repairs is not known (TODO(RE)); the history is the evidence',
-        params={'fleet_id': 'optional: one fleet of ours; default all damaged military fleets',
-                'include_full': 'also list undamaged fleets (default false)', 'max_age_s': 'max snapshot age in seconds, default 30'})
-def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: float = 30) -> dict:
+# common/game_rules/00_rules.txt can_orbitable_repair_ships (4.6.2): a starbase repairs ships at starport size or above (or as
+# a deep space citadel / juggernaut / mercenary enclave / arkship, or with the module waystation_repair_bay), and only while its
+# station is not disabled. Outposts never repair. Mega shipyards also repair (not modelled here).
+_NO_REPAIR_LEVELS = {'starbase_level_outpost'}
+_REPAIR_MODULES = {'waystation_repair_bay'}
+
+
+def _starbase_docks(s) -> dict:
+    """{system_id: {starbase_id, level, modules, buildings, station_orbits_planet, station_disabled, can_repair}} for our
+    starbases. can_repair applies the game rule above."""
     from .actions_fleets import _our_starbases
-    from .localisation import render
-    s = ctx.snapshot(max_age_s)
-    me = str(s.player_country_id())
     F = s._section('fleet') or {}
     S = s._section('ships') or {}
-    P = (s._section('planets') or {}).get('planet') or {}
-    GO = s._section('galactic_object') or {}
     SBB = s._section('starbase_buildings') or {}
-    _, mc = s.country(me)
-    ours = [str(x.get('fleet')) for x in _as_list_any(((mc or {}).get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)]
-    if fleet_id is not None:
-        fid = str(int(fleet_id))
-        if fid not in ours:
-            raise ValueError(f'fleet {fid} is not one of ours')
-        ours = [fid]
-    today = _repair_date_days(s.date)
-    # our starbases by system: level, buildings, the planet the station orbits
-    sb_by_sys = {}
+    out = {}
     for sbid, d in _our_starbases(s).items():
         e = d['entry'] if isinstance(d.get('entry'), dict) else {}
         st_ship = S.get(str(e.get('station'))) or {}
@@ -1019,8 +1024,85 @@ def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: fl
         blds = []
         for b in (e.get('buildings') or {}).values() if isinstance(e.get('buildings'), dict) else _as_list_any(e.get('buildings')):
             blds.append((SBB.get(str(b)) or {}).get('type') if str(b).isdigit() and SBB else b)
-        sb_by_sys[d['system_id']] = {'starbase_id': int(sbid), 'level': e.get('level'), 'buildings': [b for b in blds if b],
-                                     'station_orbits_planet': str(st_planet) if st_planet is not None else None}
+        mods = list((e.get('modules') or {}).values()) if isinstance(e.get('modules'), dict) else _as_list_any(e.get('modules'))
+        disabled = st_ship.get('disabled') == 'yes'
+        sized = e.get('level') is not None and e.get('level') not in _NO_REPAIR_LEVELS
+        out[d['system_id']] = {'starbase_id': int(sbid), 'level': e.get('level'), 'modules': [m for m in mods if m],
+                               'buildings': [b for b in blds if b],
+                               'station_orbits_planet': str(st_planet) if st_planet is not None else None,
+                               'station_disabled': disabled,
+                               'can_repair': bool((sized or _REPAIR_MODULES & set(mods)) and not disabled)}
+    return out
+
+
+def _nearest_repair_dock(s, sysid, docks: dict, avoid: set | None = None) -> dict | None:
+    """The nearest of our repairing starbases from a system, by hyperlane jumps: {system_id, system, jumps, planet_id, ...}."""
+    from .localisation import render
+    if not sysid or not str(sysid).isdigit() or str(sysid) == '4294967295':
+        return None
+    ok = {k: v for k, v in docks.items() if v.get('can_repair') and v.get('station_orbits_planet') and k not in (avoid or set())}
+    if not ok:
+        return None
+    J = s.jumps_from([str(sysid)])
+    best = min((k for k in ok if k in J), key=lambda k: (J[k], int(k)), default=None)
+    if best is None:
+        return None
+    GO = s._section('galactic_object') or {}
+    d = ok[best]
+    return {'system_id': int(best), 'system': render((GO.get(best) or {}).get('name')), 'jumps': J[best],
+            'planet_id': int(d['station_orbits_planet']), 'starbase_id': d['starbase_id'], 'level': d['level']}
+
+
+def repair_gap(s, f: dict, fleets: dict, docks: dict) -> dict | None:
+    """Why a (damaged) fleet of ours is not repairing by the game rule, or None when it orbits / heads to a repairing
+    starbase of ours with a normal combat record: {why, stuck, dock (nearest repairing starbase or None)}."""
+    from .gamestate import stuck_combat_record
+    mm = f.get('movement_manager') or {}
+    sysid = str((mm.get('coordinate') or {}).get('origin'))
+    stuck = stuck_combat_record(f, fleets, s.date)
+    if stuck:
+        why = f"combat record never closed (since {stuck['start_date']}): no repair anywhere until split into a new fleet"
+    elif mm.get('state') not in (None, 'move_idle'):
+        dest = str((mm.get('target_coordinate') or {}).get('origin'))
+        if (docks.get(dest) or {}).get('can_repair'):
+            return None
+        why = f"moving to {s._system_name(dest) or dest}, which has no repairing starbase of ours"
+    else:
+        orb = mm.get('orbit') or {}
+        opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
+        d = docks.get(sysid)
+        if d and d.get('can_repair') and opid is not None and str(opid) == d.get('station_orbits_planet'):
+            return None
+        why = ('idle, no starbase of ours here' if not d else
+               'idle, our starbase here does not repair (' + ('station disabled' if d.get('station_disabled') else str(d.get('level'))) + ')'
+               if not d.get('can_repair') else "idle in the starbase's system but not orbiting its planet")
+    return {'why': why, 'stuck': stuck, 'dock': _nearest_repair_dock(s, sysid, docks)}
+
+
+@action('repair_status', 'Fleet repair (read-only): per military fleet of ours, hull / armor / shields % of max, damaged ships, days since '
+        'the last damage and the last combat, where it is (moving or orbiting what), whether that system has a starbase of ours '
+        '(level, repair-type buildings) and whether the fleet orbits the starbase, plus the hull / armor % history of earlier '
+        'calls (repairing = rising). The exact rule for when the game repairs is not known (TODO(RE)); the history is the evidence',
+        params={'fleet_id': 'optional: one fleet of ours; default all damaged military fleets',
+                'include_full': 'also list undamaged fleets (default false)', 'max_age_s': 'max snapshot age in seconds, default 30'})
+def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: float = 30) -> dict:
+    from .gamestate import stuck_combat_record
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    F = s._section('fleet') or {}
+    S = s._section('ships') or {}
+    P = (s._section('planets') or {}).get('planet') or {}
+    GO = s._section('galactic_object') or {}
+    _, mc = s.country(me)
+    ours = [str(x.get('fleet')) for x in _as_list_any(((mc or {}).get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)]
+    if fleet_id is not None:
+        fid = str(int(fleet_id))
+        if fid not in ours:
+            raise ValueError(f'fleet {fid} is not one of ours')
+        ours = [fid]
+    today = _repair_date_days(s.date)
+    sb_by_sys = _starbase_docks(s)
     rows = []
     for fid in ours:
         f = F.get(fid) or {}
@@ -1062,6 +1144,15 @@ def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: fl
             row['at_our_starbase'] = bool(opid and sb.get('station_orbits_planet') == opid) if not moving else False
             if row['at_our_starbase'] and (damaged or fleet_id is not None):
                 row['possible_blockers'] = _possible_repair_blockers(f, sysid, me, GO, P, render)
+        stuck = stuck_combat_record(f, F, s.date)
+        if stuck:
+            row['stuck_combat_record'] = stuck
+        if damaged:
+            dest = str(((mm.get('target_coordinate') or {}).get('origin'))) if moving else sysid
+            if moving and dest in sb_by_sys and sb_by_sys[dest].get('can_repair'):
+                row['heading_to_repair_dock'] = True
+            elif not (sb and sb.get('can_repair') and row.get('at_our_starbase')):
+                row['nearest_repair_dock'] = _nearest_repair_dock(s, sysid, sb_by_sys)
         row.update(_repair_expectation(row))
         rows.append(row)
     hist = _repair_history_update(rows, s.date)
@@ -1082,3 +1173,95 @@ def _repair_status(ctx, fleet_id=None, include_full: bool = False, max_age_s: fl
                     'repair_expected / expected_full_in_days apply that rule; a warning means the HP contradicts it. Engine details '
                     '(which orbits count, any delay after damage) are TODO(RE). repairing / hull_change compare with the previous '
                     'call of this tool (history kept locally); call it again a few days later to see whether hp rises'}
+
+
+@action('send_to_repair', '【会改动游戏】Send a damaged fleet of ours to repair, like ordering it to a starbase planet in the UI: moves it '
+        'to the nearest starbase of ours that repairs (starport or above / repair bay, station not disabled) and into orbit of the '
+        "starbase's planet. A fleet whose combat record never closed (repair_status stuck_combat_record; such fleets did not repair "
+        'anywhere) first gets all its ships moved into a new fleet (the fleet view "new fleet" button; fresh record; fleet name and '
+        'template are lost), then the new fleet is moved. Refuses fleets in a live battle or on a hyperlane',
+        params={'fleet_id': 'fleet of ours', 'dock_system_id': 'optional: this system\'s starbase instead of the nearest',
+                'dry_run': 'only validate (default false)'})
+def _send_to_repair(ctx, fleet_id, dock_system_id=None, dry_run: bool = False) -> dict:
+    import time
+    from .actions_fleets import _move_fleet
+    from .gamestate import combat_opponents, stuck_combat_record
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    F = s._section('fleet') or {}
+    fid = str(int(fleet_id))
+    _, mc = s.country(me)
+    ours = {str(x.get('fleet')) for x in _as_list_any(((mc or {}).get('fleets_manager') or {}).get('owned_fleets')) if isinstance(x, dict)}
+    f = F.get(fid) or {}
+    if fid not in ours or not f:
+        raise ValueError(f'fleet {fid} is not one of ours')
+    if f.get('station') == 'yes' or f.get('ship_class') == 'shipclass_starbase':
+        raise ValueError(f'fleet {fid} is a starbase')
+    mm = f.get('movement_manager') or {}
+    sysid = str((mm.get('coordinate') or {}).get('origin'))
+    if sysid == '4294967295' or not sysid.isdigit():
+        return {'ok': False, 'dry_run': bool(dry_run), 'output': 'the fleet is on a hyperlane (no start system): retry once it arrives'}
+    live, _gone = combat_opponents(f, F)
+    if live:
+        return {'ok': False, 'dry_run': bool(dry_run), 'output': f'the fleet is in a live battle (opponent fleets {live}): it cannot '
+                'leave before the battle ends or it retreats'}
+    docks = _starbase_docks(s)
+    if dock_system_id is not None:
+        k = str(int(dock_system_id))
+        d = docks.get(k)
+        if not d:
+            raise ValueError(f'system {k} has no starbase of ours')
+        if not d.get('can_repair') or not d.get('station_orbits_planet'):
+            raise ValueError(f'our starbase in system {k} does not repair ships ({d.get("level")}'
+                             f'{", station disabled" if d.get("station_disabled") else ""})')
+        dock = _nearest_repair_dock(s, sysid, {k: d}) or {'system_id': int(k), 'planet_id': int(d['station_orbits_planet']),
+                                                         'starbase_id': d['starbase_id'], 'level': d['level'], 'jumps': None}
+    else:
+        dock = _nearest_repair_dock(s, sysid, docks)
+        if not dock:
+            return {'ok': False, 'dry_run': bool(dry_run), 'output': 'no repairing starbase of ours is reachable from this system'}
+    stuck = stuck_combat_record(f, F, s.date)
+    orb = mm.get('orbit') or {}
+    opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
+    idle = mm.get('state') in (None, 'move_idle')
+    out = {'dry_run': bool(dry_run), 'fleet_id': int(fid), 'dock': dock}
+    if not stuck and idle and str(sysid) == str(dock['system_id']) and str(opid) == str(dock['planet_id']):
+        out.update(ok=True, output='already orbiting a repairing starbase of ours with a normal combat record: nothing to do '
+                   '(repair_status shows whether hp rises)')
+        return out
+    if not stuck:
+        r = _move_fleet(ctx, int(fid), planet_id=dock['planet_id'], dry_run=dry_run)
+        out.update(ok=bool(r.get('ok')), move=r, output=r.get('output'))
+        return out
+    out['stuck_combat_record'] = stuck
+    pipe = ctx.pipe()
+    ships = _fleet_ships(s, fid)
+    before = {str(x['id']) for x in pipe.request('fleets_live', systems='').get('fleets') or []}
+    r = pipe.request('fleet_split', fleet_id=int(fid), ship_ids=','.join(ships), dry_run=bool(dry_run))
+    out['split'] = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'ship_ids': [int(x) for x in ships]}
+    if not out['split']['ok']:
+        out.update(ok=False, output=f"the game refused moving the ships into a new fleet: {r.get('output')}")
+        return out
+    if dry_run:
+        mv = _move_fleet(ctx, int(fid), planet_id=dock['planet_id'], dry_run=True)
+        out.update(ok=bool(mv.get('ok')), move=mv, output='dry run: the game accepts the split; the move was validated on the old '
+                   'fleet (the real run moves the new fleet)')
+        return out
+    new = []
+    for _ in range(20):
+        time.sleep(0.3)
+        now = {str(x['id']): x for x in pipe.request('fleets_live', systems='').get('fleets') or []}
+        new = [k for k in now if k not in before and str(now[k].get('owner')) == me]
+        if new:
+            break
+    if not new:
+        out.update(ok=False, warning='the split was accepted but no new fleet of ours showed up in 6 s (the game runs the command '
+                   'on its next frame; paused?): check list_fleets, then send_to_repair the new fleet')
+        return out
+    nf = int(new[0])
+    out['new_fleet_id'] = nf
+    mv = _move_fleet(ctx, nf, planet_id=dock['planet_id'])
+    out.update(ok=bool(mv.get('ok')), move=mv,
+               output=f"ships moved into new fleet {nf} (old name / fleet template are not carried over) and ordered to "
+                      f"{dock.get('system')}; check repair_status about 5 days after it arrives")
+    return out

@@ -45,6 +45,7 @@ def world(monkeypatch):
     monkeypatch.setattr(actions_war, 'hostile_to_us', lambda s: {ENEMY})
     monkeypatch.setattr(actions_combat, '_vision', lambda s: {str(k) for k in LANES})
     monkeypatch.setattr(gamestate, 'move_stall', lambda s, fid: None)
+    monkeypatch.setattr(actions_combat, '_starbase_docks', lambda s: {})  # no starbases in this toy galaxy
 
 
 def guard(fleets, ws=WAR, leashes=None):
@@ -418,3 +419,19 @@ def test_the_war_map_block_is_shown_on_every_prompt_while_at_war(monkeypatch, tm
 def test_the_hook_puts_the_war_map_first():
     src = (Path(__file__).resolve().parents[2] / 'tools' / 'watchlist.py').read_text(encoding='utf-8')
     assert 'war_map_hook_text(snap)' in src and 'parts.insert(0, war_block)' in src
+
+
+def test_war_map_repair_line_only_for_uncommitted_unleashed_fleets(monkeypatch):
+    hp = {'13': (400, 1000), '14': (500, 1000), '12': (700, 1000)}
+    monkeypatch.setattr(actions_combat, 'hp_status',
+                        lambda s, fid: {'hull': hp[fid][0], 'hull_max': hp[fid][1]} if fid in hp else None)
+    monkeypatch.setattr(actions_combat, 'repair_gap', lambda s, f, F, d: {
+        'why': 'idle, no starbase of ours here', 'stuck': None,
+        'dock': {'system_id': 1, 'system': 'Sys1', 'jumps': 2, 'planet_id': 51}})
+    m = wmap({'12': fleet(1, 8000), '13': fleet(4, 900), '14': fleet(5, 900)}, leashes={'14': {'system_id': 5}})
+    assert m['assignments'][0]['move_fleet'] == [{'fleet_id': 12, 'system_id': 3}]        # 12 is committed: no REPAIR
+    assert [r['fleet_id'] for r in m['repair']] == [13]                                   # 14 is leashed
+    line = next(x for x in actions_war.war_map_lines(m) if x.startswith('REPAIR'))
+    assert line == ('REPAIR 13 13 40% at Sys4(4): idle, no starbase of ours here, nearest dock Sys1(1) 2j '
+                    '-> send_to_repair {fleet_id:13}')
+    assert not any(a.startswith('REPAIR') for a in m.get('alerts', []))

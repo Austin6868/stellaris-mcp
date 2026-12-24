@@ -3805,3 +3805,9 @@ All unit-tested only; no live hit yet.
 - Tool: research_project adds `likely_reason` and list_special_projects `out_of_reach_check` when the game text is the
   out-of-reach one: no route -> check 'path' with blocked_by; route -> 'location_for_our_empire' with a "move the ship into
   the project's system and retry with dry_run" suggestion. Pending: the minister's retry from inside system 291.
+- 2026-12-24 live follow-up (minister 2476.11): the same research_project {UNS Darwin 16780351, project 41} was ACCEPTED
+  with dry_run and then posted for real. At that point Darwin sat idle in Emer (171), 5 jumps from 291, so neither the
+  project's system nor borders were needed. At 2476.05 the refusal text already showed "Has 1/1 Science Ship(s) in orbit"
+  next to "no way to reach". Likely cause: the ship was moving or on another order at .05, which fits path (b) (the fleet's
+  pathing at that moment) better than (a). Not proven: no save was compared. The tool check was renamed
+  `location_for_our_empire` -> `not_borders`; its hint is now "retry when the ship is idle".

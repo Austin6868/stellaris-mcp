@@ -1,6 +1,7 @@
 """Minister 2476.05: research_project on GRIMACING_PLANET_PROJECT (planet-scoped, in a subject's system with open borders)
 came back only with the game's "We have no way to reach this project". The tool now adds likely_reason: our route search
-tells a border / path refusal from the location check the game makes for the empire (static reading, re_notes 2026-12-24)."""
+tells a border / path refusal from the game's other checks (static reading, re_notes 2026-12-24). At 2476.11 the same ship
+was accepted from 5 jumps away, idle: so the hint is 'retry when idle', not 'fly into the project's system'."""
 from stellaris_mcp import actions_expansion as ax
 from stellaris_mcp import actions_war
 
@@ -51,9 +52,10 @@ def test_route_exists_names_the_location_check(monkeypatch):
     r = ax._research_project(_Ctx(_Snap()), 5, 41, dry_run=True)
     lr = r['likely_reason']
     assert r['ok'] is False and r['output'] == _REFUSAL  # the game's own words stay
-    assert lr['check'] == 'location_for_our_empire' and lr['route_jumps'] == 2
+    assert lr['check'] == 'not_borders' and lr['route_jumps'] == 2
     assert lr['project_scope'] == 'planet' and 'not borders' in lr['verdict']
-    assert 'Uxplorix (291)' in lr['try'] and 'inference' in lr['source']
+    # minister 2476.11: the same ship was accepted from 5 jumps away once idle - the hint must not send it to the system
+    assert 'idle' in lr['try'] and 'does not need to be in the project' in lr['try'] and 'inference' in lr['source']
 
 
 def test_no_route_names_the_blocking_borders(monkeypatch):

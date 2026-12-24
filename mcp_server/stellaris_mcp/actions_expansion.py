@@ -1690,13 +1690,15 @@ def _reach_reason(s, fleet_id: int, project_id: int) -> dict:
         names = {cid: render((s.country(cid)[1] or {}).get('name')) for cid in blocked_by}
         return {**base, 'check': 'path', 'blocked_by': {f'{names.get(k)} ({k})': v for k, v in blocked_by.items()},
                 'verdict': 'no hyperlane route for this ship: closed borders on every way there (find_route shows the same)'}
-    return {**base, 'check': 'location_for_our_empire', 'route_jumps': len(path) - 1,
-            'verdict': ('a route exists, so it is not borders: the game does not resolve this project\'s location for our empire '
-                        '(the per-country entry it keeps for the project says no; what that entry tests is not known yet). '
-                        f'Projects with scope {scope!r} are where this has been seen (planet-scoped project 41 refused while '
-                        'ship / ambient-object scoped ones were accepted, 2476.05)'),
-            'try': (f'move the ship into {row.get("system")} ({dst}) and retry with dry_run=true; if it is still refused there, '
-                    'report it to the tool maker with the project id')}
+    mm = raw.get('movement_manager') or {}
+    return {**base, 'check': 'not_borders', 'route_jumps': len(path) - 1, 'fleet_move_state': mm.get('state'),
+            'verdict': ('a route exists, so it is not borders. The game\'s other two tests cannot be seen from here: its own '
+                        'pathing for this ship at this moment, and whether it can place the project for our empire. Seen once: '
+                        'project 41 (planet scope) refused at 2476.05 for UNS Darwin, then accepted for the same ship at '
+                        '2476.11 from 5 jumps away with no order - probably the ship was moving or mid-order at .05'),
+            'try': ('give the ship no other order, wait until it stands idle in a system (list_fleets: no order), then retry '
+                    'with dry_run=true; it does not need to be in the project\'s system. If an idle ship is still refused, '
+                    'report it to the tool maker with the project id and the ship\'s list_fleets row')}
 
 
 def _project_research_effect(s, row: dict) -> dict:

@@ -65,6 +65,9 @@ def test_assessment_hides_station_health_without_combat_or_intel_but_keeps_disab
     assert sb['station_hp'] == 'unknown' and 'station_in_combat_with' not in sb
     assert sb['station_disabled'] is True
     assert any('starbase health' in u for u in r.get('unknown') or [])
+    # minister 2666.04: "not fighting" read as contradicting a recent last_combat_date - say it is a snapshot reading
+    assert sb['station_hp_visibility'].startswith('not in combat with our fleets at this snapshot')
+    assert 'starbase_engagement' in sb['station_hp_note'] and 'one-tick' in sb['station_hp_note']
 
 
 def test_combat_log_skips_an_enemy_fleet_the_save_keeps_as_none(fogged):

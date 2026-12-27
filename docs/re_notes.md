@@ -3919,3 +3919,11 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   elsewhere / destroyed / none) and the shots fired since its previous call (history in
   LOCALAPPDATA/stellaris_mcp/starbase_engagement_history.json). Its verdicts are STALE TARGETS, out of range, and fired
   no shot. Unit-tested only.
+- 2026-12-27, minister 2666.04: combat_assessment said the citadel was "not fighting our fleets" while our ships'
+  last_combat_date had just moved to 04.24. Both were right. The visibility reads the station's `combat.in_combat_with`
+  at the snapshot, and the contact lasted about a tick (no damage taken, battles 59->60). The wording is now "not in
+  combat with our fleets at this snapshot", plus a station_hp_note.
+  Dump 2666.06.02 (fog off, my own RE) shows no damage-dealt counter on our side. Fleet `fleet_stats.combat_stats` is
+  `{fleet: [], date: 0.01.01}`. A ship has `last_damage` (the date it last took damage) and per-weapon `shots_fired`
+  only. So starbase_engagement's shots delta is the only own-side evidence of firing. The station's own
+  `last_damage` / hp are enemy data and stay behind the fog rule (hp only while it fights us or with intel >= 2).

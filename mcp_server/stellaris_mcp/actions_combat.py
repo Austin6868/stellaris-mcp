@@ -713,7 +713,12 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
                 sb['station_fighting_our_fleets'] = fighting_us
             else:
                 sb['station_hp'] = 'unknown'
-                sb['station_hp_visibility'] = f'not fighting our fleets and {why}'
+                # minister 2666.04: our ships' last_combat_date moved while this said "not fighting" - both were right:
+                # contacts can last a tick, and this reads the station's combat list at the snapshot only.
+                sb['station_hp_visibility'] = f'not in combat with our fleets at this snapshot and {why}'
+                sb['station_hp_note'] = ('a recent last_combat_date on our ships can be a one-tick contact; the save keeps no '
+                                         'damage-dealt counter for our weapons, so run_action starbase_engagement '
+                                         '(shots_since_last_call, weapon targets) is the own-side evidence of firing')
                 sb.pop('station_in_combat_with', None)
                 unknown.append(f'starbase health of {d["system"]} ({why})')
         out['system_defenses'] = d

@@ -94,6 +94,7 @@ def _check_text(allow_stale: bool = False) -> str:
         parts.append(actions_alerts.mergeable_text(snap))  # merge rule, loud every prompt (emperor, campaign 9)
         parts.append(actions_alerts.scattered_text(snap))  # idle small fleets left behind (emperor 2429)
         parts.append(actions_alerts.construction_text(snap))  # dropped / unpayable queued build orders (campaign 9, 2205)
+        parts.append(actions_alerts.deficit_text(snap))  # deficit situations' penalties (minister 2667.10), every turn
         capped = actions_alerts.capped_resources(snap)  # stockpiles at their cap (user 2467: the minister was never told)
         if capped:
             parts.append('【资源满仓（收入在浪费）】' + chr(10) + chr(10).join('  ' + text for _r, text in capped))
@@ -157,6 +158,7 @@ _KINDS = (  # (header prefix, singular, plural)
     ('【⚠ 可合并舰队', 'merge line', 'merge lines'),
     ('【散落舰队', 'scattered fleet group', 'scattered fleet groups'),
     ('[Construction orders]', 'construction alert', 'construction alerts'),
+    ('[Resource deficit]', 'deficit alert', 'deficit alerts'),
     ('【资源满仓', 'capped resource', 'capped resources'),
     ('【可以升级的', 'upgrade reminder', 'upgrade reminders'),
     ('【领袖空缺', 'leader vacancy line', 'leader vacancy lines'),
@@ -164,7 +166,8 @@ _KINDS = (  # (header prefix, singular, plural)
 )
 # Loud kinds: their item lines repeat on every reminder until resolved, not only when they change (the merge rule, war map).
 # An 'en route' line is a merge-on-arrival hint and repeats only when it changes.
-_LOUD = ('【⚠ 可合并舰队', '【WAR MAP】')  # war map (minister 2449): shown every turn while at war
+# Resource deficit (minister 2667.10): its penalties are active every month it lasts.
+_LOUD = ('【⚠ 可合并舰队', '【WAR MAP】', '[Resource deficit]')  # war map (minister 2449): shown every turn while at war
 _STALE_PREFIX = '（以下是上一份快照的提醒'  # transient first line from _check_text while a refresh runs: never news
 _DATE_RE = re.compile(r'(快照|snapshot)\s+\d{4}\.\d{1,2}\.\d{1,2}')  # volatile: snapshot date in headers / items
 _DAYS_RE = re.compile(r'（\d+ 天）')  # volatile: stalled-fleet age counter grows every tick

@@ -4329,6 +4329,10 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     if not at_war:
         out['_memory'] = memory if isinstance(memory, dict) else {}
         return out
+    # minister 2667.10: fleets lost power with no battle - a rare crystals deficit cut energy weapons by 70%. Not an ALERT
+    # (war_loop does not stop for it every step; the hook's [Resource deficit] block and alert_deficit_situation do that).
+    from . import actions_alerts
+    out['deficit_note'] = actions_alerts.deficit_fleet_note(s) or None
 
     def name(sid):
         return f"{s._system_name(sid)}({sid})" if sid else '?'
@@ -5535,6 +5539,8 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
     if not m.get('at_war'):
         return []
     lines = [x.replace('ALERT ', '', 1) for x in m.get('alerts') or []]  # STUCK moves first
+    if m.get('deficit_note'):
+        lines.append(m['deficit_note'])
     for a in m.get('assignments') or []:
         where = f"{a['system']}({a['system_id']}) {'[ours]' if a['in_our_territory'] else '[near]'} hostile {a['hostile_power']}"
         where += f" +{a['transports']} transport(s)" if a['transports'] else ''

@@ -30,7 +30,7 @@ IMPORTANT = {'leader_lost', 'invasion_contested', 'invasion_lost', 'colony_lost'
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'fleets_mergeable', 'monthly_sell_drains',
              'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
-             'civilian_under_attack', 'planet_bombarded',
+             'civilian_under_attack', 'planet_bombarded', 'alert_deficit_situation',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
              'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
@@ -50,6 +50,8 @@ ALERT_COVERAGE = {
     'alert_mia': ('derived', 'reported as fleet_stalled (MIA after emergency FTL / returning home)'),
     'alert_timed_project': ('derived', 'special project with a deadline (days_left) -> get_events / survey with a science ship'),
     'alert_imminent_situation': ('derived', 'our situation reaches its next stage within 12 months -> list_situations / set_situation_approach'),
+    'alert_deficit_situation': ('derived', 'a situation_*_deficit is active: stage penalties (weapons, jobs, sensors ...), '
+                                'progress, approach, stock / net -> list_situations / set_situation_approach / set_monthly_trade'),
     'alert_federation_low_cohesion': ('derived', 'federation cohesion < 0 (it drains federation experience); no federation tool yet - TODO'),
     'alert_federation_losing_xp': ('derived', 'reported with alert_federation_low_cohesion (negative cohesion = losing experience)'),
     'alert_federation_losing_level': ('derived', 'reported with alert_federation_low_cohesion'),
@@ -936,6 +938,14 @@ def _domestic_alerts(s, add) -> None:
             add('alert_imminent_situation', f"{v.get('type')}{where}: progress {prog:.0f}, +{rate:.1f}/month, next stage at {nxt:.0f} in "
                 f"~{(nxt - prog) / rate:.0f} months (stage {v.get('stage')}, approach {v.get('approach')}) - list_situations / "
                 'set_situation_approach', {'situation_id': sid}, priority='HIGH' if 'revolt' in str(v.get('type')) else 'MEDIUM')
+    # resource deficit situations: their stage penalties are active now (minister 2667.10: energy weapons -70% unnoticed)
+    try:
+        deficits = deficit_situations(s)
+    except Exception:  # noqa: BLE001 - no budget in the snapshot
+        deficits = []
+    for d in deficits:
+        add('alert_deficit_situation', d['text'], {'situation_id': d['situation_id'], 'resource': d['resource'],
+            'stage': d['stage'], 'military_penalties': d['military_penalties']}, title='Resource deficit penalties', priority='HIGH')
     # federation cohesion
     fid = c.get('federation')
     fed = (s._section('federation') or {}).get(str(fid)) if fid is not None else None
@@ -2199,6 +2209,149 @@ def dropped_order_text(d: dict) -> str:
                'message, with every order queued behind it')
     return (head + f'{why}. Ignore this if you replaced or cancelled the order yourself; '
             'otherwise re-check with outpost / build_station {dry_run: true} and re-issue')
+
+
+# ---------------- Resource deficit situations (minister 2667.10: a rare crystals deficit reached deficit_third, energy weapons
+# -70%, job output -15%, sensors -2, and fleets lost power with no battle; no hook line said so) ----------------
+# Ship / army side of a modifier: these explain a fleet-power drop without a battle.
+_MILITARY_MOD = re.compile(r'^(weapon_|ship_|shipsize_|fleet_|starbase_|army_|armies_|military_)|_weapon_')
+
+
+def deficit_resource(situation_type) -> str | None:
+    """situation_<resource>_deficit -> resource name as the budget spells it (situation_mineral_deficit -> minerals)."""
+    m = re.fullmatch(r'situation_(\w+)_deficit', str(situation_type or ''))
+    if not m:
+        return None
+    return {'mineral': 'minerals'}.get(m.group(1), m.group(1))
+
+
+def _fmt_mods(m: dict) -> str:
+    def one(k, v):
+        if isinstance(v, (int, float)):
+            pct = k.endswith('_mult')
+            return f'{k} {v * 100:+.0f}%' if pct else f'{k} {v:+g}'
+        return f'{k} {v}'
+    return ', '.join(one(k, v) for k, v in m.items())
+
+
+def deficit_situations(s, st=None) -> list:
+    """Our active situation_*_deficit situations: [{situation_id, type, resource, stage, stage_no, stages, progress,
+    last_month, stage_end, months_to_next, approach, approach_modifier, penalties, military_penalties, stock, net, trend,
+    text}]. penalties = the stage modifier plus each triggered_modifier whose potential holds for us (or cannot be decided
+    here: marked '?'). Progress rules (common/situations/02_deficit_situations.txt): +value per month with an actual deficit
+    (stock 0, negative income), -5 with a monthly income >= 0, -1 while a stock covers a negative income; at 100 the
+    country defaults (deficit.190)."""
+    from . import actions_government as gov
+    from .actions_core import _f_int
+    me = str(s.player_country_id())
+    sits = [(sid, v) for sid, v in ((s._section('situations') or {}).get('situations') or {}).items()
+            if isinstance(v, dict) and str(v.get('country')) == me and deficit_resource(v.get('type'))]
+    if not sits:
+        return []
+    if st is None:
+        st = actions_economy.economy_state(s)
+    try:
+        defs = gov._situation_defs()
+    except Exception:  # noqa: BLE001 - no game files (CI): rows without stage modifiers
+        defs = {}
+    try:
+        ct = gov._CountryTriggers(s)
+    except Exception:  # noqa: BLE001
+        ct = None
+    out = []
+    for sid, v in sits:
+        t = v.get('type')
+        r = deficit_resource(t)
+        d = defs.get(t) or {}
+        stages = d.get('stages') or []
+        idx = _f_int(v.get('stage'))
+        cur = stages[idx] if idx is not None and 0 <= idx < len(stages) else None
+        prog, rate = _f_float(v.get('progress')), _f_float(v.get('last_month_progress'))
+        end = _f_float(cur.get('end')) if cur and cur.get('end') is not None else None
+        if end is None:
+            end = next((_f_float(x.get('end')) for x in _as_list_any(v.get('stage_durations'))
+                        if isinstance(x, dict) and _f_float(x.get('start')) <= prog < _f_float(x.get('end'))), None)
+        penalties, military = [], {}
+        for e in (gov._stage_effects(cur, ct) if cur else []):
+            if e['applies'] is False:
+                continue
+            penalties.append({'modifier': e['modifier'], 'applies': e['applies'], 'when': e['when']})
+            military.update({k: val for k, val in e['modifier'].items() if _MILITARY_MOD.search(k)})
+        ap = next((a for a in d.get('approaches') or [] if a.get('name') == v.get('approach')), None)
+        ap_mod = gov._mod_values(ap['modifier'], {}) if ap and isinstance(ap.get('modifier'), dict) else {}
+        net = st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0)
+        stock = st['stock'].get(r, 0.0)
+        if net >= 0:
+            trend = f'monthly income {net:+.1f} >= 0: progress falls 5 a month (the situation ends at 0)'
+        elif stock >= 1:
+            trend = (f'stock {stock:.0f} covers the {net:.1f}/month deficit for ~{stock / -net:.0f} months: progress -1 a month '
+                     'until it runs out, then it grows again')
+        else:
+            trend = (f'actual deficit (stock {stock:.0f}, {net:.1f}/month): progress grows every month until the monthly '
+                     f'income is >= 0; at 100 the country defaults')
+        months = (end - prog) / rate if end is not None and rate > 0 else None
+        stage_key = cur.get('stage') if cur else v.get('stage')
+        stage_txt = f"stage {idx + 1 if idx is not None else '?'}/{len(stages) or 4} {stage_key}"
+        pen_txt = '; '.join(_fmt_mods(p['modifier']) + ('' if p['applies'] is True else ' (?: condition not decided here)')
+                            for p in penalties) or 'stage modifiers unknown (game files not read)'
+        text = (f'{r} deficit (situation {sid}): {stage_txt}, progress {prog:.0f} ({rate:+.1f} last month'
+                + (f', next stage at {end:.0f} in ~{months:.0f} months' if months is not None else
+                   (f', stage ends at {end:.0f}' if end is not None else '')) + f'); penalties now: {pen_txt}'
+                + (f"; FLEETS: {_fmt_mods(military)}" if military else '')
+                + f"; approach {v.get('approach')}" + (f' ({_fmt_mods(ap_mod)})' if ap_mod else '')
+                + f'; {trend} - list_situations / set_situation_approach, fix the income (set_monthly_trade buy, jobs)')
+        out.append({'situation_id': sid, 'type': t, 'resource': r, 'stage': stage_key, 'stage_no': None if idx is None else idx + 1,
+                    'stages': len(stages) or None, 'progress': prog, 'last_month': rate, 'stage_end': end,
+                    'months_to_next': None if months is None else round(months, 1), 'approach': v.get('approach'),
+                    'approach_modifier': ap_mod, 'penalties': penalties, 'military_penalties': military,
+                    'stock': round(stock, 1), 'net': round(net, 1), 'trend': trend, 'text': text})
+    return out
+
+
+def zero_strategic_stock(s, st=None, deficits=None) -> list:
+    """Strategic resources at stock < 1 with a negative monthly net (monthly trades included) and no deficit situation yet:
+    [{resource, stock, net, text}]. The game opens situation_<resource>_deficit for it (initial progress 15)."""
+    if st is None:
+        st = actions_economy.economy_state(s)
+    have_sit = {d['resource'] for d in (deficits if deficits is not None else deficit_situations(s, st))}
+    out = []
+    for r in actions_economy.STRATEGIC:
+        net = st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0)
+        stock = st['stock'].get(r, 0.0)
+        if stock < 1 and net < 0 and r not in have_sit:
+            out.append({'resource': r, 'stock': round(stock, 1), 'net': round(net, 1),
+                        'text': f'{r}: stock {stock:.0f}, {net:.1f}/month - the game opens a {r} deficit situation with '
+                                'penalties (e.g. rare crystals: energy weapons and job output down) until the income is >= 0; '
+                                'buy monthly (set_monthly_trade) or add jobs (resource_jobs)'})
+    return out
+
+
+def deficit_text(s) -> str:
+    """Per-turn hook block: active resource deficit situations (their penalties) and strategic resources at 0 stock."""
+    try:
+        st = actions_economy.economy_state(s)
+    except Exception:  # noqa: BLE001 - no budget in the snapshot
+        return ''
+    rows = deficit_situations(s, st)
+    lines = ['  ! ' + d['text'] for d in rows]
+    lines += ['  ! ' + z['text'] for z in zero_strategic_stock(s, st, rows)]
+    if not lines:
+        return ''
+    return '\n'.join([f'[Resource deficit] snapshot {s.date} (game penalties active: fleet power and output can drop '
+                      'without a battle)'] + lines)
+
+
+def deficit_fleet_note(s) -> str:
+    """One line for war_map: ship penalties from our active deficit situations, or '' when there are none."""
+    try:
+        rows = [d for d in deficit_situations(s) if d['military_penalties']]
+    except Exception:  # noqa: BLE001
+        return ''
+    if not rows:
+        return ''
+    return ('NOTE fleet power is cut by resource deficits (not by battle): '
+            + '; '.join(f"{d['resource']} deficit {d['stage']}: {_fmt_mods(d['military_penalties'])}" for d in rows)
+            + ' - see the [Resource deficit] hook block / list_situations')
 
 
 def construction_text(s) -> str:

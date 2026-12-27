@@ -1019,13 +1019,23 @@ def fleet_movement(f) -> dict:
         oid = int((f or {}).get('order_id'))
     except (TypeError, ValueError):
         oid = None
+    lj = mm.get('last_ftl_jump') if isinstance(mm.get('last_ftl_jump'), dict) else {}
+    frm = lj.get('from') if isinstance(lj.get('from'), dict) else {}
+    jump_from = str(frm['origin']) if frm.get('origin') not in (None, NO_TARGET_ID) else None
+    jump_to = str(lj['to']) if lj.get('to') not in (None, NO_TARGET_ID) else None
     return {'state': mm.get('state'), 'path_date': (mm.get('path') or {}).get('date') if isinstance(mm.get('path'), dict)
-            else None, 'current_order': kind, 'order_target': tgt, 'returns_to': ret, 'order_id': oid}
+            else None, 'current_order': kind, 'order_target': tgt, 'returns_to': ret, 'order_id': oid,
+            'last_jump_from_system': jump_from, 'last_jump_to_system': jump_to,
+            # the save stores no date for the jump; its departure point identifies it between two calls
+            'last_jump_key': f"{jump_from}:{frm.get('x')}:{frm.get('y')}:{jump_to}" if jump_from or jump_to else None}
 
 
-def movement_since(prev, pos, orbit, order_id, date) -> dict | None:
-    """Compare a history entry [date, shots, x, y, orbit, order_id] with now (minister 2666.07: 3rd Fleet ordered to another
-    body on 06.02 showed orbit null and the same distance on 07.01 - did it move at all?)."""
+def movement_since(prev, pos, orbit, order_id, date, mv: dict | None = None) -> dict | None:
+    """Compare a history entry [date, shots, x, y, orbit, order_id, last_jump_key] with now (minister 2666.07: 3rd Fleet
+    ordered to another body on 06.02 showed orbit null and the same distance on 07.01 - did it move at all?). With mv
+    (fleet_movement now): journey_ended_after = an idle fleet's path date (the end of its last journey) falls after the
+    previous call, jumped = its last FTL jump differs from the one stored then (minister 2667.04: 1st Fleet went to another
+    system and back between two calls, position equal at both)."""
     if not prev or len(prev) < 6:
         return None
     out = {'since': prev[0]}
@@ -1034,6 +1044,16 @@ def movement_since(prev, pos, orbit, order_id, date) -> dict | None:
     out['orbit_before'], out['orbit_now'] = prev[4], orbit
     if order_id is not None and prev[5] is not None:
         out['orders_given'] = max(0, order_id - int(prev[5]))
+    if mv:
+        pd = mv.get('path_date')
+        if mv.get('state') == 'move_idle' and pd:
+            out['journey_ended_after'] = str(pd) > str(prev[0])
+            if out['journey_ended_after']:
+                out['journey_ended'] = pd
+        if len(prev) >= 7 and prev[6] is not None and mv.get('last_jump_key') is not None:
+            out['jumped'] = mv['last_jump_key'] != prev[6]
+        if out.get('jumped') or out.get('journey_ended_after'):
+            out['last_jump_from_system'] = mv.get('last_jump_from_system')
     return out
 
 
@@ -1146,11 +1166,11 @@ def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
                   'last_ship_combat': ships_last_combat(s, fid), 'weapon_targets': tg}
             if prev:
                 fr['shots_since_last_call'] = {'since': prev[0], 'shots': tg['shots_fired_total'] - int(prev[1])}
-            ms = movement_since(prev, pos, orbit, mv['order_id'], s.date)
+            ms = movement_since(prev, pos, orbit, mv['order_id'], s.date, mv)
             if ms:
                 fr['movement_since_last_call'] = ms
             upd[fid] = (s.date, tg['shots_fired_total'], pos[0] if pos else None, pos[1] if pos else None, orbit,
-                        mv['order_id'])
+                        mv['order_id'], mv['last_jump_key'])
             row['fleets'].append(fr)
             w = tg['weapons']
             stale = tg['at_gone_ship'] + tg['at_ship_elsewhere']
@@ -1164,15 +1184,28 @@ def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
                                       f"still hold stale targets")
             if dist is not None and hi and dist > hi:
                 row['verdict'].append(f"{fr['name']} ({fid}): {dist} from the station, beyond its longest weapon range {hi}")
-            if ms and ms.get('orders_given') and ms.get('moved') == 0:
+            travelled = ms and (ms.get('jumped') or ms.get('journey_ended_after'))
+            if ms and ms.get('moved') == 0 and travelled:
+                via = (f"last FTL jump from system {ms['last_jump_from_system']}" if ms.get('jumped')
+                       and ms.get('last_jump_from_system') else
+                       f"journey ended {ms['journey_ended']}" if ms.get('journey_ended') else 'a new journey')
+                row['verdict'].append(
+                    f"{fr['name']} ({fid}): WENT AND CAME BACK - same position as on {ms['since']}, but it travelled since "
+                    f"({via}"
+                    + (f"; journey ended {ms['journey_ended']}" if ms.get('jumped') and ms.get('journey_ended') else '')
+                    + "); the moves happened")
+            elif ms and ms.get('orders_given') and ms.get('moved') == 0:
+                ruled_out = ms.get('journey_ended_after') is False and ms.get('jumped') is not True
                 row['verdict'].append(
                     f"{fr['name']} ({fid}): NOT MOVED - {ms['orders_given']} order(s) given since {ms['since']} but its "
                     f"position is unchanged (orbit {ms['orbit_before']} -> {ms['orbit_now']}; now {mv['state']}, "
                     f"{mv['current_order']}"
                     + (f", returns to {mv['returns_to']}" if mv['returns_to'] else '')
-                    + ") - the move did not happen, or the fleet went and came back (not verified which). A stance "
-                      "change also raises the order count and moves nothing (2666.11: 2nd Fleet passive -> aggressive); "
-                      "the save does not say which kind of order it was")
+                    + (f") - no journey ended since {ms['since']} (its last ended {mv['path_date']}), so it did not go "
+                       "and come back: the move did not happen, or the orders were stance changes" if ruled_out else
+                       ") - the move did not happen, or the fleet went and came back (the save does not show which)")
+                    + ". A stance change also raises the order count and moves nothing (2666.11: 2nd Fleet passive -> "
+                      "aggressive); the save does not say which kind of order it was")
             elif ms and ms.get('moved') == 0 and ms['orbit_before'] != ms['orbit_now']:
                 row['verdict'].append(f"{fr['name']} ({fid}): orbit {ms['orbit_before']} -> {ms['orbit_now']} but its "
                                       f"position is unchanged since {ms['since']}: it has not moved yet")

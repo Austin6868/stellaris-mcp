@@ -108,7 +108,8 @@ def test_a_move_order_that_left_the_position_unchanged_is_flagged():
     r = actions_combat._starbase_engagement(_Ctx(s))
     f = r['systems'][0]['fleets'][0]
     assert f['movement'] == {'state': 'move_idle', 'path_date': '2666.05.20', 'current_order': 'aggressive_stance_fleet_order',
-                             'order_target': None, 'returns_to': 'planet 5890', 'order_id': 33}
+                             'order_target': None, 'returns_to': 'planet 5890', 'order_id': 33,
+                             'last_jump_from_system': None, 'last_jump_to_system': None, 'last_jump_key': None}
     assert 'movement_since_last_call' not in f
     s2 = snap(date='2666.07.01')
     g7 = s2._section('fleet')['7']
@@ -134,3 +135,48 @@ def test_history_written_before_movement_tracking_still_reads(tmp_path):
     r = actions_combat._starbase_engagement(_Ctx(snap(date='2666.06.02', targets=(('7584', 100),))))
     f = r['systems'][0]['fleets'][0]
     assert f['shots_since_last_call'] == {'since': '2666.06.01', 'shots': 0} and 'movement_since_last_call' not in f
+
+
+def _moved_snap(date, order_id, path_date, jump_from=None, jx='1', state='move_idle'):
+    s = snap(date=date)
+    f7 = s._section('fleet')['7']
+    f7['movement_manager'].update(state=state, path={'date': path_date})
+    if jump_from:
+        f7['movement_manager']['last_ftl_jump'] = {'from': {'x': jx, 'y': '2', 'origin': jump_from}, 'to': '554'}
+    f7['order_id'] = str(order_id)
+    return s
+
+
+def test_a_round_trip_between_two_calls_is_not_not_moved():
+    """Minister 2667.04: 1st Fleet left Gozam 554 for Tendor 300 after the 02.01 call and was back by 04.01, same position;
+    NOT MOVED fired. The save keeps the last FTL jump (from system 300) and the idle path's end date (2667.03.30)."""
+    actions_combat._starbase_engagement(_Ctx(_moved_snap('2667.02.01', 40, '2666.12.10', jump_from='535', jx='9')))
+    r = actions_combat._starbase_engagement(_Ctx(_moved_snap('2667.04.01', 43, '2667.03.30', jump_from='300')))
+    row = r['systems'][0]
+    ms = row['fleets'][0]['movement_since_last_call']
+    assert ms['moved'] == 0.0 and ms['jumped'] and ms['journey_ended_after'] and ms['journey_ended'] == '2667.03.30'
+    assert row['fleets'][0]['movement']['last_jump_from_system'] == '300'
+    assert any('WENT AND CAME BACK' in v and 'system 300' in v for v in row['verdict'])
+    assert not any('NOT MOVED' in v for v in row['verdict'])
+
+
+def test_history_without_a_jump_key_still_sees_the_journey_end():
+    actions_combat._starbase_engagement(_Ctx(_moved_snap('2667.02.01', 40, '2666.12.10')))  # no jump recorded
+    r = actions_combat._starbase_engagement(_Ctx(_moved_snap('2667.04.01', 42, '2667.03.30', jump_from='300')))
+    ms = r['systems'][0]['fleets'][0]['movement_since_last_call']
+    assert 'jumped' not in ms and ms['journey_ended_after']
+    assert any('WENT AND CAME BACK' in v and 'journey ended 2667.03.30' in v for v in r['systems'][0]['verdict'])
+
+
+def test_no_journey_since_the_previous_call_rules_out_a_round_trip():
+    actions_combat._starbase_engagement(_Ctx(_moved_snap('2667.02.01', 40, '2666.12.10', jump_from='300')))
+    r = actions_combat._starbase_engagement(_Ctx(_moved_snap('2667.04.01', 41, '2666.12.10', jump_from='300')))
+    row = r['systems'][0]
+    ms = row['fleets'][0]['movement_since_last_call']
+    assert ms['jumped'] is False and ms['journey_ended_after'] is False
+    (v,) = [v for v in row['verdict'] if 'NOT MOVED' in v]
+    assert 'did not go and come back' in v and 'stance changes' in v
+    # a moving fleet's path date is a planned arrival, not a finished journey
+    r = actions_combat._starbase_engagement(_Ctx(_moved_snap('2667.05.01', 42, '2667.09.01', jump_from='300',
+                                                             state='moving')))
+    assert 'journey_ended_after' not in r['systems'][0]['fleets'][0]['movement_since_last_call']

@@ -3946,3 +3946,10 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   Tendor, an ally, occupied Gozam II first with 5 armies) takes nothing: our 21 armies had no defenders to fight and the holder
   kept it. land_armies now refuses such a planet without force (third_party_controller, fog-limited to our vision);
   list_invasion_targets and war_map's invasion lines flag it as held_by_third_party.
+- 2026-12-27 (minister 2667.04, verified on the live dump once): leaving the system and coming back did not reset weapon
+  targets either. The 1st Fleet went Gozam 554 -> Tendor 300 -> Gozam between 2667.02.01 and 04.01: still 37 of 45
+  weapons on destroyed ships, 0 at the citadel, no shots. A round trip leaves the map position equal, but the save shows it:
+  `movement_manager.last_ftl_jump` = {from {x, y, origin = departure system}, to, fleet, jump_method, bypass_from/to} (no
+  date) and an idle fleet's `path.date` = the end of its last journey (2667.03.30 here). starbase_engagement stores the jump's
+  departure point per call and reports WENT AND CAME BACK instead of NOT MOVED; NOT MOVED now says when no journey ended since
+  the previous call (round trip ruled out).

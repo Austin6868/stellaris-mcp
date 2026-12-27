@@ -1124,6 +1124,12 @@ class Snapshot:
         }
         current = research_queue(c)
         out['current'] = current
+        # Minister 2663.01: set_research on a busy area refuses (switch_research) - each option says its area and which tool picks it
+        for a in areas:
+            busy = bool(current.get(a))
+            for row in out['options'][a]:
+                row['area'] = a
+                row['pick_with'] = 'switch_research' if busy else 'set_research'
         # Minister 2472.08: no cost or ETA anywhere - the save holds only the file cost's multiple. Estimated real cost, progress
         # and months left at this month's area research (actions_reports.tech_cost_view); a failure there never breaks this read.
         try:

@@ -177,3 +177,16 @@ def test_army_build_days_reads_common_armies(tmp_path):
     (d / '01_assault_armies.txt').write_text('assault_army = {\n\tdamage = 1\n\ttime = 90\n}\n', encoding='utf-8')
     assert actions_war._army_build_days(tmp_path, 'assault_army') == 90.0
     assert actions_war._army_build_days(tmp_path, 'robotic_army') is None
+
+
+# --- 2663.01: get_research options say their area and which tool picks them ----------------------------------------------
+
+def test_research_options_carry_area_and_pick_with():
+    s = Snapshot.__new__(Snapshot)
+    ts = {'alternatives': {'physics': ['tech_a'], 'society': ['tech_b'], 'engineering': []},
+          'physics_queue': [{'technology': 'tech_x', 'progress': 10, 'date': '2663.01.01'}]}
+    s.country = lambda _cid: ('0', {'tech_status': ts})
+    r = s.research()
+    (pa,), (so,) = r['options']['physics'], r['options']['society']
+    assert (pa['area'], pa['pick_with']) == ('physics', 'switch_research')
+    assert (so['area'], so['pick_with']) == ('society', 'set_research')

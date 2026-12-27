@@ -96,3 +96,22 @@ def test_resource_cap_probes_pass_the_fair_play_filter():
     console.check_fair([L._cap_trigger(L._cap_check('country_resource_max_add', '>', 30000)),
                         L._cap_trigger('NOR = { ' + L._cap_check('country_resource_max_consumer_goods_add', '>', 0) + ' '
                                        + L._cap_check('country_resource_max_consumer_goods_add', '<', 0) + ' }')])
+
+
+def test_stockpile_caps_lists_falling_stocks_too(monkeypatch, tmp_path):
+    """Minister 2638.04: near_cap had CG / food but 'resources' left them out (only rising stocks were listed)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setattr(aa, 'LEARNED_CAPS', tmp_path / 'learned_caps.json')
+    monkeypatch.setattr(ae, 'STOCK_LEDGER', tmp_path / 'stock_ledger.json')
+    monkeypatch.setattr(ae, 'paid_items', lambda s: {})
+    monkeypatch.setattr(ae, 'economy_state', lambda s: {'stock': {'consumer_goods': 44782.0, 'energy': 20000.0},
+                                                        'net': {'consumer_goods': -143.0, 'energy': 1000.0},
+                                                        'monthly_trades_effect': {}})
+    ctx = _Ctx({'country_resource_max_add': 30000})
+    ctx.snapshot = lambda _age: _S('2638.04.02')
+    r = aa._stockpile_caps(ctx)
+    rows = {x['resource']: x for x in r['resources']}
+    assert rows['consumer_goods'] == {'resource': 'consumer_goods', 'stock': 44782, 'cap_estimate': 45000,
+                                      'net_per_month': -143.0, 'at_cap': False, 'months_to_cap': None, 'cap_source': 'game'}
+    assert rows['energy']['months_to_cap'] == 25.0 and rows['energy']['cap_source'] == 'game'
+    assert r['resources'][0]['resource'] == 'energy'  # rising stocks first, by months_to_cap

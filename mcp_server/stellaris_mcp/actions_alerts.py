@@ -672,8 +672,8 @@ def cap_forecast(s, st=None, ledger=None) -> list:
     return rows
 
 
-@action('stockpile_caps', 'Stockpile caps (read-only): for each resource with a positive monthly net (monthly trades included), '
-        'stock, cap, net/month, at_cap and months_to_cap (sorted by it), plus near_cap = every stock at >= 90% of its cap '
+@action('stockpile_caps', 'Stockpile caps (read-only): for every stockpiled resource with a cap: stock, cap, cap_source, net/month '
+        '(monthly trades included), at_cap and months_to_cap (sorted by it; None when the net is not positive), plus near_cap = every stock at >= 90% of its cap '
         'whatever the net. The cap is read from the game (cap_source game: strategic_resources max + our '
         'country_resource_max_add modifiers); when that read fails it is an estimate (techs, colony and starbase buildings).',
         params={'max_age_s': 'max snapshot age in seconds, default 60'})
@@ -682,9 +682,22 @@ def _stockpile_caps(ctx, max_age_s: float = 60) -> dict:
     game = read_game_caps(ctx, s)
     st = actions_economy.economy_state(s)
     ledger = ledger_for_caps(s)
-    rows = sorted(cap_forecast(s, st, ledger), key=lambda x: x['months_to_cap'])
+    caps = cap_estimates(s, st, ledger)
+    learned = learned_caps_now(s, None, st) or {}
+    rows = cap_forecast(s, st, ledger)
+    # minister 2638.04: CG / food (falling) were missing from 'resources' - list every capped stock; a stock not rising
+    # never reaches the cap, so months_to_cap None and at_cap False (the tick's CAP AHEAD line skips it)
+    rising = {x['resource'] for x in rows}
+    for r, (have, cap) in sorted(caps.items()):
+        if r not in rising:
+            net = _f_float(st['net'].get(r, 0.0)) + _f_float(st['monthly_trades_effect'].get(r, 0.0))
+            rows.append({'resource': r, 'stock': round(have), 'cap_estimate': round(cap), 'net_per_month': round(net, 1),
+                         'at_cap': False, 'months_to_cap': None})
+    for x in rows:
+        x['cap_source'] = 'game' if game else 'learned' if x['resource'] in learned else 'estimate'
+    rows.sort(key=lambda x: (x['months_to_cap'] is None, x['months_to_cap'] or 0.0, x['resource']))
     return {'snapshot_date': s.date, 'resources': rows, 'cap_source': 'game' if game else 'estimate',
-            'near_cap': near_caps(cap_estimates(s, st, ledger), learned_caps_now(s, None, st), game),
+            'near_cap': near_caps(caps, learned, game),
             'note': ('caps read from the game (strategic_resources max + our country_resource_max_add modifiers), exact. '
                      if game else 'caps could not be read from the game (pipe / console scope), so they are estimates. ') +
                     'The stock is clipped to the cap at the month tick. Estimates only: at_cap = stock at / over the estimate, or stopped rising since last month '

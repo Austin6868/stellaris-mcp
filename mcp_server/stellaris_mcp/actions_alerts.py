@@ -2281,11 +2281,23 @@ def deficit_situations(s, st=None) -> list:
         ap_mod = gov._mod_values(ap['modifier'], {}) if ap and isinstance(ap.get('modifier'), dict) else {}
         net = st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0)
         stock = st['stock'].get(r, 0.0)
+        months_to_end = months_to_lower = None
         if net >= 0:
-            trend = f'monthly income {net:+.1f} >= 0: progress falls 5 a month (the situation ends at 0)'
+            # minister 2667.11: give the end date, not just the rate. A stage starts where the previous one ends.
+            months_to_end = round(prog / 5, 1)
+            lower = _f_float(stages[idx - 1].get('end')) if idx and 0 < idx <= len(stages) else None
+            if lower is not None and prog >= lower:
+                months_to_lower = round((prog - lower) / 5, 1)
+            trend = (f'monthly income {net:+.1f} >= 0: progress falls 5 a month, the situation ends in ~{months_to_end:.0f} '
+                     f'months' + (f', back to {stages[idx - 1].get("stage")} in ~{months_to_lower:.0f}'
+                                  if months_to_lower is not None else '') + ' if the income stays >= 0')
         elif stock >= 1:
-            trend = (f'stock {stock:.0f} covers the {net:.1f}/month deficit for ~{stock / -net:.0f} months: progress -1 a month '
-                     'until it runs out, then it grows again')
+            cover = stock / -net
+            if prog <= cover:
+                months_to_end = round(prog, 1)
+            trend = (f'stock {stock:.0f} covers the {net:.1f}/month deficit for ~{cover:.0f} months: progress -1 a month '
+                     + (f'- the situation ends in ~{prog:.0f} months before the stock runs out' if months_to_end is not None
+                        else 'until it runs out, then it grows again'))
         else:
             trend = (f'actual deficit (stock {stock:.0f}, {net:.1f}/month): progress grows every month until the monthly '
                      f'income is >= 0; at 100 the country defaults')
@@ -2302,7 +2314,8 @@ def deficit_situations(s, st=None) -> list:
                 + f'; {trend} - list_situations / set_situation_approach, fix the income (set_monthly_trade buy, jobs)')
         out.append({'situation_id': sid, 'type': t, 'resource': r, 'stage': stage_key, 'stage_no': None if idx is None else idx + 1,
                     'stages': len(stages) or None, 'progress': prog, 'last_month': rate, 'stage_end': end,
-                    'months_to_next': None if months is None else round(months, 1), 'approach': v.get('approach'),
+                    'months_to_next': None if months is None else round(months, 1), 'months_to_end': months_to_end,
+                    'months_to_lower_stage': months_to_lower, 'approach': v.get('approach'),
                     'approach_modifier': ap_mod, 'penalties': penalties, 'military_penalties': military,
                     'stock': round(stock, 1), 'net': round(net, 1), 'trend': trend, 'text': text})
     return out

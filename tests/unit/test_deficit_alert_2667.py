@@ -91,6 +91,22 @@ def test_recovery_and_stock_trend_texts(monkeypatch):
     monkeypatch.setattr(actions_economy, 'economy_state', lambda s: _state({'rare_crystals': 500}, {'rare_crystals': -50}))
     d = actions_alerts.deficit_situations(_Snap(_crystal_sit(rate=-1)))[0]
     assert 'progress -1 a month' in d['trend'] and '~10 months' in d['trend']
+    assert d['months_to_end'] is None and 'grows again' in d['trend']
+
+
+def test_end_eta(monkeypatch):
+    # minister 2667.11: progress 65 at -5 a month -> ends in ~13 months, back to deficit_second (ends at 50) in ~3
+    monkeypatch.setattr(actions_economy, 'economy_state',
+                        lambda s: _state({'rare_crystals': 0}, {'rare_crystals': -10}, {'rare_crystals': 30}))
+    d = actions_alerts.deficit_situations(_Snap(_crystal_sit(rate=-5)))[0]
+    assert d['months_to_end'] == 13 and d['months_to_lower_stage'] == 3
+    assert 'ends in ~13 months' in d['trend'] and 'back to deficit_second in ~3' in d['trend']
+    d = actions_alerts.deficit_situations(_Snap(_crystal_sit(stage=0, progress=10, rate=-5)))[0]
+    assert d['months_to_end'] == 2 and d['months_to_lower_stage'] is None
+    # a stock that outlasts the progress: -1 a month ends the situation first
+    monkeypatch.setattr(actions_economy, 'economy_state', lambda s: _state({'rare_crystals': 500}, {'rare_crystals': -50}))
+    d = actions_alerts.deficit_situations(_Snap(_crystal_sit(stage=0, progress=8, rate=-1)))[0]
+    assert d['months_to_end'] == 8 and 'ends in ~8 months before the stock runs out' in d['trend']
 
 
 def test_other_countries_and_other_situations_ignored(monkeypatch):

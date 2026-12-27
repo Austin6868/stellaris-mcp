@@ -1027,7 +1027,12 @@ def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run:
             if (t.get('properties') or {}).get('mia') == 'yes':
                 out['why'] = f"目标正在紧急跃迁（MIA，{t.get('mia_type')}），预计 {t.get('return_date')} 返回，现在不在地图上，打不到"
             elif t.get('ship_class') == 'shipclass_starbase':
-                out['why'] = '目标是恒星基地：不能跟随攻击，用 move_fleet 把舰队开进那个星系，战时会自动交战'
+                # minister 2665.08: aggressive fleets sat for months in Gozam beside a hostile citadel and never fought it
+                orb = ((t.get('movement_manager') or {}).get('orbit') or {})
+                opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
+                tgt = f'planet_id:{opid}（基地环绕的天体）' if opid is not None else '基地所在位置'
+                out['why'] = (f'目标是恒星基地：不能跟随攻击。舰队进了星系并不一定会开打（2665.08：激进姿态舰队在敌方要塞旁停了几个月没交战），'
+                              f'试 move_fleet {{fleet_id, {tgt}}}，未验证，几天后用 combat_log / combat_assessment 看有没有打起来')
             else:
                 loc = ((t.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
                 if loc is None or str(loc) not in _visible_systems(s, 1):
@@ -4735,6 +4740,7 @@ def war_map_of(s, ws: dict | None = None, leashes: dict | None = None, memory: d
     for sec, fn in (('occupied_unclaimed', lambda: _war_map_unclaimed(s, out, new_mem, mem, me, name, cname)),
                      ('bombard_stalled', lambda: _war_map_bombard_stalled(s, out, new_mem, mine, me, name, cname, c)),
                      ('not_bombarding', lambda: _war_map_not_bombarding(s, out, new_mem, mem, mine, active_holds, pos, name)),
+                     ('starbase_not_engaged', lambda: _war_map_starbase_not_engaged(s, out, new_mem, mem, mine, name)),
                      ('landing_stalled', lambda: _war_map_landing_stalled(s, out, new_mem, mem, name, c, F)),
                      ('idle_constructors', lambda: _war_map_idle_constructors(s, out, new_mem, mem, name, c, F))):
         try:  # advisory sections: a fault in one is reported, war_map (and war_loop's stop rules) carry on
@@ -4990,6 +4996,61 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
             f"ALERT NOT BOMBARDING {m['id']} {m['name']} at {name(sid)}: {where} - move_fleet {{fleet_id:{m['id']}, "
             f"planet_id:{pid}}} ({render(p.get('name')) or pid}){more}; {why}")
     new_mem['not_bombarding_alerted'] = keep
+
+
+WAR_MAP_STARBASE_IDLE_DAYS = 10
+WAR_MAP_STARBASE_IDLE_REALERT_DAYS = 30
+
+
+def _war_map_starbase_not_engaged(s, out, new_mem, mem, mine, name):
+    """ALERT HOSTILE STARBASE NOT ENGAGED (minister 2665.08: 1st / 2nd / 3rd Fleet, aggressive, sat in Gozam 554 beside the
+    NEX citadel at 80000/80000 for months with no combat; the citadel's system saw combat only while a NEX warship was
+    there). Our warfleet, not in transit / combat, in a system with a hostile armed starbase that is not disabled
+    (_hostile_starbases: visible, controller hostile to us), for >= WAR_MAP_STARBASE_IDLE_DAYS counted from the later of
+    the day war_map first saw it in the system (memory pos_since) and its ships' last_combat_activity. Alerted again
+    after WAR_MAP_STARBASE_IDLE_REALERT_DAYS (memory starbase_idle_alerted). Why an aggressive fleet does not engage a
+    lone starbase is not known (TODO(RE)); the suggested move onto the station's orbit is untested."""
+    from . import actions_combat
+    old = dict(mem.get('starbase_idle_alerted') or {})
+    keep = {}
+    pos = new_mem.get('pos_since') or {}
+    here = {str(m['at']) for m in mine if m.get('at')}
+    bases = {}
+    S = s._section('ships') or {}
+    F = s._section('fleet') or {}
+    for h in _hostile_starbases(s, here) if here else []:
+        sf = F.get(str(h['fleet_id'])) or {}
+        st = [S.get(str(x)) for x in _as_list_any(sf.get('ships'))]
+        if any(isinstance(x, dict) and x.get('disabled') == 'yes' for x in st):
+            continue
+        orb = (sf.get('movement_manager') or {}).get('orbit') or {}
+        opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
+        bases.setdefault(str(h['system_id']), []).append({**h, 'orbit_planet': opid})
+    today = _date_days(s.date)
+    for m in mine:
+        sid = str(m.get('at') or '')
+        if sid not in bases or m.get('combat') or _fleet_in_transit(m['f']) or m.get('dest') not in (None, m.get('at')):
+            continue
+        since = str(pos.get(m['id']) or '').partition('|')[2] or None
+        last = actions_combat.ships_last_combat(s, m['id'])
+        ref = max((d for d in (since, last) if d), key=_date_days, default=None)
+        if ref is None or today - _date_days(ref) < WAR_MAP_STARBASE_IDLE_DAYS:
+            continue
+        key = f"{m['id']}@{sid}"
+        a = old.get(key)
+        if a and a != s.date and today - _date_days(a) < WAR_MAP_STARBASE_IDLE_REALERT_DAYS:
+            keep[key] = a
+            continue
+        keep[key] = s.date
+        b = bases[sid][0]
+        move = (f"move_fleet {{fleet_id:{m['id']}, planet_id:{b['orbit_planet']}}} (the body the station orbits)"
+                if b.get('orbit_planet') is not None else 'move_fleet onto the station')
+        out['alerts'].append(
+            f"ALERT HOSTILE STARBASE NOT ENGAGED {m['id']} {m['name']} at {name(sid)}: {b['country']} starbase "
+            f"{b['fleet_id']} ({b.get('level') or '?'}, power {b['power']}) is here and not disabled, no combat for "
+            f"{today - _date_days(ref)} days (in system since {since or '?'}, last ship combat {last or 'none'}); an aggressive "
+            f"stance alone does not start this fight - try {move}, untested: check combat_assessment / combat_log after a few days")
+    new_mem['starbase_idle_alerted'] = keep
 
 
 WAR_MAP_LANDING_STALL_DAYS = 5

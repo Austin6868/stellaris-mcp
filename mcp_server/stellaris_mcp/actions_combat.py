@@ -922,12 +922,31 @@ def _combat_log(ctx, fleet_id, max_age_s: float = 30) -> dict:
         if e['fleet_id'] and hp_visible(s, e['fleet_id'], our_fighting | {str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict)}):
             opp_hp[str(e['fleet_id'])] = hp_status(s, e['fleet_id'])
     me = hp_status(s, fid)
-    return {'snapshot_date': s.date, 'fleet_id': int(fid), 'last_combat_date': cs.get('date'), 'our_now': me, 'enemies': enemies,
+    # minister 2665.08: fleet_stats.combat_stats.date (and fleet combat.start_date) read 0.01.01 for every fleet in 4.6.2 dumps
+    # while the ships' last_combat_activity keeps the real date; report the ships' date, and the stats date only as a field
+    stats_date = cs.get('date')
+    ship_date = ships_last_combat(s, fid)
+    stats_ok = bool(stats_date) and (_repair_date_days(stats_date) or 0) > 366
+    out_date = ship_date if ship_date else (stats_date if stats_ok else None)
+    note = ('the game keeps the latest combat of this fleet; enemy_index ties weapons to the enemies list. '
+            'military_power does not drop with damage - watch hull / armor / shield %. last_combat_date is the latest '
+            "last_combat_activity of the fleet's ships")
+    if not stats_ok and (enemies or cs.get('damage_incoming') or cs.get('damage_outgoing')):
+        note += f'; the fleet combat record carries no usable date ({stats_date!r}), so its enemies / damage may be older'
+    return {'snapshot_date': s.date, 'fleet_id': int(fid), 'last_combat_date': out_date, 'combat_record_date': stats_date,
+            'our_now': me, 'enemies': enemies,
             'damage_taken_by_enemy': [{**e, 'total_damage_to_us': round(by_enemy.get(e['index'], 0))} for e in enemies if by_enemy.get(e['index'])],
             'damage_taken_by_weapon': inc[:15], 'damage_dealt_by_weapon': dmg(cs.get('damage_outgoing'))[:15],
-            'enemy_hp_now': opp_hp,
-            'note': 'the game keeps the latest combat of this fleet; enemy_index ties weapons to the enemies list. '
-                    'military_power does not drop with damage - watch hull / armor / shield %'}
+            'enemy_hp_now': opp_hp, 'note': note}
+
+
+def ships_last_combat(s, fid) -> str | None:
+    """Latest last_combat_activity over the fleet's ships (the per-ship date the game keeps up to date)."""
+    S = s._section('ships') or {}
+    ds = [x.get('last_combat_activity') for x in (S.get(str(i)) for i in _fleet_ships(s, str(fid)))
+          if isinstance(x, dict) and x.get('last_combat_activity')]
+    ds = [d for d in ds if (_repair_date_days(d) or 0) > 366]
+    return max(ds, key=lambda d: _repair_date_days(d) or 0, default=None)
 
 
 # Repair (minister gap 2408.04: fleet 1514 at Saphiban, starbase 28, H70% / A59% did not repair).

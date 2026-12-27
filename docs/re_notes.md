@@ -3873,3 +3873,19 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   orbit_planet_order bombards nothing"). Rule now: `actions_alerts.fleet_bombards` = planets of a bombard order, plus the
   orbit planet when its `last_bombardment` is 0-5 days old (BOMBARD_FRESH_DAYS). Used by invasion_targets, war_map NOT
   BOMBARDING / HOLD BROKEN and fleet_hold.
+
+## 2026-12-27 - Hostile starbase not engaged; fleet combat_stats date (minister 2665.08)
+- Verified (dump 2665.09.01, fog off): 1st / 2nd / 3rd Fleet (aggressive_stance_fleet_order, target none) sat in Gozam 554
+  next to the NEX citadel (fleet 882, station ship 2242, orbit planet 5890 = the star) at 80000/80000 with no combat.
+  We are at war with NEX (war 201326596, defender via subject call), the station is not disabled, and range is not the
+  reason: a ship about 16 units away, COMBAT_DETECT_RANGE_MULT 1.05. Since 2663, combat in 554 happened only while a
+  NEX warship (one new build from the citadel yard) was there. The same pattern holds at system 2 (station 12).
+- Verified: fleet `fleet_stats.combat_stats.date` and `combat.start_date` read `0.01.01` for every fleet. The ships'
+  `last_combat_activity` carries the real date. combat_log now reports the ships' date (combat_record_date keeps the
+  stats date).
+- Dump 2665.11.01: 1st and 2nd Fleet ships have last_combat_activity 10.22, the station 10.18. The station is at
+  armor 73294 and shields 35392 (hull still 80000), and the fleets orbit NEX colonies 5893 / 6249. What started that
+  fight is not known.
+- TODO(RE): why an idle aggressive fleet does not open combat with a lone hostile starbase, and whether move_fleet
+  onto the station's orbit planet does. war_map's ALERT HOSTILE STARBASE NOT ENGAGED (>= 10 days, re-alert every 30)
+  suggests that move as untested. The attack_fleet starbase hint no longer claims "auto-engages at war".

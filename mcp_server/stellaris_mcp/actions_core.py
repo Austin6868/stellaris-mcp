@@ -460,7 +460,7 @@ def _facts(s, groups=None) -> dict:
         for k, v in it.items():
             if k.startswith('buildable_') and isinstance(v, dict):
                 what = next((str(v[x]) for x in ('building', 'district', 'zone', 'starbase_module', 'starbase_building', 'army',
-                                                 'ship_design', 'design', 'level') if v.get(x) is not None), '')
+                                                 'army_type', 'ship_design', 'design', 'level') if v.get(x) is not None), '')
                 where = next((str(v[x]) for x in ('planet', 'starbase', 'colony') if v.get(x) is not None), '')
                 q[f'{k}:{what}@{where}'] += 1
     if g('queue'):

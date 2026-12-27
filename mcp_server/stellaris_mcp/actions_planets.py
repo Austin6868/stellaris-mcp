@@ -1307,11 +1307,15 @@ def _planet_queue(ctx, planet_id=None, max_age_s: float = 60) -> dict:
     if str(planet.get('owner')) != str(s.player_country_id()):  # another empire's queue is not ours to see
         raise ValueError(f'planet {pid} is not ours')
     rows = s.build_queue_rows(planet, pid)
+    armies = s.army_queue_rows(planet, pid)
     from .localisation import render
     return {'snapshot_date': s.date, 'planet_id': int(pid), 'name': render(planet.get('name')), 'count': len(rows),
             'queue_done_in_days_est': max((r['done_in_days_est'] for r in rows), default=0), 'queue': rows,
+            'army_count': len(armies), 'army_queue_done_in_days_est': max((r['done_in_days_est'] for r in armies), default=0),
+            'army_queue': armies,
             'note': 'position 1 is built first; one item at a time. *_days_est assume one progress point per day '
-                    '(not verified against build-speed modifiers). Items are paid when queued (cost shown)'}
+                    '(not verified against build-speed modifiers). Items are paid when queued (cost shown). Army recruits '
+                    'have their own queue per planet (army_queue), also one at a time'}
 
 
 # ---------------- Reorder / cancel a queued item (2026-12-14; minister, campaign 9: "queue_move / queue_cancel") ----------------

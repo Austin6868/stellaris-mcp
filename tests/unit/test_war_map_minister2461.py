@@ -329,7 +329,7 @@ def test_held_transport_breaks_when_the_bombardment_stops(at_war):
     tr = fleet(6, 0, ship_class='shipclass_transport')
     m = hb_run({'11': tr, '12': dict(fleet(6, 3000), current_order={'aggressive_stance_fleet_order': {}})})
     (a,) = hb_alerts(m)
-    assert 'no warfleet of ours has an orbit_planet_order on enemy colony Kamak 60' in a
+    assert 'no warfleet of ours bombards enemy colony Kamak 60 (no orbit_planet_order, no fresh last_bombardment)' in a
     assert '<bombarding warfleet>' in a
     # the warfleet itself, unheld, gets NOT BOMBARDING once it has sat there a while
     fl = {'11': fleet(6, 0, ship_class='shipclass_transport'),

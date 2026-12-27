@@ -2345,6 +2345,18 @@ def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
                 embarked[key]['armies'] += 1
                 embarked[key]['health'] += hp
     from .localisation import render
+    army_queues = []  # recruits still being trained: they are in the planet's army queue, not in planet_queue's build queue
+    for pid, p in planets.items():
+        if not isinstance(p, dict) or str(p.get('owner')) != me:
+            continue
+        rows = s.army_queue_rows(p, pid)
+        if rows:
+            types = defaultdict(int)
+            for r in rows:
+                types[r.get('key')] += 1
+            army_queues.append({'planet_id': int(pid), 'name': _planet_label(p), 'queued': len(rows), 'types': dict(types),
+                                'next_done_in_days_est': min(r['done_in_days_est'] for r in rows),
+                                'last_done_in_days_est': max(r['done_in_days_est'] for r in rows)})
     transports = []
     for fid, o in sorted(aboard.items()):
         fl = fleets.get(fid) or {}
@@ -2360,6 +2372,8 @@ def _list_ground_forces(ctx, max_age_s: float = 60) -> dict:
         'our_planets': [{'planet_id': int(pid), 'name': o.get('name'), 'armies': o['armies'], 'health': round(o['health']),
                          'max_health': round(o['max_health']), 'types': dict(o['types'])} for pid, o in ours.items()],
         'enemy_landed_on_our_planets': landed,
+        'army_queues': army_queues,
+        'army_queues_total': sum(x['queued'] for x in army_queues),
         'foreign_armies_in_transports_nearby': [{'owner': k[0], 'fleet_id': k[1], 'system_id': k[2], 'system': s._system_name(k[2]),
                                                  'armies': v['armies'], 'health': round(v['health'])} for k, v in embarked.items()],
         'note': '入侵：对方陆军总血量 > 我方星球陆军总血量时容易失守。我方舰队把运兵舰打掉最有效（attack_fleet / move_fleet）',
@@ -2465,11 +2479,14 @@ def _recruit_army(ctx, planet_id, army_type: str = 'assault_army', count=1, spec
     pipe = ctx.pipe()
     warn = (f"hostile warfleets next door: {'; '.join(f['name'] + ' ' + str(f['power']) for f in near)} - a finished army spawns in "
             'orbit as a transport; land it on its planet right away (land_armies)') if near else None
+    eta = _recruit_eta(ctx, planet_id, str(army_type), n)
     if dry_run:
         r = pipe.build_army(int(planet_id), str(army_type), sp, dry_run=True)
-        out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': True}
+        out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': True, **eta.get('fields', {})}
         if here or warn:
             out['warning'] = ('hostile warfleet in this system (the real call is refused without accept_risk)' if here else warn)
+        if eta.get('slow'):
+            out['slow_warning'] = eta['slow']
         return out
     done, last = 0, None
     for _ in range(n):
@@ -2477,9 +2494,76 @@ def _recruit_army(ctx, planet_id, army_type: str = 'assault_army', count=1, spec
         if not last.get('game_ok'):
             break
         done += 1
-    out = {'ok': done == n, 'queued': done, 'requested': n, 'output': (last or {}).get('output'), 'species_id': sp}
+    out = {'ok': done == n, 'queued': done, 'requested': n, 'output': (last or {}).get('output'), 'species_id': sp,
+           **(_recruit_eta(ctx, planet_id, str(army_type), done, before=eta).get('fields', {}) if done else {}),
+           'note': 'the armies come out of this planet\'s army queue one at a time: planet_queue {planet_id} army_queue, '
+                   'list_ground_forces army_queues'}
     if warn:
         out['warning'] = warn
+    if done and eta.get('slow'):
+        out['slow_warning'] = eta['slow']
+    return out
+
+
+def _army_build_days(game_dir, army_type: str) -> float | None:
+    """`time` of an army type in common/armies (assault_army = 90 in 4.6.2)."""
+    import re
+    for name in ('00_defense_armies.txt', '01_assault_armies.txt'):
+        f = game_dir / 'common' / 'armies' / name
+        if not f.exists():
+            continue
+        text = f.read_text(encoding='utf-8-sig', errors='replace')
+        m = re.search(r'^' + re.escape(army_type) + r'\s*=\s*\{(.*?)^\}', text, re.M | re.S)
+        if m:
+            t = re.search(r'^\ttime\s*=\s*([0-9.]+)', m.group(1), re.M)
+            return float(t.group(1)) if t else None
+    return None
+
+
+RECRUIT_SLOW_DAYS = 180
+
+
+def _recruit_eta(ctx, planet_id, army_type: str, n: int, before: dict | None = None) -> dict:
+    """When n more recruits of army_type at this planet come out. A planet's army queue builds `simultaneous` (1) armies at
+    a time, each needs progress_needed points (assault_army 90; minister 2662.06: 20 at one planet = ~5 years, and the empty
+    planet_queue made it look as if nothing had been queued). Days assume one progress point per day (*_est).
+    before = the result of the call made before queuing: its backlog is used (the fresh snapshot may not have the items)."""
+    try:
+        s = ctx.snapshot(60)
+        pid = str(int(planet_id))
+        p = ((s._section('planets') or {}).get('planet') or {}).get(pid) or {}
+        rows = s.army_queue_rows(p, pid)
+        queues = ((s._section('construction') or {}).get('queue_mgr') or {}).get('queues') or {}
+        par = max([int(float((queues.get(q) or {}).get('simultaneous') or 1)) for q in s.army_queue_ids(pid)] or [1])
+    except Exception:  # noqa: BLE001 - an estimate must never break a recruit
+        return {}
+    per = None
+    for r in rows:  # the queue's own progress_needed carries build-speed modifiers the file value lacks
+        if r.get('key') == army_type:
+            try:
+                per = float(str(r['progress']).split('/')[1])
+                break
+            except (IndexError, ValueError):
+                pass
+    per = per or _army_build_days(ctx.config.GAME_DIR, army_type)
+    if not per:
+        return {}
+    if before is not None:
+        backlog_n, backlog_days = before['backlog_n'], before['backlog_days']
+    else:
+        backlog_n, backlog_days = len(rows), max((r['done_in_days_est'] for r in rows), default=0)
+    import math
+    first = backlog_days + per
+    last = backlog_days + math.ceil(n / par) * per
+    today = _date_days(s.date)
+    fields = {'army_queue_ahead': backlog_n, 'days_each_est': per, 'parallel': par,
+              'first_done_in_days_est': round(first), 'last_done_in_days_est': round(last),
+              'last_done_date_est': _days_to_date(today + round(last)) if today else None}
+    out = {'fields': fields, 'backlog_n': backlog_n, 'backlog_days': backlog_days}
+    if last > RECRUIT_SLOW_DAYS:
+        out['slow'] = (f'this planet recruits {par} army at a time, {per:.0f} days each: the last of these {n} comes out in '
+                       f'~{last:.0f} days ({fields["last_done_date_est"]}). Spread recruits over several planets to get them '
+                       'sooner (each planet has its own army queue)')
     return out
 
 
@@ -4052,13 +4136,13 @@ def hold_broken(s, f, hold) -> str | None:
     if kind == 'park':
         return None
     planets = _hold_system_planets(s, hs)
-    if kind == 'bombard' and f.get('ship_class') != 'shipclass_transport':
-        if actions_alerts.bombard_order_planets(f.get('current_order')) & planets:
-            return None
-        return f"order {order or 'none'}, no orbit_planet_order on a planet here"
-    # minister 2468.09: transports held "until 727's bombardment drops the defenders" stay put by themselves; their hold is
-    # broken when no warfleet of ours keeps an orbit_planet_order on an enemy colony of the hold system (the bombardment stopped)
     P = (s._section('planets') or {}).get('planet') or {}
+    if kind == 'bombard' and f.get('ship_class') != 'shipclass_transport':
+        if actions_alerts.fleet_bombards(f, P, s.date) & planets:
+            return None
+        return f"order {order or 'none'}, no orbit_planet_order on a planet here and no fresh bombardment of the planet it orbits"
+    # minister 2468.09: transports held "until 727's bombardment drops the defenders" stay put by themselves; their hold is
+    # broken when no warfleet of ours bombards an enemy colony of the hold system (fleet_bombards: the bombardment stopped)
     colonies = _enemy_colonies_in(s, planets)
     if not colonies:
         return None
@@ -4067,12 +4151,12 @@ def hold_broken(s, f, hold) -> str | None:
     for x in _as_list_any(((mc or {}).get('fleets_manager') or {}).get('owned_fleets')):
         g = F.get(str(x.get('fleet')) if isinstance(x, dict) else None)
         if isinstance(g, dict) and g.get('ship_class') == 'shipclass_military' and \
-                actions_alerts.bombard_order_planets(g.get('current_order')) & colonies:
+                actions_alerts.fleet_bombards(g, P, s.date) & colonies:
             return None
     from .localisation import render
     names = ', '.join(f"{render(P[pid].get('name'))} {pid}" for pid in sorted(colonies))
-    return (f"waits here but no warfleet of ours has an orbit_planet_order on enemy colony {names} - the bombardment it waits "
-            "for stopped")
+    return (f"waits here but no warfleet of ours bombards enemy colony {names} (no orbit_planet_order, no fresh "
+            "last_bombardment) - the bombardment it waits for stopped")
 
 
 def _war_map_hold_broken(s, out, new_mem, mem, mine, holds, name) -> dict:
@@ -4827,12 +4911,19 @@ def _war_map_bombard_stalled(s, out, new_mem, mine, me, name, cname, country):
         out['bombard_stalled'] = rows
         out['bombard_stalled_note'] = (
             'our warfleets orbiting an enemy colony with no bombardment in the save for a while (planet.last_bombardment). '
-            'bombard_order false: no orbit_planet_order on that planet (move_fleet {fleet_id, planet_id} gives one). '
+            'bombard_order false: no orbit_planet_order on that planet (move_fleet {fleet_id, planet_id} gives one; once in '
+            'orbit the game turns it into aggressive_stance_fleet_order, which keeps bombarding - 2662.11 dump). '
             'Shown next to it, not verified as the cause: in_combat, hostile_starbase_in_system, fleet_stance, the empire '
             'policy. bombardment_status for the policy and the stances; set_fleet_stance / set_policy to change them')
 
 
 WAR_MAP_NOT_BOMBARDING_REALERT_DAYS = 30
+
+
+def _last_bombardment_text(last) -> str:
+    """planet.last_bombardment for alert text: 'never' for missing / 0.01.01."""
+    last = str(last or '')
+    return 'never' if not last or last.startswith('0.') else last
 
 
 def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
@@ -4865,9 +4956,9 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
         orb = (f.get('movement_manager') or {}).get('orbit') or {}
         opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
         here = sorted(colonies[str(sid)], key=lambda x: int(x[0]) if x[0].isdigit() else 0)
-        # minister 2468: a fleet that merely sits in orbit of the colony (no orbit_planet_order, e.g. left there by a
-        # stance change) bombards nothing either - the order is what counts, as in invasion_targets
-        if actions_alerts.bombard_order_planets(f.get('current_order')) & {pid for pid, _ in here}:
+        # minister 2468 / 2662.09: in orbit of the colony counts as bombarding with an orbit_planet_order on it, or when the
+        # planet's last_bombardment is fresh (the game turns the orbit order into aggressive_stance_fleet_order in orbit)
+        if actions_alerts.fleet_bombards(f, P, s.date) & {pid for pid, _ in here}:
             continue
         hold = holds.get(m['id'])
         since = str(pos.get(m['id']) or '').partition('|')[2] or None
@@ -4889,7 +4980,8 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
         pid, p = here[0]
         op = P.get(str(opid)) if opid is not None else None
         where = ('orbiting the star, not a planet' if opid is None
-                 else f"in orbit of {render((op or {}).get('name')) or opid} without an orbit_planet_order"
+                 else f"in orbit of {render((op or {}).get('name')) or opid} without an orbit_planet_order, last bombardment "
+                      f"{_last_bombardment_text((op or {}).get('last_bombardment'))}"
                  if str(opid) in {x for x, _ in here}
                  else f"orbiting {render((op or {}).get('name')) or opid}, not an enemy colony")
         others = ', '.join(f"{render(q.get('name')) or x}({x})" for x, q in here[1:])
@@ -5414,7 +5506,8 @@ def _fleet_hold(ctx, fleet_id, reason: str = '', until_date: str = '', remove: b
         if not kind:
             from . import actions_alerts
             here = _hold_system_planets(s, _fleet_at(f))
-            kind = 'bombard' if actions_alerts.bombard_order_planets(f.get('current_order')) & here else 'park'
+            P = (s._section('planets') or {}).get('planet') or {}
+            kind = 'bombard' if actions_alerts.fleet_bombards(f, P, s.date) & here else 'park'
         old = H.get(fid)
         H[fid] = {'reason': str(reason).strip(), 'until_date': str(until_date), 'set_on': s.date,
                   'system_id': _fleet_at(f), 'kind': kind}

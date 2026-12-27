@@ -3858,3 +3858,18 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   (`%LOCALAPPDATA%\stellaris_mcp\resource_cap_hint.json`) one NOR probe, 0.8 s. A bogus modifier answers FALSE to `> -99999999`.
 - Code: `actions_alerts.read_game_caps` (cached per snapshot date) -> `cap_estimates` / `near_caps` cap_source 'game',
   `stockpile_caps`, `game_alerts`, market cap guard; estimate fallback when the probe cannot run.
+
+## 2026-12-27 Army recruitment queues; the stance order in orbit keeps bombarding (minister 2662.09)
+- Army queues [verified, dump 2662.09]: recruits do not go into the planet's build_queue. Each planet that recruits has its own
+  `construction.queue_mgr.queues.<id>` with `type=army`, `owner=<country>`, `location={ type=2 id=<planet id> }`,
+  `simultaneous=1`, `items={ ... }`; each item in `construction.item_mgr.items.<id>` has `queue`, `progress`,
+  `progress_needed` (assault_army 90 = `time` in common/armies, one point a day) and `buildable_army={ army_type=... }`.
+  19 assault armies queued at one planet = ~1710 days. Code: `Snapshot.army_queue_ids` / `army_queue_rows`,
+  planet_queue `army_queue`, list_ground_forces `army_queues`, recruit_army ETA (`_recruit_eta`, slow warning > 180 days).
+  Fog: our own queues / items are readable through query_gamestate, others raise FogError.
+- Bombarding [verified, dump 2662.11.01]: once a fleet sits in orbit the game rewrites its `orbit_planet_order` into
+  `aggressive_stance_fleet_order = { return_coordinate = { target = { type=2 id=<planet> } } }` and the bombardment goes on:
+  planet 6253's `last_bombardment` equals the snapshot date. **Supersedes the 2468 note** ("in orbit without
+  orbit_planet_order bombards nothing"). Rule now: `actions_alerts.fleet_bombards` = planets of a bombard order, plus the
+  orbit planet when its `last_bombardment` is 0-5 days old (BOMBARD_FRESH_DAYS). Used by invasion_targets, war_map NOT
+  BOMBARDING / HOLD BROKEN and fleet_hold.

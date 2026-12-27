@@ -2464,6 +2464,32 @@ def bombard_order_planets(order) -> set:
     return out
 
 
+BOMBARD_FRESH_DAYS = 5  # planet.last_bombardment this close to the snapshot date = the bombardment is running now
+
+
+def fleet_orbit_planet(f):
+    """Planet id (str) the fleet sits in orbit of (movement_manager.orbit.orbitable.planet), or None."""
+    orb = ((f or {}).get('movement_manager') or {}).get('orbit') or {}
+    p = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) and isinstance(orb.get('orbitable'), dict) else None
+    return None if p is None or str(p) in ('4294967295', 'None', '') else str(p)
+
+
+def fleet_bombards(f, P, date) -> set:
+    """Planet ids this fleet bombards: an orbit_planet_order / bombard_target on the planet (bombard_order_planets), or the
+    planet it orbits when that planet's last_bombardment is within BOMBARD_FRESH_DAYS of the snapshot date. Verified from the
+    2662.11.01 dump (minister 2662.09): move_fleet {fleet_id, planet_id} on an enemy colony becomes
+    aggressive_stance_fleet_order {return_coordinate {target {type 2 id <planet>}}} once the fleet is in orbit - no
+    orbit_planet_order left - and planet.last_bombardment is the snapshot date: the stance order keeps bombarding. The order
+    alone does not tell, so the planet's own record decides."""
+    out = bombard_order_planets((f or {}).get('current_order'))
+    pid = fleet_orbit_planet(f)
+    if pid and pid not in out:
+        last = str(((P or {}).get(pid) or {}).get('last_bombardment') or '')
+        if last and not last.startswith('0.') and 0 <= _days(date) - _days(last) <= BOMBARD_FRESH_DAYS:
+            out.add(pid)
+    return out
+
+
 def invasion_targets(s) -> list:
     """Enemy colonies in our vision that we bombard (a warfleet of ours orbits the planet) or that our transports are heading
     to: defenders now, change since the last record, trend per year, projected HP at our transports' latest ETA vs our
@@ -2485,12 +2511,11 @@ def invasion_targets(s) -> list:
         f = F.get(fid) or {}
         mm = f.get('movement_manager') or {}
         if f.get('ship_class') == 'shipclass_military':
-            orb = mm.get('orbit') or {}
-            pid = str((orb.get('orbitable') or {}).get('planet')) if isinstance(orb, dict) else None
-            if pid and pid != 'None':
-                # minister 2468.01: a fleet under aggressive_stance_fleet_order still sits in orbit (movement_manager.orbit) but
-                # does not bombard; only an orbit_planet_order on this planet (or a bombard_target of it) counts
-                (bombarded if pid in bombard_order_planets(f.get('current_order')) else in_orbit_only).setdefault(pid, []).append(fid)
+            pid = fleet_orbit_planet(f)
+            if pid:
+                # minister 2468.01 / 2662.09: in orbit counts as bombarding with an orbit_planet_order on the planet, or under the
+                # aggressive stance order when the planet's last_bombardment is fresh (fleet_bombards)
+                (bombarded if pid in fleet_bombards(f, P, s.date) else in_orbit_only).setdefault(pid, []).append(fid)
         elif f.get('ship_class') == 'shipclass_transport':
             dest = str((mm.get('target_coordinate') or {}).get('origin'))
             ships = {str(sh) for sh in _as_list_any(f.get('ships'))}
@@ -2553,7 +2578,8 @@ def invasion_text(s) -> str:
             bits.append('被我方轰炸中')
         if r.get('in_orbit_not_bombarding'):
             fl = ', '.join(str(x) for x in r['in_orbit_not_bombarding'])
-            bits.append(f"NOT bombarding: fleet(s) {fl} in orbit without orbit_planet_order - "
+            bits.append(f"NOT bombarding: fleet(s) {fl} in orbit without orbit_planet_order and no "
+                        f"bombardment in the last {BOMBARD_FRESH_DAYS} days - "
                         f"move_fleet {{fleet_id, planet_id: {r['planet_id']}}} to bombard")
         c = r['change_since_last']
         if c and (c['armies'] or c['hp']):

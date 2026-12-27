@@ -636,6 +636,29 @@ class Snapshot:
         queue_id = str(p.get('build_queue')) if p.get('build_queue') else None
         if not queue_id:
             return []
+        return self.queue_item_rows(queue_id, p, planet_id)
+
+    def army_queue_ids(self, planet_id) -> list[str]:
+        """Our army recruitment queue(s) at a planet. Recruiting does not use the planet's build_queue: each planet has its
+        own `construction.queue_mgr.queues` entry with type=army, location {type=2 id=<planet id>} (dump 2662.09: Hope 6238
+        -> queue 7037, Foosh'ro 267 -> queue 117; minister 2662.09 read planet_queue, saw nothing, and thought 40 recruits
+        were lost)."""
+        me = str(self.player_country_id())
+        queues = ((self._section('construction') or {}).get('queue_mgr') or {}).get('queues') or {}
+        return [str(q) for q, v in queues.items() if isinstance(v, dict) and v.get('type') == 'army'
+                and str(v.get('owner')) == me and str((v.get('location') or {}).get('type')) == '2'
+                and str((v.get('location') or {}).get('id')) == str(planet_id)]
+
+    def army_queue_rows(self, p: dict, planet_id) -> list[dict]:
+        """Rows of our army recruitment queue(s) at a planet, in build order (same row shape as build_queue_rows)."""
+        rows: list[dict] = []
+        for q in self.army_queue_ids(planet_id):
+            for r in self.queue_item_rows(q, p, planet_id):
+                r['position'] = len(rows) + 1
+                rows.append(r)
+        return rows
+
+    def queue_item_rows(self, queue_id: str, p: dict, planet_id) -> list[dict]:
         con = self._section('construction') or {}
         items = (con.get('item_mgr') or {}).get('items') or {}
         queue = ((con.get('queue_mgr') or {}).get('queues') or {}).get(queue_id)
@@ -658,7 +681,8 @@ class Snapshot:
                     # the save's "planet" in a buildable is the colony id (Concord: planet 216 / colony 60): show the planet id
                     if str(v.get('planet')) == str(p.get('colony')):
                         v['planet'] = str(planet_id)
-                    key = key or next((str(v[k]) for k in ('building', 'district', 'zone_type', 'type', 'army') if isinstance(v.get(k), str)), None)
+                    key = key or next((str(v[k]) for k in ('building', 'district', 'zone_type', 'type', 'army', 'army_type')
+                                       if isinstance(v.get(k), str)), None)
                     zone = zone or v.get('zone')
             done, need = _f(it.get('progress')) or 0.0, _f(it.get('progress_needed')) or 0.0
             left = max(0.0, need - done)
@@ -1306,6 +1330,19 @@ class Snapshot:
                     for r in _as_list((c.get('fleets_manager') or {}).get('owned_fleets'))}
             if str(((self._section('ships') or {}).get(oid) or {}).get('fleet')) in mine:
                 return
+        if sec == 'construction' and len(parts) > 3:
+            # our own build / army / shipyard queues and their items (minister 2662.09: construction queues were refused)
+            con = self._section('construction') or {}
+            queues = (con.get('queue_mgr') or {}).get('queues') or {}
+            if oid == 'queue_mgr' and parts[2] == 'queues':
+                if str((queues.get(parts[3]) or {}).get('owner')) == pid:
+                    return
+            if oid == 'item_mgr' and parts[2] == 'items':
+                it = ((con.get('item_mgr') or {}).get('items') or {}).get(parts[3]) or {}
+                if str((queues.get(str(it.get('queue'))) or {}).get('owner')) == pid:
+                    return
+            raise FogError(f'战争迷雾：construction.{".".join(parts[1:4])} is not one of our queues / items '
+                           '(our queues: construction.queue_mgr.queues.<id>, items: construction.item_mgr.items.<id>)')
         if sec == 'leaders':
             ld = self._section('leaders').get(oid) or {}
             if ld.get('country') == pid:

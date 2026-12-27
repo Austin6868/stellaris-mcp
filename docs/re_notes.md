@@ -3953,3 +3953,18 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   date) and an idle fleet's `path.date` = the end of its last journey (2667.03.30 here). starbase_engagement stores the jump's
   departure point per call and reports WENT AND CAME BACK instead of NOT MOVED; NOT MOVED now says when no journey ended since
   the previous call (round trip ruled out).
+
+### 2026-12-27: move_fleet onto the planet a fleet already orbits; stopped bombardment (minister 2667.07)
+- Verified (fog-off dump 2667.08.01): 1st Fleet 100665484 and fleet 150997438, both aggressive, idle in orbit of the NEX colony
+  Gal'Karaska 5893 (Gozam 554, our ground battle running), hold `aggressive_stance_fleet_order {target 4294967295,
+  bombard_target 4294967295, return_coordinate {target {type 2 id 5893}}}` - the same in-orbit shape that kept bombarding in
+  the 2662.11 dump. So "no orbit_planet_order" is normal there, not the cause. The minister's `move_fleet {planet_id: 5893}`
+  came back confirmed and changed nothing (no new order). 5893 last_bombardment 2667.04.17 (bombardment_damage 30.4); 1st
+  Fleet's last_ftl_jump Tendor 300 -> 554, path.date 2667.05.27: bombardment stopped around when the fleets left and came back.
+- Verified same dump: planet 188 (colony 80) was bombarded 2667.08.01 while ground battle 251658243 ran on it: a ground battle
+  alone does not stop bombardment. Policy orbital_bombardment_indiscriminate. Planet keys carry no `orbital_devastation`
+  (the devastation field the war tools read may always be 0: unverified, not changed).
+- Why the bombardment stopped: TODO(RE). No bombard command in docs/command_catalog.md.
+- Tool: move_fleet refuses an explicit planet_id the fleet already orbits idle (already_in_orbit, bombardment state; force
+  sends), its post-check adds bombard_warning when the fleet orbits an enemy colony it does not bombard. move_post_check used
+  to count any move inside the fleet's own system as kept (at == dst), so it could never see this case.

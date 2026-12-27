@@ -4969,8 +4969,10 @@ def _war_map_bombard_stalled(s, out, new_mem, mine, me, name, cname, country):
         out['bombard_stalled'] = rows
         out['bombard_stalled_note'] = (
             'our warfleets orbiting an enemy colony with no bombardment in the save for a while (planet.last_bombardment). '
-            'bombard_order false: no orbit_planet_order on that planet (move_fleet {fleet_id, planet_id} gives one; once in '
-            'orbit the game turns it into aggressive_stance_fleet_order, which keeps bombarding - 2662.11 dump). '
+            'bombard_order false is normal once the fleet is in orbit: the game turns the move into '
+            'aggressive_stance_fleet_order, which bombarded in the 2662.11 dump; move_fleet onto the planet the fleet already '
+            'orbits gives no new order and did not restart a stopped bombardment (minister 2667.07), move_fleet now refuses it. '
+            'Why a bombardment stops is not known (TODO(RE)); a ground battle alone does not stop it (2667.08.01). '
             'Shown next to it, not verified as the cause: in_combat, hostile_starbase_in_system, fleet_stance, the empire '
             'policy. bombardment_status for the policy and the stances; set_fleet_stance / set_policy to change them')
 
@@ -5039,7 +5041,7 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
         pid, p = here[0]
         op = P.get(str(opid)) if opid is not None else None
         where = ('orbiting the star, not a planet' if opid is None
-                 else f"in orbit of {render((op or {}).get('name')) or opid} without an orbit_planet_order, last bombardment "
+                 else f"in orbit of {render((op or {}).get('name')) or opid}, last bombardment "
                       f"{_last_bombardment_text((op or {}).get('last_bombardment'))}"
                  if str(opid) in {x for x, _ in here}
                  else f"orbiting {render((op or {}).get('name')) or opid}, not an enemy colony")
@@ -5578,7 +5580,7 @@ def war_map_lines(m: dict, limit: int = 10) -> list:
             for r in uc[:5]) + f" influence (estimate before modifiers); we have {'?' if infl is None else round(infl)}"
             " -> claim_system {system_id, dry_run:true}; unclaimed occupations go back at a status-quo peace")
     for b in (m.get('bombard_stalled') or [])[:3]:  # not an alert
-        seen = [x for x in ('NO orbit_planet_order (move_fleet {fleet_id, planet_id})' if b.get('bombard_order') is False else None,
+        seen = [x for x in ('in-orbit stance order (normal; re-sending move_fleet does not restart it)' if b.get('bombard_order') is False else None,
                             'in combat' if b['in_combat'] else None,
                             'hostile starbase in system' if b['hostile_starbase_in_system'] else None,
                             f"fleet_stance {b['fleet_stance']}", f"policy {b['policy_orbital_bombardment'] or '?'}") if x]

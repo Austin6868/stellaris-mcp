@@ -110,7 +110,7 @@ def test_not_bombarding_skips_other_holds_and_a_fleet_orbiting_the_colony(at_war
     assert nb_alerts(nb_run({'11': fleet(6, 3000)}, holds=bomb, orbit=60, order=60)) == []
     # minister 2468 (727): in orbit of the colony with no orbit_planet_order (stance change) bombards nothing
     bare = nb_alerts(nb_run({'11': fleet(6, 3000)}, holds=bomb, orbit=60))
-    assert len(bare) == 1 and 'in orbit of Kamak without an orbit_planet_order' in bare[0]
+    assert len(bare) == 1 and 'in orbit of Kamak, last bombardment' in bare[0]
     rock = nb_alerts(nb_run({'11': fleet(6, 3000)}, holds=bomb, orbit=61))
     assert len(rock) == 1 and 'orbiting Rock, not an enemy colony' in rock[0]
 

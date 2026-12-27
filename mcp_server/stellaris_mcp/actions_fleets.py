@@ -126,10 +126,13 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
     if (system_id is None) == (planet_id is None):
         raise ValueError('system_id 和 planet_id 必须给且只给一个')
     s = ctx.snapshot(120)
+    explicit_planet = planet_id is not None
     if planet_id is None:
         planet_id = _system_target_planet(s, system_id)
     # 游戏的移动校验不查目标、也不查路线：没路时命令被接下、寻路失败后悄悄取消（2264 年大臣 4 支舰队去 Iflore 全停在 Sol）。先按航道 + 边境查一遍
     f = s._section('fleet').get(str(int(fleet_id))) or {}
+    if explicit_planet and not append and not force and _orbits_idle(f, planet_id):
+        return already_in_orbit_refusal(s, f, fleet_id, planet_id, dry_run)
     src = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
     dst = ((s._section('planets')['planet'].get(str(int(planet_id))) or {}).get('coordinate') or {}).get('origin')
     in_transit = str(src) == '4294967295'
@@ -200,9 +203,70 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
         try:
             bfs = actions_war._route(s, src, dst)[0] if src is not None else None
             out['post_check'] = {'check': 'move', 'fleet_id': int(fleet_id), 'dst': str(dst), 'append': bool(append),
-                                 'reasons': _move_drop_reasons(s, f, bfs), 'bfs': bfs}
+                                 'reasons': _move_drop_reasons(s, f, bfs), 'bfs': bfs,
+                                 **({'planet_id': int(planet_id)} if explicit_planet else {})}
         except Exception:  # noqa: BLE001 - an extra check, never fail the order on it
             pass
+    return out
+
+
+def _orbits_idle(f, planet_id) -> bool:
+    """The fleet sits in orbit of planet_id and is not moving (movement_manager.state move_idle or missing)."""
+    from .actions_alerts import fleet_orbit_planet
+    mm = (f or {}).get('movement_manager') or {}
+    return fleet_orbit_planet(f) == str(int(planet_id)) and mm.get('state') in (None, 'move_idle')
+
+
+def bombard_state(s, f, planet_id) -> dict | None:
+    """For an enemy colony (owner or controller at war with us): planet, last_bombardment and whether this fleet bombards it
+    now (actions_alerts.fleet_bombards: a bombard order on it, or in orbit with a last_bombardment <= 5 days old). None for any
+    other planet. Fog: only called for the planet the fleet itself orbits or was sent to."""
+    from . import actions_alerts
+    from .localisation import render
+    P = (s._section('planets') or {}).get('planet') or {}
+    p = P.get(str(int(planet_id))) or {}
+    at_war = _at_war_with(s)
+    if p.get('colony') is None or not ({str(p.get('owner')), str(p.get('controller'))} & at_war):
+        return None
+    last = str(p.get('last_bombardment') or '')
+    return {'planet_id': int(planet_id), 'planet': render(p.get('name')) or str(planet_id),
+            'last_bombardment': None if not last or last.startswith('0.') else last,
+            'bombarding': str(int(planet_id)) in actions_alerts.fleet_bombards(f, P, s.date)}
+
+
+# minister 2667.07: 1st / 2nd Fleet (100665484, 150997438) orbited Gal'Karaska 5893 (NEX, our ground battle running) under
+# aggressive_stance_fleet_order {return_coordinate {type 2 id 5893}}, the in-orbit order that bombarded in the 2662.11 dump;
+# move_fleet planet_id 5893 came back confirmed and changed nothing, no bombardment since 2667.04.17. Why it stopped: TODO(RE).
+# Same dump 2667.08.01: planet 188 was bombarded that day while a ground battle ran on it, so a ground battle alone does not
+# stop bombardment. No bombard command is known (docs/command_catalog.md).
+BOMBARD_STOPPED_TEXT = (
+    'a fleet already in orbit gets no new order from move_fleet onto the same planet, and that move did not restart a '
+    'stopped bombardment (minister 2667.07). Why the bombardment stopped is not known (TODO(RE)): the in-orbit '
+    'aggressive_stance_fleet_order is normal (it bombarded in the 2662.11 dump) and a ground battle alone does not stop it '
+    '(2667.08.01, another planet). No bombard command is known. bombardment_status shows the policy and stances; if you '
+    'try something (another planet in the system and back, a stance change), compare last_bombardment before and after and '
+    'tell the tool maker what worked')
+
+
+def already_in_orbit_refusal(s, f, fleet_id, planet_id, dry_run) -> dict:
+    """move_fleet refusal for a fleet that already sits idle in orbit of planet_id (the order would change nothing)."""
+    from .localisation import render
+    P = (s._section('planets') or {}).get('planet') or {}
+    pname = render((P.get(str(int(planet_id))) or {}).get('name')) or str(planet_id)
+    co = f.get('current_order') if isinstance(f.get('current_order'), dict) else {}
+    out = {'ok': False, 'refused_by_tool': True, 'dry_run': bool(dry_run), 'target_planet_id': int(planet_id), 'already_in_orbit': True,
+           'current_order': next(iter(co), None)}
+    msg = (f'not sent: fleet {int(fleet_id)} is already in orbit of {pname} ({int(planet_id)}) and not moving; the game gives '
+           'it no new order for that (minister 2667.07: confirmed, no change). force=true sends it anyway')
+    b = bombard_state(s, f, planet_id)
+    if b:
+        out['bombardment'] = b
+        if b['bombarding']:
+            msg += f". It bombards {pname} now (last bombardment {b['last_bombardment']})"
+        else:
+            msg += (f". It does NOT bombard {pname}: last bombardment {b['last_bombardment'] or 'never'}. "
+                    + BOMBARD_STOPPED_TEXT)
+    out['output'] = msg
     return out
 
 
@@ -318,9 +382,24 @@ def dropped_moves(fleet_id, date, within_days: int = MOVE_DROPPED_MEMORY_DAYS) -
     return {k: v for k, v in row.items() if isinstance(v, dict) and 0 <= today - actions_war._date_days(v.get('date')) <= within_days}
 
 
-def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, **_) -> dict:
+def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, planet_id=None, **_) -> dict:
     """Read a move order back from the save: {} plus game_route / game_eta when the game holds it, order_dropped_warning when
-    the fleet has no order towards dst. Run by actions_core._with_confirmation on the snapshot taken after the order."""
+    the fleet has no order towards dst. Run by actions_core._with_confirmation on the snapshot taken after the order.
+    planet_id (given only when the caller named the planet): a fleet idle in orbit of an enemy colony it does not bombard
+    gets bombard_warning (minister 2667.07: the move came back confirmed and changed nothing)."""
+    out = _move_post_check(s, fleet_id, dst, append, reasons, bfs)
+    if planet_id is not None and not append:
+        f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+        if _orbits_idle(f, planet_id):
+            b = bombard_state(s, f, planet_id)
+            if b and not b['bombarding']:
+                out['bombardment'] = b
+                out['bombard_warning'] = (f"fleet {int(fleet_id)} is in orbit of {b['planet']} and does NOT bombard it: last "
+                                          f"bombardment {b['last_bombardment'] or 'never'}. " + BOMBARD_STOPPED_TEXT)
+    return out
+
+
+def _move_post_check(s, fleet_id, dst, append, reasons, bfs) -> dict:
     from .gamestate import fleet_arrival
     f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
     mm = f.get('movement_manager') or {}

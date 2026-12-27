@@ -96,7 +96,7 @@ def test_stance_order_in_orbit_with_a_stale_bombardment_still_alerts(at_war):
     assert 'no fresh bombardment' in hb
     nb_held = {'11': {'reason': 'bombard Kamak', 'until_date': '2460.01.01'}}  # an older hold: silences only via NOT BOMBARDING
     (nb,) = _alerts(_run('2448.11.01', holds=nb_held), 'ALERT NOT BOMBARDING')
-    assert 'without an orbit_planet_order, last bombardment 2448.11.01' in nb
+    assert 'in orbit of ' in nb and 'last bombardment 2448.11.01' in nb
 
 
 # --- 1: army recruitment queues ------------------------------------------------------------------------------------------

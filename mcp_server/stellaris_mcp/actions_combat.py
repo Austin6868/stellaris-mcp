@@ -466,13 +466,20 @@ def _strip(g: dict) -> dict:
     return {k: v for k, v in g.items() if not k.startswith('_')}
 
 
+def _fleet_entry(s, fid) -> dict:
+    """The fleet's save entry, {} when absent or deleted (the save keeps a destroyed fleet as `<id> = none`; minister 2663.07:
+    combat_log crashed on an enemy fleet of the last battle that no longer exists)."""
+    f = (s._section('fleet') or {}).get(str(fid))
+    return f if isinstance(f, dict) else {}
+
+
 def _fleet_ships(s, fid) -> list:
-    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    f = _fleet_entry(s, fid)
     return [str(x) for x in _as_list_any(f.get('ships'))]
 
 
 def _combat_fleet_system(s, fid) -> str | None:
-    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    f = _fleet_entry(s, fid)
     o = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
     return str(o) if o is not None else None
 
@@ -532,19 +539,29 @@ def system_defenses(s, sid: str, owner_hint: str | None = None) -> dict:
     sid = str(sid)
     sbs = ((s._section('starbase_mgr') or {}).get('starbases') or {})
     S = s._section('ships') or {}
-    F = s._section('fleet') or {}
     out = {'system_id': int(sid), 'system': s._system_name(sid)}
     station_fleets = []
     for k, b in sbs.items():
         if not isinstance(b, dict):
             continue
-        st = S.get(str(b.get('station'))) or {}
+        st = S.get(str(b.get('station')))
+        st = st if isinstance(st, dict) else {}
         if _combat_fleet_system(s, st.get('fleet')) == sid:
             save_owner = _fleet_owner(s, st.get('fleet'))
             ctrl = _system_controller(s, sid) or save_owner
+            stf = _fleet_entry(s, st.get('fleet'))
             out['starbase'] = {'starbase_id': int(k), 'level': b.get('level'), 'owner': ctrl,
                                'modules': [m for m in (b.get('modules') or {}).values()] if isinstance(b.get('modules'), dict) else [],
-                               'buildings': [m for m in (b.get('buildings') or {}).values()] if isinstance(b.get('buildings'), dict) else []}
+                               'buildings': [m for m in (b.get('buildings') or {}).values()] if isinstance(b.get('buildings'), dict) else [],
+                               # minister 2663.07 (Tendor siege): the station's own health and the disabled flag (the station
+                               # ship's `disabled = yes`, the same flag our repair check reads). combat_assessment fog-filters them.
+                               'station_ship_id': int(b['station']) if str(b.get('station', '')).isdigit() else None,
+                               'station_fleet_id': int(st['fleet']) if str(st.get('fleet', '')).isdigit() else None,
+                               'station_disabled': st.get('disabled') == 'yes',
+                               'station_hp': _ship_hp(s, b.get('station')),
+                               'station_in_combat_with': [int(x['fleet']) for x in _as_list_any((stf.get('combat') or {}).get('in_combat_with'))
+                                                          if isinstance(x, dict) and str(x.get('fleet', '')).isdigit()
+                                                          and str(x['fleet']) != '4294967295']}
             if save_owner is not None and str(save_owner) != str(ctrl):
                 # wartime occupation: the save's owned_fleets keeps the de-jure owner (minister 2394.06)
                 out['starbase'].update({'save_owner': save_owner, 'occupied': True})
@@ -557,7 +574,7 @@ def system_defenses(s, sid: str, owner_hint: str | None = None) -> dict:
         oc = s.country_or_empty(o)
         for x in _as_list_any(((oc or {}).get('fleets_manager') or {}).get('owned_fleets')):
             fid = str(x.get('fleet')) if isinstance(x, dict) else None
-            f = F.get(fid) or {}
+            f = _fleet_entry(s, fid)
             if fid and fid not in station_fleets and f.get('ship_class') == 'shipclass_starbase' and _combat_fleet_system(s, fid) == sid:
                 ships += _fleet_ships(s, fid)
                 station_fleets.append(fid)
@@ -611,11 +628,11 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
             raise ValueError(f'舰队 {ofid} 不是我方舰队')
     F = s._section('fleet') or {}
     ships = [sh for ofid in ofids for sh in _fleet_ships(s, ofid)]
-    label = 'our ' + ' + '.join(render(F.get(ofid, {}).get('name')) or ofid for ofid in ofids)
+    label = 'our ' + ' + '.join(render(_fleet_entry(s, ofid).get('name')) or ofid for ofid in ofids)
     ours = group_profile(s, ships, label)
     ofid = ofids[0]
     out = {'snapshot_date': s.date, 'ours': {**_strip(ours), 'condition': _condition(ours), 'fleet_ids': [int(x) for x in ofids],
-                                             'stance': {int(x): F.get(x, {}).get('fleet_stance') or 'passive' for x in ofids},
+                                             'stance': {int(x): _fleet_entry(s, x).get('fleet_stance') or 'passive' for x in ofids},
                                              'commander': _commander(s, _fleet_ships(s, ofid))}}
     vis = _vision(s)
     enemy_groups = []
@@ -626,7 +643,7 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
         owner = _fleet_owner(s, efid)
         esys = _combat_fleet_system(s, efid)
         ok, why = _can_see_details(s, owner) if owner else (False, 'unknown owner')
-        f = F.get(efid) or {}
+        f = _fleet_entry(s, efid)
         base = {'fleet_id': int(efid), 'owner': owner, 'owner_name': render(s.country_or_empty(owner).get('name')) if owner else None,
                 'system': s._system_name(esys), 'ships': len(_fleet_ships(s, efid)), 'military_power': round(_f_float(f.get('military_power'))),
                 **(extra or {})}
@@ -684,6 +701,21 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
             for c in d.get('colonies') or []:
                 c.pop('army_types', None)
                 c['armies_note'] = 'counts visible in sight; types need intel'
+        sb = d.get('starbase')
+        if sb:
+            # Station health: like combat_log, visible while it fights one of our fleets (the battle shows its health bars)
+            # or with military intel >= 2; the disabled state shows on the map, so it stays whenever the system is in sight.
+            ours_set = {str(x.get('fleet')) for x in _as_list_any((s.country_or_empty(me).get('fleets_manager') or {}).get('owned_fleets'))
+                        if isinstance(x, dict)}
+            fighting_us = bool(ours_set & {str(x) for x in sb.get('station_in_combat_with') or []})
+            if str(owner) == me or ok or fighting_us:
+                sb['station_hp_visibility'] = 'ours' if str(owner) == me else ('in combat with our fleet' if fighting_us else why)
+                sb['station_fighting_our_fleets'] = fighting_us
+            else:
+                sb['station_hp'] = 'unknown'
+                sb['station_hp_visibility'] = f'not fighting our fleets and {why}'
+                sb.pop('station_in_combat_with', None)
+                unknown.append(f'starbase health of {d["system"]} ({why})')
         out['system_defenses'] = d
     if enemy_groups:
         merged = {'label': 'enemy', '_weapons': [], 'weapons_by_type': {}, 'shields': 0, 'armor': 0, 'hull': 0, 'evasion_avg': 0.0}
@@ -816,6 +848,18 @@ def hp_status(s, fid) -> dict | None:
             'armor': g['armor'], 'armor_max': g['armor_max'], 'shields': g['shields'], 'shields_max': g['shields_max']}
 
 
+def _ship_hp(s, ship_id) -> dict | None:
+    """hp_status for a single ship (a starbase's station): current / max and % of hull, armor, shields."""
+    if ship_id is None or not isinstance((s._section('ships') or {}).get(str(ship_id)), dict):
+        return None
+    g = group_profile(s, [str(ship_id)], str(ship_id))
+
+    def pct(cur, mx):
+        return round(100 * cur / mx) if mx else None
+    return {k: v for x in ('hull', 'armor', 'shields')
+            for k, v in ((x, g[x]), (x + '_max', g[x + '_max']), (x + '_pct', pct(g[x], g[x + '_max'])))}
+
+
 def hp_text(h: dict | None) -> str:
     if not h:
         return ''
@@ -830,7 +874,7 @@ def hp_visible(s, fid, our_fighting: set) -> bool:
     me = str(s.player_country_id())
     if owner == me:
         return True
-    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    f = _fleet_entry(s, fid)
     opp = {str(x.get('fleet')) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with')) if isinstance(x, dict)}
     if opp & our_fighting or str(fid) in {o for o in our_fighting}:
         return True
@@ -847,7 +891,7 @@ def _combat_log(ctx, fleet_id, max_age_s: float = 30) -> dict:
     fid = str(int(fleet_id))
     if _fleet_owner(s, fid) != str(s.player_country_id()):
         raise ValueError(f'舰队 {fid} 不是我方舰队')
-    f = (s._section('fleet') or {}).get(fid) or {}
+    f = _fleet_entry(s, fid)
     cs = (f.get('fleet_stats') or {}).get('combat_stats') or {}
     enemies = [{'index': i, 'fleet_id': e.get('fleet'), 'name': e.get('fleet_name'), 'country': e.get('country_name'),
                 'ship_sizes': dict(zip(_as_list_any(e.get('ship_size_key')), [int(x) for x in _as_list_any(e.get('ship_size_count'))])),

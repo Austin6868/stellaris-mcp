@@ -24,7 +24,8 @@ _LOT_UNITS_VERIFIED = {'minerals': 100, 'alloys': 25, 'consumer_goods': 50}
         '返回 units（实际成交单位数）、trade_cost / trade_gain（含 30% 手续费，卖出实得可能向下取整）和 trade_per_unit；价格随每次买卖浮动。'
         'Stockpile cap check: cap_check gives the receiving stock (trade for a sell, the resource for a buy), its estimated cap, '
         'the stock after the trade and the overflow the game would throw away; cap_warning when overflow > 0 (with '
-        'lots_that_fit). A real trade that overflows is refused unless allow_over_cap=true',
+        'lots_that_fit). A real trade that overflows is refused unless allow_over_cap=true. After a real trade cap_read_back '
+        'compares the gain with the trade; a short gain learns the real cap (cap_learned, cap_lost_warning)',
         params={'resource': 'minerals / food / energy / alloys / consumer_goods …',
                 'lots': '手数（1～1000）；1 lot = minerals 100 / alloys 25 / consumer_goods 50 units (energy / food 100 per notes, '
                         'others unverified: dry_run first and read units)',
@@ -44,10 +45,43 @@ def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False, 
     res = _market_trade(ctx, resource, lots, side, dry_run)
     if quote is None:
         check = _market_cap_guard(ctx, resource, side, int(lots), res)
-    res['cap_check'] = {k: v for k, v in check.items() if k != 'cap_warning'}
+    res['cap_check'] = {k: v for k, v in check.items() if k != 'cap_warning' and not k.startswith('_')}
     if check.get('cap_warning'):
         res['cap_warning'] = check['cap_warning'] + (' (traded anyway: allow_over_cap)' if not dry_run else '')
+    if not dry_run and res.get('ok') and check.get('_date') is not None and check.get('_estimate') is not None:
+        adds = res.get('trade_gain') if side == 'sell' else res.get('units')
+        if adds is not None and 'stock' in check:
+            # read back what the receiving stock really gained: less than the trade means a cap the estimate missed
+            res['post_check'] = {'check': 'market_cap', 'resource': check['receives'], 'stock_before': check['stock'],
+                                 'adds': float(adds), 'date_before': check['_date'], 'estimate': check['_estimate']}
     return res
+
+
+def market_cap_post_check(snap, resource: str, stock_before: float, adds: float, date_before, estimate: float) -> dict:
+    """After a real trade: did the receiving stock gain what the trade gave? Short by more than LEARNED_CAP_TOL in the same
+    game month with the stock still under the estimate = the stock hit a cap the estimate does not model; the stock after is
+    learned as the real cap (actions_alerts.learn_cap; stockpile_caps / the next trade use it). Minister 2637.10: consumer
+    goods sat at 44,857 under a 50,000 estimate, a 500-unit buy gained 143 - the real cap was 45,000."""
+    from . import actions_alerts, actions_economy
+    after = float(actions_economy.economy_state(snap)['stock'].get(resource, 0.0))
+    received = after - float(stock_before)
+    out = {'cap_read_back': {'resource': resource, 'stock_before': round(float(stock_before), 1), 'stock_after': round(after, 1),
+                             'received': round(received, 1), 'expected': round(float(adds), 1)}}
+    try:
+        same_month = actions_economy._month_index(snap.date) == actions_economy._month_index(date_before)
+    except (AttributeError, ValueError, TypeError):
+        same_month = False
+    if not same_month:
+        out['cap_read_back']['note'] = 'a month passed during the trade: gain not judged'
+        return out
+    lost = float(adds) - received
+    if lost > actions_alerts.LEARNED_CAP_TOL and after < float(estimate) - CAP_OVERFLOW_TOL:
+        rec = actions_alerts.learn_cap(resource, after, snap.date, estimate)
+        out['cap_learned'] = rec
+        out['cap_lost_warning'] = (f'{resource} gained {received:.0f} of {adds:.0f}: ~{lost:.0f} lost at a real cap of {after:.0f} '
+                                   f'(the estimate said {estimate:.0f}). Learned: stockpile_caps and the next trade use '
+                                   f'{after:.0f} until the stock passes it')
+    return out
 
 
 CAP_OVERFLOW_TOL = 0.5
@@ -87,13 +121,19 @@ def _market_cap_guard(ctx, resource: str, side: str, lots: int, quote: dict) -> 
     from . import actions_alerts
     recv = 'trade' if side == 'sell' else str(resource)
     try:
-        caps = actions_alerts.cap_estimates(ctx.snapshot(60))
+        s = ctx.snapshot(60)
+        caps = actions_alerts.cap_estimates(s)
     except Exception as e:  # noqa: BLE001
         return {'receives': recv, 'note': f'cap not checked: {type(e).__name__}: {e}'}
     if recv not in caps:
         return {'receives': recv, 'note': f'no stockpile cap known for {recv}'}
     stock, cap = caps[recv]
-    return market_cap_check(resource, side, lots, quote, stock, cap)
+    out = market_cap_check(resource, side, lots, quote, stock, cap)
+    try:  # internal: for the read-back after a real trade (stripped from cap_check)
+        out['_date'], out['_estimate'] = s.date, float(actions_alerts._resource_caps(s)[recv])
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def _market_trade(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False) -> dict:

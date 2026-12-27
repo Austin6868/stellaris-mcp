@@ -394,19 +394,104 @@ def capped_resources(s, st=None) -> list:
 CAP_STALL_SHARE = 0.8  # a stock that stopped rising above this share of the estimate is taken as capped (cap unmodelled)
 
 
+CAP_PRIOR_MAX_MONTHS = 3  # a ledger record older than this says nothing about a stall now (2637.10: the newest was 2586.11)
+
+
 def _prior_stock_record(s, ledger):
-    """Newest stock-ledger record at least one month before the snapshot, or None (no ledger / a load to an earlier date)."""
+    """Newest stock-ledger record 1 to CAP_PRIOR_MAX_MONTHS months before the snapshot, or None (no ledger, a load to an
+    earlier date, or only old records: a 50-year-old stock is no 'before')."""
     try:
         now = actions_economy._month_index(s.date)
     except (AttributeError, ValueError, TypeError):
         return None
     for rec in reversed(ledger or []):
         try:
-            if 1 <= now - actions_economy._month_index(rec['date']):
-                return rec
+            age = now - actions_economy._month_index(rec['date'])
         except (KeyError, ValueError, TypeError):
             continue
+        if 1 <= age:
+            return rec if age <= CAP_PRIOR_MAX_MONTHS else None
     return None
+
+
+def ledger_for_caps(s, ledger=None) -> list:
+    """The stock ledger, with a record for this month written first when it has none (stockpile_caps runs every tick; the
+    ledger was only written by game_alerts, which the tick stopped calling - minister 2637.10: no record since 2586.11, so
+    the stall check had no 'before' and a 45,000 consumer-goods cap read as the 50,000 estimate)."""
+    if ledger is None:
+        ledger = actions_economy._load_ledger()
+    try:
+        now = actions_economy._month_index(s.date)
+        newest = actions_economy._month_index(ledger[-1]['date']) if ledger else None
+    except (AttributeError, KeyError, ValueError, TypeError):
+        return ledger
+    if newest != now:
+        try:
+            return actions_economy.record_stock_ledger(s)
+        except Exception:  # noqa: BLE001 - a record is a convenience, never fail the cap read on it
+            return ledger
+    return ledger
+
+
+# Caps learned from a market trade that delivered less than it should (market post-check): {resource: {cap, date, estimate}}.
+LEARNED_CAPS = actions_economy.STOCK_LEDGER.parent / 'learned_caps.json'
+LEARNED_CAP_TOL = 1.0  # units: a trade gain short by more than this went over the real cap (sell gains round down)
+
+
+def _load_learned_caps() -> dict:
+    try:
+        d = json.loads(LEARNED_CAPS.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _save_learned_caps(d: dict) -> None:
+    try:
+        LEARNED_CAPS.parent.mkdir(parents=True, exist_ok=True)
+        LEARNED_CAPS.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def learn_cap(resource: str, cap: float, date, estimate: float) -> dict:
+    """Record the real cap of `resource` (the stock after a trade that came up short) against today's estimate."""
+    d = _load_learned_caps()
+    rec = {'cap': round(float(cap), 1), 'date': str(date), 'estimate': round(float(estimate), 1)}
+    d[str(resource)] = rec
+    _save_learned_caps(d)
+    return rec
+
+
+def _learned_cap(rec, estimate: float, have: float, date) -> float | None:
+    """A learned cap still valid now: learned against the same estimate (a new cap source re-estimates it), not dated after
+    the snapshot (a load to an earlier save), below the estimate, and not passed by the stock (then the real cap rose)."""
+    try:
+        cap, est = float(rec['cap']), float(rec['estimate'])
+        if date is not None and _days(rec['date']) > _days(date):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    if abs(est - estimate) > 0.5 or cap >= estimate or have > cap + LEARNED_CAP_TOL:
+        return None
+    return cap
+
+
+def learned_caps_now(s, base: dict | None = None, st=None) -> dict:
+    """{resource: learned cap} valid for this snapshot (see _learned_cap)."""
+    d = _load_learned_caps()
+    if not d:
+        return {}
+    base = _resource_caps(s) if base is None else base
+    if st is None:
+        st = actions_economy.economy_state(s)
+    out = {}
+    for r, rec in d.items():
+        if r in base:
+            cap = _learned_cap(rec, base[r], _f_float(st['stock'].get(r, 0.0)), getattr(s, 'date', None))
+            if cap is not None:
+                out[r] = cap
+    return out
 
 
 def _effective_cap(have: float, cap: float, before) -> float:
@@ -429,27 +514,33 @@ def cap_estimates(s, st=None, ledger=None) -> dict:
         ledger = actions_economy._load_ledger()
     prior = _prior_stock_record(s, ledger)
     prior_stock = (prior or {}).get('stock') if isinstance((prior or {}).get('stock'), dict) else None
+    base = _resource_caps(s)
+    learned = learned_caps_now(s, base, st)
     out = {}
-    for r, cap in _resource_caps(s).items():
+    for r, cap in base.items():
         if cap <= 0:
             continue
         have = _f_float(st['stock'].get(r, 0.0))
         before = None if prior_stock is None or r not in prior_stock else _f_float(prior_stock[r])
-        out[r] = (have, _effective_cap(have, cap, before))
+        eff = _effective_cap(have, cap, before)
+        out[r] = (have, min(eff, learned[r]) if r in learned else eff)
     return out
 
 
 CAP_NEAR_SHARE = 0.9  # stockpile_caps 'near_cap': stocks at or above this share of the cap (tick STOCK CAPS line)
 
 
-def near_caps(caps: dict) -> list:
+def near_caps(caps: dict, learned: dict | None = None) -> list:
     """[{resource, stock, cap_estimate, share, capped}] for stocks at >= CAP_NEAR_SHARE of their cap, whatever the net
     (minister 2525.09: trade sat at 70000/70000 and a 9,354-trade sale was wasted; the tick showed no cap for trade)."""
     rows = []
     for r, (have, cap) in sorted(caps.items()):
         if cap > 0 and have >= CAP_NEAR_SHARE * cap:
-            rows.append({'resource': r, 'stock': round(have), 'cap_estimate': round(cap), 'share': round(have / cap, 3),
-                         'capped': have >= cap - 0.5})
+            row = {'resource': r, 'stock': round(have), 'cap_estimate': round(cap), 'share': round(have / cap, 3),
+                   'capped': have >= cap - 0.5}
+            if r in (learned or {}) and abs(learned[r] - cap) < 0.5:
+                row['cap_source'] = 'learned'
+            rows.append(row)
     return sorted(rows, key=lambda x: -x['share'])
 
 
@@ -481,11 +572,14 @@ def cap_forecast(s, st=None, ledger=None) -> list:
 def _stockpile_caps(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
     st = actions_economy.economy_state(s)
-    ledger = actions_economy._load_ledger()
+    ledger = ledger_for_caps(s)
     rows = sorted(cap_forecast(s, st, ledger), key=lambda x: x['months_to_cap'])
-    return {'snapshot_date': s.date, 'resources': rows, 'near_cap': near_caps(cap_estimates(s, st, ledger)),
+    return {'snapshot_date': s.date, 'resources': rows,
+            'near_cap': near_caps(cap_estimates(s, st, ledger), learned_caps_now(s, None, st)),
             'note': 'caps are estimates; at_cap = stock at / over the estimate, or stopped rising since last month '
-                    '(stock ledger) above 80% of it or on a round 5000 - then the stock is taken as the real cap. '
+                    '(stock ledger, written here once a month) above 80% of it or on a round 5000 - then the stock is taken '
+                    'as the real cap. A market trade that delivered less than it should teaches the real cap '
+                    "(cap_source 'learned', kept until the stock passes it or the estimate changes). "
                     f'near_cap = every stock at >= {CAP_NEAR_SHARE:.0%} of its cap whatever the net: a one-off market trade '
                     'into a capped stock is lost (market checks it)'}
 

@@ -727,7 +727,8 @@ def _append_lost_orders(before_ids, after_snap, fleet_id) -> str | None:
 
 
 _POST_CHECKS = {'move': ('actions_fleets', 'move_post_check'), 'refit_cancel': ('actions_war', 'refit_cancel_post_check'),
-                'claim_spent': ('actions_war', 'claim_spent_post_check')}
+                'claim_spent': ('actions_war', 'claim_spent_post_check'),
+                'market_cap': ('actions_market', 'market_cap_post_check')}
 
 
 def _apply_post_check(ctx, res, snap=None) -> bool:

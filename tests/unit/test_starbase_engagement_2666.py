@@ -95,3 +95,42 @@ def test_out_of_range_and_no_base_here():
     assert any('beyond its longest weapon range 120.0' in v for v in r['systems'][0]['verdict'])
     r = actions_combat._starbase_engagement(_Ctx(snap()), system_id=12)
     assert r['systems'] == [] and 'system 12' in r['note']
+
+
+def test_a_move_order_that_left_the_position_unchanged_is_flagged():
+    """Minister 2666.07: 3rd Fleet sent to body 5892 on 06.02 showed orbit null and the same 37.3 distance on 07.01."""
+    s = snap(date='2666.06.02')
+    f7 = s._section('fleet')['7']
+    f7['movement_manager'].update(state='move_idle', orbit={'orbitable': {'planet': ORBIT}}, path={'date': '2666.05.20'})
+    f7['current_order'] = {'aggressive_stance_fleet_order': {'target': '4294967295',
+                                                              'return_coordinate': {'target': {'type': '2', 'id': ORBIT}}}}
+    f7['order_id'] = '33'
+    r = actions_combat._starbase_engagement(_Ctx(s))
+    f = r['systems'][0]['fleets'][0]
+    assert f['movement'] == {'state': 'move_idle', 'path_date': '2666.05.20', 'current_order': 'aggressive_stance_fleet_order',
+                             'order_target': None, 'returns_to': 'planet 5890', 'order_id': 33}
+    assert 'movement_since_last_call' not in f
+    s2 = snap(date='2666.07.01')
+    g7 = s2._section('fleet')['7']
+    g7['movement_manager'].update(state='move_idle')
+    g7['order_id'] = '35'
+    r = actions_combat._starbase_engagement(_Ctx(s2))
+    f = r['systems'][0]['fleets'][0]
+    assert f['movement_since_last_call'] == {'since': '2666.06.02', 'moved': 0.0, 'orbit_before': ORBIT, 'orbit_now': None,
+                                             'orders_given': 2}
+    assert any('NOT MOVED - 2 order(s) given since 2666.06.02' in v for v in r['systems'][0]['verdict'])
+    # a fleet that did move is not flagged
+    s3 = snap(date='2666.08.01')
+    s3._section('fleet')['7']['movement_manager']['coordinate']['x'] = 30
+    s3._section('fleet')['7']['order_id'] = '36'
+    r = actions_combat._starbase_engagement(_Ctx(s3))
+    assert r['systems'][0]['fleets'][0]['movement_since_last_call']['moved'] == 20.0
+    assert not any('NOT MOVED' in v for v in r['systems'][0]['verdict'])
+
+
+def test_history_written_before_movement_tracking_still_reads(tmp_path):
+    import json
+    (tmp_path / 'eng.json').write_text(json.dumps({'7': [['2666.06.01', 100]]}), encoding='utf-8')
+    r = actions_combat._starbase_engagement(_Ctx(snap(date='2666.06.02', targets=(('7584', 100),))))
+    f = r['systems'][0]['fleets'][0]
+    assert f['shots_since_last_call'] == {'since': '2666.06.01', 'shots': 0} and 'movement_since_last_call' not in f

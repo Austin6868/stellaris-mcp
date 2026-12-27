@@ -969,7 +969,8 @@ def _engagement_history_path():
 
 
 def _engagement_history(update: dict | None = None) -> dict:
-    """{fleet id: [[date, shots_fired total], ...]}; with update {fleet id: (date, shots)} append and write back."""
+    """{fleet id: [[date, shots_fired total, x, y, orbit planet, order_id], ...]} (entries written before 2666.07 hold only date
+    and shots); with update {fleet id: (date, shots, x, y, orbit, order_id)} append and write back."""
     import json
     p = _engagement_history_path()
     try:
@@ -978,9 +979,10 @@ def _engagement_history(update: dict | None = None) -> dict:
     except Exception:  # noqa: BLE001
         h = {}
     if update:
-        for fid, (date, shots) in update.items():
-            lst = [x for x in h.get(str(fid)) or [] if isinstance(x, list) and len(x) == 2 and x[0] != date]
-            lst.append([date, shots])
+        for fid, entry in update.items():
+            date = entry[0]
+            lst = [x for x in h.get(str(fid)) or [] if isinstance(x, list) and len(x) >= 2 and x[0] != date]
+            lst.append(list(entry))
             h[str(fid)] = lst[-ENGAGEMENT_HISTORY_KEEP:]
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -996,6 +998,54 @@ def _coord_xy(f):
         return float(c['x']), float(c['y'])
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def _combat_xy(f):
+    """fleet.combat.coordinate - a second position the save keeps per fleet. Dump 2666.06.02: our three fleets and the citadel
+    all sat within 0.2 of each other here while movement_manager.coordinate put them 14-98 apart; which one weapon range is
+    measured against is TODO(RE)."""
+    c = ((f or {}).get('combat') or {}).get('coordinate') or {}
+    try:
+        return float(c['x']), float(c['y'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def fleet_movement(f) -> dict:
+    """Own fleet's movement facts from the save: movement_manager.state (move_idle / moving ...), the date its path was last
+    computed, the current order's kind and target (4294967295 = none), and order_id (the game raises it with every order)."""
+    mm = (f or {}).get('movement_manager') or {}
+    co = (f or {}).get('current_order')
+    kind, tgt, ret = None, None, None
+    if isinstance(co, dict) and co:
+        kind = next(iter(co))
+        body = co.get(kind)
+        t = body.get('target') if isinstance(body, dict) else None
+        tgt = None if t in (None, NO_TARGET_ID) or isinstance(t, dict) else str(t)
+        rc = body.get('return_coordinate') if isinstance(body, dict) else None
+        rt = (rc.get('target') or {}) if isinstance(rc, dict) else {}
+        if isinstance(rt, dict) and rt.get('id') not in (None, NO_TARGET_ID):
+            ret = f"{'planet' if str(rt.get('type')) == '2' else 'object'} {rt.get('id')}"
+    try:
+        oid = int((f or {}).get('order_id'))
+    except (TypeError, ValueError):
+        oid = None
+    return {'state': mm.get('state'), 'path_date': (mm.get('path') or {}).get('date') if isinstance(mm.get('path'), dict)
+            else None, 'current_order': kind, 'order_target': tgt, 'returns_to': ret, 'order_id': oid}
+
+
+def movement_since(prev, pos, orbit, order_id, date) -> dict | None:
+    """Compare a history entry [date, shots, x, y, orbit, order_id] with now (minister 2666.07: 3rd Fleet ordered to another
+    body on 06.02 showed orbit null and the same distance on 07.01 - did it move at all?)."""
+    if not prev or len(prev) < 6:
+        return None
+    out = {'since': prev[0]}
+    if pos and prev[2] is not None and prev[3] is not None:
+        out['moved'] = round(math.dist(pos, (float(prev[2]), float(prev[3]))), 1)
+    out['orbit_before'], out['orbit_now'] = prev[4], orbit
+    if order_id is not None and prev[5] is not None:
+        out['orders_given'] = max(0, order_id - int(prev[5]))
+    return out
 
 
 def fleet_weapon_targets(s, fid, station_ships: set, sid: str) -> dict:
@@ -1048,7 +1098,9 @@ def _fleet_weapon_ranges(s, fid):
         'distance to the station vs our weapon ranges, in combat or not, last ship combat, what our weapons aim at (station / '
         'hostile ship here / ship elsewhere / destroyed ship / none: the game keeps each weapon\'s last target) and shots fired '
         'since the previous call of this action (the save\'s cumulative shots_fired; call again a few days later). Verdict lines '
-        'name the likely stall. Distance and range units are assumed equal (TODO(RE))',
+        'name the likely stall, including NOT MOVED (orders given since the previous call, position unchanged). '
+        'distance_to_station uses the map position, combat_distance_to_station the fleet\'s combat position; which one '
+        'weapon range is measured against, and whether the units equal weapon range, is TODO(RE)',
         params={'system_id': 'optional: only this system (default: every system where a warfleet of ours sits beside one)',
                 'max_age_s': 'snapshot max age in seconds, default 60'})
 def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
@@ -1090,11 +1142,16 @@ def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
             f = F[fid]
             pos = _coord_xy(f)
             dist = round(math.dist(pos, spos), 1) if pos and spos else None
+            cpos, cspos = _combat_xy(f), _combat_xy(sf)
+            cdist = round(math.dist(cpos, cspos), 1) if cpos and cspos else None
             lo, hi = _fleet_weapon_ranges(s, fid)
             tg = fleet_weapon_targets(s, fid, station_ships, sid)
             prev = next((x for x in reversed(hist.get(fid) or []) if x[0] != s.date), None)
+            mv = fleet_movement(f)
+            orbit = _fleet_orbit_planet(f)
             fr = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'stance': f.get('fleet_stance') or 'passive',
-                  'orbit_planet': _fleet_orbit_planet(f), 'distance_to_station': dist,
+                  'orbit_planet': orbit, 'distance_to_station': dist, 'combat_distance_to_station': cdist,
+                  'movement': mv,
                   'weapon_range_min': lo, 'weapon_range_max': hi,
                   'in_combat_with_station': fid in in_combat_with or any(
                       str(x.get('fleet')) == str(sb['fleet_id']) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with'))
@@ -1102,7 +1159,11 @@ def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
                   'last_ship_combat': ships_last_combat(s, fid), 'weapon_targets': tg}
             if prev:
                 fr['shots_since_last_call'] = {'since': prev[0], 'shots': tg['shots_fired_total'] - int(prev[1])}
-            upd[fid] = (s.date, tg['shots_fired_total'])
+            ms = movement_since(prev, pos, orbit, mv['order_id'], s.date)
+            if ms:
+                fr['movement_since_last_call'] = ms
+            upd[fid] = (s.date, tg['shots_fired_total'], pos[0] if pos else None, pos[1] if pos else None, orbit,
+                        mv['order_id'])
             row['fleets'].append(fr)
             w = tg['weapons']
             stale = tg['at_gone_ship'] + tg['at_ship_elsewhere']
@@ -1116,6 +1177,16 @@ def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
                                       f"still hold stale targets")
             if dist is not None and hi and dist > hi:
                 row['verdict'].append(f"{fr['name']} ({fid}): {dist} from the station, beyond its longest weapon range {hi}")
+            if ms and ms.get('orders_given') and ms.get('moved') == 0:
+                row['verdict'].append(
+                    f"{fr['name']} ({fid}): NOT MOVED - {ms['orders_given']} order(s) given since {ms['since']} but its "
+                    f"position is unchanged (orbit {ms['orbit_before']} -> {ms['orbit_now']}; now {mv['state']}, "
+                    f"{mv['current_order']}"
+                    + (f", returns to {mv['returns_to']}" if mv['returns_to'] else '')
+                    + ") - the move did not happen, or the fleet went and came back (not verified which)")
+            elif ms and ms.get('moved') == 0 and ms['orbit_before'] != ms['orbit_now']:
+                row['verdict'].append(f"{fr['name']} ({fid}): orbit {ms['orbit_before']} -> {ms['orbit_now']} but its "
+                                      f"position is unchanged since {ms['since']}: it has not moved yet")
             sl = fr.get('shots_since_last_call')
             if sl and sl['shots'] == 0:
                 row['verdict'].append(f"{fr['name']} ({fid}): fired no shot since {sl['since']}")

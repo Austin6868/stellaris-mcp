@@ -3927,3 +3927,11 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   `{fleet: [], date: 0.01.01}`. A ship has `last_damage` (the date it last took damage) and per-weapon `shots_fired`
   only. So starbase_engagement's shots delta is the only own-side evidence of firing. The station's own
   `last_damage` / hp are enemy data and stay behind the fog rule (hp only while it fights us or with intel >= 2).
+- 2026-12-27 (minister 2666.07, dump 2666.08.01, read with fog=False for RE only): a fleet keeps `current_order` (our
+  warfleets: `aggressive_stance_fleet_order {target 4294967295 return_coordinate {target {type 2 id <planet>}}}` - the
+  stance order targets nothing and returns to the body it was parked at) and an `order_id` that increments with each
+  order given. `movement_manager {state path.date coordinate}` is the map position; `combat.coordinate` is a second
+  per-fleet position (our three fleets and the citadel were within 0.2 of each other there while the map positions were
+  14-98 apart); which one weapon range uses is TODO(RE). starbase_engagement now stores position / orbit / order_id per
+  call and says NOT MOVED when order_id rose but the position stayed (cannot tell "never moved" from "went and came back").
+  attack_fleet on a starbase: game refuses follow/attack with no reason text (dry runs 2665.08, 2666.07; verified).

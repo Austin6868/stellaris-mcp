@@ -1030,12 +1030,13 @@ def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run:
                 # minister 2665.08: aggressive fleets sat for months in Gozam beside a hostile citadel and never fought it
                 orb = ((t.get('movement_manager') or {}).get('orbit') or {})
                 opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
-                tgt = f'planet_id:{opid}（基地环绕的天体）' if opid is not None else '基地所在位置'
-                out['why'] = (f'目标是恒星基地：不能跟随攻击。舰队进了星系并不一定会开打（2665.08：激进姿态舰队在敌方要塞旁停了几个月没交战），'
-                              f'可试 move_fleet {{fleet_id, {tgt}}} 把舰队开到基地环绕的天体（2665.12 一次在移动途中开战，'
-                              f'2666.03 再试无效：不可靠，未验证），停稳后也会不再开火（2666.02）；'
-                              f'run_action starbase_engagement 看我方武器瞄准什么、有没有开火（2666.04 存档：武器卡在已毁或别处的旧目标上）；'
-                              f'war_map 的 HOSTILE STARBASE NOT ENGAGED 会提醒')
+                tgt = f'planet_id:{opid} (the body the station orbits)' if opid is not None else 'the station position'
+                out['why'] = (f'the target is a starbase: the game refuses follow/attack orders on starbases (dry runs '
+                              f'2665.08 and 2666.07), so this order can never work. A fleet in the system does not '
+                              f'reliably fight it either (2665.08: aggressive fleets sat for months beside a hostile '
+                              f'citadel). Try move_fleet {{fleet_id, {tgt}}} (combat started once on the way, 2665.12; '
+                              f'did nothing in 2666.03 - not reliable), then run_action starbase_engagement twice a few '
+                              f'days apart: weapon targets, shots fired, NOT MOVED')
             else:
                 loc = ((t.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
                 if loc is None or str(loc) not in _visible_systems(s, 1):

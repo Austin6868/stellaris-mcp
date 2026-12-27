@@ -3889,3 +3889,10 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - TODO(RE): why an idle aggressive fleet does not open combat with a lone hostile starbase, and whether move_fleet
   onto the station's orbit planet does. war_map's ALERT HOSTILE STARBASE NOT ENGAGED (>= 10 days, re-alert every 30)
   suggests that move as untested. The attack_fleet starbase hint no longer claims "auto-engages at war".
+- Verified in game (minister, 2665.12 to 2666.01): move_fleet {planet_id:5890} (the star the citadel orbits) on 2nd
+  Fleet, already in Gozam with aggressive stance, started combat. Its orders became aggressive_stance_fleet_order with
+  sub-order orbit_planet_order on target 5890, and it was still moving inside the system (arrives 01.03) when combat_log
+  showed last_combat_date 2665.12.30, armor at 71%. The 10.22 fight also came right after an in-system move between
+  orbits. Working rule: a fleet that has parked does not open fire on a lone starbase; moving it toward the station's
+  orbit body does. The alert and the hint now give this as the order. The cause is still TODO(RE); the idea that it is
+  engagement range measured from where the fleet parked is a guess.

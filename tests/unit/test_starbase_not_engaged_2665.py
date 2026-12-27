@@ -2,7 +2,7 @@
 it, combat_log said last_combat_date 0.01.01, and attack_fleet's starbase hint promised move_fleet would auto-engage.
 1) combat_log takes last_combat_date from the ships' last_combat_activity (fleet_stats.combat_stats.date reads 0.01.01).
 2) war_map ALERT HOSTILE STARBASE NOT ENGAGED: our warfleet idle >= N days in a system with a hostile, non-disabled armed
-   starbase, suggesting move_fleet onto the body the station orbits (untested)."""
+   starbase, suggesting move_fleet onto the body the station orbits (verified by the minister 2665.12)."""
 from types import SimpleNamespace
 
 import pytest
@@ -53,7 +53,8 @@ def test_idle_fleet_beside_a_hostile_starbase_alerts_with_the_orbit_move():
     out, mem = run(snap(ship_combat='2665.08.06'), [warfleet()])
     a = [x for x in out['alerts'] if 'HOSTILE STARBASE NOT ENGAGED' in x]
     assert len(a) == 1
-    assert f'planet_id:{ORBIT}' in a[0] and 'NEX' in a[0] and '25 days' in a[0] and 'untested' in a[0]
+    assert f'planet_id:{ORBIT}' in a[0] and 'NEX' in a[0] and '25 days' in a[0] and 'verified 2665.12' in a[0]
+    assert 'untested' not in a[0]
     assert mem['starbase_idle_alerted'] == {'7@554': '2665.09.01'}
 
 

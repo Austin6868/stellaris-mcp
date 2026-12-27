@@ -1032,7 +1032,8 @@ def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run:
                 opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
                 tgt = f'planet_id:{opid}（基地环绕的天体）' if opid is not None else '基地所在位置'
                 out['why'] = (f'目标是恒星基地：不能跟随攻击。舰队进了星系并不一定会开打（2665.08：激进姿态舰队在敌方要塞旁停了几个月没交战），'
-                              f'试 move_fleet {{fleet_id, {tgt}}}，未验证，几天后用 combat_log / combat_assessment 看有没有打起来')
+                              f'用 move_fleet {{fleet_id, {tgt}}} 把舰队开到基地环绕的天体，靠近时就开打（2665.12 实测：在星系内移动途中开战）；'
+                              f'几天后用 combat_log / combat_assessment 确认')
             else:
                 loc = ((t.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
                 if loc is None or str(loc) not in _visible_systems(s, 1):
@@ -5009,7 +5010,9 @@ def _war_map_starbase_not_engaged(s, out, new_mem, mem, mine, name):
     (_hostile_starbases: visible, controller hostile to us), for >= WAR_MAP_STARBASE_IDLE_DAYS counted from the later of
     the day war_map first saw it in the system (memory pos_since) and its ships' last_combat_activity. Alerted again
     after WAR_MAP_STARBASE_IDLE_REALERT_DAYS (memory starbase_idle_alerted). Why an aggressive fleet does not engage a
-    lone starbase is not known (TODO(RE)); the suggested move onto the station's orbit is untested."""
+    lone starbase it sits beside is not known (TODO(RE), probably weapon range from where it parked). The suggested move
+    onto the station's orbit body works (minister 2665.12: 2nd Fleet ordered to planet 5890 fought the citadel on the way,
+    while still moving inside the system; 10.22 combat likewise came right after an in-system move between orbits)."""
     from . import actions_combat
     old = dict(mem.get('starbase_idle_alerted') or {})
     keep = {}
@@ -5049,7 +5052,8 @@ def _war_map_starbase_not_engaged(s, out, new_mem, mem, mine, name):
             f"ALERT HOSTILE STARBASE NOT ENGAGED {m['id']} {m['name']} at {name(sid)}: {b['country']} starbase "
             f"{b['fleet_id']} ({b.get('level') or '?'}, power {b['power']}) is here and not disabled, no combat for "
             f"{today - _date_days(ref)} days (in system since {since or '?'}, last ship combat {last or 'none'}); an aggressive "
-            f"stance alone does not start this fight - try {move}, untested: check combat_assessment / combat_log after a few days")
+            f"stance alone does not start this fight - order {move}: the fight starts as the fleet closes on the station "
+            f"(verified 2665.12); check combat_assessment / combat_log after a few days")
     new_mem['starbase_idle_alerted'] = keep
 
 

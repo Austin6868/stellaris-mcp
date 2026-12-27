@@ -2555,6 +2555,10 @@ def invasion_targets(s) -> list:
                'in_orbit_not_bombarding': [int(x) for x in in_orbit_only.get(pid, [])],
                'change_since_last': {'from': prev[0], 'armies': n - prev[1], 'hp': round(hp - prev[2])} if prev else None,
                'trend_hp_per_year': round(slope) if slope is not None else None, 'history_since': first[0]}
+        from . import actions_war
+        held = actions_war.third_party_controller(s, pid)  # Gozam II 2666.12: an ally held it; we landed 21 armies for nothing
+        if held:
+            row['held_by_third_party'] = held
         h = heading.get(sysid)
         if h:
             ahead = (_days(h['eta']) - _days(s.date)) / 360 if h['eta'] else None
@@ -2574,6 +2578,8 @@ def invasion_text(s) -> str:
     lines = ['  入侵目标守军（只算视野内；轰炸 = 我方军舰有对该星球的 orbit_planet_order，只停在轨道不算）：']
     for r in rows:
         bits = [f"{r['planet']}({r['planet_id']}) 守军 {r['defenders']} 支 {r['hp']} HP"]
+        if r.get('held_by_third_party'):
+            bits.append('HELD BY THIRD PARTY: ' + r['held_by_third_party']['text'])
         if r['bombarded_by']:
             bits.append('被我方轰炸中')
         if r.get('in_orbit_not_bombarding'):

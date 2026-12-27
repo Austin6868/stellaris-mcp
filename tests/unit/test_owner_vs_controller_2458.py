@@ -64,6 +64,7 @@ def test_list_invasion_targets_names_the_occupier_of_the_system(monkeypatch):
     monkeypatch.setattr(actions_war, '_system_owners', lambda s: {'2': '12', '310': '12'})
     monkeypatch.setattr(actions_war, '_system_controllers', lambda s: {'2': '0', '310': '12'})
     monkeypatch.setattr(actions_war, 'third_party_armies', lambda s, pid: [])
+    monkeypatch.setattr(actions_war, 'third_party_controller', lambda s, pid: None)
     monkeypatch.setattr('stellaris_mcp.localisation.render', lambda n: n)
     rows = {r['planet_id']: r for r in actions_war._list_invasion_targets(_InvCtx(_InvSnap()))['targets']}
     assert rows[63]['system_owner'] == 'CoM' and rows[63]['system_controller'] == 'UNE'

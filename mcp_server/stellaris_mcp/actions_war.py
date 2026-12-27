@@ -1525,6 +1525,9 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
             if tp:
                 row['third_party'] = tp
                 row['warning'] = third_party_warning(s, pid, tp)
+            held = third_party_controller(s, pid)
+            if held:
+                row['held_by_third_party'] = held  # land_armies refuses it without force (Gozam II 2666.12)
         if transport is not None:
             r = pipe.request('fleet_land', fleet_id=int(transport), target_id=int(col), dry_run=True)
             row['can_land_now'] = bool(r.get('game_ok'))
@@ -1560,7 +1563,8 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
         params={'fleet_id': '我方运兵舰队 ID（装着陆军的 shipclass_transport 舰队）', 'planet_id': '目标星球 ID（有殖民地的）',
                 'append': '追加到指令队列（先飞过去再登陆），默认 false', 'dry_run': '只校验，默认 false',
                 'force': 'land even when the route-danger check refuses (hostile fleets in / next to the route or the target '
-                         'system, enemy-held systems on the way, no escort), default false'})
+                         'system, enemy-held systems on the way, no escort) or the planet is held by a country not at war '
+                         'with us (an ally that occupied it first), default false'})
 def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool = False, force: bool = False) -> dict:
     s = ctx.snapshot(120)
     own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id())}
@@ -1584,6 +1588,12 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
         return dict(route_danger_refusal(danger), dry_run=bool(dry_run))
     if danger:
         warnings.append('force=true over route danger: ' + route_danger_text(danger))
+    held = third_party_controller(s, planet_id)  # minister 2666.12: Gozam II held by an ally, warned only after the landing
+    if held and not force:
+        return {'ok': False, 'refused_by_tool': True, 'held_by_third_party': held, 'output': 'refused: ' + held['text'],
+                'dry_run': bool(dry_run)}
+    if held:
+        warnings.append('force=true over a third-party holder: ' + held['text'])
     hz = _enemy_warfleets(s, {sysid})
     if hz:
         me = str(s.player_country_id())
@@ -2792,6 +2802,44 @@ def third_party_warning(s, planet_id, rows=None) -> str | None:
                         'if they land too, the planet can go to them instead of us') + ')')
     return (f"third-party armies at {render(pl.get('name')) or planet_id}: " + '; '.join(parts)
             + ' - Micaw 2348.05: our invasion won and the League of Tendor got the planet')
+
+
+def third_party_controller(s, planet_id) -> dict | None:
+    """The planet is held (controller) by a country that is neither us nor at war with us - an ally / co-belligerent that
+    occupied it first, or a neutral. Landing there does not take it: our armies have nobody to fight and the occupier keeps
+    it (minister 2666.12: 21 armies landed on Gozam II, 0 defenders, the League of Tendor held it with 5 armies; only
+    ground_combat said so, after the landing). Fog of war: None unless the planet's system is in our vision.
+    {controller_id, controller, owner_id, at_war_with_owner, text} or None."""
+    from . import actions_combat
+    from .localisation import render
+    pl = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
+    if not isinstance(pl, dict) or pl.get('controller') is None:
+        return None
+    me, ctrl, owner = str(s.player_country_id()), str(pl.get('controller')), str(pl.get('owner'))
+    war = actions_fleets._at_war_with(s)
+    if ctrl in (me, 'None') or ctrl in war:
+        return None
+    if str((pl.get('coordinate') or {}).get('origin')) not in actions_combat._vision(s):
+        return None
+    names = s.countries()
+    cname = render((names.get(ctrl) or {}).get('name')) or ctrl
+    their_war = set()  # is the holder at war with the planet's owner (co-belligerent / own war) - from the war section
+    for w in (s._section('war') or {}).values():
+        if not isinstance(w, dict):
+            continue
+        att = {str(a.get('country')) for a in _as_list_any(w.get('attackers')) if isinstance(a, dict)}
+        dfn = {str(a.get('country')) for a in _as_list_any(w.get('defenders')) if isinstance(a, dict)}
+        if ctrl in att:
+            their_war |= dfn
+        elif ctrl in dfn:
+            their_war |= att
+    pname = render(pl.get('name')) or str(planet_id)
+    text = (f"{pname} is held by {cname} (controller), who is not at war with us"
+            + (' (they occupied it in their own war with its owner)' if owner in their_war and ctrl != owner else '')
+            + ': landing our armies does not take it - nobody to fight, the holder keeps it (Gozam II 2666.12). '
+              'Pick another target, or force=true to land anyway')
+    return {'controller_id': int(ctrl) if ctrl.isdigit() else ctrl, 'controller': cname,
+            'owner_id': int(owner) if owner.isdigit() else owner, 'at_war_with_owner': owner in their_war, 'text': text}
 
 
 INVASION_SHOW_DAYS = 30  # an outcome stays in ground_combat / game_alerts this long after the fight ended

@@ -1170,7 +1170,9 @@ def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
                     f"position is unchanged (orbit {ms['orbit_before']} -> {ms['orbit_now']}; now {mv['state']}, "
                     f"{mv['current_order']}"
                     + (f", returns to {mv['returns_to']}" if mv['returns_to'] else '')
-                    + ") - the move did not happen, or the fleet went and came back (not verified which)")
+                    + ") - the move did not happen, or the fleet went and came back (not verified which). A stance "
+                      "change also raises the order count and moves nothing (2666.11: 2nd Fleet passive -> aggressive); "
+                      "the save does not say which kind of order it was")
             elif ms and ms.get('moved') == 0 and ms['orbit_before'] != ms['orbit_now']:
                 row['verdict'].append(f"{fr['name']} ({fid}): orbit {ms['orbit_before']} -> {ms['orbit_now']} but its "
                                       f"position is unchanged since {ms['since']}: it has not moved yet")

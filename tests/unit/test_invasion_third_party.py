@@ -279,3 +279,58 @@ def test_an_invasion_never_at_war_is_not_ended_by_peace():
     assert not t['42'].get('at_war')
     e = actions_war.update_invasions(_at_peace(_snap({}, date='2348.05.16')), t, [], {'7'})['42']
     assert e['result'] == 'failed'
+
+
+# ---- minister 2666.12: 21 armies landed on Gozam II (0 defenders) while the League of Tendor, not at war with us, held it with
+# 5 armies; ground_combat warned only after the landing. land_armies refuses such a planet without force, the lists flag it.
+def test_third_party_controller_flags_a_holder_not_at_war_with_us(_vision):
+    s = _snap({}, controller='6')
+    h = actions_war.third_party_controller(s, 42)
+    assert h['controller'] == 'League of Tendor' and h['controller_id'] == 6 and 'does not take it' in h['text']
+    assert h['at_war_with_owner'] is False
+    s.gs.data['war']['2'] = {'attackers': [{'country': '6'}], 'defenders': [{'country': '5'}]}
+    h = actions_war.third_party_controller(s, 42)
+    assert h['at_war_with_owner'] is True and 'their own war' in h['text']
+    _vision.clear()
+    assert actions_war.third_party_controller(s, 42) is None  # fog: out of sight, the controller is not read
+
+
+def test_third_party_controller_is_none_for_us_the_enemy_owner_and_a_hostile_occupier():
+    assert actions_war.third_party_controller(_snap({}), 42) is None                       # no controller key
+    assert actions_war.third_party_controller(_snap({}, controller='5'), 42) is None       # the enemy owner holds it
+    assert actions_war.third_party_controller(_snap({}, controller='0'), 42) is None       # we hold it
+    assert actions_war.third_party_controller(_snap({}, controller='9', wars=('5', '9')), 42) is None  # at war with us
+
+
+class _Ctx:
+    def __init__(self, s):
+        self.s = s
+
+    def snapshot(self, _age):
+        return self.s
+
+    def pipe(self):
+        raise AssertionError('refused before any command reaches the game')
+
+
+def _land_snap(controller):
+    s = _snap({}, controller=controller)
+    s.fleets_of = lambda *a, **k: [{'fleet_id': 50, 'class': 'shipclass_transport'}]
+    return s
+
+
+def test_land_armies_refuses_a_planet_held_by_a_third_party_unless_forced(monkeypatch):
+    monkeypatch.setattr(actions_war, 'transport_route_danger', lambda *a, **k: None)
+    for dry in (True, False):
+        r = actions_war._land_armies(_Ctx(_land_snap('6')), 50, 42, dry_run=dry)
+        assert r['ok'] is False and r['refused_by_tool'] is True and r['dry_run'] is dry
+        assert r['held_by_third_party']['controller'] == 'League of Tendor' and 'force=true' in r['output']
+
+    class _Pipe:
+        def request(self, op, **kw):
+            return {'game_ok': True, 'output': 'ok'}
+
+    ctx = _Ctx(_land_snap('6'))
+    ctx.pipe = lambda: _Pipe()
+    r = actions_war._land_armies(ctx, 50, 42, dry_run=True, force=True)
+    assert r['ok'] is True and any('third-party holder' in w for w in r['warnings'])

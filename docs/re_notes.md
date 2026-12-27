@@ -3938,3 +3938,11 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   (order_id 36) now orbits 5892 at map distance ~27, so an in-system move_fleet does change the map position. starbase_engagement now stores position / orbit / order_id per
   call and says NOT MOVED when order_id rose but the position stayed (cannot tell "never moved" from "went and came back").
   attack_fleet on a starbase: game refuses follow/attack with no reason text (dry runs 2665.08, 2666.07; verified).
+- 2026-12-27 (minister 2666.11-12, verified once): toggling a fleet's stance passive -> aggressive does not reset its weapon
+  targets or start combat with the hostile citadel (2nd Fleet: 0 shots, not in combat a month later). A stance change raises
+  the fleet's order_id like a move does, so starbase_engagement's NOT MOVED counts it as an order; the save does not record
+  which kind of order it was.
+- 2026-12-27 (minister 2666.12, verified): landing on a planet whose `controller` is a country not at war with us (League of
+  Tendor, an ally, occupied Gozam II first with 5 armies) takes nothing: our 21 armies had no defenders to fight and the holder
+  kept it. land_armies now refuses such a planet without force (third_party_controller, fog-limited to our vision);
+  list_invasion_targets and war_map's invasion lines flag it as held_by_third_party.

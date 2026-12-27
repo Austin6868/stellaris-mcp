@@ -1000,17 +1000,6 @@ def _coord_xy(f):
         return None
 
 
-def _combat_xy(f):
-    """fleet.combat.coordinate - a second position the save keeps per fleet. Dump 2666.06.02: our three fleets and the citadel
-    all sat within 0.2 of each other here while movement_manager.coordinate put them 14-98 apart; which one weapon range is
-    measured against is TODO(RE)."""
-    c = ((f or {}).get('combat') or {}).get('coordinate') or {}
-    try:
-        return float(c['x']), float(c['y'])
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
 def fleet_movement(f) -> dict:
     """Own fleet's movement facts from the save: movement_manager.state (move_idle / moving ...), the date its path was last
     computed, the current order's kind and target (4294967295 = none), and order_id (the game raises it with every order)."""
@@ -1099,8 +1088,8 @@ def _fleet_weapon_ranges(s, fid):
         'hostile ship here / ship elsewhere / destroyed ship / none: the game keeps each weapon\'s last target) and shots fired '
         'since the previous call of this action (the save\'s cumulative shots_fired; call again a few days later). Verdict lines '
         'name the likely stall, including NOT MOVED (orders given since the previous call, position unchanged). '
-        'distance_to_station uses the map position, combat_distance_to_station the fleet\'s combat position; which one '
-        'weapon range is measured against, and whether the units equal weapon range, is TODO(RE)',
+        'distance_to_station uses the map position (movement_manager.coordinate); whether its units equal weapon range is '
+        'TODO(RE). fleet.combat.coordinate is not a position: it is where the fleet\'s last battle took place',
         params={'system_id': 'optional: only this system (default: every system where a warfleet of ours sits beside one)',
                 'max_age_s': 'snapshot max age in seconds, default 60'})
 def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
@@ -1142,15 +1131,13 @@ def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
             f = F[fid]
             pos = _coord_xy(f)
             dist = round(math.dist(pos, spos), 1) if pos and spos else None
-            cpos, cspos = _combat_xy(f), _combat_xy(sf)
-            cdist = round(math.dist(cpos, cspos), 1) if cpos and cspos else None
             lo, hi = _fleet_weapon_ranges(s, fid)
             tg = fleet_weapon_targets(s, fid, station_ships, sid)
             prev = next((x for x in reversed(hist.get(fid) or []) if x[0] != s.date), None)
             mv = fleet_movement(f)
             orbit = _fleet_orbit_planet(f)
             fr = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'stance': f.get('fleet_stance') or 'passive',
-                  'orbit_planet': orbit, 'distance_to_station': dist, 'combat_distance_to_station': cdist,
+                  'orbit_planet': orbit, 'distance_to_station': dist,
                   'movement': mv,
                   'weapon_range_min': lo, 'weapon_range_max': hi,
                   'in_combat_with_station': fid in in_combat_with or any(

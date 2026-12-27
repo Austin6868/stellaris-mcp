@@ -3930,8 +3930,11 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - 2026-12-27 (minister 2666.07, dump 2666.08.01, read with fog=False for RE only): a fleet keeps `current_order` (our
   warfleets: `aggressive_stance_fleet_order {target 4294967295 return_coordinate {target {type 2 id <planet>}}}` - the
   stance order targets nothing and returns to the body it was parked at) and an `order_id` that increments with each
-  order given. `movement_manager {state path.date coordinate}` is the map position; `combat.coordinate` is a second
-  per-fleet position (our three fleets and the citadel were within 0.2 of each other there while the map positions were
-  14-98 apart); which one weapon range uses is TODO(RE). starbase_engagement now stores position / orbit / order_id per
+  order given. `movement_manager {state path.date coordinate}` is the map position; `combat.coordinate` is NOT a
+  position: it is the point of the fleet's last battle, kept after it ends (dump 2666.10.01: 2811 of 3214 fleets differ
+  from their map position, crowds of fleets share a system's 0,0; our three Gozam fleets and the citadel share one point
+  because they last fought there; `combat.start_coordinate` likewise). Citadel 2242 at 2666.10.01: hull / armor / shields
+  all at max, no `last_damage` key (never damaged), empty `targeting_module`, last_combat_activity 08.06; the 3rd Fleet
+  (order_id 36) now orbits 5892 at map distance ~27, so an in-system move_fleet does change the map position. starbase_engagement now stores position / orbit / order_id per
   call and says NOT MOVED when order_id rose but the position stayed (cannot tell "never moved" from "went and came back").
   attack_fleet on a starbase: game refuses follow/attack with no reason text (dry runs 2665.08, 2666.07; verified).

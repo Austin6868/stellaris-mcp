@@ -1181,3 +1181,13 @@ def test_send_to_repair_is_the_repair_button():
     op = ipc[ipc.index('"fleet_repair"'):]
     op = op[:op.index('run_task')]
     assert 'dry_run' in op
+
+
+def test_fleet_combat_coordinate_is_not_read_as_a_position():
+    """fleet.combat.coordinate is the point of the fleet's last battle, kept after the battle ends; it is not where the
+    fleet is. 798d52f measured the distance to a starbase with it (dump 2666.10.01: our three Gozam fleets and the citadel
+    shared one point while their map positions were 27-98 apart). Positions come from movement_manager.coordinate."""
+    pat = re.compile(r"""get\(\s*['"]combat['"]\s*\)[^\n]{0,40}get\(\s*['"]coordinate['"]\s*\)""")
+    bad = [f'{p.relative_to(ROOT)}:{p.read_text(encoding="utf-8")[:m.start()].count(chr(10)) + 1}'
+           for p in _py_sources() for m in pat.finditer(p.read_text(encoding='utf-8'))]
+    assert not bad, '\n'.join(bad)

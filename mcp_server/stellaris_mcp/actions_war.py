@@ -1032,8 +1032,9 @@ def _attack_fleet(ctx, fleet_id, target_fleet_id, append: bool = False, dry_run:
                 opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
                 tgt = f'planet_id:{opid}（基地环绕的天体）' if opid is not None else '基地所在位置'
                 out['why'] = (f'目标是恒星基地：不能跟随攻击。舰队进了星系并不一定会开打（2665.08：激进姿态舰队在敌方要塞旁停了几个月没交战），'
-                              f'用 move_fleet {{fleet_id, {tgt}}} 把舰队开到基地环绕的天体，靠近时就开打（2665.12 实测：在星系内移动途中开战）；'
-                              f'几天后用 combat_log / combat_assessment 确认')
+                              f'用 move_fleet {{fleet_id, {tgt}}} 把舰队开到基地环绕的天体，靠近时会接战（2665.12 实测：在星系内移动途中开战），'
+                              f'但停稳后又不再开火（2666.02 实测）：停下后若 combat_log 不再有新战斗，开到另一个天体再开回来（未验证）；'
+                              f'war_map 的 HOSTILE STARBASE NOT ENGAGED 会提醒')
             else:
                 loc = ((t.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
                 if loc is None or str(loc) not in _visible_systems(s, 1):
@@ -4956,6 +4957,7 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
                 and str(p.get('controller', p.get('owner'))) != me):
             colonies.setdefault(str((p.get('coordinate') or {}).get('origin')), []).append((str(pid), p))
     today = _date_days(s.date)
+    live_bases = {}  # system id -> live hostile starbases, filled lazily
     for m in mine:
         f, sid = m['f'], m.get('at')
         if not sid or str(sid) not in colonies or m.get('combat') or _fleet_in_transit(f) or m.get('dest') not in (None, sid):
@@ -4993,9 +4995,17 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
                  else f"orbiting {render((op or {}).get('name')) or opid}, not an enemy colony")
         others = ', '.join(f"{render(q.get('name')) or x}({x})" for x, q in here[1:])
         more = f" (other enemy colonies here: {others})" if others else ''
+        # minister 2666.02: this alert told a fleet to leave the star for a colony while STARBASE NOT ENGAGED told it to
+        # stay on the star - name the conflict, the fleet has one job at a time
+        if str(sid) not in live_bases:
+            live_bases[str(sid)] = _live_hostile_starbases(s, {str(sid)}).get(str(sid)) or []
+        sb = (live_bases[str(sid)] or [None])[0]
+        clash = (f"; NOTE {sb['country']} starbase {sb['fleet_id']} here is not disabled - fighting it means the station's "
+                 f"orbit body {sb.get('orbit_planet')} (HOSTILE STARBASE NOT ENGAGED), bombarding means leaving it: pick one "
+                 f"job for this fleet") if sb else ''
         out['alerts'].append(
             f"ALERT NOT BOMBARDING {m['id']} {m['name']} at {name(sid)}: {where} - move_fleet {{fleet_id:{m['id']}, "
-            f"planet_id:{pid}}} ({render(p.get('name')) or pid}){more}; {why}")
+            f"planet_id:{pid}}} ({render(p.get('name')) or pid}){more}; {why}{clash}")
     new_mem['not_bombarding_alerted'] = keep
 
 
@@ -5010,25 +5020,18 @@ def _war_map_starbase_not_engaged(s, out, new_mem, mem, mine, name):
     (_hostile_starbases: visible, controller hostile to us), for >= WAR_MAP_STARBASE_IDLE_DAYS counted from the later of
     the day war_map first saw it in the system (memory pos_since) and its ships' last_combat_activity. Alerted again
     after WAR_MAP_STARBASE_IDLE_REALERT_DAYS (memory starbase_idle_alerted). Why an aggressive fleet does not engage a
-    lone starbase it sits beside is not known (TODO(RE), probably weapon range from where it parked). The suggested move
-    onto the station's orbit body works (minister 2665.12: 2nd Fleet ordered to planet 5890 fought the citadel on the way,
-    while still moving inside the system; 10.22 combat likewise came right after an in-system move between orbits)."""
+    lone starbase it sits beside is not known (TODO(RE), probably weapon range from where it parked). Moving toward the
+    station's orbit body opens contact (minister 2665.12: 2nd Fleet ordered to planet 5890 fought the citadel while still
+    moving inside the system; 10.22 combat likewise came right after an in-system move between orbits), but a fleet
+    parked at that body stopped firing again (2666.02: last combat 01.25, no further damage). So a fleet away from the
+    body is told to move onto it; a fleet already on it is told to move to another body and back (not verified)."""
     from . import actions_combat
     old = dict(mem.get('starbase_idle_alerted') or {})
     keep = {}
     pos = new_mem.get('pos_since') or {}
     here = {str(m['at']) for m in mine if m.get('at')}
-    bases = {}
-    S = s._section('ships') or {}
-    F = s._section('fleet') or {}
-    for h in _hostile_starbases(s, here) if here else []:
-        sf = F.get(str(h['fleet_id'])) or {}
-        st = [S.get(str(x)) for x in _as_list_any(sf.get('ships'))]
-        if any(isinstance(x, dict) and x.get('disabled') == 'yes' for x in st):
-            continue
-        orb = (sf.get('movement_manager') or {}).get('orbit') or {}
-        opid = (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
-        bases.setdefault(str(h['system_id']), []).append({**h, 'orbit_planet': opid})
+    bases = _live_hostile_starbases(s, here)
+    P = (s._section('planets') or {}).get('planet') or {}
     today = _date_days(s.date)
     for m in mine:
         sid = str(m.get('at') or '')
@@ -5046,15 +5049,51 @@ def _war_map_starbase_not_engaged(s, out, new_mem, mem, mine, name):
             continue
         keep[key] = s.date
         b = bases[sid][0]
-        move = (f"move_fleet {{fleet_id:{m['id']}, planet_id:{b['orbit_planet']}}} (the body the station orbits)"
-                if b.get('orbit_planet') is not None else 'move_fleet onto the station')
+        bop = b.get('orbit_planet')
+        if bop is not None and str(_fleet_orbit_planet(m['f'])) == str(bop):
+            other = _other_body(P, sid, bop)
+            todo = (f"it is already on the station's orbit body {bop}: a parked fleet stopped firing again (2666.02) - move it "
+                    f"to another body (move_fleet {{fleet_id:{m['id']}, planet_id:{other if other else '<another body here>'}}}) "
+                    f"and back to {bop} to reopen contact (not verified)")
+        else:
+            move = (f"move_fleet {{fleet_id:{m['id']}, planet_id:{bop}}} (the body the station orbits)"
+                    if bop is not None else 'move_fleet onto the station')
+            todo = (f"order {move}: moving in opens contact (verified 2665.12), but a fleet parked there stopped firing again "
+                    f"(2666.02), so this alert comes back after {WAR_MAP_STARBASE_IDLE_DAYS} quiet days")
         out['alerts'].append(
             f"ALERT HOSTILE STARBASE NOT ENGAGED {m['id']} {m['name']} at {name(sid)}: {b['country']} starbase "
             f"{b['fleet_id']} ({b.get('level') or '?'}, power {b['power']}) is here and not disabled, no combat for "
             f"{today - _date_days(ref)} days (in system since {since or '?'}, last ship combat {last or 'none'}); an aggressive "
-            f"stance alone does not start this fight - order {move}: the fight starts as the fleet closes on the station "
-            f"(verified 2665.12); check combat_assessment / combat_log after a few days")
+            f"stance alone does not start this fight - {todo}; check combat_assessment / combat_log after a few days")
     new_mem['starbase_idle_alerted'] = keep
+
+
+def _fleet_orbit_planet(f):
+    orb = ((f or {}).get('movement_manager') or {}).get('orbit') or {}
+    return (orb.get('orbitable') or {}).get('planet') if isinstance(orb, dict) else None
+
+
+def _other_body(P, sid, not_pid):
+    """Lowest-id planet in system sid other than not_pid (for a move-away-and-back), or None."""
+    ids = [int(pid) for pid, p in P.items() if isinstance(p, dict) and str(pid).isdigit() and str(pid) != str(not_pid)
+           and str((p.get('coordinate') or {}).get('origin')) == str(sid)]
+    return min(ids) if ids else None
+
+
+def _live_hostile_starbases(s, systems):
+    """{system id: [hostile armed starbase not disabled, with orbit_planet]} for the given systems (_hostile_starbases)."""
+    bases = {}
+    if not systems:
+        return bases
+    S = s._section('ships') or {}
+    F = s._section('fleet') or {}
+    for h in _hostile_starbases(s, systems):
+        sf = F.get(str(h['fleet_id'])) or {}
+        st = [S.get(str(x)) for x in _as_list_any(sf.get('ships'))]
+        if any(isinstance(x, dict) and x.get('disabled') == 'yes' for x in st):
+            continue
+        bases.setdefault(str(h['system_id']), []).append({**h, 'orbit_planet': _fleet_orbit_planet(sf)})
+    return bases
 
 
 WAR_MAP_LANDING_STALL_DAYS = 5

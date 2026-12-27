@@ -3896,3 +3896,11 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   orbits. Working rule: a fleet that has parked does not open fire on a lone starbase; moving it toward the station's
   orbit body does. The alert and the hint now give this as the order. The cause is still TODO(RE); the idea that it is
   engagement range measured from where the fleet parked is a guess.
+- Reported in game (minister, 2666.02): the move does not keep the fight going. 2nd Fleet parked on 5890 stopped firing.
+  Its last combat stayed at 2666.01.25, armor held at 71% and the citadel was never disabled. Working rule: moving in
+  opens contact, parking ends it. war_map's alert now tells a fleet that is already on the station's orbit body to move to
+  another body in the system and back. That advice is not verified; the alert repeats after 10 quiet days. The cause
+  is still TODO(RE).
+- Fixed (2666.02 report): the two alerts gave the same fleet opposite orders. ALERT NOT BOMBARDING said to leave the star
+  for a colony, and HOSTILE STARBASE NOT ENGAGED said to stay on the star. NOT BOMBARDING now names the live hostile
+  starbase in that system and asks for one job per fleet.

@@ -32,7 +32,10 @@ _FAIR_OK = [re.compile(x) for x in (r'^game_paused (true|false)$', r'^(game_)?sp
 # Leader capacity (2026-12-14): the cap is not in the save, and the leaders screen shows it. The only `trigger` lines
 # let through read our own country's country_<class>_cap_add modifiers, behind `is_scope_type = country is_ai = no`
 # (the console scope is whatever is selected in the game; is_ai = no pins it to the player's country).
-_CAP_CHECK = r'check_modifier_value = \{ modifier = country_[a-z]+_cap_add value [<>=] -?\d+ \}'
+# Stockpile caps (2026-12-26): country_resource_max_add / country_resource_max_<resource>_add, same guard (the cap is in the
+# resource bar tooltip; the save does not keep it).
+_CAP_CHECK = (r'check_modifier_value = \{ modifier = (?:country_[a-z]+_cap_add|country_resource_max_(?:[a-z_]+_)?add) '
+              r'value [<>=] -?\d+ \}')
 _FAIR_OK.append(re.compile(r'^trigger AND = \{ is_scope_type = country is_ai = no (NOR = \{ (' + _CAP_CHECK + r' )+\}|'
                            + _CAP_CHECK + r') \}$'))
 

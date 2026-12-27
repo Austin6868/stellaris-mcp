@@ -3848,3 +3848,13 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - `is_crisis_faction` is not in script_documentation/triggers.log. Static reading: a country whose type has `end_game_crisis = yes` or `mid_game_crisis = yes` in common/country_types (the rule's own awakened_marauders exception has mid_game_crisis = yes). Not verified; whether a player-made crisis counts is TODO(RE).
 - Dump 2500.11.02: country 268435470 type `extradimensional` (Unbidden), contacted; global flags `extradimensional_invasion_happened`, `crisis_stage_1`, `galactic_focus_crisis_unbidden`, `galactic_community_crisis_fighting`; `no_war_in_heaven` set, no `war_in_heaven_ongoing`. So the live Unbidden crisis is the most likely reason the end screen did not appear. Whether the game ends as soon as the crisis country is gone (past the year) is not verified.
 - Tool: `victory_status` now gives victory_possible / victory_blocked_by / crisis_countries (contacted only; others counted) / war_in_heaven.
+
+## 2026-12-26 Real stockpile caps via check_modifier_value (verified live 2638.02)
+- Cap of resource r = `max` in `common/strategic_resources/00_strategic_resources.txt` + our `country_resource_max_add`
+  + `country_resource_max_<r>_add` (resources with a fixed max take no modifiers). `country_resource_max_mult` is not real.
+- Read with the leader-capacity probe (`trigger AND = { is_scope_type = country is_ai = no check_modifier_value = { ... } }`),
+  bisection on integers; live 2638.02: common add 30000, CG add 0 -> CG cap 45000 (minister saw the clip at 45,000; the
+  old estimate said 50,000). First read 25.8 s of main-thread time (~0.85 s / probe while running); with the saved hint
+  (`%LOCALAPPDATA%\stellaris_mcp\resource_cap_hint.json`) one NOR probe, 0.8 s. A bogus modifier answers FALSE to `> -99999999`.
+- Code: `actions_alerts.read_game_caps` (cached per snapshot date) -> `cap_estimates` / `near_caps` cap_source 'game',
+  `stockpile_caps`, `game_alerts`, market cap guard; estimate fallback when the probe cannot run.

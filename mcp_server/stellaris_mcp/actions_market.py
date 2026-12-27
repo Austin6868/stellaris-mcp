@@ -122,6 +122,7 @@ def _market_cap_guard(ctx, resource: str, side: str, lots: int, quote: dict) -> 
     recv = 'trade' if side == 'sell' else str(resource)
     try:
         s = ctx.snapshot(60)
+        actions_alerts.read_game_caps(ctx, s)
         caps = actions_alerts.cap_estimates(s)
     except Exception as e:  # noqa: BLE001
         return {'receives': recv, 'note': f'cap not checked: {type(e).__name__}: {e}'}

@@ -66,11 +66,10 @@ def _days_between(a, b) -> int:
     return _days(b) - _days(a)
 
 
-def _resource_caps(s) -> dict:
-    """Estimated stockpile caps: common/strategic_resources `max` (fixed_max_amount = no extra) + country_resource_max_add from
-    techs we own (00_megastructures +20000 ...). Other sources (perks, civics) are not added - an estimate, not the game value."""
+def _cap_bases() -> tuple:
+    """({resource: common/strategic_resources `max`}, {resources with fixed_max_amount / special_max_amount = yes})."""
     import re
-    from . import actions_government, actions_reports, config
+    from . import config
     txt = (config.GAME_DIR / 'common' / 'strategic_resources' / '00_strategic_resources.txt').read_text(encoding='utf-8-sig', errors='replace')
     heads = list(re.finditer(r'^(\w+)\s*=\s*\{', txt, re.M))
     base, fixed = {}, set()
@@ -81,6 +80,107 @@ def _resource_caps(s) -> dict:
             base[m.group(1)] = float(mm.group(1))
         if re.search(r'(fixed|special)_max_amount\s*=\s*yes', body):
             fixed.add(m.group(1))
+    return base, fixed
+
+
+# Real stockpile caps read from the game (minister 2638.02: consumer goods clipped at 45,000 while the estimate said 50,000
+# and nothing learned it - the stock fell, the market buys fit). cap = strategic_resources max + country_resource_max_add +
+# country_resource_max_<resource>_add (fixed_max_amount: max only), the two modifiers read with `trigger
+# check_modifier_value` on our own country - read-only, the leader-capacity probe (console.py whitelist). Verified live
+# 2638.02: country_resource_max_add = 30000 exactly. One probe per snapshot date when nothing changed (hint file); a changed
+# modifier costs a bisection (~21 probes, 0.3 - 0.85 s each).
+_GAME_CAPS: dict = {}           # {snapshot date: {resource: cap}} (the newest only)
+GAME_CAP_RANGE = (-200000, 2000000)
+
+
+def _res_cap_hint_path():
+    from . import actions_leaders
+    return actions_leaders._cap_hint_path().with_name('resource_cap_hint.json')
+
+
+def _probe_cap_mods(ctx, mods: list) -> dict | None:
+    """{modifier: integer value} for our country, or None when the console scope is not our country."""
+    from . import actions_leaders as L
+    try:
+        d = json.loads(_res_cap_hint_path().read_text(encoding='utf-8'))
+        hint = {m: int(d.get(m, 0)) for m in mods}
+    except (OSError, ValueError, TypeError, AttributeError):
+        hint = dict.fromkeys(mods, 0)
+
+    def eq(m, v):
+        return L._cap_check(m, '>', v) + ' ' + L._cap_check(m, '<', v)
+    if L._cap_true(ctx, [L._cap_trigger('NOR = { ' + ' '.join(eq(m, hint[m]) for m in mods) + ' }')])[0]:
+        return hint
+    if not L._cap_true(ctx, [L._cap_trigger(L._cap_check(mods[0], '>', -99999999))])[0]:
+        return None
+    # which modifiers still equal the hint or 0, in one batch; bisect the rest
+    lines, keys = [], []
+    for m in mods:
+        for v in dict.fromkeys([hint[m], 0]):
+            lines.append(L._cap_trigger('NOR = { ' + eq(m, v) + ' }'))
+            keys.append((m, v))
+    out = {}
+    for (m, v), ok in zip(keys, L._cap_true(ctx, lines)):
+        if ok and m not in out:
+            out[m] = v
+    for m in mods:
+        if m in out:
+            continue
+        lo, hi = GAME_CAP_RANGE  # value > lo, value <= hi
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if L._cap_true(ctx, [L._cap_trigger(L._cap_check(m, '>', mid))])[0]:
+                lo = mid
+            else:
+                hi = mid
+        out[m] = hi
+    try:
+        f = _res_cap_hint_path()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(out), encoding='utf-8')
+    except OSError:
+        pass
+    return out
+
+
+def read_game_caps(ctx, s) -> dict | None:
+    """{resource: real cap} for this snapshot date (cached), or None when the probe cannot run (no pipe, scope not ours) -
+    then the callers fall back to the estimate. Call it before cap_estimates / capped_resources / _resource_caps."""
+    key = getattr(s, 'date', None)
+    if key and key in _GAME_CAPS:
+        return _GAME_CAPS[key]
+    try:
+        base, fixed = _cap_bases()
+        common = 'country_resource_max_add'
+        per = {r: f'country_resource_max_{r}_add' for r in sorted(base) if r not in fixed}
+        add = _probe_cap_mods(ctx, [common] + list(per.values()))
+    except Exception:  # noqa: BLE001 - no pipe / no console output: use the estimate
+        return None
+    if add is None:
+        return None
+    caps = {r: v if r in fixed else v + add[common] + add[per[r]] for r, v in base.items()}
+    _GAME_CAPS.clear()
+    if key:
+        _GAME_CAPS[key] = caps
+    return caps
+
+
+def game_caps_now(s) -> dict | None:
+    """The real caps read for this snapshot date by read_game_caps, or None."""
+    return _GAME_CAPS.get(getattr(s, 'date', None))
+
+
+def _resource_caps(s) -> dict:
+    """Stockpile caps: the game's own (read_game_caps, when it ran for this snapshot date), else the estimate below."""
+    game = game_caps_now(s)
+    return dict(game) if game else _estimated_caps(s)
+
+
+def _estimated_caps(s) -> dict:
+    """Estimated stockpile caps: common/strategic_resources `max` (fixed_max_amount = no extra) + country_resource_max_add from
+    techs we own (00_megastructures +20000 ...). Other sources (perks, civics) are not added - an estimate, not the game value."""
+    from . import actions_government, actions_reports
+    base, fixed = _cap_bases()
     techs = actions_government._CountryTriggers(s).techs
     # what we own that can carry a cap modifier: techs, colony buildings (silos ...), starbase buildings (resource silo ...)
     # (2449.01: energy sat at 40000 while the tech-only estimate said 25000)
@@ -347,11 +447,13 @@ def capped_resources(s, st=None) -> list:
     if st is None:
         st = actions_economy.economy_state(s)
     out = []
+    game = game_caps_now(s)
     for r, cap in _resource_caps(s).items():
         have_r = st['stock'].get(r, 0.0)
         # A stock that sits exactly on a round 5000 is almost certainly the real cap (2456: energy 30000, food 20000,
-        # consumer goods 20000 while the estimate said 35000 / 25000 / 30000 - some cap sources are not modelled)
-        at_round = have_r >= 10000 and abs(have_r - round(have_r / 5000) * 5000) < 0.5
+        # consumer goods 20000 while the estimate said 35000 / 25000 / 30000 - some cap sources are not modelled);
+        # not needed when the caps were read from the game
+        at_round = not game and have_r >= 10000 and abs(have_r - round(have_r / 5000) * 5000) < 0.5
         net = st['net'].get(r, 0.0) + st['monthly_trades_effect'].get(r, 0.0)
         if cap > 0 and (have_r >= 0.95 * cap or at_round) and net > 0:
             if at_round and have_r < 0.95 * cap:
@@ -510,6 +612,9 @@ def cap_estimates(s, st=None, ledger=None) -> dict:
     a one-off trade overflows a cap even when the stock is falling)."""
     if st is None:
         st = actions_economy.economy_state(s)
+    game = game_caps_now(s)
+    if game:  # the game's own caps: no stall / round-number / learned guesses
+        return {r: (_f_float(st['stock'].get(r, 0.0)), cap) for r, cap in game.items() if cap > 0}
     if ledger is None:
         ledger = actions_economy._load_ledger()
     prior = _prior_stock_record(s, ledger)
@@ -530,7 +635,7 @@ def cap_estimates(s, st=None, ledger=None) -> dict:
 CAP_NEAR_SHARE = 0.9  # stockpile_caps 'near_cap': stocks at or above this share of the cap (tick STOCK CAPS line)
 
 
-def near_caps(caps: dict, learned: dict | None = None) -> list:
+def near_caps(caps: dict, learned: dict | None = None, game: dict | None = None) -> list:
     """[{resource, stock, cap_estimate, share, capped}] for stocks at >= CAP_NEAR_SHARE of their cap, whatever the net
     (minister 2525.09: trade sat at 70000/70000 and a 9,354-trade sale was wasted; the tick showed no cap for trade)."""
     rows = []
@@ -538,7 +643,9 @@ def near_caps(caps: dict, learned: dict | None = None) -> list:
         if cap > 0 and have >= CAP_NEAR_SHARE * cap:
             row = {'resource': r, 'stock': round(have), 'cap_estimate': round(cap), 'share': round(have / cap, 3),
                    'capped': have >= cap - 0.5}
-            if r in (learned or {}) and abs(learned[r] - cap) < 0.5:
+            if r in (game or {}) and abs(game[r] - cap) < 0.5:
+                row['cap_source'] = 'game'
+            elif r in (learned or {}) and abs(learned[r] - cap) < 0.5:
                 row['cap_source'] = 'learned'
             rows.append(row)
     return sorted(rows, key=lambda x: -x['share'])
@@ -566,17 +673,21 @@ def cap_forecast(s, st=None, ledger=None) -> list:
 
 
 @action('stockpile_caps', 'Stockpile caps (read-only): for each resource with a positive monthly net (monthly trades included), '
-        'stock, estimated cap, net/month, at_cap and months_to_cap. The cap is an estimate (strategic_resources max + techs, '
-        'colony and starbase buildings); a stock parked on a round 5000 is taken as the real cap. Sorted by months_to_cap.',
+        'stock, cap, net/month, at_cap and months_to_cap (sorted by it), plus near_cap = every stock at >= 90% of its cap '
+        'whatever the net. The cap is read from the game (cap_source game: strategic_resources max + our '
+        'country_resource_max_add modifiers); when that read fails it is an estimate (techs, colony and starbase buildings).',
         params={'max_age_s': 'max snapshot age in seconds, default 60'})
 def _stockpile_caps(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
+    game = read_game_caps(ctx, s)
     st = actions_economy.economy_state(s)
     ledger = ledger_for_caps(s)
     rows = sorted(cap_forecast(s, st, ledger), key=lambda x: x['months_to_cap'])
-    return {'snapshot_date': s.date, 'resources': rows,
-            'near_cap': near_caps(cap_estimates(s, st, ledger), learned_caps_now(s, None, st)),
-            'note': 'caps are estimates; at_cap = stock at / over the estimate, or stopped rising since last month '
+    return {'snapshot_date': s.date, 'resources': rows, 'cap_source': 'game' if game else 'estimate',
+            'near_cap': near_caps(cap_estimates(s, st, ledger), learned_caps_now(s, None, st), game),
+            'note': ('caps read from the game (strategic_resources max + our country_resource_max_add modifiers), exact. '
+                     if game else 'caps could not be read from the game (pipe / console scope), so they are estimates. ') +
+                    'The stock is clipped to the cap at the month tick. Estimates only: at_cap = stock at / over the estimate, or stopped rising since last month '
                     '(stock ledger, written here once a month) above 80% of it or on a round 5000 - then the stock is taken '
                     'as the real cap. A market trade that delivered less than it should teaches the real cap '
                     "(cap_source 'learned', kept until the stock passes it or the estimate changes). "
@@ -1427,6 +1538,7 @@ def alert_id(a: dict) -> str:
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _game_alerts(ctx, max_age_s: float = 60) -> dict:
     s = ctx.snapshot(max_age_s)
+    read_game_caps(ctx, s)
     alerts = collect(ctx, s)
     return {'snapshot_date': s.date, 'count': len(alerts), 'important': sum(a['important'] for a in alerts), 'alerts': alerts,
             'not_covered': {k: ALERT_COVERAGE[k][1] for k in NOT_COVERED},

@@ -23,6 +23,8 @@ def test_capacity_probes_pass_the_filter():
 @pytest.mark.parametrize('line', [
     'trigger has_country_flag = x',
     'trigger check_modifier_value = { modifier = country_scientist_cap_add value > 0 }',   # no own-country guard
+    'trigger check_modifier_value = { modifier = country_resource_max_add value > 0 }',   # no own-country guard
+    'trigger AND = { is_scope_type = country is_ai = no check_modifier_value = { modifier = country_resource_max_alloys_mult value > 0 } }',
     'trigger AND = { is_scope_type = country is_ai = no check_modifier_value = { modifier = ship_fire_rate_mult value > 0 } }',
     'trigger AND = { is_scope_type = country is_ai = no NOR = { num_owned_leaders > 3 } }',
     'effect add_resource = { energy = 100 }',

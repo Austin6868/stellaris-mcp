@@ -49,7 +49,7 @@ def test_fleet_parked_on_the_orbit_body_is_told_to_move_away_and_back(base_in):
 def test_fleet_away_from_the_orbit_body_is_told_to_move_onto_it(base_in):
     base_in(554)
     (a,) = run(snap(ship_combat='2665.08.06'), [warfleet()])[0]['alerts']
-    assert f'planet_id:{ORBIT}' in a and 'moving in opens contact' in a and 'stopped firing again' in a
+    assert f'planet_id:{ORBIT}' in a and 'failed once (2666.03), not reliable' in a and 'stopped firing' in a
 
 
 def test_not_bombarding_names_the_live_starbase(war, base_in):

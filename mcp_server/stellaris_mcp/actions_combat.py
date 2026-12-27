@@ -949,6 +949,188 @@ def ships_last_combat(s, fid) -> str | None:
     return max(ds, key=lambda d: _repair_date_days(d) or 0, default=None)
 
 
+# Starbase engagement (minister 2666.03: three aggressive fleets of ours in Gozam 554 beside the NEX citadel, no combat for
+# weeks; "can a tool tell us WHY?"). Dump 2666.04.01 (fog off, RE): no fleet had combat.in_combat_with, the citadel at full
+# health; every weapon of our three fleets held a target (targeting_module.target, type 0 = ship id) that was a destroyed
+# ship (`<id> = none`) or a ship in another system, none the citadel; the citadel's own guns aimed at destroyed ships too.
+# So the fight is stalled on stale targets, not out of range (2nd Fleet sat ~14 units from the station). What makes the
+# game pick a new target is engine code: TODO(RE). Weapon shots_fired is cumulative; a rise between two calls = firing.
+ENGAGEMENT_HISTORY_KEEP = 6
+NO_TARGET_ID = '4294967295'
+
+
+def _engagement_history_path():
+    return _repair_history_path().with_name('starbase_engagement_history.json')
+
+
+def _engagement_history(update: dict | None = None) -> dict:
+    """{fleet id: [[date, shots_fired total], ...]}; with update {fleet id: (date, shots)} append and write back."""
+    import json
+    p = _engagement_history_path()
+    try:
+        h = json.loads(p.read_text(encoding='utf-8'))
+        h = h if isinstance(h, dict) else {}
+    except Exception:  # noqa: BLE001
+        h = {}
+    if update:
+        for fid, (date, shots) in update.items():
+            lst = [x for x in h.get(str(fid)) or [] if isinstance(x, list) and len(x) == 2 and x[0] != date]
+            lst.append([date, shots])
+            h[str(fid)] = lst[-ENGAGEMENT_HISTORY_KEEP:]
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(h), encoding='utf-8')
+        except OSError:
+            pass
+    return h
+
+
+def _coord_xy(f):
+    c = ((f or {}).get('movement_manager') or {}).get('coordinate') or {}
+    try:
+        return float(c['x']), float(c['y'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def fleet_weapon_targets(s, fid, station_ships: set, sid: str) -> dict:
+    """What our fleet's weapons aim at (the save's targeting_module.target per weapon): counts of station / hostile ship in
+    this system / ship elsewhere / gone (destroyed) / no target / other type, plus the cumulative shots_fired."""
+    S = s._section('ships') or {}
+    out = {'weapons': 0, 'at_station': 0, 'at_ship_here': 0, 'at_ship_elsewhere': 0, 'at_gone_ship': 0, 'no_target': 0,
+           'other_target': 0, 'shots_fired_total': 0}
+    for shid in _fleet_ships(s, fid):
+        sh = S.get(str(shid))
+        if not isinstance(sh, dict):
+            continue
+        for sec in _as_list_any(sh.get('section')):
+            for w in _as_list_any(sec.get('weapon') if isinstance(sec, dict) else None):
+                if not isinstance(w, dict):
+                    continue
+                out['weapons'] += 1
+                try:
+                    out['shots_fired_total'] += int(float(w.get('shots_fired') or 0))
+                except ValueError:
+                    pass
+                t = (w.get('targeting_module') or {}).get('target') if isinstance(w.get('targeting_module'), dict) else None
+                tid = str((t or {}).get('id')) if isinstance(t, dict) and t.get('id') is not None else None
+                if tid is None or tid == NO_TARGET_ID:
+                    out['no_target'] += 1
+                elif str((t or {}).get('type')) != '0':
+                    out['other_target'] += 1
+                elif tid in station_ships:
+                    out['at_station'] += 1
+                else:
+                    tgt = S.get(tid)
+                    if not isinstance(tgt, dict):
+                        out['at_gone_ship'] += 1
+                    elif _combat_fleet_system(s, tgt.get('fleet')) == sid:
+                        out['at_ship_here'] += 1
+                    else:
+                        out['at_ship_elsewhere'] += 1
+    return out
+
+
+def _fleet_weapon_ranges(s, fid):
+    rs = [r['range'] for p in (ship_profile(s, x) for x in _fleet_ships(s, fid)) if p
+          for r in (_weapon_row(k) for k in p['weapons']) if r and r.get('range')]
+    return (min(rs), max(rs)) if rs else (None, None)
+
+
+@action('starbase_engagement', 'Why a hostile starbase is not fighting our fleets (read-only, fog-respecting; minister 2666.03). '
+        'Per system with our warfleets beside a hostile armed starbase that is not disabled: the station (country, level, '
+        'power, orbit body, disabled), whether we are at war with its controller, and per fleet of ours: stance, orbit body, '
+        'distance to the station vs our weapon ranges, in combat or not, last ship combat, what our weapons aim at (station / '
+        'hostile ship here / ship elsewhere / destroyed ship / none: the game keeps each weapon\'s last target) and shots fired '
+        'since the previous call of this action (the save\'s cumulative shots_fired; call again a few days later). Verdict lines '
+        'name the likely stall. Distance and range units are assumed equal (TODO(RE))',
+        params={'system_id': 'optional: only this system (default: every system where a warfleet of ours sits beside one)',
+                'max_age_s': 'snapshot max age in seconds, default 60'})
+def _starbase_engagement(ctx, system_id=None, max_age_s: float = 60) -> dict:
+    from .actions_war import _fleet_orbit_planet, _hostile_starbases, hostile_to_us
+    from .localisation import render
+    s = ctx.snapshot(max_age_s)
+    me = str(s.player_country_id())
+    _, c = s.country(me)
+    F = s._section('fleet') or {}
+    S = s._section('ships') or {}
+    ours = [str(x.get('fleet')) for x in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets'))
+            if isinstance(x, dict)]
+    ours = [f for f in ours if isinstance(F.get(f), dict) and F[f].get('ship_class') in (None, 'shipclass_military')
+            and _f_float(F[f].get('military_power')) > 0]
+    by_sys = {}
+    for fid in ours:
+        sid = _combat_fleet_system(s, fid)
+        if sid not in (None, NO_TARGET_ID):
+            by_sys.setdefault(sid, []).append(fid)
+    if system_id is not None:
+        by_sys = {str(int(system_id)): by_sys.get(str(int(system_id)), [])}
+    hostile = {str(x) for x in hostile_to_us(s)}
+    hist = _engagement_history()
+    upd, systems = {}, []
+    for sb in _hostile_starbases(s, set(by_sys)):
+        sid = str(sb['system_id'])
+        sf = F.get(str(sb['fleet_id'])) or {}
+        station_ships = {str(x) for x in _as_list_any(sf.get('ships'))}
+        disabled = any(isinstance(S.get(x), dict) and S[x].get('disabled') == 'yes' for x in station_ships)
+        spos = _coord_xy(sf)
+        in_combat_with = {str(x.get('fleet')) for x in _as_list_any((sf.get('combat') or {}).get('in_combat_with'))
+                          if isinstance(x, dict)}
+        row = {'system_id': int(sid), 'system': s._system_name(sid),
+               'starbase': {'fleet_id': sb['fleet_id'], 'country': sb['country'], 'country_id': sb['country_id'],
+                            'level': sb.get('level'), 'power': sb['power'], 'orbit_planet': _fleet_orbit_planet(sf),
+                            'disabled': disabled},
+               'hostile_to_us': str(sb['country_id']) in hostile, 'fleets': [], 'verdict': []}
+        for fid in by_sys.get(sid, []):
+            f = F[fid]
+            pos = _coord_xy(f)
+            dist = round(math.dist(pos, spos), 1) if pos and spos else None
+            lo, hi = _fleet_weapon_ranges(s, fid)
+            tg = fleet_weapon_targets(s, fid, station_ships, sid)
+            prev = next((x for x in reversed(hist.get(fid) or []) if x[0] != s.date), None)
+            fr = {'fleet_id': int(fid), 'name': render(f.get('name')) or fid, 'stance': f.get('fleet_stance') or 'passive',
+                  'orbit_planet': _fleet_orbit_planet(f), 'distance_to_station': dist,
+                  'weapon_range_min': lo, 'weapon_range_max': hi,
+                  'in_combat_with_station': fid in in_combat_with or any(
+                      str(x.get('fleet')) == str(sb['fleet_id']) for x in _as_list_any((f.get('combat') or {}).get('in_combat_with'))
+                      if isinstance(x, dict)),
+                  'last_ship_combat': ships_last_combat(s, fid), 'weapon_targets': tg}
+            if prev:
+                fr['shots_since_last_call'] = {'since': prev[0], 'shots': tg['shots_fired_total'] - int(prev[1])}
+            upd[fid] = (s.date, tg['shots_fired_total'])
+            row['fleets'].append(fr)
+            w = tg['weapons']
+            stale = tg['at_gone_ship'] + tg['at_ship_elsewhere']
+            if w and not tg['at_station'] and not tg['at_ship_here'] and not fr['in_combat_with_station']:
+                row['verdict'].append(
+                    f"{fr['name']} ({fid}): STALE TARGETS - none of its {w} weapons aims at the station or a hostile ship "
+                    f"here ({tg['at_gone_ship']} at destroyed ships, {tg['at_ship_elsewhere']} at ships in other systems, "
+                    f"{tg['no_target']} without a target); the game is not fighting the station with this fleet")
+            elif stale and tg['at_station']:
+                row['verdict'].append(f"{fr['name']} ({fid}): {tg['at_station']} of {w} weapons aim at the station, {stale} "
+                                      f"still hold stale targets")
+            if dist is not None and hi and dist > hi:
+                row['verdict'].append(f"{fr['name']} ({fid}): {dist} from the station, beyond its longest weapon range {hi}")
+            sl = fr.get('shots_since_last_call')
+            if sl and sl['shots'] == 0:
+                row['verdict'].append(f"{fr['name']} ({fid}): fired no shot since {sl['since']}")
+        if disabled:
+            row['verdict'].append('the station is disabled: it does not fight until it recovers')
+        if any('STALE TARGETS' in v for v in row['verdict']):
+            row['what_to_try'] = ('the game picks targets itself; a new move order reopened contact once (2665.12) and failed once '
+                                  '(2666.03): move the fleet to another body here and back, then call this again a few days '
+                                  'later and see whether at_station / shots_since_last_call rise (not verified)')
+        if not row['fleets']:
+            row['verdict'].append('no warfleet of ours in this system')
+        systems.append(row)
+    _engagement_history(upd)
+    out = {'snapshot_date': s.date, 'systems': systems}
+    if not systems:
+        out['note'] = ('no visible hostile armed starbase in a system with a warfleet of ours'
+                       + (f' (system {system_id})' if system_id is not None else ''))
+    return out
+
+
 # Repair (minister gap 2408.04: fleet 1514 at Saphiban, starbase 28, H70% / A59% did not repair).
 # Game files 4.6.2: static modifier ship_orbit_repair (hull / armor regen +40%) is "Applied when the ship is orbiting a planet
 # where repairs are possible"; starbase buildings give orbit_modifier ship_repair_hull_mult / armor_mult. Which orbits count

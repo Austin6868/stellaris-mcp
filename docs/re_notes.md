@@ -3904,3 +3904,18 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - Fixed (2666.02 report): the two alerts gave the same fleet opposite orders. ALERT NOT BOMBARDING said to leave the star
   for a colony, and HOSTILE STARBASE NOT ENGAGED said to stay on the star. NOT BOMBARDING now names the live hostile
   starbase in that system and asks for one job per fleet.
+- Reported in game (minister, 2666.03): the move is not reliable. 1st Fleet moved onto the citadel's star 5890 and no
+  combat started. The 2665.12 "moving in opens contact" rule is withdrawn. The alert and the attack_fleet hint now
+  offer the move only as something to try, and point at starbase_engagement.
+- Dump 2666.04.01 (fog off, static reading, my own RE): 1st, 2nd and 3rd Fleet (aggressive, move_idle, 14-98 map units
+  from the station) have no `combat.in_combat_with`, and neither has the citadel fleet 882 (full health, valid_for_combat).
+  Each ship weapon keeps `targeting_module = { target = { type = 0 id = <ship> } }`, plus a cumulative `shots_fired`. Not
+  one weapon of our fleets aims at station ship 2242. They hold destroyed ships (`<id> = none` in ships), a live NEX ship
+  in system 535, or no target. The citadel's own weapons also aim at destroyed ships. Reading: targeting is stuck on
+  stale targets on both sides. Whether that is the cause, and what makes the engine pick a new target, is TODO(RE).
+  Map coordinates and weapon range are assumed to use the same units, which is unverified.
+- New read-only action starbase_engagement (2666.04). For each of our fleets beside a hostile armed starbase it reports
+  stance, orbit body, distance, our weapon ranges and in_combat. It tallies weapon targets (station / ship here / ship
+  elsewhere / destroyed / none) and the shots fired since its previous call (history in
+  LOCALAPPDATA/stellaris_mcp/starbase_engagement_history.json). Its verdicts are STALE TARGETS, out of range, and fired
+  no shot. Unit-tested only.

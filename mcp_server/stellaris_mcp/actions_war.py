@@ -5007,11 +5007,17 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
         new_mem['not_bombarding_alerted'] = keep
         return
     P = (s._section('planets') or {}).get('planet') or {}
-    colonies = {}  # system id -> [(planet id, planet)] enemy colonies there
+    colonies = {}  # system id -> [(planet id, planet)] enemy colonies there, held by an enemy
+    third = {}  # system id -> [(planet id, planet, holder id)] enemy colonies an ally / neutral occupies: not bombardable
     for pid, p in P.items():
-        if (isinstance(p, dict) and p.get('colony') is not None and str(p.get('owner')) in enemies
-                and str(p.get('controller', p.get('owner'))) != me):
-            colonies.setdefault(str((p.get('coordinate') or {}).get('origin')), []).append((str(pid), p))
+        if not (isinstance(p, dict) and p.get('colony') is not None and str(p.get('owner')) in enemies):
+            continue
+        ctrl = str(p.get('controller', p.get('owner')))
+        sysid = str((p.get('coordinate') or {}).get('origin'))
+        if ctrl in enemies:
+            colonies.setdefault(sysid, []).append((str(pid), p))
+        elif ctrl not in (me, 'None'):  # minister 2667.11: Gozam II, held by the League of Tendor, was the suggested target
+            third.setdefault(sysid, []).append((str(pid), p, ctrl))
     today = _date_days(s.date)
     live_bases = {}  # system id -> live hostile starbases, filled lazily
     for m in mine:
@@ -5051,6 +5057,11 @@ def _war_map_not_bombarding(s, out, new_mem, mem, mine, holds, pos, name):
                  else f"orbiting {render((op or {}).get('name')) or opid}, not an enemy colony")
         others = ', '.join(f"{render(q.get('name')) or x}({x})" for x, q in here[1:])
         more = f" (other enemy colonies here: {others})" if others else ''
+        if third.get(str(sid)):
+            names = s.countries()
+            more += ' (not suggested, held by a country not at war with us: ' + ', '.join(
+                f"{render(q.get('name')) or x}({x}) by {render((names.get(c) or {}).get('name')) or c}"
+                for x, q, c in third[str(sid)]) + ')'
         # minister 2666.02: this alert told a fleet to leave the star for a colony while STARBASE NOT ENGAGED told it to
         # stay on the star - name the conflict, the fleet has one job at a time
         if str(sid) not in live_bases:

@@ -3968,3 +3968,13 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - Tool: move_fleet refuses an explicit planet_id the fleet already orbits idle (already_in_orbit, bombardment state; force
   sends), its post-check adds bombard_warning when the fleet orbits an enemy colony it does not bombard. move_post_check used
   to count any move inside the fleet's own system as kept (at == dst), so it could never see this case.
+
+### 2026-12-27 Bombardment restart by an in-system move (minister 2667.11, verified once, live)
+- 2nd Fleet idle in orbit of Gal'Karaska 5893 (last_bombardment 2667.04.17, ~6 months without bombardment) was sent with
+  move_fleet {planet_id: 6249} to Ka'Tanab, another enemy colony in the same system (ETA 2667.10.23). At 2667.11.01 it was
+  in orbit of 6249 with aggressive_stance_fleet_order, last_bombardment 2667.11.01, bombarding: true: bombardment started
+  within ~8 days of arrival. The live NEX citadel 882 in the system did not prevent it. Gal'Karaska was taken by invasion
+  on 2667.11.01, so whether a move away and back restarts bombardment of the same planet is still untested; why 5893
+  stopped stays TODO(RE).
+- war_map NOT BOMBARDING suggested Gozam II 5892, an enemy colony held by the League of Tendor (not at war with us).
+  Fixed: only colonies an enemy holds are suggested; ones held by a country not at war with us are named as skipped.

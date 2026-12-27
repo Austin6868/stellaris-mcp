@@ -37,6 +37,7 @@ native/build/
 .claude/skills/stellaris-minister/civilian_orders.json
 .claude/skills/stellaris-minister/trade_order_prices.json
 .claude/skills/stellaris-minister/stock_ledger.json
+.claude/skills/stellaris-minister/learned_caps.json
 .claude/skills/stellaris-minister/colony_roster.json
 .claude/skills/stellaris-minister/hold.json
 .claude/skills/stellaris-minister/plans.json

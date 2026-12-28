@@ -1757,6 +1757,77 @@ def _list_country_allies(ctx, country_id) -> dict:
     return {'country_id': int(cid), 'likely_joiners': _war_backers(s, cid)}
 
 
+_WAR_VOTE_RULE = {'unanimous_vote': 'every member must vote yes', 'majority_vote': 'a majority of the members must vote yes',
+                  'leader': 'the federation president decides'}
+_WAR_VOTE_RESULT = {'ACTION_DECLARE_WAR_VOTE_FAILED': 'failed', 'ACTION_DECLARE_WAR_VOTE_PASSED': 'passed'}
+
+
+def _last_war_vote(s, me: str, cid: str, names: dict) -> dict | None:
+    """Our latest federation war vote against cid, from our own messages (top-level `message`: type DIPLO_ACTION_DECLARE_WAR,
+    localization ACTION_DECLARE_WAR_VOTE_FAILED / _PASSED, vote = [{country, resolution yes / no / neutral}],
+    diplomatic_action_3rd_party.action_declare_war {actor, recipient, attacker_war_goal}). Seen 2700.11.10 (minister: a
+    declaration in our federation came back ok and started no war)."""
+    best = None
+    for m in _as_list_any(s._section_any('message')):
+        if not isinstance(m, dict) or m.get('type') != 'DIPLO_ACTION_DECLARE_WAR' or str(m.get('receiver')) != me:
+            continue
+        a = (m.get('diplomatic_action_3rd_party') or {}).get('action_declare_war') or {}
+        if not isinstance(a, dict) or str(a.get('recipient')) != cid or str(a.get('actor')) != me:
+            continue
+        if best is not None and str(m.get('date') or '') < str(best.get('date') or ''):
+            continue
+        votes = [{'country_id': int(v['country']), 'name': _plain_name((names.get(str(v['country'])) or {}).get('name')),
+                  'vote': v.get('resolution')} for v in _as_list_any(m.get('vote')) if isinstance(v, dict) and v.get('country') is not None]
+        best = {'result': _WAR_VOTE_RESULT.get(str(m.get('localization')), m.get('localization')), 'date': m.get('date'),
+                'war_goal': (a.get('attacker_war_goal') or {}).get('type') if isinstance(a.get('attacker_war_goal'), dict) else None,
+                'votes': votes, 'against_us': [v['name'] or v['country_id'] for v in votes if v['vote'] == 'no'],
+                'abstained': [v['name'] or v['country_id'] for v in votes if v['vote'] == 'neutral']}
+    return best
+
+
+def _federation_war_vote(s, cid: str) -> dict | None:
+    """How our federation's law makes a declaration of war: federation_progression.action_settings.action_declare_war.vote_type
+    (unanimous_vote / majority_vote / leader, set by the law_category_war_declaration_vote law). In a federation the declare
+    command starts that vote instead of a war (2700.11: rc=1 'proposal sent', no war, the vote failed 9 days later)."""
+    me, c = s.country(None)
+    me = str(me)
+    fid = c.get('federation')
+    fed = (s._section('federation') or {}).get(str(fid)) if fid is not None else None
+    if not isinstance(fed, dict):
+        return None
+    members = [str(m) for m in _as_list_any(fed.get('members'))]
+    if len(members) < 2:
+        return None
+    fp = fed.get('federation_progression') or {}
+    vt = ((fp.get('action_settings') or {}).get('action_declare_war') or {}).get('vote_type')
+    if vt is None:
+        return None
+    names = s.countries()
+    leader = str(fed.get('leader')) if fed.get('leader') is not None else None
+    others = [{'country_id': int(m), 'name': _plain_name((names.get(m) or {}).get('name'))} for m in members if m != me]
+    row = {'federation': _plain_name(fed.get('name')), 'vote_type': vt,
+           'law': ((fp.get('laws') or {}).get('law_category_war_declaration_vote')),
+           'rule': _WAR_VOTE_RULE.get(str(vt), str(vt)), 'we_are_president': leader == me, 'other_members': others}
+    cds = [x for x in _as_list_any(fed.get('proposed_law_votes_cooldowns')) if isinstance(x, dict) and str(x.get('target')) == cid]
+    if cds:
+        row['vote_cooldown_since'] = max(str(x.get('start_date')) for x in cds)
+    last = _last_war_vote(s, me, cid, names)
+    if last:
+        row['last_vote'] = last
+    if vt == 'leader' and leader == me:
+        row['text'] = 'the federation president decides a declaration and we are the president (whether it declares at once is not verified)'
+    else:
+        row['text'] = (f'in {row["federation"]} a declaration of war is a federation vote ({vt}: {row["rule"]}), not a war: the send '
+                       f'starts the vote and the other {len(others)} members decide (it took 9 days, 2700.11). The dry run checks '
+                       'only our side. Change the war declaration law (law_category_war_declaration_vote) or win the members '
+                       'over first.')
+    if last:
+        row['text'] += (f' Last vote against this country: {last["result"]} on {last["date"]}'
+                        + (f', no: {", ".join(map(str, last["against_us"]))}' if last['against_us'] else '')
+                        + (f', abstained: {", ".join(map(str, last["abstained"]))}' if last['abstained'] else '') + '.')
+    return row
+
+
 @action('list_war_options', '对某国现在能用哪些战争目标宣战（只读，游戏逐个校验，带被拒原因原话：停战期、缺宣战理由等）',
         params={'country_id': '对方国家 ID（已接触）'})
 def _list_war_options(ctx, country_id) -> dict:
@@ -1786,7 +1857,9 @@ def _list_war_options(ctx, country_id) -> dict:
     blanket = next((k for k in no if not ok and not silent and all(x.startswith(k) for x in no)), None)
     if blanket:     # a pact or a truce stands in front of every goal: one line, not the whole list
         no = {blanket: 'every war goal'}
+    fv = _federation_war_vote(s, cid)
     return {'country_id': int(cid), 'can_declare_with': ok, 'cannot': no, 'refused_without_reason_n': len(silent),
+            **({'federation_vote': fv} if fv else {}),
             'subjects_pledged_to_us': actions_diplomacy.fealty_to_us(s, overlord=cid),
             'likely_joiners': _war_backers(s, cid),
             'note': 'cannot = {被拒原因: [战争目标]}。likely_joiners = 对方的防御协定 / 同盟 / 联邦 / 宗主 / 附庸（及其附庸），宣战后多半会一起打你，先比一比军力（list_countries / get_diplomacy）。'
@@ -1803,8 +1876,19 @@ def _declare_war(ctx, country_id, war_goal: str, dry_run: bool = False) -> dict:
     cid = str(int(country_id))
     if cid not in s.known_country_ids():
         raise ValueError(f'国家 {cid} 还没接触过')
+    fv = _federation_war_vote(s, cid)
+    voted = fv is not None and not (fv['vote_type'] == 'leader' and fv['we_are_president'])
     r = ctx.pipe().request('declare_war', target_country=int(cid), war_goal=str(war_goal), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if fv:
+        out['federation_vote'] = fv
+    if voted and out['ok']:
+        out['outcome'] = ('dry run: the game would start a federation war vote, not a war' if dry_run else
+                          'a federation war vote was started, not a war: the members decide (list_war_options federation_vote.last_vote '
+                          'gives the result once it is in)')
+        if not dry_run:
+            out['unconfirmed_hint'] = out['outcome']
+    return out
 
 
 @action('list_truces', '我方的停战期（只读）：和谁、从哪天起、类型、到哪天结束（停战期 10 年，defines TRUCE_YEARS）',

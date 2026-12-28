@@ -3978,3 +3978,21 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   stopped stays TODO(RE).
 - war_map NOT BOMBARDING suggested Gozam II 5892, an enemy colony held by the League of Tendor (not at war with us).
   Fixed: only colonies an enemy holds are suggested; ones held by a country not at war with us are named as skipped.
+
+## 2026-12-28 declare_war inside a federation starts a federation war vote, not a war (verified, campaign 9, 2700.11)
+- Minister: `declare_war` 16777226 wg_wipe_them_out passed the dry run; the real send returned ok (bridge log `rc=1 proposal
+  sent to country 16777226 (the other side decides)`), no change, no war. We are the president of a 6-member federation.
+- `common/diplomatic_actions/00_actions.txt` action_declare_war: requires_alliance_vote / requires_unanimous_vote / auto_accepted.
+  The federation law (law_category_war_declaration_vote: unanimous / majority / majority_hegemony / president, 3600-day law
+  change cooldown via the modifier federation_law_category_war_declaration_vote_cooldown, president vote needs
+  centralization 4) sets `federation_progression.action_settings.action_declare_war.vote_type` = unanimous_vote /
+  majority_vote / leader.
+- Save after the send: `federation.proposed_law_votes_cooldowns` gained `{token, target 16777226, start_date 2700.11.01}`;
+  the result came as our message `type DIPLO_ACTION_DECLARE_WAR, localization ACTION_DECLARE_WAR_VOTE_FAILED, date
+  2700.11.10, vote = [{country, resolution yes|no|neutral}], diplomatic_action_3rd_party.action_declare_war {actor,
+  recipient, waiting_for_vote yes, timeout 2701.05.01, attacker_war_goal}`: one member no, four neutral -> failed.
+- The validator (dry run) checks only our side; the vote is decided by the AI members. Tool: `_federation_war_vote`
+  (actions_war) adds `federation_vote` (rule, members, last_vote) to declare_war / list_war_options; declare_war's real
+  send says "a federation war vote was started, not a war". What the cooldown entry blocks (resubmit delay,
+  FEDERATION_VOTE_RESUBMIT_DELAY = 180?) and whether a president-vote declaration is immediate: TODO(RE). The native
+  text "proposal sent (the other side decides)" is still the old one (core not rebuilt). No tool changes a federation law yet.

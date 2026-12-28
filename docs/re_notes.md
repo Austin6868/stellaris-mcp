@@ -3996,3 +3996,24 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   send says "a federation war vote was started, not a war". What the cooldown entry blocks (resubmit delay,
   FEDERATION_VOTE_RESUBMIT_DELAY = 180?) and whether a president-vote declaration is immediate: TODO(RE). The native
   text "proposal sent (the other side decides)" is still the old one (core not rebuilt). No tool changes a federation law yet.
+
+## 2026-12-28 Federation law proposals; the Federations DLC; market sells that "changed nothing" (campaign 9, 2701.02)
+- Command `action_vote_for_federation_law` id 0x4135 (static, from the command catalog + the class layout): +0x20 = the
+  proposing country (us), +0x24 = the federation leader, +0x50 = the law (pointer into the federation law database,
+  signature FedLawDb, 1 hit on 4.6.2). New native op `federation_law {law, leader_country, dry_run}` (empire.cpp) builds it,
+  validates at slot 0x40 with a PdxString reason and posts it. BUILT ONLY: the live core has no such op until a reload;
+  which UI path posts this command (and whether the UI fills more fields) stays TODO(RE). Not sent live yet.
+- `common/federation_laws`: every war-declaration law except declare_war_unanimous_vote has `potential = { host_has_dlc =
+  Federations }`, and that DLC is not installed here (dlc folder list). So the federation screen offers no other war law: the
+  unanimous rule cannot be changed in this game. `list_federation_laws` lists such laws under `not_offered` with the reason;
+  `set_federation_law` refuses a law whose potential fails (the game's validator may be looser than the UI).
+- declare_war resend: `resubmit_after_est` = cooldown start_date + FEDERATION_VOTE_RESUBMIT_DELAY (00_defines.txt, 180 days),
+  for the 2700.11.01 vote 2701.05.01 - the same date as the message's `timeout`. UNVERIFIED that a send before it is refused.
+- Market, minister's `market sell zro 16` reported `confirmed: false, changes: []` at ~31.8 a unit: the bridge log shows every
+  zro sell of that session posted (price falls on consecutive sells, 80 units per 16 lots) with one after-export each and no
+  0.5 s re-read, so the paused confirmation path saw a non-empty diff. changes:[] was NOT reproduced from the logs (a `fields`
+  filter on the call is the likeliest cause); asked the minister for the raw result next time.
+- Real flaw found on the way: `market_cap_post_check` learned a cap whenever the receiving stock gained less than the trade
+  gives, also when the trade was not in the save at all (a trade cap learned at 117,741 was later passed, 120k). It now also
+  reads the paid resource: when neither the paid nor the received stock moved it returns `trade_dropped_warning` (re-read
+  after 0.5 s, confirmed false) and learns nothing. A paid-but-short trade still learns the cap.

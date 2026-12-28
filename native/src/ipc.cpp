@@ -447,6 +447,19 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
+    if (op->second.str == "federation_law") {
+        auto l = req.find("law");
+        bool hl = false;
+        double ldr = num(req, "leader_country", -1, &hl);
+        if (l == req.end() || l->second.kind != json::Value::String || l->second.str.empty() || !hl || ldr < 0)
+            return error_response(id, "federation_law needs law (a common/federation_laws key) and leader_country");
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        std::string law = l->second.str;
+        uint32_t L = static_cast<uint32_t>(ldr);
+        auto r = mainthread::run_task([=](std::string& out) { return empire::federation_law(law, L, dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "offer_peace") {
         bool ht = false;
         double tgt = num(req, "target_country", -1, &ht);

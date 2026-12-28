@@ -67,6 +67,7 @@ struct {
     const void* gc_abstain_vtbl = nullptr;
     const void* gc_propose_vtbl = nullptr;
     void** resolution_db = nullptr;
+    void** fed_law_db = nullptr;
     const void* rights_vtbl = nullptr;
     void** rights_default_module = nullptr;
     void* (__fastcall* rights_get)(void* module, void* species, uint8_t* explicit_out) = nullptr;  // per-species (sub_8d8990)
@@ -670,6 +671,47 @@ int propose_raw(int id, bool is_peace, uint32_t target, uint32_t player, bool dr
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the proposal");
+        return -1;
+    }
+}
+
+// Federation law proposal (2026-12-28, static): action_vote_for_federation_law (id 0x4135, 0x58 bytes; the factory sub_ad1a40
+// allocates 0x58 and puts a default law at +0x50). The UI (sub_16cab40, FEDERATION_PROPOSE_LAW_DESC) and the AI (sub_c9d7e0)
+// both fill +0x20 = proposer (us), +0x24 = federation leader country id, +0x50 = federation_law db entry. The leader may be us
+// (president), so unlike propose_raw the receiver may equal the player. Wrapped in the same diplomatic command as propose_raw.
+// TODO(RE): the UI confirmation dialog's own post path (sub_13861e0) was not followed; assumed to be the diplomatic command.
+int fed_law_raw(int id, const char* key, size_t klen, uint32_t leader, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* law = db_find(G.fed_law_db, key, klen);
+        if (!law) { snprintf(msg, cap, "unknown federation law %.*s", static_cast<int>(klen), key); return 0; }
+        void* me = actions::player_object();
+        uint8_t* lc = table_lookup(G.country_tbl, leader, 0x20);
+        if (!lc || !me) { snprintf(msg, cap, "no such federation leader country %u", leader); return 0; }
+        void* a = G.action_factory(id);
+        if (!a) { snprintf(msg, cap, "the game could not create the federation law action"); return 0; }
+        reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xa8 / 8])(a, me);
+        reinterpret_cast<void(__fastcall*)(void*, void*)>(vt(a)[0xb0 / 8])(a, lc);
+        *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(a) + 0x50) = law;
+        auto* c = static_cast<uint8_t*>(G.alloc(0x28));
+        memset(c, 0, 0x28);
+        fill_header(c, G.diplo_cmd_vtbl);
+        *reinterpret_cast<void**>(c + 0x20) = a;
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        game::pdx_string_make(rs, "");
+        bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, rs) != 0;
+        read_reason(rs);
+        game::pdx_string_free(rs);
+        if (!ok || dry) {
+            reinterpret_cast<void(__fastcall*)(void*, uint32_t)>(vt(c)[0])(c, 1);
+            if (!ok) snprintf(msg, cap, "game rejected the law proposal: %s", why_or("(no reason text)"));
+            else snprintf(msg, cap, "game accepts proposing %.*s (a federation vote follows)", static_cast<int>(klen), key);
+            return ok ? 1 : 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "law proposal %.*s posted (the federation votes on it)", static_cast<int>(klen), key);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the federation law proposal");
         return -1;
     }
 }
@@ -1572,6 +1614,8 @@ bool init(void* alloc, void* post) {
     if (uint8_t* p = find_first("GcPropose", kGcPropose, &hits); p && hits == 1) G.gc_propose_vtbl = scan::rel32(p + kGcProposeVtbl);
     if (uint8_t* p = find_first("ResolutionDb", kResolutionDb, &hits); p && hits == 1)
         G.resolution_db = reinterpret_cast<void**>(scan::rel32(p + kRdGlobal));
+    if (uint8_t* p = find_first("FedLawDb", kFedLawDb, &hits); p && hits == 1)
+        G.fed_law_db = reinterpret_cast<void**>(scan::rel32(p + kFlGlobal));
     if (uint8_t* p = find_first("SpeciesRightsUi", kSpeciesRightsUi, &hits); p && hits == 1) {
         G.rights_default_module = reinterpret_cast<void**>(scan::rel32(p + kSrDefaultModule));
         // kSrGetSettings (sub_8d8ea0) only gives the category default; the per-species lookup is the third call (kSrGetSpecies)
@@ -2117,6 +2161,22 @@ bool propose(const std::string& action, uint32_t target, uint32_t player, bool d
     int rc = propose_raw(id, id == action_id("action_offer_peace"), target, player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("propose %s (0x%x) -> country %u rc=%d %s", action.c_str(), id, target, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool federation_law(const std::string& key, uint32_t leader, bool dry, std::string& out) {
+    if (!(G.post && G.alloc && G.action_factory && G.country_tbl && G.diplo_cmd_vtbl && G.fed_law_db)) {
+        out = "federation law proposals not available (signature missing)";
+        return false;
+    }
+    int id = action_id("action_vote_for_federation_law");
+    if (id < 0) { out = "action_vote_for_federation_law not found"; return false; }
+    char msg[800];
+    uint64_t before = commands::enqueue_count();
+    int rc = fed_law_raw(id, key.data(), key.size(), leader, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("federation_law %s (0x%x) leader %u rc=%d %s", key.c_str(), id, leader, rc, msg);
     out = msg;
     return rc == 1;
 }

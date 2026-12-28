@@ -1757,6 +1757,7 @@ def _list_country_allies(ctx, country_id) -> dict:
     return {'country_id': int(cid), 'likely_joiners': _war_backers(s, cid)}
 
 
+_RESUBMIT_DELAY: list = []
 _WAR_VOTE_RULE = {'unanimous_vote': 'every member must vote yes', 'majority_vote': 'a majority of the members must vote yes',
                   'leader': 'the federation president decides'}
 _WAR_VOTE_RESULT = {'ACTION_DECLARE_WAR_VOTE_FAILED': 'failed', 'ACTION_DECLARE_WAR_VOTE_PASSED': 'passed'}
@@ -1811,16 +1812,29 @@ def _federation_war_vote(s, cid: str) -> dict | None:
     cds = [x for x in _as_list_any(fed.get('proposed_law_votes_cooldowns')) if isinstance(x, dict) and str(x.get('target')) == cid]
     if cds:
         row['vote_cooldown_since'] = max(str(x.get('start_date')) for x in cds)
+        from . import actions_alerts     # lazy: actions_alerts imports this module
+        delay = actions_alerts._define(_RESUBMIT_DELAY, 'FEDERATION_VOTE_RESUBMIT_DELAY')
+        if delay is not None:
+            row['resubmit_after_est'] = _days_to_date(_date_days(row['vote_cooldown_since']) + int(delay))
+            row['resubmit_note'] = (f'vote_cooldown_since + FEDERATION_VOTE_RESUBMIT_DELAY ({int(delay)} days, 00_defines): the earliest '
+                                    'date the same war vote may be proposed again. Unverified: not yet seen on a real resend.')
     last = _last_war_vote(s, me, cid, names)
     if last:
         row['last_vote'] = last
     if vt == 'leader' and leader == me:
         row['text'] = 'the federation president decides a declaration and we are the president (whether it declares at once is not verified)'
     else:
+        from . import actions_federation     # lazy: actions_federation imports this module
+        alt = actions_federation.law_alternatives(fed, 'law_category_war_declaration_vote')
+        if alt is not None:
+            row['law_alternatives'] = alt
+        how = ('Change the war declaration law (set_federation_law: ' + ', '.join(alt) + ') or win the members over first.' if alt else
+               'No other war declaration law is offered to this federation (list_federation_laws not_offered says why): win the '
+               'members over, or propose again after resubmit_after_est.' if alt is not None else
+               'Change the war declaration law (list_federation_laws) or win the members over first.')
         row['text'] = (f'in {row["federation"]} a declaration of war is a federation vote ({vt}: {row["rule"]}), not a war: the send '
                        f'starts the vote and the other {len(others)} members decide (it took 9 days, 2700.11). The dry run checks '
-                       'only our side. Change the war declaration law (law_category_war_declaration_vote) or win the members '
-                       'over first.')
+                       'only our side. ' + how)
     if last:
         row['text'] += (f' Last vote against this country: {last["result"]} on {last["date"]}'
                         + (f', no: {", ".join(map(str, last["against_us"]))}' if last['against_us'] else '')

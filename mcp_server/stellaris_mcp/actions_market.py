@@ -54,10 +54,17 @@ def _market(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = False, 
             # read back what the receiving stock really gained: less than the trade means a cap the estimate missed
             res['post_check'] = {'check': 'market_cap', 'resource': check['receives'], 'stock_before': check['stock'],
                                  'adds': float(adds), 'date_before': check['_date'], 'estimate': check['_estimate']}
+            pays = res.get('units') if side == 'sell' else res.get('trade_cost')
+            paid_res = str(resource) if side == 'sell' else 'trade'
+            if pays is not None and paid_res in (check.get('_stocks') or {}):
+                # the paid side too: received ~0 AND paid ~0 = the trade never ran, not a cap (minister 2701: a sell that
+                # left both stocks unchanged must not teach a trade cap of the stock at hand)
+                res['post_check'].update(paid_resource=paid_res, paid_before=float(check['_stocks'][paid_res]), pays=float(pays))
     return res
 
 
-def market_cap_post_check(snap, resource: str, stock_before: float, adds: float, date_before, estimate: float) -> dict:
+def market_cap_post_check(snap, resource: str, stock_before: float, adds: float, date_before, estimate: float,
+                          paid_resource: str | None = None, paid_before: float | None = None, pays: float | None = None) -> dict:
     """After a real trade: did the receiving stock gain what the trade gave? Short by more than LEARNED_CAP_TOL in the same
     game month with the stock still under the estimate = the stock hit a cap the estimate does not model; the stock after is
     learned as the real cap (actions_alerts.learn_cap; stockpile_caps / the next trade use it). Minister 2637.10: consumer
@@ -74,6 +81,18 @@ def market_cap_post_check(snap, resource: str, stock_before: float, adds: float,
     if not same_month:
         out['cap_read_back']['note'] = 'a month passed during the trade: gain not judged'
         return out
+    if paid_resource is not None and paid_before is not None and pays:
+        stock_now = actions_economy.economy_state(snap)['stock']
+        paid = float(paid_before) - float(stock_now.get(paid_resource, 0.0))
+        out['cap_read_back'].update(paid_resource=paid_resource, paid=round(paid, 1), pays=round(float(pays), 1))
+        if abs(paid) < CAP_OVERFLOW_TOL and abs(received) < CAP_OVERFLOW_TOL:
+            # neither side moved: the trade is not in the save. A cap would still take the payment (2637.10: 500 CG paid,
+            # 143 gained), so this is no cap and nothing is learned
+            out['trade_dropped_warning'] = (
+                f'the save after the trade shows neither the {float(pays):.0f} {paid_resource} paid nor the {float(adds):.0f} '
+                f'{resource} received: the trade did not run. Read the stock (get_empire_summary) before trading again; '
+                f'report it to the tool maker if the stock did change')
+            return out
     lost = float(adds) - received
     if lost > actions_alerts.LEARNED_CAP_TOL and after < float(estimate) - CAP_OVERFLOW_TOL:
         rec = actions_alerts.learn_cap(resource, after, snap.date, estimate)
@@ -132,6 +151,11 @@ def _market_cap_guard(ctx, resource: str, side: str, lots: int, quote: dict) -> 
     out = market_cap_check(resource, side, lots, quote, stock, cap)
     try:  # internal: for the read-back after a real trade (stripped from cap_check)
         out['_date'], out['_estimate'] = s.date, float(actions_alerts._resource_caps(s)[recv])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from . import actions_economy
+        out['_stocks'] = {k: float(v) for k, v in (actions_economy.economy_state(s)['stock'] or {}).items()}
     except Exception:  # noqa: BLE001
         pass
     return out

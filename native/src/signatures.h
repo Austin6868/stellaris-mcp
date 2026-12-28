@@ -722,6 +722,12 @@ inline constexpr const char* kResolutionDb =
     "40 5B E9 ?? ?? ?? ?? 48 8D 51 28 49 8B C9 48 83 C4 40 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 49 8B C9 E8 ?? ?? ?? ?? 48 89 43 20 "
     "48 83 C4 40 5B";
 inline constexpr int kRdGlobal = 0x1b;
+// Federation law database global (2026-12-28, static + live): slot 0x20 of action_vote_for_federation_law (vtable 0x25ab050, action
+//   id 0x4135, sub_adc6f0) reads token 0x3dc8 and resolves the law key with "mov rdx,[rip+db]; call sub_af9720; mov [rbx+50h],rax".
+//   peek.py dbscan on the live game: 76 entries, first centralization_minimal.
+inline constexpr const char* kFedLawDb =
+    "41 81 F8 C8 3D 00 00 74 ?? 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 89 43 50";
+inline constexpr int kFlGlobal = 0x16;
 
 // 物种权利（2026-11-30，静态）：命令虚表 0x25712c0（"Country %u setting species command %s"），0xf8 字节：+0x20 国家、+0x24 物种 ID、
 //   +0x28 权利设置对象（0xc8：构造 sub_430b80、复制 sub_431680(dst, src, 1, 0)；+0x10..+0x50 九个当前类型定义指针，+0x58..+0x98 九个

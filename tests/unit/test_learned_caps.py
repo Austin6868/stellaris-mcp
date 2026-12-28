@@ -100,3 +100,21 @@ def test_market_real_trade_sets_the_read_back(monkeypatch):
                                  'date_before': '2637.10.12', 'estimate': 50000.0}
     assert 'market_cap' in ac._POST_CHECKS
     assert 'post_check' not in am._market(_Ctx(), 'consumer_goods', 10, 'buy', dry_run=True)
+
+
+def test_no_trade_in_the_save_learns_no_cap(monkeypatch, tmp_path):
+    """Minister 2701.02: a trade cap learned at 117,741 when a sell's gain was short, later passed (120k). A trade the save does
+    not show (neither the paid zro nor the received trade moved) is no cap: warn, learn nothing."""
+    _patch(monkeypatch, tmp_path, {'trade': 117741.3, 'zro': 400.0})
+    r = am.market_cap_post_check(_S('2701.02.10'), 'trade', 117741.3, 2400.0, '2701.02.10', 150000.0,
+                                 paid_resource='zro', paid_before=400.0, pays=80.0)
+    assert 'cap_learned' not in r and 'did not run' in r['trade_dropped_warning']
+    assert r['cap_read_back']['paid'] == 0.0 and r['cap_read_back']['pays'] == 80.0
+    assert not (tmp_path / 'learned_caps.json').exists()
+
+
+def test_paid_but_short_trade_still_learns_the_cap(monkeypatch, tmp_path):
+    _patch(monkeypatch, tmp_path, {'consumer_goods': 45000.0, 'energy': 9000.0})
+    r = am.market_cap_post_check(_S('2637.10.12'), 'consumer_goods', 44856.9, 500.0, '2637.10.12', 50000.0,
+                                 paid_resource='energy', paid_before=10000.0, pays=1000.0)
+    assert 'trade_dropped_warning' not in r and r['cap_learned']['cap'] == 45000.0

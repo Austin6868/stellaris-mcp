@@ -76,6 +76,8 @@ bool diplo_answer(uint64_t key, bool accept, bool dry_run, std::string& out);
 
 // 发外交提案 / 行动（action = common 里的行动键，如 action_offer_peace、action_form_non_aggression_pact、action_embassy）
 bool propose(const std::string& action, uint32_t target_country, uint32_t player, bool dry_run, std::string& out);
+// Federation law proposal (action_vote_for_federation_law): key = common/federation_laws entry, leader = federation leader country id
+bool federation_law(const std::string& key, uint32_t leader_country, bool dry_run, std::string& out);
 
 // 只读：本国正在进行的战争数，失败 -1
 int war_count_raw();

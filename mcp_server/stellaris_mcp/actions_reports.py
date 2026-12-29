@@ -594,32 +594,66 @@ def _score_parts(s, cid: str, c: dict, sys_count: dict) -> dict:
     return {'raw': parts, 'points': pts, 'computed': round(sum(pts.values()), 1)}
 
 
-def _score_history(s, mine: dict) -> dict:
-    """Keep our score parts per game date in a local file and return the change since the previous and the first entry,
-    so a falling score can be attributed (2413 patrol: 15500 -> 14914 in three years and no way to tell why)."""
-    import json
+_SCORE_HISTORY_PATH = None  # tests point this at a tmp file; None = the minister's skill folder in this checkout
+_HISTORY_KEEP = 240  # months (one row per game month)
+
+
+def _score_history_path():
     from pathlib import Path
-    path = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'score_history.json'
+    if _SCORE_HISTORY_PATH is not None:
+        return Path(_SCORE_HISTORY_PATH)
+    return Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'score_history.json'
+
+
+def _score_history(s, mine: dict, rows: int = 0) -> dict:
+    """Keep our score parts once per game MONTH in a local file (the last call of a month wins) and return the change
+    since the previous month and the first entry, so a score change can be attributed (2413 patrol: 15500 -> 14914 in
+    three years and no way to tell why). Minister 2268.10: a before / after check of two cut market buys had one entry
+    only, the stored score was null (read before it was set) and market_buy_points was not stored at all. `rows` > 0 also
+    returns the last N monthly rows."""
+    import json
+    path = _score_history_path()
     try:
         hist = json.loads(path.read_text(encoding='utf-8'))
+        hist = [h for h in hist if isinstance(h, dict) and h.get('date')] if isinstance(hist, list) else []
     except (OSError, ValueError):
         hist = []
-    row = {'date': s.date, 'score': mine.get('score'), 'federation': mine.get('federation_points'), **mine['points'],
-           **{f'econ_{k}': v for k, v in ((mine.get('economy_breakdown') or {}).get('points') or {}).items()}}
-    # A reload goes back in time: entries dated after this snapshot belong to the abandoned timeline (2419 patrol: deltas were
-    # computed against an entry from before a reload). Drop them.
-    key = lambda d: tuple(int(x) for x in str(d).split('.'))  # noqa: E731
-    hist = [h for h in hist if h.get('date') != s.date and key(h['date']) < key(s.date)] + [row]
-    hist.sort(key=lambda h: tuple(int(x) for x in str(h['date']).split('.')))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(hist[-200:], ensure_ascii=False), encoding='utf-8')
+    eb = mine.get('economy_breakdown') or {}
+    row = {'date': s.date, 'score': mine.get('score'), 'federation': mine.get('federation_points'),
+           'subjects': mine.get('subject_points'), **(mine.get('points') or {}),
+           **{f'econ_{k}': v for k, v in (eb.get('points') or {}).items()},
+           'econ_market_buy_points': eb.get('market_buy_points'),
+           'econ_saved': eb.get('saved_economy_power'), 'econ_computed_last_month': eb.get('computed_last_month'),
+           **{f'buy_{k}': round(v, 1) for k, v in (eb.get('market_buys') or {}).items()}}
+    row = {k: v for k, v in row.items() if v is not None}
+
+    def key(d):
+        try:
+            return tuple(int(x) for x in str(d).split('.'))
+        except ValueError:
+            return (0,)
+    month = key(s.date)[:2]
+    # A reload goes back in time: entries dated after this snapshot belong to the abandoned timeline (2419 patrol: deltas
+    # were computed against an entry from before a reload). Drop them, and this month's older row.
+    hist = [h for h in hist if key(h['date']) < key(s.date) and key(h['date'])[:2] != month] + [row]
+    hist.sort(key=lambda h: key(h['date']))
+    hist = hist[-_HISTORY_KEEP:]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(hist, ensure_ascii=False), encoding='utf-8')
+    except OSError as e:
+        return {'error': f'score history not written: {e}'}
 
     def delta(a, b):
         return {k: round(b[k] - a[k], 1) for k in b if k != 'date' and isinstance(b.get(k), (int, float)) and isinstance(a.get(k), (int, float))
                 and abs(b[k] - a[k]) >= 0.5}
-    i = hist.index(row)
-    return {'entries': len(hist), 'since_previous': {'from': hist[i - 1]['date'], **delta(hist[i - 1], row)} if i > 0 else None,
-            'since_first': {'from': hist[0]['date'], **delta(hist[0], row)} if i > 0 else None}
+    i = len(hist) - 1
+    out = {'entries': len(hist), 'per': 'game month (the last call in a month replaces that month)',
+           'since_previous': {'from': hist[i - 1]['date'], **delta(hist[i - 1], row)} if i > 0 else None,
+           'since_first': {'from': hist[0]['date'], **delta(hist[0], row)} if i > 0 else None}
+    if rows and rows > 0:
+        out['rows'] = hist[-int(rows):]
+    return out
 
 
 # Timed victory (2026-12-24, campaign 9 ran past 2500.01.01 with no end screen): common/game_rules can_win_timed_victory =
@@ -688,10 +722,12 @@ def victory_years(end_year: int, date) -> dict:
 @action('victory_status', '胜利分 / 排名（只读，等同"胜利"界面）：我方名次和分数构成（经济实力 ×1、科技实力 ×0.25、人口 ×0.02、殖民地 ×50、星系 ×10，'
         '军力不计分；联邦成员额外 +0.1 × 全体成员基础分之和），已接触国家的名次和分数，胜利年份还剩几年；'
         'victory_possible / victory_blocked_by = why the game will not end at the victory year (crisis country alive, '
-        'War in Heaven running), crisis_countries named only when contacted；history = 和上次 / 第一次调用相比各项变了多少'
-        '（分数历史只记在本地文件 score_history.json）',
-        params={'max_age_s': '快照最大陈旧秒数，默认 120'})
-def _victory_status(ctx, max_age_s: float = 120) -> dict:
+        'War in Heaven running), crisis_countries named only when contacted；history = 和上个月 / 第一条记录相比各项变了多少'
+        '（分数历史每个游戏月一条，只记在本地文件 score_history.json，每次调用写入；history_months=N 给最近 N 个月的明细）',
+        params={'max_age_s': '快照最大陈旧秒数，默认 120',
+                'history_months': 'also return the last N monthly history rows (score, each part, econ_* per resource, '
+                                  'econ_market_buy_points, buy_* amounts); default 0'})
+def _victory_status(ctx, max_age_s: float = 120, history_months: int = 0) -> dict:
     import re as _re2
     from .localisation import render
     s = ctx.snapshot(max_age_s)
@@ -724,12 +760,13 @@ def _victory_status(ctx, max_age_s: float = 120) -> dict:
     mine['federation_points'] = round(rest, 1) if mc.get('federation') is not None else 0.0
     if mc.get('federation') is None and abs(rest) > 1:
         mine['unexplained_points'] = round(rest, 1)
-    mine['history'] = _score_history(s, mine)
     regular = [cid for cid, c in rows if c.get('type') == 'default']
     mine.update({'rank': _f_int(mc.get('victory_rank')), 'score': round(_f_float(mc.get('victory_score')), 1), 'ranked_countries': len(rows),
                  'rank_among_regular_empires': regular.index(me) + 1 if me in regular else None, 'regular_empires': len(regular),
                  'fallen_empires_ranked_above': sum(1 for _, c in rows if c.get('type') == 'fallen_empire'
                                                     and _f_float(c.get('victory_score')) > _f_float(mc.get('victory_score')))})
+    # after the update: the row needs the real score (it was null when this ran before the update)
+    mine['history'] = _score_history(s, mine, rows=_f_int(history_months))
     others = []
     for cid, c in rows:
         if cid == me or cid not in known:

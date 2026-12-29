@@ -4029,3 +4029,18 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - Fix (static + unit-tested, not reproduced live): `_close_game` re-finds the window and re-posts WM_CLOSE every 10 s;
   when the game was not in a campaign (state front_end / no pipe) it runs `taskkill /F /IM stellaris.exe` after 45 s; a game
   still in_game after exit_to_menu is never killed. load_game needs no running game (no game -> it just launches).
+
+## 2026-12-29 new_game: the shell app's lock overlay took the New Game clicks (minister 2711, verified)
+- Symptom: `new_game` at the main menu failed with "the empire dialog did not open after two clicks on New Game".
+- Cause (verified by WindowFromPoint): the New Game point (client 140, 430 at 2000x1392) lies on the shell app's lock
+  overlay (`app/overlay.html`, title "Stellaris Minister lock", exstyle 0x8200000 = NOACTIVATE | NOREDIRECTIONBITMAP).
+  It covers the whole docked game and takes the real mouse, so the engine never saw the cursor on the button although
+  the posted button messages reached the game window.
+- Fix: `game_ui.uncover` makes the overlay click-through for the length of one click (WS_EX_TRANSPARENT |
+  WS_EX_LAYERED, what Electron's setIgnoreMouseEvents sets) and `restore` puts the old exstyle back. Checked live on
+  the running overlay without clicking: WindowFromPoint returned the game during it, the overlay again after it, and
+  its exstyle came back as 0x8200000. Any other window on the point raises CoveredError naming it. Needs no restart
+  of the shell app. The full new_game run after the fix is not verified yet.
+- Timelapse: `effect log` at the main menu faulted in the game every 15 s (0xC0000005 in the bridge log, caught).
+  `tools/timelapse.py read_game_date` now runs the probe only while lifecycle_status says in_game.
+- Game speed: the console has `speed <speed>` ("Sets the game speed", from strings in the binary only, never run).

@@ -267,10 +267,22 @@ def grab_rgb(hwnd: int, width: int) -> tuple[int, int, bytes] | None:
 def read_game_date() -> str | None:
     """The game date from an `effect log` receipt (read-only: a log line, no game state). None when the bridge is
     not reachable or the game is not in a game."""
+    if read_state() != 'in_game':        # at the main menu an effect faults in the game (0xC0000005, 2026-12-29)
+        return None
     try:
         from stellaris_mcp.console import GameConsole
         res = GameConsole().exec_lines(['effect log = "timelapse_date_probe"'], timeout=10)
         return format_date(res.game_date)
+    except Exception:  # bridge reloading, game loading, no game
+        return None
+
+
+def read_state() -> str | None:
+    """The bridge's lifecycle state (front_end, loading, in_game, ...; one memory read). None when not reachable."""
+    try:
+        from stellaris_mcp import pipe
+        state = json.loads(pipe.PipeClient().request('lifecycle_status').get('output') or '{}').get('state')
+        return state if isinstance(state, str) else None
     except Exception:  # bridge reloading, game loading, no game
         return None
 

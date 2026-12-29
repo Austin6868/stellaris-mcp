@@ -41,6 +41,15 @@ u32.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
 u32.ClientToScreen.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.POINT)]
 u32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 u32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+u32.WindowFromPoint.argtypes = [wintypes.POINT]
+u32.WindowFromPoint.restype = ctypes.c_void_p
+u32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+u32.GetAncestor.restype = ctypes.c_void_p
+u32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+u32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+u32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
 gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
 gdi32.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
 gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -54,6 +63,10 @@ MK_LBUTTON = 0x0001
 PW_FULL = 3                              # PW_CLIENTONLY | PW_RENDERFULLCONTENT: works for a covered D3D window
 VK_RETURN, SC_RETURN = 0x0D, 0x1C
 VK_ESCAPE, SC_ESCAPE = 0x1B, 0x01
+GA_ROOT = 2
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT, WS_EX_LAYERED = 0x20, 0x80000
+LOCK_OVERLAY_TITLE = 'Stellaris Minister lock'      # app/overlay.html <title>: lies on the game while locked
 
 # Main menu (interface/frontend: CENTER_LEFT anchored, gui scale 1.0): the New Game button's centre is 140 px from
 # the left edge and 266 px above the vertical middle. Checked at 3440x1440 (140, 454) and 2000x1392 (140, 430).
@@ -135,14 +148,75 @@ def wait_screen_change(hwnd: int, before: tuple[bytes, int, int], timeout_s: flo
     return False
 
 
+class CoveredError(RuntimeError):
+    """Another window lies on the game at the point of a click: the engine would not see the cursor there."""
+
+
+def _root_at(sx: int, sy: int) -> int:
+    """The top-level window under screen point (sx, sy) (WindowFromPoint skips click-through windows)."""
+    hit = u32.WindowFromPoint(wintypes.POINT(sx, sy))
+    return int(u32.GetAncestor(hit, GA_ROOT) or 0) if hit else 0
+
+
+def _window_title(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    u32.GetWindowTextW(hwnd, buf, 256)
+    return buf.value
+
+
+def _get_exstyle(hwnd: int) -> int:
+    return int(u32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
+
+
+def _set_exstyle(hwnd: int, style: int) -> None:
+    u32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style)
+
+
+def uncover(game: int, sx: int, sy: int, *, root_at=_root_at, title=_window_title, get_style=_get_exstyle,
+            set_style=_set_exstyle, sleep=time.sleep) -> list[tuple[int, int]]:
+    """Make the point (sx, sy) of the game reachable for a click. The shell app's lock overlay (app/main.js, title
+    LOCK_OVERLAY_TITLE) lies on the docked game and takes the mouse while the minister plays: it is made click-through
+    the way Electron's setIgnoreMouseEvents does it (WS_EX_TRANSPARENT | WS_EX_LAYERED) until `restore` is called.
+    Any other window on the point raises CoveredError, naming it. Returns what `restore` needs."""
+    changed: list[tuple[int, int]] = []
+    try:
+        for _ in range(4):
+            root = root_at(sx, sy)
+            if root == game or not root:
+                return changed
+            name = title(root)
+            if name != LOCK_OVERLAY_TITLE or any(h == root for h, _ in changed):
+                raise CoveredError(f'the window "{name or "(no title)"}" lies on the game at screen point '
+                                   f'({sx}, {sy}): a click there would not reach the game')
+            old = get_style(root)
+            set_style(root, old | WS_EX_TRANSPARENT | WS_EX_LAYERED)
+            changed.append((root, old))
+            sleep(0.05)
+        raise CoveredError(f'screen point ({sx}, {sy}) is still covered after making the lock overlay click-through')
+    except BaseException:
+        restore(changed, set_style=set_style)
+        raise
+
+
+def restore(changed: list[tuple[int, int]], *, set_style=_set_exstyle) -> None:
+    """Give back the window styles `uncover` changed (the lock overlay takes the user's mouse again)."""
+    for hwnd, old in reversed(changed):
+        try:
+            set_style(hwnd, old)
+        except Exception:  # noqa: BLE001  (the shell app may have closed meanwhile)
+            pass
+
+
 def click(hwnd: int, x: int, y: int) -> None:
     """Left click at client pixel (x, y) of the game without activating it: the real cursor is parked on the point
-    for about half a second (the engine reads the real cursor position) and then put back where it was."""
+    for about half a second (the engine reads the real cursor position) and then put back where it was. The lock
+    overlay of the shell app lets the click through meanwhile; another window on the point raises CoveredError."""
     p = wintypes.POINT(x, y)
     u32.ClientToScreen(hwnd, ctypes.byref(p))
     old = wintypes.POINT()
     u32.GetCursorPos(ctypes.byref(old))
     lp = (y << 16) | (x & 0xFFFF)
+    changed = uncover(hwnd, p.x, p.y)
     try:
         u32.SetCursorPos(p.x, p.y)
         u32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp)
@@ -155,6 +229,7 @@ def click(hwnd: int, x: int, y: int) -> None:
         time.sleep(RELEASE_S)
     finally:
         u32.SetCursorPos(old.x, old.y)
+        restore(changed)
 
 
 def new_game_from_menu(pipe, wait_s: float = 120.0) -> dict:
@@ -228,5 +303,7 @@ def new_game_from_menu(pipe, wait_s: float = 120.0) -> dict:
         time.sleep(3)
         info = pipe.request('game_info')
         return {'ok': True, 'steps': steps, 'game_info': info.get('output')}
+    except CoveredError as exc:
+        return fail(str(exc))
     finally:
         keyboard.hold_shown(0.0)

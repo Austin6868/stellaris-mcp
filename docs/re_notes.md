@@ -4167,3 +4167,15 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
 - `outpost` / `build_outpost` now refuse a real order when another of our construction ships holds an outpost order for that
   system (`duplicate_of`: fleet, under way / queued). `outpost allow_duplicate=true` sends it anyway with a warning; a dry run
   only warns. Unit-tested on hand-built snapshots, not run live.
+
+## 2026-12-29: the economy score counts monthly market buys gross; busy envoys
+- Verified on the live save (2274.07.27) with energy bought 60 and sold 80 a month: `budget.<month>.trade_income.monthly_trades`
+  holds the gross buys (energy 60), `trade_expenses.monthly_trades` the gross sells (80), `trade_balance` the net (-20). The
+  saved economy_power was 1981.7; the estimate from the net was 1921.7, exactly the 60 energy short. `_econ_month` now reads
+  `trade_income` and falls back to `trade_balance` when it is missing.
+- `monthly_trade_fills` compares net with net per resource. With a buy and a sell of the same resource it cannot tell which of
+  the two was skipped (not changed).
+- `assign_envoy` moved a working envoy without a word (2274.07, off improve_relations with a Fallen Empire). A real order now
+  refuses when `leader.location` is a live post (type not none, assignment not none, first contact still in progress), naming the
+  post and the idle envoys; `allow_reassign=true` moves it, a dry run warns, recall and the same post again are not guarded.
+  Unit-tested on hand-built snapshots, not run live.

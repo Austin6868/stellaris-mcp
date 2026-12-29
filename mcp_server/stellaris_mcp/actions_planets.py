@@ -966,7 +966,11 @@ def _econ_month(cm: dict) -> tuple:
             for r, x in v.items():
                 if r in _ECON_W:
                     gross[r] = gross.get(r, 0.0) + _f_float(x)
-    mt = ((cm.get('trade_balance') or {}).get('monthly_trades') or {})
+    # The game counts buys gross. trade_balance nets a buy against a sell of the same resource, so it is only the fallback
+    # (minister 2274.05: energy bought 60 and sold 80, balance -20, estimate exactly 60 under the saved score).
+    mt = (cm.get('trade_income') or {}).get('monthly_trades')
+    if not isinstance(mt, dict):
+        mt = (cm.get('trade_balance') or {}).get('monthly_trades') or {}
     return gross, {r: _f_float(x) for r, x in mt.items() if r in _ECON_W and _f_float(x) > 0}
 
 
@@ -990,7 +994,7 @@ def _econ_power_parts(c: dict) -> dict:
 
 def _econ_power_parts_month(cm: dict, c: dict) -> dict:
     # Monthly market BUYS count as gross income at the same weights; sells are not deducted. Checked on 8 saves
-    # (2436-2478): saved economy_power - production points = weighted executed buys of budget.trade_balance.monthly_trades
+    # (2436-2478): saved economy_power - production points = weighted executed monthly buys (gross: see _econ_month)
     # within ~25 (2450.01: gap 957.3 vs buys 960; 2478.07: 710.6 vs 650 - economy_power is not refreshed every month).
     gross, buys = _econ_month(cm)
     pts = {r: round(g * _ECON_W[r], 1) for r, g in gross.items()}

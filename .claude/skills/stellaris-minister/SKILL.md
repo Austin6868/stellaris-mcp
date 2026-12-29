@@ -401,6 +401,7 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
 
 - New contacts need an envoy: `assign_envoy {leader_id, mission: first_contact, country_id}`; check
   `list_first_contacts`. Claims and most diplomacy require `communications: true`.
+- `assign_envoy` refuses an envoy that is already working and names the idle ones; `allow_reassign: true` moves it anyway.
 - Get embassies early, then defensive pacts with friendly neighbours (`propose_diplomacy`; dry-run first —
   the result includes the AI acceptance breakdown). Answer incoming proposals (`list_diplomatic_proposals`).
 - Use spare envoys on `improve` relations with the strongest neighbour.

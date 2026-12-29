@@ -495,6 +495,15 @@ research/month. "Nothing went wrong" is not the goal; growth is. Rules:
    aggressive-stance fleets parked there (~1580 total): 6 ships lost, both fleets emergency-FTL'd (MIA).
    When `nearby_fleets` shows a roaming monster stronger than a parked fleet within 1–2 jumps, pull the
    fleet back to a defended system.
+10. **Clear the monsters at our borders once we can (emperor, 2259).** Hostile fauna in or next to our space
+   blocks outposts, makes routes dangerous and may drop loot. In peacetime, when the tick's MONSTERS line lists
+   targets, run `hunt_monsters` (dry run first, then `dry_run=false`) rather than hand-picking with
+   `nearby_fleets` + `attack_fleet`: it only takes fauna about half our hunter's power, never guardians (Vluur,
+   Nomads, ...) or fallen-empire systems, and checks the route. Mind the travel time: a target 1 jump from the
+   border was 7 jumps / ~620 days from the 1st Fleet in 2259; the real run stops hunters arriving later than
+   `max_travel_days` (180), and a target already hunted shows its hunter's ETA. Tiyanki are passive and migrate,
+   so a hunt turns into a chase (2258.11-2259.01 the 1st Fleet followed Tiyanki 187 from Sol to Boeawei after
+   only 535 -> 423 damage): stop a chase that leaves our space.
 
 ## Reporting
 

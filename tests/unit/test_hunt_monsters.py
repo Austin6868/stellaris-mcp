@@ -53,6 +53,7 @@ def world(monkeypatch):
     monkeypatch.setattr(actions_fleets, '_system_controllers', lambda s: dict(state['ctrl']))
     monkeypatch.setattr(actions_fleets, '_at_war_with', lambda s: set(state['wars']))
     monkeypatch.setattr(actions_war, 'hostile_to_us', lambda s: set())
+    monkeypatch.setattr(actions_fleets, 'HUNT_ETA_WAIT_S', 0)
 
     def route(s, src, dst):
         p = state['routes'].get((str(src), str(dst)), [str(src), str(dst)])
@@ -102,6 +103,50 @@ def test_hunt_dry_run_sends_the_nearest_strong_enough_idle_fleet(world):
     assert world['calls'] == [(2, 100, True)]
     actions_fleets._hunt_monsters(Ctx(s), dry_run=False)
     assert world['calls'][-1] == (2, 100, False)
+
+
+def moving(f, eta):
+    f['movement_manager'].update(state='move_galaxy', path={'date': eta})
+    return f
+
+
+def test_real_hunt_reads_the_game_eta_and_stops_a_too_far_hunter(world, monkeypatch):
+    s = snap({ME: {'2': fleet(3, 500), '3': fleet(1, 500)}, TIYANKI: {'100': fleet(2, 200), '101': fleet(4, 100)}})
+    after = snap({ME: {'2': moving(fleet(3, 500), '2259.01.01'), '3': moving(fleet(1, 500), '2261.01.25')},
+                  TIYANKI: {'100': fleet(2, 200), '101': fleet(4, 100)}})
+    stops = []
+    monkeypatch.setattr(actions_fleets, '_stop_fleet', lambda ctx, ids, dry_run=False: stops.append(ids) or
+                        {'stopped_confirmed': True})
+
+    class Ctx2(Ctx):
+        def snapshot(self, max_age_s=60):
+            return self.s if max_age_s else after
+    r = actions_fleets._hunt_monsters(Ctx2(s), dry_run=False, max_travel_days=180)
+    by = {o['fleet_id']: o for o in r['orders']}
+    assert by[2]['eta'] == '2259.01.01' and by[2]['eta_days'] == 60 and by[2]['ok']
+    assert by[3]['eta_days'] > 180 and by[3]['cancelled_too_far']['stopped'] and not by[3]['ok']
+    assert stops == [[3]] and r['ok'] is True
+    assert [x['fleet_id'] for x in r['not_hunted']] == [by[3]['target']['fleet_id']]
+    assert 'order stopped' in r['not_hunted'][0]['reason']
+    # the same run with a looser limit keeps both
+    stops.clear()
+    r = actions_fleets._hunt_monsters(Ctx2(s), dry_run=False, max_travel_days=900)
+    assert stops == [] and all(o['ok'] for o in r['orders'])
+
+
+def test_dry_run_reads_no_eta_and_says_so(world):
+    s = snap({ME: {'2': fleet(3, 500)}, TIYANKI: {'100': fleet(2, 200)}})
+    r = actions_fleets._hunt_monsters(Ctx(s))
+    assert 'eta' not in r['orders'][0] and 'arrival date' in r['note'] and r['max_travel_days'] == 180
+
+
+def test_existing_hunt_shows_the_hunter_eta_and_flags_too_far(world):
+    s = snap({ME: {'1': fleet(1, 2000), '3': moving(fleet(1, 2000, order={'follow': {'target': 100}}), '2261.01.25')},
+              TIYANKI: {'100': fleet(2, 200)}})
+    r = actions_fleets._hunt_monsters(Ctx(s))
+    row = r['not_hunted'][0]
+    assert row['hunters'] == [{'fleet_id': 3, 'fleet': '3', 'eta': '2261.01.25', 'eta_days': 804}]
+    assert 'stop_fleet 3' in row['too_far']
 
 
 def test_busy_fleets_are_not_used(world):

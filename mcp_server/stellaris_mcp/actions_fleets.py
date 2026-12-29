@@ -779,6 +779,11 @@ HUNT_TYPES = frozenset({'tiyanki', 'tiyanki_garrison', 'amoeba', 'amoeba_borderl
                         'cloud', 'voidworms', 'frenzied_voidworms', 'cutholoids', 'feral_prethoryn', 'feral_prethoryn_infighting'})
 HUNT_RATIO = 0.5        # a target is beatable when its power <= this x the hunter's (the strongest fleet for the list)
 HUNT_ROUTE_RATIO = 0.5  # another hostile fleet on the way stronger than this x the hunter refuses the hunt
+# A target 1 jump from the border can still be 7 jumps / ~620 days from the hunter (minister 2259.09: 1st Fleet after
+# Shardlings 1393, ETA 2261.01). No pre-order travel estimate exists (fleet_travel: jump time TODO(RE)), so a real hunt
+# reads the game's own arrival date back and stops a hunter that would arrive later than this.
+HUNT_MAX_TRAVEL_DAYS = 180
+HUNT_ETA_WAIT_S = 0.5   # the order runs on the next frame: read-back retries 3 x this
 _FE_TYPES = ('fallen_empire', 'awakened_fallen_empire')
 
 
@@ -807,6 +812,14 @@ def _our_military(s) -> list:
                     'at': actions_war._fleet_at(f), 'dest': actions_war._fleet_dest(f),
                     'in_combat': actions_war._fleet_in_combat(f, F), 'order': f.get('current_order')})
     return out
+
+
+def _hunter_eta(s, fid) -> tuple:
+    """(arrival date, days from the snapshot date) of one of our fleets, from the game's own path; (None, None) when idle."""
+    from .gamestate import _days_until, fleet_arrival
+    f = (s._section('fleet') or {}).get(str(fid)) or {}
+    eta = fleet_arrival(s.date, f.get('movement_manager'))
+    return eta, (_days_until(s.date, eta) if eta else None)
 
 
 def _monster_scan(s, ratio: float = HUNT_RATIO) -> dict:
@@ -887,19 +900,22 @@ def _route_threats(s, path, hunter_power: float, target_id, seen, owner, hostile
 @action('hunt_monsters', '【会改动游戏】Send our idle warfleets after the beatable_monsters targets: one follow-and-attack '
         'order per target (attack_fleet, game-checked), from the nearest idle fleet at least 1/ratio as strong. A fleet that '
         'moves, fights or is missing is not used; a route with another hostile fleet > 0.5 x the hunter is refused; never an '
-        'empire fleet. Refused while we are at war unless allow_in_war. Default dry_run=true: shows the picks',
+        'empire fleet. Refused while we are at war unless allow_in_war. Each pick shows its route jumps; a real run reads '
+        "the game's arrival date back and stops (Stop button) a hunter arriving later than max_travel_days. Targets already "
+        "hunted show the hunter's ETA. Default dry_run=true: shows the picks",
         params={'dry_run': 'only pick and ask the game, default true', 'fleet_ids': 'only these fleets of ours may hunt',
                 'target_ids': 'only these monster fleets', 'ratio': f'target power / hunter power, default {HUNT_RATIO}',
-                'allow_in_war': 'hunt while at war, default false'})
+                'allow_in_war': 'hunt while at war, default false',
+                'max_travel_days': f'stop a hunter whose game ETA is further away, default {HUNT_MAX_TRAVEL_DAYS}'})
 def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, ratio: float = HUNT_RATIO,
-                   allow_in_war: bool = False) -> dict:
+                   allow_in_war: bool = False, max_travel_days: float = HUNT_MAX_TRAVEL_DAYS) -> dict:
     def ids(v):
         if v is None or v == '':
             return None
         items = v if isinstance(v, list) else str(v).replace('[', '').replace(']', '').split(',')
         return {str(int(x)) for x in items if str(x).strip()}
     s = ctx.snapshot(60)
-    ratio = float(ratio)
+    ratio, max_days = float(ratio), float(max_travel_days)
     wars = _at_war_with(s)
     if wars and not allow_in_war:
         return {'ok': False, 'dry_run': bool(dry_run),
@@ -908,8 +924,9 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
     want_t, want_f = ids(target_ids), ids(fleet_ids)
     targets = [t for t in scan['beatable'] if want_t is None or str(t['fleet_id']) in want_t]
     ours = _our_military(s)
-    hunted = {str(t['fleet_id']) for t in scan['beatable'] + scan['skipped'] if any(
-        actions_war._mentions_id(o['order'], str(t['fleet_id'])) for o in ours)}
+    hunted = {str(t['fleet_id']): [o for o in ours if actions_war._mentions_id(o['order'], str(t['fleet_id']))]
+              for t in scan['beatable'] + scan['skipped']}
+    hunted = {k: v for k, v in hunted.items() if v}
     free = [o for o in ours if (want_f is None or o['id'] in want_f) and o['dest'] is None and not o['in_combat']
             and o['at'] is not None and not o['order']]
     seen = dict(_visible_systems(s, 1))
@@ -922,7 +939,14 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
     for t in sorted(targets, key=lambda r: -r['power']):
         tid = str(t['fleet_id'])
         if tid in hunted:
-            left.append(dict(t, reason='one of our fleets already has an order on it'))
+            row = dict(t, reason='one of our fleets already has an order on it', hunters=[])
+            for o in hunted[tid]:
+                eta, days = _hunter_eta(s, o['id'])
+                row['hunters'].append({'fleet_id': int(o['id']), 'fleet': o['name'], 'eta': eta, 'eta_days': days})
+                if days is not None and days > max_days:
+                    row['too_far'] = (f"{o['name']} arrives {eta}, {days} days away (> {max_days:g}): "
+                                      f"stop_fleet {o['id']} frees it for something nearer")
+            left.append(row)
             continue
         # a guard of its own: the owner must still be a huntable type (never an empire)
         if (countries.get(owner.get(tid)) or {}).get('type') not in HUNT_TYPES:
@@ -953,10 +977,47 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
         r = actions_war._attack_fleet(ctx, int(h['id']), int(tid), dry_run=bool(dry_run))
         orders.append({'fleet_id': int(h['id']), 'fleet': h['name'], 'power': round(h['power']), 'target': t,
                        'jumps': len(route) - 1, 'ok': bool(r.get('ok')), 'result': r})
-    return {'ok': all(o['ok'] for o in orders) if orders else True, 'dry_run': bool(dry_run), 'orders': orders,
-            'not_hunted': left, 'too_strong_or_skipped': scan['skipped'], 'snapshot_date': s.date,
-            'note': 'nothing to do' if not orders and not left else
-            ('dry run: run again with dry_run=false to send them' if dry_run else 'check list_fleets for the follow orders')}
+    warnings = []
+    if not dry_run and any(o['ok'] for o in orders):
+        warnings = _hunt_eta_check(ctx, orders, left, max_days)
+    out = {'ok': all(o['ok'] or o.get('cancelled_too_far') for o in orders), 'dry_run': bool(dry_run), 'orders': orders,
+           'not_hunted': left, 'too_strong_or_skipped': scan['skipped'], 'snapshot_date': s.date,
+           'max_travel_days': max_days,
+           'note': 'nothing to do' if not orders and not left else
+           (f'dry run: jumps only, the game sets the arrival date once the order is given; a real run stops a hunter '
+            f'arriving more than {max_days:g} days out' if dry_run else 'check list_fleets for the follow orders')}
+    if warnings:
+        out['warnings'] = warnings
+    return out
+
+
+def _hunt_eta_check(ctx, orders, left, max_days: float) -> list:
+    """Read the game's arrival date of each new hunter; stop the ones arriving later than max_days."""
+    import time
+    sent = [o for o in orders if o['ok']]
+    s2 = None
+    for i in range(3):  # the order runs on the next frame, paused or not
+        if i:
+            time.sleep(HUNT_ETA_WAIT_S)
+        s2 = ctx.snapshot(0)
+        if all(_hunter_eta(s2, o['fleet_id'])[0] for o in sent):
+            break
+    warnings = []
+    for o in sent:
+        eta, days = _hunter_eta(s2, o['fleet_id'])
+        o['eta'], o['eta_days'] = eta, days
+        if eta is None:
+            warnings.append(f"{o['fleet']} ({o['fleet_id']}): no arrival date in the save yet (already there, or the order "
+                            'did not start): check list_fleets')
+        elif days is not None and days > max_days:
+            stop = _stop_fleet(ctx, [o['fleet_id']])
+            o['ok'] = False
+            o['cancelled_too_far'] = {'stopped': bool(stop.get('stopped_confirmed')), 'stop': stop}
+            left.append(dict(o['target'], reason=f"{o['fleet']} would arrive {eta}, {days} days away (> {max_days:g}): "
+                                                 'order stopped (max_travel_days to allow)'))
+            if not stop.get('stopped_confirmed'):
+                warnings.append(f"{o['fleet']} ({o['fleet_id']}): the Stop after a too-far hunt is not confirmed: {stop}")
+    return warnings
 
 
 # ---------------- 恒星基地：模块 / 建筑 / 升级（命令层，和恒星基地界面点按钮一样，进恒星基地建造队列） ----------------

@@ -6,7 +6,7 @@ from __future__ import annotations
 import functools
 
 from . import actions_diplomacy, actions_fleets
-from .actions_core import _as_list_any, _designs_of, _dlc_requirements, _f_float, _game_keys, _planet_label, _strip_fmt_any, _system_controllers, _system_owners, _visible_systems, action
+from .actions_core import _as_list_any, _designs_of, _dlc_requirements, _no_design_error, _f_float, _game_keys, _planet_label, _strip_fmt_any, _system_controllers, _system_owners, _visible_systems, action
 from .actions_core import our_held_systems as _our_held_systems
 
 
@@ -2291,9 +2291,10 @@ def _build_defense_platform(ctx, starbase_id, ship_size: str = 'military_station
     # History: sub_bd6140 made the "starbase from design" buildable (refuses platform designs, no reason); build_ship went to
     # the shipyard queue and was refused at Sol / Rammas (minister 2241, campaign 8). The real one (2026-12-04, v4.6.1): the
     # defense platform buildable (ctor sub_bac890, like the AI), queued at starbase +0x880 - pipe op build_platform.
-    ds = [d for d, sz in _designs_of(ctx.snapshot(60)) if sz == ship_size]
+    designs = _designs_of(ctx.snapshot(60))
+    ds = [d for d, sz in designs if sz == ship_size]
     if not ds:
-        raise ValueError(f'本国没有 {ship_size} 的设计')
+        raise _no_design_error(ship_size, designs)
     r = ctx.pipe().request('build_platform', starbase_id=int(starbase_id), design_id=ds[-1], dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'design_id': ds[-1], 'dry_run': bool(dry_run)}
 

@@ -4,7 +4,7 @@ Split out of actions_registry.py (2026-12-02); see actions_registry.py for how t
 from __future__ import annotations
 
 from . import actions_reports, actions_war
-from .actions_core import _as_list_any, _designs_of, _f_float, _system_controller, _system_controllers, _visible_systems, action
+from .actions_core import _as_list_any, _designs_of, _f_float, _no_design_error, _system_controller, _system_controllers, _visible_systems, action
 from .gamestate import combat_opponents
 
 
@@ -1380,7 +1380,7 @@ def _add_to_fleet_template(ctx, fleet_id=None, template_id=None, ship_size=None,
                 raise ValueError(f'模板 {template_id} 里没有 {ship_size}，没得减')
             ds = [d for d, sz in designs if sz == ship_size]
             if not ds:
-                raise ValueError(f'本国没有 {ship_size} 的设计')
+                raise _no_design_error(ship_size, designs)
             design_id, picked_from = ds[-1], 'newest_design'
     elif int(design_id) not in {d for d, _ in designs}:
         raise ValueError(f'设计 {design_id} 不在本国设计里')

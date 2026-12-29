@@ -887,6 +887,12 @@ def _designs_of(s) -> list[tuple[int, str]]:
     return out
 
 
+def _no_design_error(ship_size, designs) -> ValueError:
+    """No own design of ship_size: name the sizes there are (minister 2202.09 asked for 'colony'; the size is 'colonizer')."""
+    have = sorted({str(sz) for _, sz in designs if sz})
+    return ValueError(f'本国没有 {ship_size} 的设计 (no design of ship size {ship_size!r}; own sizes: {", ".join(have) or "none"})')
+
+
 def _planet_label(p: dict) -> str:
     from .localisation import render
     try:

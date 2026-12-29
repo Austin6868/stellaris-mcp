@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections import Counter
 
 from . import actions_automation, actions_expansion, actions_fleets, actions_government, actions_reports, building_defs
-from .actions_core import _as_list_any, _designs_of, _f_float, _f_int, _game_keys, _planet_label, action
+from .actions_core import _as_list_any, _designs_of, _f_float, _f_int, _game_keys, _no_design_error, _planet_label, action
 
 
 # ---------------- 星球建造 / 造船（命令层，和界面点按钮一样：游戏校验 + 扣资源） ----------------
@@ -329,7 +329,7 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
             # 按舰船尺寸下单：取本国这一尺寸最新的设计（科技升级后自动设计会换 ID）
             ds = [d for d, sz in designs if sz == ship_size]
             if not ds:
-                raise ValueError(f'本国没有 {ship_size} 的设计')
+                raise _no_design_error(ship_size, designs)
             design_id = ds[-1]
         elif design_id is not None and int(design_id) not in {d for d, _ in designs}:
             cur = {}

@@ -1274,3 +1274,16 @@ def test_a_district_cap_building_is_checked_against_the_total_cap():
         body = src[src.find(f'\ndef {fn}('):]
         assert '_district_cap_useless(' in body[:body.find('\ndef ', 1)], fn
     assert 'district_max_add' in (PKG / 'building_defs.py').read_text(encoding='utf-8')
+
+
+def test_every_leader_hire_checks_the_cap_before_sending():
+    """2226.04 / 2229.04: officials went over their cap twice and unity fell to -12.9 a month; recruit_leader only warned
+    after the hire. Every path that sends 'recruit_leader' must call hire_cap_check first in the same function."""
+    src = (PKG / 'actions_leaders.py').read_text(encoding='utf-8')
+    for fn in ('_recruit_leader', 'auto_fill_governors'):
+        body = src[src.find(f'\ndef {fn}('):]
+        body = body[:body.find('\ndef ', 1)]
+        assert -1 < body.find('hire_cap_check(') < body.find("request('recruit_leader'"), fn
+    for f in PKG.glob('*.py'):
+        if f.name != 'actions_leaders.py':
+            assert "request('recruit_leader'" not in f.read_text(encoding='utf-8'), f.name

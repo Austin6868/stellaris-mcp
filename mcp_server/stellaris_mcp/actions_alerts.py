@@ -756,6 +756,20 @@ def _governance_alerts(ctx, s, add) -> None:
     if sc and su > sc:
         add('over_capacity', f'starbase capacity {su:.0f} / {sc:.0f}: {actions_fleets.OVER_CAPACITY_NOTE} - '
             'downgrade spare starbases to outposts, cancel a queued upgrade (starbase_queue_cancel) or raise the cap', {'kind': 'starbase'}, title='Over starbase capacity', priority='HIGH')
+    # leaders over their class cap: more unity upkeep and less XP for the whole class (minister 2226.04 / 2229.04: officials
+    # over the cap twice, unity fell to -12.9 a month). The cap is the game's (class base + modifiers probed live).
+    try:
+        from . import actions_leaders
+        from .actions_core import _leader_pool
+        mine, _pool = _leader_pool(s)
+        for cls, row in (actions_leaders._leader_capacity(ctx, s, mine).get('by_class') or {}).items():
+            if row.get('max') is not None and row['used'] > row['max']:
+                add('over_capacity', f"{cls} leaders {row['used']} / {row['max']} ({row['used'] - row['max']} over the cap): "
+                    f"every {cls} costs more unity upkeep and gains XP x {row.get('xp_mult')} - dismiss_leader the least "
+                    "useful one or raise the cap (list_leaders shows who is idle)",
+                    {'kind': 'leader', 'class': cls}, title='Over leader capacity', priority='HIGH')
+    except Exception:  # noqa: BLE001
+        pass
     # 2) Galactic Community: a resolution is up for vote and we have not voted
     gc = s._section('galactic_community') or {}
     if me in [str(m) for m in _as_list_any(gc.get('members'))]:

@@ -342,9 +342,34 @@ def _list_leaders(ctx, max_age_s: float = 60) -> dict:
             'note': '招募：run_action recruit_leader {leader_id}；指派：run_action assign_leader {leader_id, fleet_id}（指挥官→军事舰队、科学家→科学船）'}
 
 
-@action('recruit_leader', '【会改动游戏】从领袖池招募一名领袖——和"招募领袖"界面一样（游戏校验、扣费用）。只能招领袖池里的人',
-        params={'leader_id': '领袖 ID（list_leaders 的 recruitable_pool 里的）', 'dry_run': '只校验，默认 false'})
-def _recruit_leader(ctx, leader_id, dry_run: bool = False) -> dict:
+def hire_cap_check(ctx, s, mine: dict, l: dict, extra: int = 0) -> tuple[dict | None, str | None]:
+    """(leader_capacity row for the answer, over-cap text or None) for hiring leader l now; extra = hires already made
+    that the snapshot does not show yet. The game does not refuse a hire over the cap, it only applies the penalty."""
+    cls = l.get('class')
+    if cls == 'envoy':
+        return None, None
+    if not _counts_towards_cap(l, False):
+        return {'class': cls, 'counts_towards_cap': False,
+                'why': 'exempt by the game rule should_count_towards_leader_cap (e.g. eager below skill 4)'}, None
+    cap = _leader_capacity(ctx, s, mine)['by_class'].get(cls)
+    if not cap:
+        return None, None
+    used = cap['used'] + extra
+    after = used + 1
+    row = {'class': cls, 'used_now': used, 'used_after': after, 'max': cap.get('max')}
+    if cap.get('max') is None or after <= cap['max']:
+        return row, None
+    over = after - cap['max']
+    return row, (f'{cls}: {after} / {cap["max"]} after this hire, {over} over the cap. Every {cls} then gains XP x '
+                 f'{0.85 ** over:.2f} and costs more unity upkeep (minister 2226.04 / 2229.04: unity fell to -12.9 a month '
+                 'over the cap). Raise the cap or dismiss someone first.')
+
+
+@action('recruit_leader', '【会改动游戏】从领袖池招募一名领袖——和"招募领袖"界面一样（游戏校验、扣费用）。只能招领袖池里的人。'
+        '超过该职业领袖上限的招募会被拒绝（游戏本身允许，但会加维护费、减经验），除非 accept_over_cap=true',
+        params={'leader_id': '领袖 ID（list_leaders 的 recruitable_pool 里的）', 'dry_run': '只校验，默认 false',
+                'accept_over_cap': '明知会超过领袖上限仍要招募，默认 false'})
+def _recruit_leader(ctx, leader_id, dry_run: bool = False, accept_over_cap: bool = False) -> dict:
     s = ctx.snapshot(300)
     mine, pool = _leader_pool(s)
     lid = str(int(leader_id))
@@ -352,21 +377,16 @@ def _recruit_leader(ctx, leader_id, dry_run: bool = False) -> dict:
         raise ValueError(f'领袖 {lid} 已经是我方领袖，不用招募')
     if lid not in pool:
         raise ValueError(f'领袖 {lid} 不在领袖池里（池里：{sorted(pool)}）')
+    # checked before anything is sent: the unity is spent the moment the hire goes through
+    cap_row, over = hire_cap_check(ctx, s, mine, pool[lid])
+    if over and not accept_over_cap:
+        raise ValueError(f'over the leader cap, not recruited: {over} To hire anyway pass accept_over_cap=true.')
     r = ctx.pipe().request('recruit_leader', leader_id=int(lid), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
-    # The game does not refuse a hire over the cap; it only applies the penalty. Say so before the unity is spent.
-    cls = pool[lid].get('class')
-    cap = _leader_capacity(ctx, s, mine)['by_class'].get(cls) if _counts_towards_cap(pool[lid], False) else None
-    if cap:
-        after = cap['used'] + 1
-        out['leader_capacity'] = {'class': cls, 'used_now': cap['used'], 'used_after': after, 'max': cap.get('max')}
-        if cap.get('max') is not None and after > cap['max']:
-            out['over_cap_warning'] = (f'{cls}: {after} / {cap["max"]} after this hire, {after - cap["max"]} over the cap. '
-                                       f'Every {cls} then gains XP x {0.85 ** (after - cap["max"]):.2f} and costs more '
-                                       'upkeep. The game allows it; raise the cap or dismiss someone to avoid it.')
-    elif cls != 'envoy':
-        out['leader_capacity'] = {'class': cls, 'counts_towards_cap': False,
-                                  'why': 'exempt by the game rule should_count_towards_leader_cap (e.g. eager below skill 4)'}
+    if cap_row:
+        out['leader_capacity'] = cap_row
+    if over:
+        out['over_cap_warning'] = over
     return out
 
 
@@ -764,6 +784,7 @@ def auto_fill_governors(ctx, s) -> dict:
                    key=lambda x: -int(x[1].get('level') or 0))
     pipe = ctx.pipe()
     from .localisation import render
+    hired = 0
     for pid, p, cid in vacant:
         name = render(p.get('name')) or pid
         if misplaced:
@@ -776,11 +797,16 @@ def auto_fill_governors(ctx, s) -> dict:
         if not cands:
             out['failed'].append(f'no official of species {pol["species"]} in the leader pool for {name}')
             continue
-        lid, _l = cands.pop(0)
+        lid, l = cands.pop(0)
+        _row, over = hire_cap_check(ctx, s, mine, l, extra=hired)
+        if over:
+            out['failed'].append(f'no governor hired for {name}: {over}')
+            break
         r = pipe.request('recruit_leader', leader_id=int(lid), dry_run=False)
         if not r.get('game_ok'):
             out['failed'].append(f'recruit {lid} for {name}: {r.get("output")}')
             continue
+        hired += 1
         time.sleep(0.3)  # the recruit executes on a later frame
         a = pipe.request('assign_leader', leader_id=int(lid), type=1, target=int(cid), task=10, dry_run=False)
         if a.get('game_ok'):

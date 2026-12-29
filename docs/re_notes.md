@@ -4159,3 +4159,11 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
 - Also a gap by design: one frame per absence, so a slide after that frame stayed. Now `camera_home.py --watch` reads the camera
   every 30 s while the user is away and frames again when under half of the framed systems are in view (galaxy map only, never
   while the user is at the game). If the game keeps the foreground with the cursor off it, the map slides again after each frame.
+
+## 2026-12-29: two construction ships with an outpost order for the same system
+- Seen once (2271.05 -> 2273.07, Maaz 539): the order queued on fleet 2091 behind a habitat did **not** lapse when fleet 1636 was
+  sent to the same system. When the habitat finished, 2091 started its copy and was charged 67 influence + 90 alloys; giving 2091
+  a move order refunded both. The game's validator (dry run) accepts the second order without a word.
+- `outpost` / `build_outpost` now refuse a real order when another of our construction ships holds an outpost order for that
+  system (`duplicate_of`: fleet, under way / queued). `outpost allow_duplicate=true` sends it anyway with a warning; a dry run
+  only warns. Unit-tested on hand-built snapshots, not run live.

@@ -43,15 +43,22 @@ def _check_outpost(ctx, fleet_id: str | None = None, system_id: str | None = Non
                 'dry_run': '只让游戏校验，默认 false',
                 'accept_fallen_empire_risk': '目标挨着会要求清边境的堕落帝国时，默认拒绝下令；true = 明知风险仍修',
                 'replace_queue': 'default false: without append, an order that would drop this ship\'s queued station / outpost '
-                                 'builds is refused and the builds are listed; true = drop them (as a plain right-click does)'})
+                                 'builds is refused and the builds are listed; true = drop them (as a plain right-click does)',
+                'allow_duplicate': 'default false: an order for a system another of our construction ships already has an outpost '
+                                   'order for is refused and that ship is named; true = send this ship as well'})
 def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False, accept_fallen_empire_risk: bool = False,
-             replace_queue: bool = False) -> dict:
+             replace_queue: bool = False, allow_duplicate: bool = False) -> dict:
     s = ctx.snapshot(120)
     fe = s.fallen_empire_border(str(system_id))
     fe_text = s.fallen_empire_text(str(system_id))
     if any(x['demands_clear_borders'] for x in fe) and not dry_run and not accept_fallen_empire_risk:
         return {'ok': False, 'refused_by_tool': True, 'output': fe_text, 'dry_run': False,
                 'hint': 'pick another system, or pass accept_fallen_empire_risk=true if the emperor accepts the risk'}
+    twins = other_outpost_orders(s, fleet_id, system_id)
+    if twins and not dry_run and not allow_duplicate:
+        return {'ok': False, 'refused_by_tool': True, 'dry_run': False, 'duplicate_of': twins, 'output': duplicate_outpost_text(twins),
+                'hint': 'leave it to that ship, or pass allow_duplicate=true to send this one too and then take the order away from '
+                        'the other ship (see output)'}
     dropped = [] if append else orders_a_replace_drops(s, fleet_id)
     if dropped and not dry_run and not replace_queue:
         return {'ok': False, 'refused_by_tool': True, 'dry_run': False, 'would_drop': dropped,
@@ -71,6 +78,9 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
     if fe_text:
         out['fallen_empire_border'] = fe_text
     warn = [fe_text] if fe_text else []
+    if twins:
+        out['duplicate_of'] = twins
+        warn.append(duplicate_outpost_text(twins))
     if dropped:
         out['would_drop' if dry_run else 'dropped'] = dropped
         warn.append(replace_drop_text(fleet_id, dropped, done=not dry_run))
@@ -124,6 +134,33 @@ def orders_a_replace_drops(s, fleet_id) -> list[dict]:
                      'system_id': (p.get('coordinate') or {}).get('origin')})
     rows.sort(key=lambda r: (r['state'] == 'queued', _f_int(r['order_id']) or 0))
     return rows
+
+
+def other_outpost_orders(s, fleet_id, system_id) -> list[dict]:
+    """The outpost orders our OTHER construction ships have for `system_id`, current ones first. The game accepts a second ship
+    for the same system. Minister 2271.05 -> 2273.07: Maaz 539 was queued on fleet 2091 behind a habitat, fleet 1636 was sent
+    there too on the belief that the queued copy would lapse; 2091 started its copy and paid 67 influence + 90 alloys for it."""
+    from . import actions_alerts
+    from .localisation import render
+    P = (s._section('planets') or {}).get('planet') or {}
+    rows = []
+    for fid, f, key, b in actions_alerts._constructor_orders(s):
+        if fid == str(fleet_id) or b.get('class') != 'shipclass_starbase':
+            continue
+        origin = ((P.get(str((b.get('deposit_holder') or {}).get('id'))) or {}).get('coordinate') or {}).get('origin')
+        if origin is not None and str(origin) == str(system_id):
+            rows.append({'fleet_id': fid, 'fleet': render(f.get('name')) or fid, 'order_id': b.get('order_id'),
+                         'state': 'under way' if key == 'current_order' else 'queued'})
+    rows.sort(key=lambda r: r['state'] == 'queued')
+    return rows
+
+
+def duplicate_outpost_text(twins: list[dict]) -> str:
+    who = ', '.join(f"fleet {r['fleet_id']} {r['fleet']} ({r['state']})" for r in twins)
+    return (f'another construction ship already has an outpost order for this system: {who}. The game accepts a second one, and a '
+            'queued copy does not lapse while the system is free: that ship pays influence and alloys for it when it starts the '
+            'order. To take it away, give that ship another order without append (replace_queue=true drops its whole queue; a paid '
+            'order that has not started is refunded)')
 
 
 def replace_drop_text(fleet_id, dropped: list[dict], done: bool = False) -> str:

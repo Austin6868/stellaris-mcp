@@ -413,6 +413,10 @@ def build_outpost(fleet_id: str | int, system_id: str | int, dry_run: bool = Fal
     if any(x['demands_clear_borders'] for x in fe) and not dry_run:
         raise ToolError(s.fallen_empire_text(str(system_id)) + ' - refused; run_action outpost {..., accept_fallen_empire_risk: true} to override')
     from . import actions_expansion
+    twins = actions_expansion.other_outpost_orders(s, fleet_id, system_id)
+    if twins and not dry_run:
+        raise ToolError(actions_expansion.duplicate_outpost_text(twins) + ' - refused; run_action outpost {..., allow_duplicate: true} '
+                        'sends this ship as well')
     dropped = actions_expansion.orders_a_replace_drops(s, fleet_id)
     if dropped and not dry_run:
         raise ToolError(actions_expansion.replace_drop_text(fleet_id, dropped) + ' - refused; run_action outpost '

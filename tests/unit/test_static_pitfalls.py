@@ -1191,3 +1191,21 @@ def test_fleet_combat_coordinate_is_not_read_as_a_position():
     bad = [f'{p.relative_to(ROOT)}:{p.read_text(encoding="utf-8")[:m.start()].count(chr(10)) + 1}'
            for p in _py_sources() for m in pat.finditer(p.read_text(encoding='utf-8'))]
     assert not bad, '\n'.join(bad)
+
+
+def test_wm_close_goes_through_close_game():
+    """Minister 2710.01: load_game posted WM_CLOSE once to a window handle found once, while the game was still starting and
+    re-creating its window, and gave up 90 s later with the game at the main menu. The MCP server closes the game only through
+    actions_lifecycle._close_game (re-finds the window, re-posts, force-closes a game not in a campaign)."""
+    pat = re.compile(r'PostMessageW\([^\n]*0x0*10\b')
+    bad = []
+    for p in _py_sources():
+        if 'mcp_server' not in p.parts:
+            continue
+        src = p.read_text(encoding='utf-8')
+        for m in pat.finditer(src):
+            line = src[:m.start()].count('\n') + 1
+            ctx = src[max(0, m.start() - 400):m.start()]
+            if not (p.name == 'actions_lifecycle.py' and '_close_game(' in ctx):
+                bad.append(f'{p.relative_to(ROOT)}:{line}')
+    assert not bad, '\n'.join(bad)

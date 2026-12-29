@@ -4017,3 +4017,15 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   gives, also when the trade was not in the save at all (a trade cap learned at 117,741 was later passed, 120k). It now also
   reads the paid resource: when neither the paid nor the received stock moved it returns `trade_dropped_warning` (re-read
   after 0.5 s, confirmed false) and learns nothing. A paid-but-short trade still learns the cap.
+
+## 2026-12-29 load_game stuck at the main menu after launch_game.py (minister 2710.01)
+- Timeline (bridge log): the game quit cleanly 2026-12-28 21:17:48 (`detached (process exit)`, no crash folder, game date
+  2710.01.10; nothing of ours closed it, cause unknown). The minister ran `tools/launch_game.py`; pid 143448 attached
+  00:11:02, its window was re-created at 00:11:44 (two handles within a second), then load_game posted one WM_CLOSE and
+  returned `90 秒内游戏没退出` with the game at the main menu; a main-thread request timed out ~00:13:14. A second try
+  (pid 141032, attached 00:14:36) loaded fine.
+- Why the close did not land is NOT verified. Candidates: the handle was stale (window re-created while starting), the main
+  menu ignores or confirms WM_CLOSE while it is still loading, or a hidden SDL_app window was picked.
+- Fix (static + unit-tested, not reproduced live): `_close_game` re-finds the window and re-posts WM_CLOSE every 10 s;
+  when the game was not in a campaign (state front_end / no pipe) it runs `taskkill /F /IM stellaris.exe` after 45 s; a game
+  still in_game after exit_to_menu is never killed. load_game needs no running game (no game -> it just launches).

@@ -202,7 +202,9 @@ def _new_game(ctx) -> dict:
 
 
 @action('load_game', '【会改动游戏，重启游戏】读一个本地存档：退回主菜单 → 关游戏 → 带 -quick=存档 重新启动游戏直接读档（实测约 40 秒进局）。'
-        '当前这局没存的进度会丢，先 save_game。公平：只用于崩溃 / 换局恢复，不用来悔棋',
+        '当前这局没存的进度会丢，先 save_game。公平：只用于崩溃 / 换局恢复，不用来悔棋。'
+        'No need to start the game first: with no game running it just launches; a game at the main menu or still '
+        'starting is force-closed if WM_CLOSE does not close it within 45 s',
         params={'save': 'list_saves 里的 save 字段（文件夹/文件名.sav）', 'confirm': '必须为 true'})
 def _load_game(ctx, save: str, confirm: bool = False) -> dict:
     import os
@@ -334,6 +336,50 @@ def _game_processes() -> int:
     return (out or '').lower().count('stellaris.exe')
 
 
+def _kill_game() -> str:
+    import subprocess
+    r = subprocess.run(['taskkill', '/F', '/IM', 'stellaris.exe'], capture_output=True, text=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    return f'force-closed stellaris.exe (taskkill exit {r.returncode})'
+
+
+def _close_game(steps: list, *, allow_kill: bool, find_window, processes, post_close, kill, sleep, clock,
+                repost_s: float = 10, kill_after_s: float = 45, give_up_s: float = 150) -> str | None:
+    """Close the running game; None when no window and no stellaris.exe are left, else the error text.
+    Minister 2710.01 (2026-12-29): launch_game.py had just started a game, load_game posted WM_CLOSE once to the window
+    it found, and 90 s later the game was still at the main menu ('90 秒内游戏没退出'). The game re-creates its window
+    while starting (bridge log: two handles within a second), so a handle found early can be dead by the time the close
+    lands. Cause not verified. So: re-find the window and re-post WM_CLOSE every repost_s; when nothing can be lost
+    (allow_kill: the game was not in a campaign) force-close it after kill_after_s; with no game running this is a no-op."""
+    t0 = clock()
+    last_post = None
+    posts = 0
+    killed = False
+    while True:
+        hwnd = find_window()
+        if not hwnd and not processes():
+            if posts or killed:
+                steps.append(f'game gone after {clock() - t0:.0f}s ({posts} WM_CLOSE)')
+            return None
+        el = clock() - t0
+        if hwnd and (last_post is None or el - last_post >= repost_s):
+            post_close(hwnd)
+            posts += 1
+            last_post = el
+            if posts == 1:
+                steps.append('sent WM_CLOSE')
+        if allow_kill and not killed and el >= kill_after_s:
+            steps.append(kill())
+            killed = True
+        if el >= give_up_s:
+            if hwnd:
+                return (f'the game window was still open {give_up_s:.0f} s after {posts} WM_CLOSE'
+                        + (' and a force close' if killed else
+                           '; it was in a campaign, so it was not force-closed (a confirmation dialog may be open)'))
+            return 'the game window closed but stellaris.exe is still running; not launching a second game'
+        sleep(1)
+
+
 def _load_game_locked(ctx, target, meta) -> dict:
     import os
     import time as _t
@@ -350,20 +396,16 @@ def _load_game_locked(ctx, target, meta) -> dict:
             steps.append('exited to menu')
     except Exception as e:
         steps.append(f'exit skipped: {e}')
-    hwnd = keyboard.find_game_window()
-    if hwnd:
-        keyboard.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
-        steps.append('sent WM_CLOSE')
-    t0 = _t.time()
-    while keyboard.find_game_window() and _t.time() - t0 < 90:
-        _t.sleep(1)
-    if keyboard.find_game_window():
-        return {'ok': False, 'steps': steps, 'error': '90 秒内游戏没退出（可能弹了确认框）'}
-    t0 = _t.time()
-    while _game_processes() and _t.time() - t0 < 60:  # 窗口没了进程可能还在收尾
-        _t.sleep(1)
-    if _game_processes():
-        return {'ok': False, 'steps': steps, 'error': '游戏进程还在，不重复启动（避免两个游戏同时开着）'}
+    try:
+        before = _lifecycle(pipe).get('state') or 'unknown'
+    except Exception:  # noqa: BLE001 - no pipe yet: a game that is still starting, or none
+        before = 'no pipe'
+    err = _close_game(steps, allow_kill=before != 'in_game',
+                      find_window=keyboard.find_game_window, processes=_game_processes,
+                      post_close=lambda h: keyboard.user32.PostMessageW(h, 0x0010, 0, 0),  # WM_CLOSE
+                      kill=_kill_game, sleep=_t.sleep, clock=_t.time)
+    if err:
+        return {'ok': False, 'steps': steps, 'state_before_close': before, 'error': err}
     steps.append('game closed')
     _t.sleep(3)
     # 启动参数 -quick=<存档目录下的相对路径>：命令行解析 sub_166920 把它写进"待读存档"全局（0x2a29bc0），前端每帧更新 sub_9cc410 读到后直接读档。

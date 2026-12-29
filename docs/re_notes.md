@@ -4044,3 +4044,10 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - Timelapse: `effect log` at the main menu faulted in the game every 15 s (0xC0000005 in the bridge log, caught).
   `tools/timelapse.py read_game_date` now runs the probe only while lifecycle_status says in_game.
 - Game speed: the console has `speed <speed>` ("Sets the game speed", from strings in the binary only, never run).
+- Follow-up 2026-12-29, verified: the minister's first new_game after 96b39b3 started the UNE campaign
+  (2200.01.01, difficulty ensign = the game's "Normal"). Difficulty / galaxy settings are not stored in any file of
+  the user dir (settings.txt, pdx_settings.txt, game_data.json grepped): the setup screen keeps them in memory, so
+  new_game has no difficulty choice yet. TODO(RE): the difficulty control of the game-details dialog, or the setup
+  object it writes.
+- Pitfall: a test click on New Game while lifecycle_status already says in_game lands on the galaxy map. Check
+  the state right before any front-end click (new_game_from_menu does; a hand-written probe must too).

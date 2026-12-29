@@ -72,3 +72,22 @@ def test_share_in_view_tells_a_framed_empire_from_empty_space():
     assert camera_home.share_in_view(pts, -1000.0, 1000.0, height, 2000, 1392) == 0.0     # the corner the map slides to
     assert 0 < camera_home.share_in_view(pts, pts[0][0] * 2, pts[0][1] * 2, 100.0, 2000, 1392) < 0.6    # a close-up
     assert camera_home.share_in_view([], x, y, height, 2000, 1392) is None
+
+
+def test_watcher_keeps_running_while_the_game_is_gone(monkeypatch):
+    """A relaunch (load_game) can keep the window away for minutes; a second watcher exits on the mutex, so this one must
+    not quit (2026-12-29: no watcher left after a relaunch, the camera stayed where it was)."""
+    import types
+    polls = {'n': 0}
+
+    def wait(_h, _ms):
+        polls['n'] += 1
+        return camera_home.WAIT_OBJECT_0 if polls['n'] > 100 else 0x102      # 100 polls = 500 s without a game
+
+    k32 = types.SimpleNamespace(CreateMutexW=lambda *a: 1, CreateEventW=lambda *a: 2, WaitForSingleObject=wait)
+    monkeypatch.setattr(camera_home, 'kernel32', k32)
+    monkeypatch.setattr(camera_home.ctypes, 'get_last_error', lambda: 0)
+    seen = []
+    monkeypatch.setattr(camera_home.keyboard, 'find_game_window', lambda: seen.append(1))
+    assert camera_home.watch(60) == 0
+    assert len(seen) == 100

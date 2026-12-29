@@ -224,15 +224,14 @@ def watch(idle_s: float) -> int:
     if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
         return 0
     stop = kernel32.CreateEventW(None, True, False, STOP_EVENT_NAME)
-    state, last_hwnd, missing = Watch(idle_s), None, 0
+    state, last_hwnd = Watch(idle_s), None
     while kernel32.WaitForSingleObject(stop, int(POLL_S * 1000)) != WAIT_OBJECT_0:
         hwnd = keyboard.find_game_window()
         if not hwnd:
-            missing += 1
-            if missing * POLL_S >= 120:        # the game is gone; launch_game starts a new watcher
-                break
+            # keep waiting while the game is gone: it used to quit after 120 s, and the watcher launch_game started for
+            # the relaunched game had already exited on the mutex the old one held (2026-12-29, the user: the camera
+            # did not land on the empire after the load_game relaunch; no watcher was running)
             continue
-        missing = 0
         if hwnd != last_hwnd:
             state.dirty, last_hwnd = True, hwnd
         now = time.monotonic()

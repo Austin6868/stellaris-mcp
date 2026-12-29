@@ -92,6 +92,24 @@ def _build_blockers(msg: str) -> list[str]:
     return out
 
 
+def _district_cap_useless(info: dict, district_msgs: dict) -> str | None:
+    """Warning text when a building whose only effect is raising per-type district caps (building_generator_districts_1:
+    district_generator_max_add, no jobs) cannot help: the game refuses that district for the colony's TOTAL district cap
+    ("This Colony can only support N Districts"). Minister 2224.05: Earth's finished building_generator_districts_1
+    (400 minerals) added no district. None when the building adds jobs or no such refusal is seen."""
+    import re
+    dm = info.get('district_max_add')
+    if not dm or info.get('adds_jobs') is not False:
+        return None
+    for t in dm:
+        m = re.search(r'can only support (\d+) Districts', district_msgs.get(t) or '')
+        if m:
+            return (f'no effect now: it only raises the {", ".join(sorted(dm))} cap, but the colony is at its total district cap '
+                    f'{m.group(1)} (the game refuses {t} for that). Raise the total cap first (planet_max_districts_add: '
+                    'technology, more pops / colony development)')
+    return None
+
+
 def _our_planet(s, planet_id):
     """返回 (planet_id, planet dict, colony dict)；默认首都。"""
     _, c = s.country(None)
@@ -249,8 +267,12 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
     # not fog-filtered)
     empire = _empire_for_jobs(s)
     info = building_defs.describe({b['building'] for b in buildings}, ctx.config.GAME_DIR, empire)
+    dmsgs = {k: v.get('msg') or '' for k, v in dres.items()}
     for b in buildings:
         b.update(info.get(b['building']) or {})
+        w = _district_cap_useless(b, dmsgs)
+        if w:
+            b['no_effect_at_district_cap'] = w
     zones = _zone_summary(zone_list, actions_expansion._planet_buildings(s, pid), buildings, actions_expansion._building_flags())
     return {'planet_id': pid, 'planet': planet.get('name'), 'districts': districts, 'buildings': buildings, 'zones': zones,
             'jobs_for_empire': building_defs.empire_label(empire), 'jobs_note': building_defs.JOBS_UNIT_NOTE,
@@ -295,9 +317,12 @@ def _list_ship_options(ctx, starbase_id=None, max_age_s: float = 60) -> dict:
                 'district_id': '（旧名，按区域 ID 处理）',
                 'type': '区划 / 建筑类型名（list_build_options 里的）', 'starbase_id': '恒星基地 ID', 'design_id': '舰船设计 ID',
                 'ship_size': '或者给舰船尺寸（constructor / science / colonizer / corvette …），自动取最新设计',
-                'dry_run': '只校验，默认 false'})
+                'dry_run': '只校验，默认 false',
+                'accept_district_cap': 'kind=building: build a district-cap building (building_generator_districts_1 ...) '
+                                       'although the colony is at its total district cap, where it does nothing. Default false'})
 def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase_id=None,  # noqa: A002
-           design_id=None, ship_size: str | None = None, dry_run: bool = False, zone_id=None, replace_building_id=None) -> dict:
+           design_id=None, ship_size: str | None = None, dry_run: bool = False, zone_id=None, replace_building_id=None,
+           accept_district_cap: bool = False) -> dict:
     pipe = ctx.pipe()
     # 实投前后数一遍建造队列里同类的单：游戏校验通过、命令也入队了，执行时仍可能悄悄丢掉
     # （2026-11-30 大臣实测：同一区划已有建筑在排时，第二单建筑不进队列；Concord 要塞重复下单同样）
@@ -322,6 +347,14 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
         zones = {str((zsec.get(str(sl['slot_id'])) or {}).get('zone')): sl['zone_type'] for d in layout for sl in d['slots'] if sl['zone_type']}
         if str(int(zid)) not in zones:
             raise ValueError(f'区域 {zid} 不在星球 {planet_id} 上。本星球的区域：{zones}（区划 ID 不能当区域 ID 用；没有区域的区划先 build_zone）')
+        if not accept_district_cap:
+            info = building_defs.describe([str(type)], ctx.config.GAME_DIR, _empire_for_jobs(snap)).get(str(type)) or {}
+            dm = info.get('district_max_add') or {}
+            if dm and info.get('adds_jobs') is False:
+                res = pipe.build_dry_batch('district', sorted(dm), planet_id=int(planet_id)).get('results', {})
+                w = _district_cap_useless(info, {k: v.get('msg') or '' for k, v in res.items()})
+                if w:
+                    raise ValueError(f'{type} refused by the tool: {w}. Pass accept_district_cap=true to build it anyway')
         r = pipe.build_building(int(planet_id), int(zid), str(type), dry_run=bool(dry_run), slot=slot)
     elif kind == 'ship':
         designs = _designs_of(ctx.snapshot(60))

@@ -1263,3 +1263,14 @@ def test_a_direct_player_command_records_the_write():
     ops = set(re.findall(r"_player_cmd\('([a-z_]+)'", src))
     assert ops and ops <= pipe.DIRECT_WRITE_OPS, ops - pipe.DIRECT_WRITE_OPS
     assert re.search(r'op in DIRECT_WRITE_OPS and .*game_ok.*dry_run', (PKG / 'pipe.py').read_text(encoding='utf-8'))
+
+
+def test_a_district_cap_building_is_checked_against_the_total_cap():
+    """2224.05: Earth's building_generator_districts_1 (400 minerals) was built at the colony's total district cap and added
+    no district - it only raises the per-type cap. list_build_options warns on such rows and _build kind=building refuses
+    them (accept_district_cap overrides), both through _district_cap_useless."""
+    src = (PKG / 'actions_planets.py').read_text(encoding='utf-8')
+    for fn in ('_list_build_options', '_build'):
+        body = src[src.find(f'\ndef {fn}('):]
+        assert '_district_cap_useless(' in body[:body.find('\ndef ', 1)], fn
+    assert 'district_max_add' in (PKG / 'building_defs.py').read_text(encoding='utf-8')

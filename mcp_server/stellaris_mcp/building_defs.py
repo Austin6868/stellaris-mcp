@@ -23,6 +23,7 @@ JOBS_UNIT_NOTE = ('Job amounts are the raw values of the building definition (jo
                   'only decided-true ones are merged into jobs_added / upkeep.')
 
 _JOB_KEY = re.compile(r'^job_[a-z0-9_]+_add$')
+_DISTRICT_MAX_KEY = re.compile(r'^(district_[a-z0-9_]+)_max_add$')   # district_generator_max_add -> district_generator
 _ARG = re.compile(r'\$([A-Za-z0-9_]+)(?:\|[^$]*)?\$')
 _MAX_DEPTH = 8
 _MAX_WHEN = 220
@@ -327,6 +328,7 @@ class _Walk:
         self.gd, self.fv, self.gv = game_dir, fvars, gvars
         self.jobs: dict[tuple, dict] = {}     # when-tuple -> {job: amount}
         self.upkeep: dict[tuple, dict] = {}   # when-tuple -> {resource: amount}
+        self.dmax: dict[tuple, dict] = {}     # when-tuple -> {district type: max districts added}
         self.nodes: dict[str, object] = {}    # rendered when text -> parsed trigger
 
     def _add(self, store, when: tuple, key: str, amount: float):
@@ -364,6 +366,8 @@ class _Walk:
                         todo.append((x, w0, d))
                     elif _JOB_KEY.match(k):
                         self._add(self.jobs, w0, k[:-4], _value(x, self.fv, self.gv))
+                    elif _DISTRICT_MAX_KEY.match(k):
+                        self._add(self.dmax, w0, _DISTRICT_MAX_KEY.match(k).group(1), _value(x, self.fv, self.gv))
             stack.extend(reversed(todo))
 
     def upkeep_in(self, node, when: tuple, depth: int = 0):
@@ -435,6 +439,9 @@ def _one(game_dir, c: dict, key: str, empire=None) -> dict:
     if cond:
         out['jobs_conditional'] = cond
     out['upkeep'] = {r: _clean(a) for r, a in ups.items()}
+    dmax, _dleft = _decide(w.dmax, w.nodes, empire)
+    if dmax:   # raises a per-type district cap only: no use on a colony at its total district cap (minister 2224.05)
+        out['district_max_add'] = {t: _clean(a) for t, a in dmax.items()}
     ucond = [{'upkeep': {r: _clean(a) for r, a in us.items()}, 'when': _when(list(wh))} for wh, us in uleft.items()]
     if ucond:
         out['upkeep_conditional'] = ucond

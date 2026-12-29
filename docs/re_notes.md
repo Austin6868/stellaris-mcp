@@ -4173,8 +4173,10 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   holds the gross buys (energy 60), `trade_expenses.monthly_trades` the gross sells (80), `trade_balance` the net (-20). The
   saved economy_power was 1981.7; the estimate from the net was 1921.7, exactly the 60 energy short. `_econ_month` now reads
   `trade_income` and falls back to `trade_balance` when it is missing.
-- `monthly_trade_fills` compares net with net per resource. With a buy and a sell of the same resource it cannot tell which of
-  the two was skipped (not changed).
+- `monthly_trade_fills` compared net with net per resource, so with a buy and a sell of one resource a skipped side could hide.
+  Changed the same day (minister 2279.10, a food buy that seemed skipped on 2279.10.01): one row per resource and side, read
+  from `trade_income` (buys) and `trade_expenses` (sells), falling back to the net when either block is missing. Alerts and
+  tick keys of a skipped sell carry `side: sell` / `:sell`. Unit-tested; the cause of the skip itself is still unknown.
 - `assign_envoy` moved a working envoy without a word (2274.07, off improve_relations with a Fallen Empire). A real order now
   refuses when `leader.location` is a live post (type not none, assignment not none, first contact still in progress), naming the
   post and the idle envoys; `allow_reassign=true` moves it, a dry run warns, recall and the same post again are not guarded.

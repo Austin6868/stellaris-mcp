@@ -873,7 +873,9 @@ def _domestic_alerts(s, add) -> None:
         # motes buy of 42 executed in 2 of 4 months - most likely not enough trade value on the 1st for the costliest order)
         from . import actions_market
         fresh = new_trade_order_ids(s)
-        for f in actions_market.monthly_trade_fills(s):
+        fills = actions_market.monthly_trade_fills(s)
+        for f in fills:
+            who = {'resource': f['resource'], **({'side': 'sell'} if f['ordered'] < 0 else {})}  # a buy and a sell are two alerts
             # Strategic buy that mostly did not run while that stock is nearly empty (minister 2459): ship components and
             # buildings stall on these, so it is HIGH even when the fill alternates
             short = strategic_buy_short_text(f, st['stock'], fresh)
@@ -886,20 +888,21 @@ def _domestic_alerts(s, add) -> None:
                 avg = (f['last_month'] + f['this_month']) / 2
                 # Minister 2358 (campaign 8): it still stopped war_loop about every other month. Important only when the
                 # two-month average is under half the order, or the stock lasts < 3 months at the structural net + average.
-                r_net = st['net'].get(f['resource'], 0.0) + avg
+                r_net = st['net'].get(f['resource'], 0.0) + sum((x['last_month'] + x['this_month']) / 2 for x in fills
+                                                                if x['resource'] == f['resource'])
                 r_have = st['stock'].get(f['resource'], 0.0)
                 short_runway = r_net < 0 and r_have / -r_net < 3
                 if abs(avg) >= 0.5 * abs(f['ordered']) and not short_runway:
                     add('monthly_trade_alternating', f"{f['resource']}: order {f['ordered']:+.0f} not filled every month; two-month "
                         f"average {avg:+.0f} (>= half the order), structural net {st['net'].get(f['resource'], 0.0):+.0f}, stock "
-                        f"{r_have:.0f}", {'resource': f['resource']},
+                        f"{r_have:.0f}", who,
                         title='Monthly trade runs every other month', priority='LOW')
                     continue
                 add('monthly_trade_not_filled', f"{f['resource']}: monthly order {f['ordered']:+.0f} but last month executed {f['last_month']:+.0f} "
                     f"(this month {f['this_month']:+.0f}); trade value {st['stock'].get('trade', 0.0):.0f}. An order is skipped when the trade value "
                     'before the monthly income and sale proceeds does not cover every buy (inferred from saves, not confirmed in the '
                     'game code; list_monthly_trades -> unfilled has the numbers) - keep more trade value, '
-                    'shrink another order, or buy the rest one-off (market)', {'resource': f['resource']},
+                    'shrink another order, or buy the rest one-off (market)', who,
                     title='Monthly trade not filled', priority='HIGH')
         # Planetary deficit logistics (minister 2440.10: an unexplained -362 trade/month line)
         dc = actions_economy.planet_deficit_costs(s)

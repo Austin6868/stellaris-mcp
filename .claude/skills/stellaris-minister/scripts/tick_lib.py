@@ -452,6 +452,11 @@ def _economy(data) -> list[str]:
     return L
 
 
+def _sell(u: dict) -> str:
+    """Key suffix for a skipped sell: a resource can have a buy and a sell, and both can be skipped."""
+    return ':sell' if (u.get('ordered') or 0) < 0 else ''
+
+
 def _trade_short_text(bb: dict) -> str:
     unp = f" (order(s) {bb['unpriced_ids']} unpriced - budget incomplete: at least this month's spend)" if bb.get('unpriced_ids') else ''
     return (f"trade value {_n(bb.get('trade_stock'))} is under the monthly buys ~{_n(bb.get('buys_cost_est'))}{unp}: on the "
@@ -703,13 +708,13 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
                 out.append(_a('economy', f'floor:{k}', f'{k} {round(st[k])} under its floor {fl:g}', 'get_empire_summary'))
     if 'trades' in data:
         for u in _g(data, 'trades').get('unfilled', []):
-            out.append(_a('economy', f"order_unfilled:{u.get('resource') or u.get('text')}", f"monthly order not filled: {u.get('text')}",
+            out.append(_a('economy', f"order_unfilled:{u.get('resource') or u.get('text')}{_sell(u)}", f"monthly order not filled: {u.get('text')}",
                           'run_action list_monthly_trades'))
         st = e.get('stockpile', {}) or {}
         for u in _g(data, 'trades').get('skipped_last_month', []):
             r = u.get('resource')
             have = f' (stock now: {r} {round(st[r])})' if r in st and isinstance(st[r], (int, float)) else ''
-            out.append(_a('economy', f"order_skipped_last_month:{r or u.get('text')}",
+            out.append(_a('economy', f"order_skipped_last_month:{r or u.get('text')}{_sell(u)}",
                           f"monthly order skipped last month: {u.get('text')}{have}", 'run_action list_monthly_trades'))
         bb = _g(data, 'trades').get('buy_budget') or {}
         if bb.get('short'):
@@ -921,7 +926,7 @@ def facts(data: dict) -> dict:
     if 'trades' in data:
         f['trades'] = sorted(f"{t.get('side')} {t.get('resource')} {t.get('amount'):g}" if isinstance(t.get('amount'), (int, float))
                              else f"{t.get('side')} {t.get('resource')} {t.get('amount')}" for t in _g(data, 'trades').get('trades', []))
-        f['trade_skips'] = sorted(str(u.get('resource')) for u in _g(data, 'trades').get('skipped_last_month', []) or [])
+        f['trade_skips'] = sorted(f"{u.get('resource')}{_sell(u)}" for u in _g(data, 'trades').get('skipped_last_month', []) or [])
         f['trade_short'] = bool((_g(data, 'trades').get('buy_budget') or {}).get('short'))
     if 'galcom' in data:
         gc = _g(data, 'galcom')

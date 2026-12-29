@@ -215,25 +215,48 @@ def _monthly_trades(s) -> tuple:
     return rows, m.get('next_monthly_trade_item_id')
 
 
+def _executed_trades(month: dict, want: dict) -> dict:
+    """{(resource, side): amount executed} of one budget month. trade_income.monthly_trades holds the gross buys and
+    trade_expenses.monthly_trades the gross sells (re_notes 2026-12-29); trade_balance nets the two. Without the gross blocks
+    the net is read: with a buy and a sell of one resource, a net above the ordered net means missing sells, below it missing buys."""
+    def block(name):
+        mt = (month.get(name) or {}).get('monthly_trades')
+        return mt if isinstance(mt, dict) else None
+    buys, sells = block('trade_income'), block('trade_expenses')
+    if buys is not None and sells is not None:
+        return {(r, side): abs(float((buys if side == 'buy' else sells).get(r, 0) or 0)) for r, side in want}
+    out, net = {}, block('trade_balance') or {}
+    for (r, side), amount in want.items():
+        got = float(net.get(r, 0) or 0)
+        other = want.get((r, 'sell' if side == 'buy' else 'buy'))
+        if other is None:
+            out[r, side] = max(0.0, got if side == 'buy' else -got)
+        else:
+            missing = (amount - other - got) if side == 'buy' else (got - (other - amount))
+            out[r, side] = max(0.0, amount - max(0.0, missing))
+    return out
+
+
 def monthly_trade_fills(s) -> list:
-    """Our monthly orders vs what the game actually executed: budget.<month>.trade_balance.monthly_trades holds the executed
-    amounts per resource (a resource is absent in a month whose order did not execute). Minister 2436.11: the volatile motes buy
-    (42/month) executed in 2 of 4 observed months while every other order always did. Rows: {id, side, resource, ordered,
-    last_month, this_month}."""
+    """Our monthly orders vs what the game actually executed, one row per resource and side. Minister 2436.11: the volatile motes
+    buy (42/month) executed in 2 of 4 observed months while every other order always did. Minister 2279.10: food was bought and
+    sold in the same month and the skipped buy did not show, because the two were compared as one net amount.
+    Rows: {ids, resource, side, ordered, last_month, this_month, filled_last_month}; sells are negative."""
     _, c = s.country(None)
     b = c.get('budget') or {}
-    done = {p: ((b.get(p) or {}).get('trade_balance') or {}).get('monthly_trades') or {} for p in ('last_month', 'current_month')}
-    trades, _ = _monthly_trades(s)
-    by_res = {}
-    for t in trades:
-        by_res.setdefault(t['resource'], []).append(t)
+    want, ids = {}, {}
+    for t in _monthly_trades(s)[0]:
+        if t['side'] not in ('buy', 'sell'):
+            continue
+        k = (t['resource'], t['side'])
+        want[k] = want.get(k, 0.0) + (t['amount'] or 0)
+        ids.setdefault(k, []).append(t['id'])
+    last, this = (_executed_trades(b.get(p) or {}, want) for p in ('last_month', 'current_month'))
     out = []
-    for r, ts in by_res.items():
-        want = sum((t['amount'] or 0) * (1 if t['side'] == 'buy' else -1) for t in ts)
-        got = {p: float(done[p].get(r, 0) or 0) for p in done}
-        out.append({'ids': [t['id'] for t in ts], 'resource': r, 'ordered': want, 'last_month': got['last_month'],
-                    'this_month': got['current_month'],
-                    'filled_last_month': abs(got['last_month']) >= 0.95 * abs(want) if want else True})
+    for k, amount in want.items():
+        sign = 1 if k[1] == 'buy' else -1
+        out.append({'ids': ids[k], 'resource': k[0], 'side': k[1], 'ordered': sign * amount, 'last_month': sign * last[k] or 0.0,
+                    'this_month': sign * this[k] or 0.0, 'filled_last_month': last[k] >= 0.95 * amount if amount else True})
     return out
 
 

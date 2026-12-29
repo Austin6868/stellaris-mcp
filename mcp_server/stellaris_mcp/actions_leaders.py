@@ -387,7 +387,20 @@ def _recruit_leader(ctx, leader_id, dry_run: bool = False, accept_over_cap: bool
         out['leader_capacity'] = cap_row
     if over:
         out['over_cap_warning'] = over
+    if out['ok'] and not dry_run:  # read the hire back: a game_ok alone has passed for a hire that never happened
+        out['post_check'] = {'check': 'recruit', 'leader_id': int(lid)}
     return out
+
+
+def recruit_post_check(s, leader_id, **_) -> dict:
+    """Read a hire back from the save (run by actions_core._with_confirmation after the command): the leader is in our
+    country's owned_leaders. Otherwise recruit_dropped_warning. Assumes the pool leader keeps its id when hired."""
+    lid = str(int(leader_id))
+    mine, _ = _leader_pool(s)
+    if lid in mine:
+        return {'read_back_confirmed': f'leader {lid} is in our owned_leaders (read back from the save)'}
+    return {'recruit_dropped_warning': f'leader {lid} is not among our leaders in the save taken after the hire: the recruit '
+                                       'did not go through; check list_leaders before recruiting again'}
 
 
 @action('dismiss_leader', '【会改动游戏，不可逆】解雇一名我方领袖——和领袖界面 Dismiss 一样（游戏校验、扣解雇花费）。'

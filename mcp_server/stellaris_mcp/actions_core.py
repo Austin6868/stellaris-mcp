@@ -730,7 +730,8 @@ def _append_lost_orders(before_ids, after_snap, fleet_id) -> str | None:
 _POST_CHECKS = {'move': ('actions_fleets', 'move_post_check'), 'refit_cancel': ('actions_war', 'refit_cancel_post_check'),
                 'claim_spent': ('actions_war', 'claim_spent_post_check'),
                 'market_cap': ('actions_market', 'market_cap_post_check'),
-                'colonize_fleet': ('actions_expansion', 'colonize_fleet_post_check')}
+                'colonize_fleet': ('actions_expansion', 'colonize_fleet_post_check'),
+                'recruit': ('actions_leaders', 'recruit_post_check')}
 
 
 def _apply_post_check(ctx, res, snap=None) -> bool:
@@ -805,7 +806,7 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             if isinstance(res, dict) and 'post_check' in res:
                 if not _apply_post_check(ctx, res):
                     res['read_back_confirmed'] = res.get('read_back_confirmed') or 'the game holds the order (read back from a fresh save)'
-            if isinstance(res, dict) and 'order_dropped_warning' not in res:
+            if isinstance(res, dict) and not any(str(k).endswith('_dropped_warning') for k in res):
                 read_back = res.pop('read_back_confirmed', None)
                 if read_back:
                     res['confirmed'] = True

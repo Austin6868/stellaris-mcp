@@ -4144,3 +4144,11 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   queued 3, automated true; real stop: stopped_confirmed true, after current_order null, queued 0, automated false.
 - The save diff also showed stockpile minerals +100.0: inferred to be the refund of the station build it had under way
   (not checked against the build's cost). Game was running when it was sent; no crash.
+
+## recruit_leader read-back (2026-12-29, unit-tested only)
+- A real hire now reads the save back (`post_check` 'recruit' -> `actions_leaders.recruit_post_check`): the leader id must be in our
+  `owned_leaders`, else `recruit_dropped_warning` and confirmed false. Trigger: minister 2265, a recruit (Adila Gowon) was
+  reported done but the leader was not ours; the raw result was lost, so the cause is unknown. The pool leaders also carry
+  `country = us`, so the 'leaders' facts diff could show pool churn as a change. **Assumed, not verified:** a pool leader
+  keeps its id when hired. A live recruit that warns while list_leaders shows the leader would disprove that.
+- Running path: the "not verified" note is now skipped for any `*_dropped_warning`, not only `order_dropped_warning`.

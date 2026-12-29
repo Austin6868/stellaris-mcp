@@ -760,6 +760,18 @@ def _apply_post_check(ctx, res, snap=None) -> bool:
     return dropped
 
 
+def _nothing_sent(res) -> bool:
+    """An action that decided to send no command at all (hunt_monsters with every target already hunted, minister 2260.10)
+    sets no_command_sent: no save comparison, no 'confirmed', no 'game took it but nothing changed' warning."""
+    if not (isinstance(res, dict) and res.pop('no_command_sent', False)):
+        return False
+    res.pop('post_check', None)
+    res.pop('unconfirmed_hint', None)
+    res['confirmed'] = None
+    res.setdefault('note', 'no command was sent')
+    return True
+
+
 def _with_confirmation(fn, name, skip_verify_if=None):
     import functools
 
@@ -771,6 +783,8 @@ def _with_confirmation(fn, name, skip_verify_if=None):
         # diff of pops / stockpiles that just moved with the running game
         if skip_verify_if is not None and skip_verify_if(ctx, *args, **kwargs):
             res = fn(ctx, *args, **kwargs)
+            if _nothing_sent(res):
+                return res
             if isinstance(res, dict) and 'confirmed' not in res:  # an action that read back its own result set 'confirmed'
                 res.setdefault('note', 'nothing to do: no before/after save comparison')
             return res
@@ -784,6 +798,8 @@ def _with_confirmation(fn, name, skip_verify_if=None):
             # "confirmed", 2465) and costs two exports. Skip it and say so.
             res = fn(ctx, *args, **kwargs)
             _mark_write()  # ages the dump: see there
+            if _nothing_sent(res):
+                return res
             if isinstance(res, dict) and res.get('unconfirmed_hint'):
                 res['context'] = res.pop('unconfirmed_hint')  # no comparison to explain: state it as context
             if isinstance(res, dict) and 'post_check' in res:
@@ -808,9 +824,13 @@ def _with_confirmation(fn, name, skip_verify_if=None):
                 queue_before = None
         _mark_write(age_dump=False)    # the result below is compared with a fresh export
         res = fn(ctx, *args, **kwargs)
+        if _nothing_sent(res):
+            return res
         if not isinstance(res, dict) or before is None:
             _age_dump()          # no comparison export follows: the next read must not reuse the pre-order dump
             _apply_post_check(ctx, res)
+            return res
+        if _nothing_sent(res):
             return res
         if res.get('refused_by_tool'):
             res.pop('post_check', None)

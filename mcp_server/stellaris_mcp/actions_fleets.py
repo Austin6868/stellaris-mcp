@@ -988,6 +988,10 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
             f'arriving more than {max_days:g} days out' if dry_run else 'check list_fleets for the follow orders')}
     if warnings:
         out['warnings'] = warnings
+    if not orders and left:
+        out['note'] = 'no order to send: every target is already hunted or has no fit hunter (see not_hunted)'
+    if not orders and not dry_run:
+        out['no_command_sent'] = True  # minister 2260.10: else the wrapper warns "the game took it but nothing changed"
     return out
 
 

@@ -165,6 +165,25 @@ def test_target_already_ordered_is_left_alone(world):
     assert r['orders'] == [] and 'already has an order' in r['not_hunted'][0]['reason']
 
 
+@pytest.mark.parametrize('running', [False, True])
+def test_real_run_with_no_order_gets_no_unconfirmed_warning(world, monkeypatch, running):
+    """Minister 2260.10.18: every target already hunted, orders [] -> confirmed false plus the long 'game accepted the
+    command but nothing changed... don't re-issue' warning, though nothing was posted."""
+    from stellaris_mcp import actions_core as ac
+    s = snap({ME: {'1': fleet(1, 2000), '2': fleet(1, 2000, dest=2, order={'follow': {'target': 100}})},
+              TIYANKI: {'100': fleet(2, 200)}})
+    raw = actions_fleets._hunt_monsters(Ctx(s), dry_run=False)
+    assert raw['orders'] == [] and raw['no_command_sent'] is True and 'no order to send' in raw['note']
+    assert 'no_command_sent' not in actions_fleets._hunt_monsters(Ctx(s))  # a dry run carries no marker
+    monkeypatch.setattr(ac, '_before_snapshot', lambda ctx: (object(), running))
+    monkeypatch.setattr(ac, '_facts', lambda s, groups=None: {})
+    monkeypatch.setattr(ac, '_diff_facts', lambda a, b: [])
+    monkeypatch.setattr(ac, '_mark_write', lambda age_dump=True: None)
+    r = ac._with_confirmation(lambda ctx, **kw: actions_fleets._hunt_monsters(Ctx(s), **kw), 'hunt_monsters')(Ctx(s), dry_run=False)
+    assert r['confirmed'] is None and 'warning' not in r and 'no_command_sent' not in r and 'changes' not in r
+    assert 'no order to send' in r['note']
+
+
 def test_a_strong_monster_on_the_route_refuses_the_hunt(world):
     world['routes'] = {('1', '2'): ['1', '4', '2']}
     s = snap({ME: {'1': fleet(1, 1000)}, TIYANKI: {'100': fleet(2, 200)}, AMOEBA: {'110': fleet(4, 900)}})

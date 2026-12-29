@@ -412,7 +412,7 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_i
                              'build a shipyard module first (list_starbase_options / starbase_build)')
         eta = actions_fleets.new_item_eta_days(s, e['entry'], _COLONY_SHIP_DAYS)
         flight = actions_fleets.colony_flight(s, e.get('system_id'), planet_id, rate=rate)
-    today, end = _date_days(s.date), actions_fleets.game_end_days(s)  # None once past the victory year (game runs on)
+    today, end = _date_days(live_game_date() or s.date), actions_fleets.game_end_days(s)  # end None past the victory year
     arrive = eta + flight['flight_days'] if eta is not None and flight.get('flight_days') is not None else None
     late = today is not None and end is not None and (
         (arrive is not None and today + arrive >= end) or (eta is not None and today + eta >= end))
@@ -475,11 +475,18 @@ def _colonize_with_fleet(ctx, s, planet_id: int, p: dict, fleet_id: int, append:
     if row.get('class') != 'shipclass_colonizer':
         cols = [int(f['fleet_id']) for f in s.fleets_of(me) if f.get('class') == 'shipclass_colonizer']
         raise ValueError(f"fleet {fleet_id} is not a colony ship ({row.get('class')}); our colony ships: {cols or 'none'}")
+    empty = colonists_missing(s, fleet_id)
+    if empty:
+        return {'ok': False, 'refused_by_tool': True, 'dry_run': dry_run, 'fleet_id': fleet_id, 'ships_without_colonists': empty,
+                'output': f'fleet {fleet_id}: colony ship {empty} carries no colonists (no species: built with plain build '
+                          'kind=ship, which never picks one). The game takes a colonize order for it and nothing happens on '
+                          'arrival (minister 2205.11 and 2206.12). Disband it (disband_fleet) and order the colony with '
+                          'colonize {planet_id, species_id}, which builds a colony ship with colonists at a shipyard.'}
     sysid = str((p.get('coordinate') or {}).get('origin'))
     src = actions_map._fleet_sys_id((s._section('fleet') or {}).get(str(fleet_id)) or {})
     rate, basis = actions_fleets.colony_flight_rate(s)
     flight = actions_fleets.colony_flight(s, src, planet_id, rate=rate)
-    today, end = _date_days(s.date), actions_fleets.game_end_days(s)
+    today, end = _date_days(live_game_date() or s.date), actions_fleets.game_end_days(s)
     days = flight.get('flight_days')
     late = today is not None and end is not None and days is not None and today + days >= end
     if late and not dry_run and not allow_after_end:
@@ -488,6 +495,9 @@ def _colonize_with_fleet(ctx, s, planet_id: int, p: dict, fleet_id: int, append:
     r = ctx.pipe().request('fleet_colonize', fleet_id=fleet_id, planet_id=planet_id, append=append, dry_run=dry_run)
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': dry_run, 'fleet_id': fleet_id,
            'append': append}
+    if out['ok'] and not dry_run:
+        # The save comparison looks at queues for 'colonize', not fleet orders (minister 2205.11: confirmed false, changes [])
+        out['post_check'] = {'check': 'colonize_fleet', 'fleet_id': fleet_id, 'planet_id': planet_id}
     out.update({k: v for k, v in flight.items() if k != 'flight_basis'})
     out['flight_basis'] = basis if days is not None else flight.get('flight_basis')
     if days is not None and today is not None:
@@ -502,6 +512,52 @@ def _colonize_with_fleet(ctx, s, planet_id: int, p: dict, fleet_id: int, append:
     if warn:
         out['warning'] = '; '.join(warn)
     return out
+
+
+def colonists_missing(s, fleet_id) -> list[int]:
+    """Ships of fleet_id without colonists. A colony ship with colonists has colonization_data = {species = <id>} (dump
+    2207.05: the AI's colony ships); ours built with build kind=ship ship_size=colonizer had no colonization_data and two
+    colonize orders came to nothing. A ship missing from the ships section is not counted (unknown, not empty)."""
+    f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    ships = s._section('ships') or {}
+    out = []
+    for sid in _as_list_any(f.get('ships')):
+        e = ships.get(str(sid))
+        if isinstance(e, dict) and not ((e.get('colonization_data') or {}).get('species') if isinstance(
+                e.get('colonization_data'), dict) else None):
+            out.append(int(sid))
+    return out
+
+
+def colonize_fleet_post_check(s, fleet_id, planet_id, **_) -> dict:
+    """Read a fleet colonize order back from the save (run by actions_core._with_confirmation after the order): the fleet
+    holds a colonize_planet_order, or its auto_movement targets the planet. Otherwise order_dropped_warning."""
+    f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    am = f.get('auto_movement') if isinstance(f.get('auto_movement'), dict) else {}
+    stack, held = [f.get('current_order'), f.get('order')], False
+    while stack and not held:  # explicit stack: orders nest through sub_order
+        o = stack.pop()
+        if isinstance(o, dict):
+            held = any(k == 'colonize_planet_order' for k in o)
+            stack.extend(o.values())
+        elif isinstance(o, list):
+            stack.extend(o)
+    if held or str(am.get('auto_move_target')) == str(int(planet_id)):
+        return {'read_back_confirmed': f'fleet {int(fleet_id)} holds the colonize order (read back from the save)'}
+    return {'order_dropped_warning': f'fleet {int(fleet_id)} has no colonize order for planet {int(planet_id)} in the save '
+                                     'taken after the order: the game dropped it'}
+
+
+def live_game_date() -> str | None:
+    """Today's game date from an `effect log` receipt (one console command). A snapshot can be minutes old, which is months
+    of game time at speed 5 (minister 2205.11: a colonize dry run gave an arrival date in the past). None when the bridge
+    does not answer."""
+    from . import game_speed
+    from .console import GameConsole
+    try:
+        return game_speed.normalize_date(GameConsole().exec_lines(['effect log = "mcp_date_probe"'], timeout=10).game_date)
+    except Exception:  # noqa: BLE001 - no live date: the caller falls back to the snapshot's
+        return None
 
 
 # progress_needed of a colony ship item (dump 2497.06: 360 for the colonizer design, ~1 progress a day). Build speed

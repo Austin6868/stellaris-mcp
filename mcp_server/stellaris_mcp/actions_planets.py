@@ -336,6 +336,12 @@ def _build(ctx, kind: str, planet_id=None, district_id=None, type=None, starbase
             for d, sz in designs:
                 cur[sz] = d
             raise ValueError(f'设计 {design_id} 已不在本国设计里（科技升级后游戏会换掉自动设计）。现有：{cur}；也可以改传 ship_size')
+        if dict(designs).get(int(design_id)) == 'colonizer':
+            # Minister 2205.11 / 2206.12: a colony ship built this way had no colonists (no colonization_data species in the
+            # save, the AI's have one) and two colonize orders for it came to nothing. The build command carries no species.
+            raise ValueError(f'design {design_id} is a colony ship: build kind=ship makes one without colonists (no species), '
+                             'which cannot found a colony. Use colonize {planet_id, species_id} - it builds the colony ship '
+                             'with colonists at a shipyard and sends it')
         r = pipe.build_ship(0 if starbase_id is None else int(starbase_id), int(design_id), dry_run=bool(dry_run))
     else:
         raise ValueError('kind 只能是 district / building / ship')

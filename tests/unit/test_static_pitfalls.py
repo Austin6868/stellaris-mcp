@@ -1235,3 +1235,20 @@ def test_a_bridge_error_reaches_the_tool_output():
     'error', which most actions never return. pipe.request copies it into 'output'."""
     src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'pipe.py').read_text(encoding='utf-8')
     assert re.search(r"""resp\['output'\]\s*=\s*f?["']bridge error: \{resp\['error'\]\}""", src)
+
+
+def test_colonize_counts_from_the_live_date_and_build_refuses_empty_colony_ships():
+    """Campaign 10, 2205.11 / 2206.12: a colony ship built with build kind=ship ship_size=colonizer carried no colonists (no
+    colonization_data species) and two colonize orders came to nothing; the dry run's arrival date was in the past because
+    'today' was the snapshot's date, months old at speed 5. _colonize counts from live_game_date(), the fleet path refuses a
+    ship without colonists, and _build kind=ship refuses a colonizer design."""
+    exp = (PKG / 'actions_expansion.py').read_text(encoding='utf-8')
+    for fn in ('_colonize', '_colonize_with_fleet'):
+        body = exp[exp.find(f'\ndef {fn}('):]
+        body = body[:body.find('\ndef ', 1)]
+        assert '_date_days(s.date)' not in body and 'live_game_date()' in body, fn
+    fleet = exp[exp.find('\ndef _colonize_with_fleet('):]
+    assert 'colonists_missing(' in fleet[:fleet.find('\ndef ', 1)]
+    build = (PKG / 'actions_planets.py').read_text(encoding='utf-8')
+    build = build[build.find('\ndef _build('):]
+    assert "== 'colonizer'" in build[:build.find('\ndef ', 1)]

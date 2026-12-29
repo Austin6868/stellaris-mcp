@@ -4102,3 +4102,19 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   `build_station` only warns (`dropped` / `queue_warning`), since a plain call is its documented way to clear the queue.
 - Pipe: a native error without output (e.g. an op the loaded core does not know) now reaches tools as
   `output: "bridge error: ..."`; before, ~80 actions returned `output: null`.
+
+## 2026-12-29 A colony ship from plain `build kind=ship` carries no colonists
+- Verified in the dump (campaign 10, 2207.05): the AI's colony ships have `colonization_data={ species=<id> }` in the
+  `ships` section. Ours, ship 1453 (built 2204.02.10 with `build kind=ship ship_size=colonizer`, the plain build-ship
+  command, which takes no species), has no colonization_data at all.
+- Seen twice: `colonize fleet_id=458 planet_id=231` (2205.11 and 2206.12) answered game_ok, the save comparison gave
+  confirmed:false, changes:[], and no colony came. The validator accepts the order. That it is dropped on arrival because
+  the ship is empty is inferred, not watched. The colony-ship item with colonists is `buildable_colony_ship{...
+  colonization_data{species}}` (above), which `colonize {planet_id, species_id}` builds.
+- Tool side: `_build kind=ship` refuses a colonizer design. `colonize fleet_id` refuses a fleet whose ships have no
+  colonization_data species (`colonists_missing`; a ship missing from the section is not counted). A real order gets a
+  read-back post check `colonize_fleet`: a `colonize_planet_order` in current_order/order, or auto_movement targeting the
+  planet.
+- Today's date for arrival_date / game-end checks now comes from an `effect log` receipt (`live_game_date`), not the
+  snapshot's date. The dry run snapshot can be 300 s old, which is months of game time at speed 5: the dry run gave an
+  arrival date in the past.

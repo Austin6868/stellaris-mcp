@@ -22,7 +22,9 @@ class _Snap(sc._Snap):
 
     def _section(self, name):
         if name == 'fleet':
-            return {'41': {'movement_manager': {'coordinate': {'origin': '1'}}}}
+            return {'41': {'movement_manager': {'coordinate': {'origin': '1'}}, 'ships': ['1453']}}
+        if name == 'ships':
+            return {'1453': {'colonization_data': {'species': '16777220'}}}
         if name == 'planets':
             pl = dict(super()._section('planets')['planet'])
             pl['8000'] = {'name': 'Outside', 'coordinate': {'origin': '12'}}
@@ -53,6 +55,7 @@ class _Ctx:
 @pytest.fixture(autouse=True)
 def _rate(monkeypatch):
     monkeypatch.setattr(actions_fleets, 'colony_flight_rate', lambda s, tc=None: (2.0, 'test rate'))
+    monkeypatch.setattr(actions_expansion, 'live_game_date', lambda: None)  # no console in the unit tests
 
 
 def test_fleet_id_sends_the_ship_we_have():
@@ -94,3 +97,90 @@ def test_a_planet_outside_our_borders_is_refused_in_so_many_words(fleet_id, dry_
     r = actions_expansion._colonize(_Ctx(_Snap(), p), 8000, fleet_id=fleet_id, dry_run=dry_run)
     assert not r['ok'] and r['refused_by_tool'] and 'not in our borders' in r['output'] and 'outpost' in r['output']
     assert p.calls == []
+
+
+class _Empty(_Snap):
+    """Minister 2205.11 / 2206.12: ship 1453 built with build kind=ship ship_size=colonizer, no colonization_data."""
+    def _section(self, name):
+        if name == 'ships':
+            return {'1453': {'name': 'Colony Ship'}}
+        return super()._section(name)
+
+
+@pytest.mark.parametrize('dry_run', [True, False])
+def test_a_colony_ship_without_colonists_is_refused(dry_run):
+    p = _Pipe()
+    r = actions_expansion._colonize(_Ctx(_Empty(), p), 6260, fleet_id=41, dry_run=dry_run)
+    assert not r['ok'] and r['refused_by_tool'] and r['ships_without_colonists'] == [1453]
+    assert 'no colonists' in r['output'] and 'species_id' in r['output'] and 'disband' in r['output']
+    assert p.calls == []
+
+
+def test_a_ship_missing_from_the_ships_section_is_not_counted_as_empty():
+    class _NoShips(_Snap):
+        def _section(self, name):
+            return {} if name == 'ships' else super()._section(name)
+    assert actions_expansion.colonists_missing(_NoShips(), 41) == []
+
+
+def test_a_real_order_asks_for_the_read_back():
+    r = actions_expansion._colonize(_Ctx(_Snap(), _Pipe()), 6260, fleet_id=41)
+    assert r['post_check'] == {'check': 'colonize_fleet', 'fleet_id': 41, 'planet_id': 6260}
+    assert 'post_check' not in actions_expansion._colonize(_Ctx(_Snap(), _Pipe()), 6260, fleet_id=41, dry_run=True)
+
+
+class _Fleet:
+    def __init__(self, f):
+        self.f = f
+
+    def _section(self, name):
+        return {'41': self.f} if name == 'fleet' else {}
+
+
+@pytest.mark.parametrize('fleet', [
+    {'current_order': {'colonize_planet_order': {'planet': '6260'}}},
+    {'order': [{'move_order': {}}, {'sub_order': {'colonize_planet_order': {}}}]},
+    {'auto_movement': {'auto_move_target': '6260'}},
+])
+def test_post_check_reads_the_order_back(fleet):
+    assert 'read_back_confirmed' in actions_expansion.colonize_fleet_post_check(_Fleet(fleet), 41, 6260)
+
+
+@pytest.mark.parametrize('fleet', [{}, {'current_order': {'move_order': {}}}, {'auto_movement': {'auto_move_target': '7'}}])
+def test_post_check_names_a_dropped_order(fleet):
+    r = actions_expansion.colonize_fleet_post_check(_Fleet(fleet), 41, 6260)
+    assert 'dropped' in r['order_dropped_warning']
+
+
+def test_post_check_is_registered():
+    from stellaris_mcp import actions_core
+    assert actions_core._POST_CHECKS['colonize_fleet'] == ('actions_expansion', 'colonize_fleet_post_check')
+
+
+def test_the_arrival_date_counts_from_the_live_date_not_the_snapshot(monkeypatch):
+    base = actions_expansion._colonize(_Ctx(_Snap(), _Pipe()), 6260, fleet_id=41, dry_run=True)
+    monkeypatch.setattr(actions_expansion, 'live_game_date', lambda: '2499.01.01')
+    live = actions_expansion._colonize(_Ctx(_Snap(), _Pipe()), 6260, fleet_id=41, dry_run=True)
+    assert base.get('arrival_date') and live.get('arrival_date') and live['arrival_date'] > base['arrival_date']
+    assert live['arrival_date'] >= '2499.01.01'
+
+
+def test_build_ship_refuses_a_colony_ship_design(monkeypatch):
+    from stellaris_mcp import actions_planets
+
+    class _P:
+        def build_ship(self, *a, **k):
+            raise AssertionError('must not reach the game')
+
+    class _C:
+        def pipe(self):
+            return _P()
+
+        def snapshot(self, _age=None):
+            return None
+
+    monkeypatch.setattr(actions_planets, '_designs_of', lambda s: [(7, 'corvette'), (9, 'colonizer')])
+    monkeypatch.setattr(actions_planets, '_queued_count', lambda *a: 0)
+    for kw in ({'ship_size': 'colonizer'}, {'design_id': 9}):
+        with pytest.raises(ValueError, match='without colonists.*species_id'):
+            actions_planets._build(_C(), 'ship', starbase_id=1, dry_run=True, **kw)

@@ -15,6 +15,9 @@ def _no_live_export(monkeypatch):
     def refuse(self, *a, **kw):
         raise RuntimeError('a unit test asked the live game for an export')
     monkeypatch.setattr(console.GameConsole, 'dump_gamestate', refuse)
+    # colonize asks the console for today's date (2205.11: the snapshot's date was months old); never the live game here
+    from stellaris_mcp import actions_expansion
+    monkeypatch.setattr(actions_expansion, 'live_game_date', lambda: None)
 
 
 def pytest_collection_modifyitems(items):

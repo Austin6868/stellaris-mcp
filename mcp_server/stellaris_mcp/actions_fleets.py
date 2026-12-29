@@ -772,6 +772,193 @@ def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, m
             'note': '战力 = 存档 military_power。是否敌对看外交（get_diplomacy）；怪物多数原地不动，进攻姿态的舰队进入其星系会开战'}
 
 
+# ---------------- Monster hunting (minister 2258.11, emperor: "can we auto clean these?") ----------------
+# Space fauna we may clear like any player does. A positive list: empires, fallen empires, guardians (Vluur, Dragon, ...),
+# shroud, event and *_faction countries are never targets.
+HUNT_TYPES = frozenset({'tiyanki', 'tiyanki_garrison', 'amoeba', 'amoeba_borderless', 'amoeba_garrison', 'crystal', 'drone',
+                        'cloud', 'voidworms', 'frenzied_voidworms', 'cutholoids', 'feral_prethoryn', 'feral_prethoryn_infighting'})
+HUNT_RATIO = 0.5        # a target is beatable when its power <= this x the hunter's (the strongest fleet for the list)
+HUNT_ROUTE_RATIO = 0.5  # another hostile fleet on the way stronger than this x the hunter refuses the hunt
+_FE_TYPES = ('fallen_empire', 'awakened_fallen_empire')
+
+
+def _fleet_owners(s) -> dict:
+    out = {}
+    for cid, c in s.countries().items():
+        if isinstance(c, dict):
+            for ref in _as_list_any((c.get('fleets_manager') or {}).get('owned_fleets')):
+                out[str(ref.get('fleet') if isinstance(ref, dict) else ref)] = str(cid)
+    return out
+
+
+def _our_military(s) -> list:
+    """Our military fleets, not MIA: [{id, name, power, at, dest, in_combat, order}]."""
+    from .gamestate import missing_in_action
+    from .localisation import render
+    F = s._section('fleet') or {}
+    _, c = s.country(str(s.player_country_id()))
+    out = []
+    for ref in _as_list_any(((c or {}).get('fleets_manager') or {}).get('owned_fleets')):
+        fid = str(ref.get('fleet')) if isinstance(ref, dict) else str(ref)
+        f = F.get(fid)
+        if not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military' or missing_in_action(f):
+            continue
+        out.append({'id': fid, 'name': render(f.get('name')) or fid, 'power': _f_float(f.get('military_power')),
+                    'at': actions_war._fleet_at(f), 'dest': actions_war._fleet_dest(f),
+                    'in_combat': actions_war._fleet_in_combat(f, F), 'order': f.get('current_order')})
+    return out
+
+
+def _monster_scan(s, ratio: float = HUNT_RATIO) -> dict:
+    """Huntable monster fleets inside our borders or 1 jump out: {my_power, beatable: [...], skipped: [...]}.
+    Never an empire's fleet (HUNT_TYPES is a positive list); systems next to / held by a fallen empire are skipped."""
+    from .gamestate import missing_in_action
+    from .localisation import render
+    F = s._section('fleet') or {}
+    me = str(s.player_country_id())
+    seen = _visible_systems(s, 1)
+    countries = s.countries()
+    owner = _fleet_owners(s)
+    ctrl = {str(k): str(v) for k, v in _system_controllers(s).items()}
+    my_power = max([o['power'] for o in _our_military(s)], default=0.0)
+    beatable, skipped = [], []
+    for fid, f in F.items():
+        o = owner.get(str(fid))
+        if not isinstance(f, dict) or o is None or o == me or f.get('ship_class') != 'shipclass_military':
+            continue
+        ctype = (countries.get(o) or {}).get('type')
+        if ctype not in HUNT_TYPES or missing_in_action(f):
+            continue
+        loc = actions_war._fleet_at(f)
+        if loc is None or str(loc) not in seen:
+            continue
+        loc = str(loc)
+        power = _f_float(f.get('military_power'))
+        if power <= 0:
+            continue
+        row = {'fleet_id': int(fid), 'name': render(f.get('name')) or str(fid), 'type': ctype, 'power': round(power),
+               'vs_strongest': round(power / my_power, 2) if my_power else None, 'system_id': int(loc),
+               'system': s._system_name(loc), 'jumps_from_border': seen[loc]}
+        fe = [] if (countries.get(ctrl.get(loc)) or {}).get('type') not in _FE_TYPES else ['system held by a fallen empire']
+        try:
+            fe += [f"next to fallen empire {x.get('name')} ({x.get('fe_system')})" for x in s.fallen_empire_border(loc)]
+        except Exception:  # noqa: BLE001 - no game files: no border check, the list stays usable
+            pass
+        if fe:
+            skipped.append(dict(row, reason='; '.join(fe)))
+        elif not my_power or power > ratio * my_power:
+            skipped.append(dict(row, reason=f'too strong: {round(power)} > {ratio} x our strongest fleet {round(my_power)}'))
+        else:
+            beatable.append(row)
+    # jumps_from_border is 'fleet' for a system seen only through one of our fleets: sort it with the border (0)
+    beatable.sort(key=lambda r: (r['jumps_from_border'] if isinstance(r['jumps_from_border'], int) else 0, -r['power']))
+    return {'my_strongest_fleet_power': round(my_power), 'ratio': ratio, 'beatable': beatable, 'skipped': skipped}
+
+
+@action('beatable_monsters', 'Space monsters we can clear now (read-only): huntable fauna fleets (Tiyanki, amoebas, crystals, '
+        'drones, voidworms, ...) inside our borders or 1 jump out whose power is <= ratio x our strongest fleet. Never an '
+        "empire's fleet; guardians (Vluur, Dragon, ...) and systems next to a fallen empire are left out. hunt_monsters sends "
+        'the fleets',
+        params={'ratio': f'target power / our strongest fleet, default {HUNT_RATIO}', 'max_age_s': 'snapshot age, default 60'})
+def _beatable_monsters(ctx, ratio: float = HUNT_RATIO, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    return dict(_monster_scan(s, float(ratio)), snapshot_date=s.date,
+                note='power = save military_power. Guardians, shroud, event and empire fleets are never listed')
+
+
+def _route_threats(s, path, hunter_power: float, target_id, seen, owner, hostile) -> list:
+    """Other visible hostile / huntable fleets on the path stronger than HUNT_ROUTE_RATIO x the hunter."""
+    F = s._section('fleet') or {}
+    on = {str(x) for x in path}
+    out = []
+    for fid, f in F.items():
+        if str(fid) == str(target_id) or not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military':
+            continue
+        o = owner.get(str(fid))
+        if o is None or o not in hostile:
+            continue
+        loc = actions_war._fleet_at(f)
+        p = _f_float(f.get('military_power'))
+        if loc in on and str(loc) in seen and p > HUNT_ROUTE_RATIO * hunter_power:
+            out.append({'fleet_id': int(fid), 'system': s._system_name(loc), 'power': round(p)})
+    return out
+
+
+@action('hunt_monsters', '【会改动游戏】Send our idle warfleets after the beatable_monsters targets: one follow-and-attack '
+        'order per target (attack_fleet, game-checked), from the nearest idle fleet at least 1/ratio as strong. A fleet that '
+        'moves, fights or is missing is not used; a route with another hostile fleet > 0.5 x the hunter is refused; never an '
+        'empire fleet. Refused while we are at war unless allow_in_war. Default dry_run=true: shows the picks',
+        params={'dry_run': 'only pick and ask the game, default true', 'fleet_ids': 'only these fleets of ours may hunt',
+                'target_ids': 'only these monster fleets', 'ratio': f'target power / hunter power, default {HUNT_RATIO}',
+                'allow_in_war': 'hunt while at war, default false'})
+def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, ratio: float = HUNT_RATIO,
+                   allow_in_war: bool = False) -> dict:
+    def ids(v):
+        if v is None or v == '':
+            return None
+        items = v if isinstance(v, list) else str(v).replace('[', '').replace(']', '').split(',')
+        return {str(int(x)) for x in items if str(x).strip()}
+    s = ctx.snapshot(60)
+    ratio = float(ratio)
+    wars = _at_war_with(s)
+    if wars and not allow_in_war:
+        return {'ok': False, 'dry_run': bool(dry_run),
+                'refused': f'at war with {sorted(wars)}: fleets stay on the war (allow_in_war=true to hunt anyway)'}
+    scan = _monster_scan(s, ratio)
+    want_t, want_f = ids(target_ids), ids(fleet_ids)
+    targets = [t for t in scan['beatable'] if want_t is None or str(t['fleet_id']) in want_t]
+    ours = _our_military(s)
+    hunted = {str(t['fleet_id']) for t in scan['beatable'] + scan['skipped'] if any(
+        actions_war._mentions_id(o['order'], str(t['fleet_id'])) for o in ours)}
+    free = [o for o in ours if (want_f is None or o['id'] in want_f) and o['dest'] is None and not o['in_combat']
+            and o['at'] is not None and not o['order']]
+    seen = dict(_visible_systems(s, 1))
+    seen.update({str(o['at']): 'fleet' for o in ours if o['at'] is not None})
+    owner = _fleet_owners(s)
+    countries = s.countries()
+    hostile = {str(c) for c in actions_war.hostile_to_us(s)} | {
+        str(cid) for cid, c in countries.items() if isinstance(c, dict) and c.get('type') in HUNT_TYPES}
+    used, orders, left = set(), [], []
+    for t in sorted(targets, key=lambda r: -r['power']):
+        tid = str(t['fleet_id'])
+        if tid in hunted:
+            left.append(dict(t, reason='one of our fleets already has an order on it'))
+            continue
+        # a guard of its own: the owner must still be a huntable type (never an empire)
+        if (countries.get(owner.get(tid)) or {}).get('type') not in HUNT_TYPES:
+            left.append(dict(t, reason='owner is not a huntable monster type'))
+            continue
+        best, why_not = None, []
+        for h in free:
+            if h['id'] in used:
+                continue
+            if t['power'] > ratio * h['power']:
+                continue
+            route = actions_war._route(s, h['at'], t['system_id'])[0]
+            if route is None:
+                why_not.append(f"{h['name']}: no route (closed borders)")
+                continue
+            threats = _route_threats(s, route, h['power'], tid, seen, owner, hostile)
+            if threats:
+                why_not.append(f"{h['name']}: hostile fleets on the way {threats}")
+                continue
+            key = (len(route), -h['power'])
+            if best is None or key < best[0]:
+                best = (key, h, route)
+        if best is None:
+            left.append(dict(t, reason='; '.join(why_not) or f'no idle fleet of ours has {round(t["power"] / ratio)}+ power'))
+            continue
+        _, h, route = best
+        used.add(h['id'])
+        r = actions_war._attack_fleet(ctx, int(h['id']), int(tid), dry_run=bool(dry_run))
+        orders.append({'fleet_id': int(h['id']), 'fleet': h['name'], 'power': round(h['power']), 'target': t,
+                       'jumps': len(route) - 1, 'ok': bool(r.get('ok')), 'result': r})
+    return {'ok': all(o['ok'] for o in orders) if orders else True, 'dry_run': bool(dry_run), 'orders': orders,
+            'not_hunted': left, 'too_strong_or_skipped': scan['skipped'], 'snapshot_date': s.date,
+            'note': 'nothing to do' if not orders and not left else
+            ('dry run: run again with dry_run=false to send them' if dry_run else 'check list_fleets for the follow orders')}
+
+
 # ---------------- 恒星基地：模块 / 建筑 / 升级（命令层，和恒星基地界面点按钮一样，进恒星基地建造队列） ----------------
 
 _SB_DEFS: dict = {}

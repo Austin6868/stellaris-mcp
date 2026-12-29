@@ -59,6 +59,7 @@ CALLS = {
     'galcom': ('run_action', {'name': 'galactic_community', 'params': {}}),
     'popups': ('run_action', {'name': 'list_popups', 'params': {}}),
     'caps': ('run_action', {'name': 'stockpile_caps', 'params': {'max_age_s': 60}}),
+    'monsters': ('run_action', {'name': 'beatable_monsters', 'params': {}}),
 }
 DOMAIN_CALLS = {
     'header': ['summary', 'lifecycle', 'stats', 'war'],
@@ -66,7 +67,7 @@ DOMAIN_CALLS = {
     'science': ['research', 'traditions', 'fleet_orders', 'idle_report'],
     'constructors': ['fleet_orders', 'outposts', 'stations', 'idle_report'],
     'colonies': ['idle_report', 'colony_targets', 'growth'],
-    'fleet': ['fleet_orders', 'leaders'],
+    'fleet': ['fleet_orders', 'leaders', 'monsters'],
     'diplomacy': ['countries', 'victory', 'proposals', 'galcom'],
     'events': ['popups'],
 }
@@ -585,7 +586,15 @@ def _fleet(data) -> list[str]:
             f'UNDER WAY (moving, leave alone): {way[:UNDER_WAY_SHOWN] or "none"}{more}',
             f"NO COMMANDER (military fleets): {[(f['fleet_id'], f.get('name')) for f in _no_commander(data)] or 'none'}",
             f"WARN: {[(f['fleet_id'], f['warning'][:30]) for f in _warned(data)]}",
-            f"NAVAL {st.get('naval_capacity_used')} / {st.get('naval_capacity_max')}{_naval_seat_note(st)} wars {st.get('wars_in_progress')}"]
+            f"NAVAL {st.get('naval_capacity_used')} / {st.get('naval_capacity_max')}{_naval_seat_note(st)} wars {st.get('wars_in_progress')}",
+            _monsters_line(data)]
+
+
+def _monsters_line(data) -> str:
+    """Space monsters our strongest fleet beats 2:1, inside our borders or 1 jump out (minister 2258.11)."""
+    rows = [(m['fleet_id'], m.get('name'), m.get('type'), m.get('power'), m.get('system')) for m in _g(data, 'monsters').get('beatable', [])]
+    return (f'MONSTERS beatable (run_action hunt_monsters, dry run first): {rows[:6]}' + (f' (+{len(rows) - 6} more)' if len(rows) > 6 else '')
+            if rows else 'MONSTERS beatable: none')
 
 
 def _naval_seat_note(st) -> str:

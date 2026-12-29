@@ -4090,3 +4090,15 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   bridge does the same, with vt[0](c, 0) on the stack copy.
 - Python: the tool checks the fleet is ours and shipclass_colonizer, and refuses a planet whose system is not ours ("not in
   our borders", both the build path and the fleet path, dry run too). Not verified live yet.
+
+## 2026-12-29 An order without append replaces a construction ship's build queue silently (observed once)
+- Campaign 10, 2203.05.15, two construction ships, `outpost` without append (build_outpost command 0x259add0):
+  fleet 2 kept its in-progress current order (Proxima Centauri, `in_progress=yes`, progress 31) and lost its queued
+  order (Alpha Centauri B). Fleet 383 lost a current order that was paid but not started (the 100 minerals were refunded)
+  and its queued order. Both calls answered game_ok with no message. Seen once; whether a running build always survives is not verified.
+- Tool side (static): `actions_expansion.orders_a_replace_drops(s, fleet_id)` lists the orders such a call would take away
+  (queued ones + a current one not in progress, from `actions_alerts._constructor_orders`). `outpost` and the MCP
+  `build_outpost` refuse when the list is not empty (append=true queues behind, replace_queue=true drops them on purpose).
+  `build_station` only warns (`dropped` / `queue_warning`), since a plain call is its documented way to clear the queue.
+- Pipe: a native error without output (e.g. an op the loaded core does not know) now reaches tools as
+  `output: "bridge error: ..."`; before, ~80 actions returned `output: null`.

@@ -40,14 +40,22 @@ def _check_outpost(ctx, fleet_id: str | None = None, system_id: str | None = Non
         'append=true = 按住 Shift 追加到这艘船的指令队列（一艘建造船连排几个前哨；影响力在轮到那一单时才扣）',
         params={'fleet_id': '建造船舰队 ID', 'system_id': '目标星系 ID', 'append': '追加到指令队列（Shift），默认 false = 替换当前指令',
                 'dry_run': '只让游戏校验，默认 false',
-                'accept_fallen_empire_risk': '目标挨着会要求清边境的堕落帝国时，默认拒绝下令；true = 明知风险仍修'})
-def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False, accept_fallen_empire_risk: bool = False) -> dict:
+                'accept_fallen_empire_risk': '目标挨着会要求清边境的堕落帝国时，默认拒绝下令；true = 明知风险仍修',
+                'replace_queue': 'default false: without append, an order that would drop this ship\'s queued station / outpost '
+                                 'builds is refused and the builds are listed; true = drop them (as a plain right-click does)'})
+def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = False, accept_fallen_empire_risk: bool = False,
+             replace_queue: bool = False) -> dict:
     s = ctx.snapshot(120)
     fe = s.fallen_empire_border(str(system_id))
     fe_text = s.fallen_empire_text(str(system_id))
     if any(x['demands_clear_borders'] for x in fe) and not dry_run and not accept_fallen_empire_risk:
         return {'ok': False, 'refused_by_tool': True, 'output': fe_text, 'dry_run': False,
                 'hint': 'pick another system, or pass accept_fallen_empire_risk=true if the emperor accepts the risk'}
+    dropped = [] if append else orders_a_replace_drops(s, fleet_id)
+    if dropped and not dry_run and not replace_queue:
+        return {'ok': False, 'refused_by_tool': True, 'dry_run': False, 'would_drop': dropped,
+                'output': replace_drop_text(fleet_id, dropped),
+                'hint': 'pass append=true to build it after them, or replace_queue=true to drop them'}
     if append:
         # 同一条前哨命令（0x259add0），走通用的 fleet_target_order：目标 {3, -1, 星系}、种类 0x0a、+0x3d 追加
         # 【已验证 dry-run 2212】和 build_outpost 对同样的目标给出逐字相同的游戏原因（"already performing"、"not fully surveyed. Lacking …"）
@@ -56,11 +64,44 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
     else:
         r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
-    if fe_text:
-        out['warning'] = fe_text
+    warn = [fe_text] if fe_text else []
+    if dropped:
+        out['would_drop' if dry_run else 'dropped'] = dropped
+        warn.append(replace_drop_text(fleet_id, dropped, done=not dry_run))
+    if warn:
+        out['warning'] = '; '.join(warn)
     if append and out['ok']:
         out.update(_queued_outpost_payment(s, str(fleet_id), str(system_id)))
     return out
+
+
+def orders_a_replace_drops(s, fleet_id) -> list[dict]:
+    """The build orders of construction ship `fleet_id` that an order without append (no Shift) takes away: every queued
+    one, and the current one unless it is already being built. Campaign 10, 2203.05.15 (seen once, two ships): fleet 2
+    kept Proxima Centauri (in progress, progress 31) and lost the queued Alpha Centauri B; fleet 383 lost its current
+    order (paid, not started: the 100 minerals came back) and its queued one. Both orders answered ok with no message."""
+    from . import actions_alerts
+    P = (s._section('planets') or {}).get('planet') or {}
+    rows = []
+    for fid, _f, key, b in actions_alerts._constructor_orders(s):
+        if fid != str(fleet_id) or (key == 'current_order' and b.get('in_progress') == 'yes'):
+            continue
+        pid = str((b.get('deposit_holder') or {}).get('id'))
+        p = P.get(pid) or {}
+        rows.append({'state': 'queued' if key == 'order' else 'current, not started', 'order_id': b.get('order_id'),
+                     'build': str(b.get('class') or '?').removeprefix('shipclass_'), 'planet_id': pid,
+                     'planet': _planet_label(p) if p else pid,
+                     'system_id': (p.get('coordinate') or {}).get('origin')})
+    rows.sort(key=lambda r: (r['state'] == 'queued', _f_int(r['order_id']) or 0))
+    return rows
+
+
+def replace_drop_text(fleet_id, dropped: list[dict], done: bool = False) -> str:
+    what = ', '.join(f"{r['build']} at {r['planet']} ({r['state']})" for r in dropped)
+    if done:
+        return f'fleet {fleet_id}: this order replaced {len(dropped)} build order(s): {what}'
+    return (f'fleet {fleet_id} has {len(dropped)} build order(s) that an order without append would drop: {what}; the game '
+            'answers ok and gives no message (a paid order that has not started is refunded)')
 
 
 def _queued_outpost_payment(s, fleet_id=None, system_id=None) -> dict:
@@ -607,6 +648,12 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
         out['duplicate_warning'] = (f'{o["fleet"]} (fleet {o["fleet_id"]}) is already {"building" if o["state"] == "building" else "queued to build"} '
                                     f'a station on planet {planet_id} (snapshot {s.date}); a planet holds one station, a second '
                                     'order cannot be built')
+    # without append the ship's other build orders go (2203.05 seen for outposts; a plain call is how the queue is cleared,
+    # so it is a warning here, not a refusal)
+    dropped = [] if append else [x for x in orders_a_replace_drops(s, fleet_id) if x['planet_id'] != str(planet_id)]
+    if dropped:
+        out['would_drop' if dry_run else 'dropped'] = dropped
+        out['queue_warning'] = replace_drop_text(fleet_id, dropped, done=not dry_run and out['ok'])
     if out['ok'] or _ALREADY_HELD not in str(r.get('output') or '').lower():
         return out
     # The ship holds this target already (minister 2224.10.03: a queue could not be rebuilt starting from one of its own targets)

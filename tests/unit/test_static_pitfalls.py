@@ -1209,3 +1209,29 @@ def test_wm_close_goes_through_close_game():
             if not (p.name == 'actions_lifecycle.py' and '_close_game(' in ctx):
                 bad.append(f'{p.relative_to(ROOT)}:{line}')
     assert not bad, '\n'.join(bad)
+
+
+def test_an_outpost_order_without_append_checks_the_queue_it_drops():
+    """Campaign 10, 2203.05.15: an outpost order without append took the ship's other build orders away, ok and no message.
+    Every outpost order that can go out for real (not a fixed dry_run=True) lists them first (orders_a_replace_drops)."""
+    pat = re.compile(r"""\.build_outpost\(|_player_cmd\(\s*['"]build_outpost['"]""")
+    bad = []
+    for p in _py_sources():
+        if 'mcp_server' not in p.parts or p.name == 'pipe.py':
+            continue
+        src = p.read_text(encoding='utf-8')
+        for m in pat.finditer(src):
+            call = src[m.start():src.find('\n', m.start())]
+            if 'dry_run=True)' in call:
+                continue
+            fn = src[src.rfind('\ndef ', 0, m.start()):m.start()]
+            if 'orders_a_replace_drops(' not in fn:
+                bad.append(f'{p.relative_to(ROOT)}:{src[:m.start()].count(chr(10)) + 1}')
+    assert not bad, '\n'.join(bad)
+
+
+def test_a_bridge_error_reaches_the_tool_output():
+    """2203.02: colonize answered ok:false, output:null - the old core had no fleet_colonize op and its error text sat in
+    'error', which most actions never return. pipe.request copies it into 'output'."""
+    src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'pipe.py').read_text(encoding='utf-8')
+    assert re.search(r"""resp\['output'\]\s*=\s*f?["']bridge error: \{resp\['error'\]\}""", src)

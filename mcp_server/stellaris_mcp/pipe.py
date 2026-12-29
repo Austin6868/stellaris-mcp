@@ -53,6 +53,11 @@ class PipeClient:
                 self.close()
             if resp.get('id') != rid:
                 raise BridgeError(f'响应 id 不匹配：{resp}')
+            # A native error ({"ok":false,"error":...}: unknown op on an old core, bad field, ...) has no 'output'.
+            # Most actions return r.get('output') as the refusal text, so copy the error there (minister 2205.05:
+            # colonize fleet_id answered ok:false, output:null on a core without the op).
+            if resp.get('error') and not resp.get('output'):
+                resp['output'] = f"bridge error: {resp['error']}"
             return resp
 
     def _readline(self) -> str:

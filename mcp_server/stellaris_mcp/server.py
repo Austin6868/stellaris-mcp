@@ -412,6 +412,11 @@ def build_outpost(fleet_id: str | int, system_id: str | int, dry_run: bool = Fal
     fe = s.fallen_empire_border(str(system_id))
     if any(x['demands_clear_borders'] for x in fe) and not dry_run:
         raise ToolError(s.fallen_empire_text(str(system_id)) + ' - refused; run_action outpost {..., accept_fallen_empire_risk: true} to override')
+    from . import actions_expansion
+    dropped = actions_expansion.orders_a_replace_drops(s, fleet_id)
+    if dropped and not dry_run:
+        raise ToolError(actions_expansion.replace_drop_text(fleet_id, dropped) + ' - refused; run_action outpost '
+                        '{..., append: true} builds it after them, {..., replace_queue: true} drops them')
     return _player_cmd('build_outpost', fleet_id=int(fleet_id), system_id=int(system_id), dry_run=bool(dry_run))
 
 

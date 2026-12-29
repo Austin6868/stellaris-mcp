@@ -50,6 +50,18 @@ def _orders(monkeypatch, state):
     held = {'1166': {'fleet_id': '409', 'fleet': 'UNS Adriatic', 'state': state, 'order_id': '7'}} if state else {}
     monkeypatch.setattr(ax, '_station_orders', lambda s: held)
     monkeypatch.setattr(ax, '_REISSUE_WAIT_S', 0)
+    monkeypatch.setattr(ax, 'orders_a_replace_drops', lambda s, fid: [])
+
+
+def test_a_build_without_append_names_the_orders_it_replaces(monkeypatch):
+    _orders(monkeypatch, None)
+    rows = [{'state': 'queued', 'order_id': '8', 'build': 'mining_station', 'planet_id': '1156', 'planet': 'B', 'system_id': '3'},
+            {'state': 'queued', 'order_id': '9', 'build': 'mining_station', 'planet_id': '1166', 'planet': 'A', 'system_id': '3'}]
+    monkeypatch.setattr(ax, 'orders_a_replace_drops', lambda s, fid: rows)
+    r = ax._build_station(_Ctx(_Pipe(held=False)), 409, 1166)
+    assert r['ok'] and [x['planet_id'] for x in r['dropped']] == ['1156'] and 'replaced 1 build order' in r['queue_warning']
+    r = ax._build_station(_Ctx(_Pipe(held=False)), 409, 1166, append=True)
+    assert 'dropped' not in r and 'queue_warning' not in r
 
 
 def test_a_held_target_is_reissued_with_a_move_then_a_queued_build(monkeypatch):

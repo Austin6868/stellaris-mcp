@@ -356,9 +356,18 @@ def test_constructors_lists_queued_outposts_with_honest_cost_label():
     assert 'Zoldiore' in text and 'Iram' in text and '88' in text and 'UNS C5' in text
     assert 'base' in text and 'distance adds' in text  # base price, not claimed as the exact price
     assert 'influence 100' in text and 'alloys 40' in text
-    assert 'paid when it starts' in text.split('Zoldiore')[1].split('Iram')[0]  # a started order is not asked about affordability
+    assert 'not started yet' in text.split('Zoldiore')[1].split('Iram')[0]  # a current order is not asked about affordability
     assert 'IDLE civil ships' in text
     assert 'OUTPOSTS on order (0)' in '\n'.join(T.render_domain(base(), 'constructors'))
+
+
+def test_constructors_shows_outpost_under_way_as_paid():
+    # minister 2217.02: Stratal at progress 83, paid influence 67 + alloys 90, read as "paid when it starts"
+    d = with_outposts(base(), cur_sys=('485', 'Stratal'))
+    d['fleet_orders']['fleets'][-1]['order_target'].update(building=True, progress=83, paid={'influence': 67.0, 'alloys': 90.0})
+    line = next(x for x in T.render_domain(d, 'constructors') if 'Stratal' in x)
+    assert 'under way' in line and 'progress 83' in line and 'alloys 90' in line and 'influence 67' in line
+    assert 'when' not in line and 'affordable' not in line
 
 
 def test_affordability_no_when_base_not_covered_unknown_otherwise():

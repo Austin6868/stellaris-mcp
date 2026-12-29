@@ -1407,8 +1407,15 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
         if t.get('outpost_ordered'):
             rows[-1]['outpost_ordered'] = t['outpost_ordered']
     rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
+    # minister 2217.02: systems with an outpost already under way took top places (game_ok false, "already performing this order")
+    already_ordered = [r for r in rows if r.get('outpost_ordered')]
+    rows = [r for r in rows if not r.get('outpost_ordered')]
     targets, needs_survey = split_unsurveyed_targets(ctx.pipe(), s, rows, max(1, int(top)), fleet_id)
     return {'snapshot_date': s.date, 'targets': targets, 'needs_survey': needs_survey, 'survey_note': _SURVEY_NOTE,
+            'already_ordered': [{'system_id': r['system_id'], 'system': r['system'], 'jumps': r['jumps'],
+                                 'value_score': r['value_score'], 'outpost_ordered': r['outpost_ordered']} for r in already_ordered],
+            'already_ordered_note': 'already_ordered = systems one of our construction ships already has an outpost order for '
+                                    '(under way or queued); they are not in targets and take no place in top',
             'needs_survey_note': 'needs_survey = systems the game refuses an outpost in until our science ships finish surveying '
                                  'them (the save or the game says a body is still unsurveyed for us, or the dry run said "not fully '
                                  'surveyed"); they are not in targets. Survey first (survey_system), then rank again',

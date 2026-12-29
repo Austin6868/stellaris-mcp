@@ -50,3 +50,11 @@ def test_rank_outpost_targets_uses_the_split():
     import inspect
     src = inspect.getsource(X._rank_outpost_targets)
     assert 'split_unsurveyed_targets(' in src and "'needs_survey'" in src
+
+
+def test_rank_outpost_targets_takes_ordered_systems_out_before_top():
+    # minister 2217.02: Stratal / Borrbo, already under way, sat in targets with game_ok false and took top places
+    import inspect
+    src = inspect.getsource(X._rank_outpost_targets)
+    assert "'already_ordered'" in src
+    assert src.index("not r.get('outpost_ordered')") < src.index('split_unsurveyed_targets(')

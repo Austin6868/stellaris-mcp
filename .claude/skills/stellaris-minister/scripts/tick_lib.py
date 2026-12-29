@@ -220,7 +220,8 @@ def _outpost_orders(data) -> list[dict]:
                 sid = o.get('system_id')
                 out.append({'key': str(sid) if sid is not None else f'name:{name}', 'sid': sid, 'system': name,
                             'fleet_id': f.get('fleet_id'), 'ship': f.get('name'), 'state': state, 'price': o.get('price'),
-                            'jumps': o.get('jumps')})
+                            'jumps': o.get('jumps'), 'building': bool(o.get('building')), 'progress': o.get('progress'),
+                            'paid': o.get('paid')})
     return out
 
 
@@ -543,8 +544,13 @@ def _constructors(data) -> list[str]:
     stock = _g(data, 'summary').get('stockpile', {}) or {}
     for o in oo:
         head = f"  outpost {o['sid'] if o['sid'] is not None else '?'} {o['system']}: fleet {o['fleet_id']} {o['ship']}"
-        if o['state'] == 'current':
-            L.append(f'{head}, current order, paid when it starts')
+        if o['state'] == 'current' and (o['building'] or o['paid']):
+            # fleet_orders 2217.02: Stratal at progress 83, paid influence 67 + alloys 90, was shown as "paid when it starts"
+            paid = ', '.join(f'{k} {v:g}' for k, v in sorted((o['paid'] or {}).items()))
+            L.append(f"{head}, under way" + (f", progress {o['progress']:g}" if o.get('progress') else '')
+                     + (f', paid {{{paid}}}' if paid else ''))
+        elif o['state'] == 'current':
+            L.append(f'{head}, current order, not started yet (paid when work starts)')
         else:
             lab, aff = _outpost_cost(data, stock, o)
             L.append(f'{head}, queued; {lab}; affordable now: {aff}')

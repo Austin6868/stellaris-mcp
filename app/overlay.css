@@ -24,3 +24,15 @@ button {
 button:hover { background: #b4d0ff; }
 button:active { background: #7aa8f5; }
 button:focus-visible { outline: 2px solid #dfe6f3; outline-offset: 1px; }
+/* Mute: a quiet round icon button left of "Take control"; amber while the game is muted (as in the strip). */
+button.icon {
+  width: 22px; padding: 0; display: flex; align-items: center; justify-content: center;
+  color: #dfe6f3; background: transparent; border: 1px solid rgba(106, 163, 255, 0.45);
+}
+button.icon:hover { background: rgba(106, 163, 255, 0.18); }
+button.icon:active { background: rgba(106, 163, 255, 0.28); }
+button.icon.active { color: #e9c877; background: #2a2414; border-color: #54451f; }
+button[hidden] { display: none; }
+svg { width: 13px; height: 13px; display: block; }
+#mute .snd-off, #mute.active .snd-on { display: none; }
+#mute.active .snd-off { display: block; }

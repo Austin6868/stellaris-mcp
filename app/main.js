@@ -125,7 +125,9 @@ function launchGame() {
 function sendStatus() {
   if (!win || win.isDestroyed()) return
   const launching = !gameRunning && Date.now() < launchingUntil
-  win.webContents.send('status', { game: gameRunning, launching, dock: Boolean(dock), locked, muted })
+  const status = { game: gameRunning, launching, dock: Boolean(dock), locked, muted }
+  win.webContents.send('status', status)
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('status', status)   // its mute button
 }
 
 function readDockState() {
@@ -329,6 +331,7 @@ function createWindow() {
   })
   overlay.webContents.on('will-navigate', (event) => event.preventDefault())
   overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  overlay.webContents.on('did-finish-load', sendStatus)   // the mute button's state, also after a reload
   overlay.loadFile(path.join(__dirname, 'overlay.html'))
   win.on('focus', () => locked || setLocked(true))   // back in the chat: the game is locked again
 
@@ -345,7 +348,8 @@ function createWindow() {
 
 ipcMain.on('shell', (event, cmd) => {
   if (overlay && !overlay.isDestroyed() && event.sender === overlay.webContents) {
-    if (cmd === 'unlock') setLocked(false)       // the overlay has this one command
+    if (cmd === 'unlock') setLocked(false)       // the overlay has these two commands
+    else if (cmd === 'mute') audio('toggle')
     return
   }
   if (!win || event.sender !== win.webContents || !view) return

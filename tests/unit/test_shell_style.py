@@ -19,10 +19,23 @@ def test_every_handled_command_has_a_button():
     assert 'data-cmd="unlock"' in read("overlay.html")
 
 
+def test_overlay_mute_button_is_wired():
+    """User 2026-12-29: mute from the lock overlay's pill too, not only the strip."""
+    assert {"unlock", "mute"} <= set(re.findall(r'data-cmd="(\w+)"', read("overlay.html")))
+    main = read("main.js")
+    branch = main[main.index("event.sender === overlay.webContents") :]
+    branch = branch[: branch.index("return")]
+    assert "cmd === 'mute'" in branch and "audio('toggle')" in branch
+    body = main[main.index("function sendStatus()") :]
+    assert "overlay.webContents.send('status'" in body[: body.index("\n}\n")]
+    assert "send: (cmd)" in read("preload.js") and "onStatus" in read("preload.js")
+
+
 def test_strip_script_ids_exist():
-    html = read("index.html")
-    for name in re.findall(r"getElementById\('(\w+)'\)", read("strip.js")):
-        assert f'id="{name}"' in html, name
+    for page, script in (("index.html", "strip.js"), ("overlay.html", "overlay.js")):
+        html = read(page)
+        for name in re.findall(r"getElementById\('(\w+)'\)", read(script)):
+            assert f'id="{name}"' in html, (page, name)
 
 
 def test_csp_unchanged():

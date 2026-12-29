@@ -70,7 +70,7 @@ class _Snap:
         return '0'
 
     def owned_system_ids(self):
-        return ['1', '2', '3']
+        return ['1', '2', '3', '9']  # 9 = an outpost far away (colonize needs the planet's system inside our borders)
 
     def _system_name(self, sysid):
         return f'System {sysid}'

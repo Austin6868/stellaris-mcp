@@ -4074,3 +4074,19 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - Fix: `_district_sets` reads `district_set = X` of each top-level class in common/planet_classes (colonizable classes carry
   it; stars / asteroids / gas giants do not: no filtering there); a refused row whose message names another set, and whose type
   the planet does not already have, is dropped. Earth = pc_continental = standard.
+
+## 2026-12-29 Colonize with an existing colony ship (`colonize fleet_id=`, op `fleet_colonize`) - static only
+
+Minister 2203.02: a colony ship built with `build kind=ship ship_size=colonizer` could not be sent anywhere. The right-click
+Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the factory sub_b6d9a0 (signature
+`kColonizeFleetCmd`, unique hit; vtables at rel32 +0x37 command, +0x8e / +0x7b the two vtables of the +0x30 sub-object).
+- Layout: +0x20 fleet ID, +0x24 planet ID, +0x28 u8 append (0 = execute clears the fleet's orders), +0x29 u8 passed to
+  sub_d89120 (the AI sends 0), +0x30 a 0x58-byte sub-object (vtbl 0x2533fb0, int 0, qword 0, empty std::string at +0x18 with
+  cap 0xf at +0x30, byte +0x38, inner vtbl 0x2534028 at +0x40, +0x48 / +0x50 null).
+- Validate (slot 0x40) sub_b567f0 ignores +0x30 (builds its own). It refuses WITHOUT a reason text when the fleet is invalid or
+  busy, fleet+0x1280 == 0xa, or the planet fails sub_f2a6d0; other refusals come from the order's vtbl[0xa0].
+- Execute 0x48 sub_b564e0, clone 0x60 sub_b6c9b0, slot 0 sub_1cb2a0 = destructor (destroys +0x30 via sub_2d4370; flag 1 frees).
+- The AI builder sub_d57290 does: stack command, validate, heap clone, post (sub_c91860), sub_2d4370 on the stack copy. The
+  bridge does the same, with vt[0](c, 0) on the stack copy.
+- Python: the tool checks the fleet is ours and shipclass_colonizer, and refuses a planet whose system is not ours ("not in
+  our borders", both the build path and the fleet path, dry run too). Not verified live yet.

@@ -964,6 +964,24 @@ inline constexpr const char* kExcavateSiteCmd =
     "8B 81 68 01 00 00 89 44 24 40 8B 81 6C 01 00 00 89 44 24 44 C7 44 24 48 01 00 00 00";
 inline constexpr int kExcavateVtbl = 0x20;
 
+// Colonize with an existing colony ship (2026-12-29, static, 4.6.2; minister 2203.02): command vtable 0x25b02c8, 0x88 bytes:
+// header + +0x20 fleet ID, +0x24 planet ID, +0x28 u8 append (execute sub_b564e0 clears the fleet's orders when 0), +0x29 u8
+// (passed on to the order queue sub_d89120; the AI sends 0), +0x30 a 0x58-byte sub-object (vtable 0x2533fb0, +0x08 int 0,
+// +0x18 empty std::string (cap +0x30 = 15), +0x40 inner vtable 0x2534028, +0x48 / +0x50 null). Validate slot 0x40 sub_b567f0
+// (command, reason): fleet valid / not busy, planet passes sub_f2a6d0 for the owner (silent), then the colonize fleet order's
+// own check (vtable 0x25902c0 slot 0xa0) writes the reason; it builds its own empty sub-object, so ours stays default. Execute
+// 0x48 copies +0x30 into the new order. Clone 0x60 sub_b6c9b0. Slot 0 sub_1cb2a0 = destructor (flag 1 frees), destroys +0x30.
+// The game's own AI builder sub_d57290 does it the same way: stack command, validate, heap copy, post, destroy the stack copy.
+// The match is the command's default factory sub_b6d9a0 (heap, all three vtables). Unique match.
+inline constexpr const char* kColonizeFleetCmd =
+    "B9 88 00 00 00 E8 ?? ?? ?? ?? 48 8B C8 48 89 44 24 30 C7 40 08 FF FF FF FF 45 33 C0 44 89 40 0C 66 44 89 40 10 "
+    "C7 40 12 FF FF 00 00 44 88 40 16 44 89 40 18 48 8D 05 ?? ?? ?? ?? 48 89 01 48 C7 41 20 FF FF FF FF 66 44 89 41 28 "
+    "48 8D 41 30 48 89 44 24 30 44 89 40 08 4C 89 40 10 4C 89 40 18 48 C7 40 30 0F 00 00 00 44 88 40 18 4C 89 40 28 "
+    "44 88 40 18 44 88 40 38 48 8D 15 ?? ?? ?? ?? 48 89 50 40 4C 89 40 48 4C 89 40 50 48 8D 15 ?? ?? ?? ?? 48 89 10";
+inline constexpr int kColonizeVtbl = 0x37;      // command vtable
+inline constexpr int kColonizeSubVtbl2 = 0x7b;  // sub-object +0x40 inner vtable
+inline constexpr int kColonizeSubVtbl1 = 0x8e;  // sub-object vtable
+
 // Fleet split / "new fleet from ships" (2026-12-02, static): command vtable 0x2560150, 0x78 bytes, built by the fleet view
 // sub_13a0040 (FLEET_IN_FTL / NOT_ALLOWED_TO_LEAVE_FLEET in its validator sub_b55370): +0x20 country; +0x28 CVector<u32> of
 // ship IDs (same vector type / assign helper sub_21c390 as the merge command); +0x40 DESTINATION fleet ID: -1 = a new fleet

@@ -317,7 +317,8 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
             'need_outpost_first': need_outpost[:15],
             'habitability_source': 'game' if exact or not (out or need_outpost) else
             'guess only (the game gave no number: an older core, or bodies we may not have surveyed ourselves)',
-            'note': '下令：run_action colonize {planet_id, species_id}（宜居度最好的物种去；规划方向默认自动）。'
+            'note': '下令：run_action colonize {planet_id, species_id}（宜居度最好的物种去；规划方向默认自动）；'
+                    'a colony ship we already have: colonize {planet_id, fleet_id}。'
                     'need_outpost_first = 好星球在无主星系里，先 build_outpost 拿下星系再殖民'}
 
 
@@ -330,11 +331,30 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
                 'species_id': '殖民物种 ID，默认创始物种',
                 'design_id': '殖民船设计 ID，默认本国 colonizer 设计', 'dry_run': '只校验，默认 false',
                 'allow_after_end': 'a real order whose colony ship would land after the game end (victory year) is refused '
-                                   'unless this is true; default false (dry_run only warns)'})
+                                   'unless this is true; default false (dry_run only warns)',
+                'fleet_id': 'send a colony ship we already have instead of building one (right-click Colonize with the ship '
+                            'selected); starbase_id / design_id / species_id / designation do not apply then (the ship '
+                            'carries its own colonists)',
+                'append': 'with fleet_id: queue the colonization behind the ship\'s current orders; default false = replace them'})
 def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_id=None, design_id=None,
-              dry_run: bool = False, allow_after_end: bool = False) -> dict:
+              dry_run: bool = False, allow_after_end: bool = False, fleet_id=None, append: bool = False) -> dict:
     s = ctx.snapshot(300)
     _, c = s.country(None)
+    # Colonization needs the planet's system inside our borders (minister 2203.02: the dry run did not say so).
+    p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id)))
+    if p is None:
+        raise ValueError(f'no planet {planet_id} known to us')
+    sysid = str((p.get('coordinate') or {}).get('origin'))
+    if sysid not in s.owned_system_ids():
+        return {'ok': False, 'refused_by_tool': True, 'dry_run': bool(dry_run),
+                'output': f'planet {planet_id} ({_planet_label(p)}, {s._system_name(sysid)}) is not in our borders: build an '
+                          'outpost in that system first (list_outpost_targets / build_outpost)'}
+    if fleet_id is not None:
+        if starbase_id is not None or design_id is not None or species_id is not None or designation:
+            raise ValueError('fleet_id sends a colony ship we already have: starbase_id, design_id, species_id and '
+                             'designation do not apply (the ship carries its own colonists)')
+        return _colonize_with_fleet(ctx, s, int(planet_id), p, int(fleet_id), bool(append), bool(dry_run),
+                                    bool(allow_after_end))
     # The colony ship is built at a shipyard. Minister 2349: every refusal came back generic - the only shipyard (Sol) was
     # occupied and all other starbases have none (shipyard_build_queue 4294967295).
     from . import actions_fleets, actions_war
@@ -392,8 +412,50 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_i
         warn.append(f'the colony ship would {when}, after the game end ({actions_war._days_to_date(end)}): pick a '
                     'closer / emptier shipyard (shipyard_queue empty_shipyards), a closer planet, or skip it' +
                     (' (ordered anyway: allow_after_end)' if not dry_run else ''))
-    p = ((s._section('planets') or {}).get('planet') or {}).get(str(int(planet_id))) or {}
-    fe = s.fallen_empire_text(str((p.get('coordinate') or {}).get('origin')))
+    fe = s.fallen_empire_text(sysid)
+    if fe:
+        warn.append(fe + ' - a colony here would be destroyed if we accept such a demand')
+    if warn:
+        out['warning'] = '; '.join(warn)
+    return out
+
+
+def _colonize_with_fleet(ctx, s, planet_id: int, p: dict, fleet_id: int, append: bool, dry_run: bool,
+                         allow_after_end: bool) -> dict:
+    """Minister 2203.02: a colony ship built with plain `build kind=ship ship_size=colonizer` had no way to be sent. Same
+    command as the right-click Colonize (signatures.h kColonizeFleetCmd); the game checks the planet, the tool checks that
+    the fleet is our colony ship (the game's validator refuses others without a reason text)."""
+    from . import actions_fleets, actions_map, actions_war
+    from .gamestate import _date_days
+    me = s.player_country_id()
+    row = next((f for f in s.fleets_of(me) if int(f['fleet_id']) == fleet_id), None)
+    if row is None:
+        raise ValueError(f'fleet {fleet_id} is not one of ours')
+    if row.get('class') != 'shipclass_colonizer':
+        cols = [int(f['fleet_id']) for f in s.fleets_of(me) if f.get('class') == 'shipclass_colonizer']
+        raise ValueError(f"fleet {fleet_id} is not a colony ship ({row.get('class')}); our colony ships: {cols or 'none'}")
+    sysid = str((p.get('coordinate') or {}).get('origin'))
+    src = actions_map._fleet_sys_id((s._section('fleet') or {}).get(str(fleet_id)) or {})
+    rate, basis = actions_fleets.colony_flight_rate(s)
+    flight = actions_fleets.colony_flight(s, src, planet_id, rate=rate)
+    today, end = _date_days(s.date), actions_fleets.game_end_days(s)
+    days = flight.get('flight_days')
+    late = today is not None and end is not None and days is not None and today + days >= end
+    if late and not dry_run and not allow_after_end:
+        raise ValueError(f'fleet {fleet_id} would land in ~{days} days, after the game end ({actions_war._days_to_date(end)}); '
+                         'pick a closer planet or pass allow_after_end=true')
+    r = ctx.pipe().request('fleet_colonize', fleet_id=fleet_id, planet_id=planet_id, append=append, dry_run=dry_run)
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': dry_run, 'fleet_id': fleet_id,
+           'append': append}
+    out.update({k: v for k, v in flight.items() if k != 'flight_basis'})
+    out['flight_basis'] = basis if days is not None else flight.get('flight_basis')
+    if days is not None and today is not None:
+        out['arrival_date'] = actions_war._days_to_date(int(round(today + days)))
+    warn = []
+    if late:
+        out['after_game_end'] = True
+        warn.append(f'the colony ship would land after the game end ({actions_war._days_to_date(end)})')
+    fe = s.fallen_empire_text(sysid)
     if fe:
         warn.append(fe + ' - a colony here would be destroyed if we accept such a demand')
     if warn:

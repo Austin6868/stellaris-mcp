@@ -48,6 +48,9 @@ struct {
     const void* project_start_vtbl = nullptr;
     const void* anomaly_vtbl = nullptr;
     const void* excavate_vtbl = nullptr;
+    const void* colonize_vtbl = nullptr;
+    const void* colonize_sub_vtbl1 = nullptr;
+    const void* colonize_sub_vtbl2 = nullptr;
 } G;
 
 uint8_t* find_first(const char* name, const char* pat) {
@@ -402,6 +405,47 @@ int excavate_raw(uint32_t fid, uint32_t site_id, uint32_t player, bool append, b
     }
 }
 
+// Colonize with a colony ship that is already built (signatures.h kColonizeFleetCmd). Stack command like the game's AI builder
+// sub_d57290: validate, heap clone, post, then destroy the stack copy (slot 0, flag 0 = destroy the sub-object, do not free).
+int colonize_fleet_raw(uint32_t fid, uint32_t planet_id, uint32_t player, bool append, bool dry, char* msg, size_t cap) {
+    __try {
+        if (!check_fleet(fid, player, msg, cap)) return 0;
+        if (!table_lookup(G.planet_tbl, planet_id, 0x18)) { snprintf(msg, cap, "no such planet %u", planet_id); return 0; }
+        alignas(16) uint8_t c[0x88];
+        memset(c, 0, sizeof c);
+        fill_header(c, G.colonize_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = fid;
+        *reinterpret_cast<uint32_t*>(c + 0x24) = planet_id;
+        c[0x28] = append ? 1 : 0;  // 0 = replace the fleet's orders
+        c[0x29] = 0;
+        uint8_t* s = c + 0x30;  // default sub-object, as the factory sub_b6d9a0 builds it
+        *reinterpret_cast<const void**>(s) = G.colonize_sub_vtbl1;
+        *reinterpret_cast<uint64_t*>(s + 0x30) = 0xf;
+        *reinterpret_cast<const void**>(s + 0x40) = G.colonize_sub_vtbl2;
+        char why[600];
+        bool ok = validate_with_reason(c, why, sizeof why);
+        int rc = 0;
+        if (!ok) {
+            snprintf(msg, cap, "game rejected the colonize order: %s",
+                     why[0] ? why : "(no reason text - silent refusal: the fleet is busy or the planet is not colonizable for us)");
+        } else if (dry) {
+            snprintf(msg, cap, "game accepts: fleet %u colonizes planet %u", fid, planet_id);
+            rc = 1;
+        } else if (void* heap = reinterpret_cast<CloneFn>(vt(c)[0x60 / 8])(c)) {
+            G.post(heap, 0);
+            snprintf(msg, cap, "fleet %u: colonization of planet %u %s", fid, planet_id, append ? "queued" : "ordered");
+            rc = 1;
+        } else {
+            snprintf(msg, cap, "clone failed");
+        }
+        reinterpret_cast<DeleteFn>(vt(c)[0])(c, 0);
+        return rc;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the colonize order");
+        return -1;
+    }
+}
+
 // Does the function in vtable slot `slot_off` call `target` (call rel32) within its first `len` bytes? (SEH-guarded reads)
 bool slot_calls(const void* vtbl, size_t slot_off, size_t len, const uint8_t* target) {
     __try {
@@ -606,6 +650,11 @@ bool init(void* alloc, void* post) {
     if (uint8_t* ps = find_first("SpecialProjectStartCmd", kSpecialProjectStartCmd)) G.project_start_vtbl = scan::rel32(ps + kSpsVtbl);
     if (uint8_t* ar = find_first("AnomalyResearchCmd", kAnomalyResearchCmd)) G.anomaly_vtbl = scan::rel32(ar + kAnomalyVtbl);
     if (uint8_t* ex = find_first("ExcavateSiteCmd", kExcavateSiteCmd)) G.excavate_vtbl = scan::rel32(ex + kExcavateVtbl);
+    if (uint8_t* co = find_first("ColonizeFleetCmd", kColonizeFleetCmd)) {
+        G.colonize_vtbl = scan::rel32(co + kColonizeVtbl);
+        G.colonize_sub_vtbl1 = scan::rel32(co + kColonizeSubVtbl1);
+        G.colonize_sub_vtbl2 = scan::rel32(co + kColonizeSubVtbl2);
+    }
     if (uint8_t* reach = find_first("SpecialProjectReach", kSpecialProjectReach)) {
         // several command classes share the clone template; keep the one whose validate (slot 0x40) calls the reach check
         scan::Range text = scan::main_text();
@@ -713,6 +762,20 @@ bool excavate_site(uint32_t fid, uint32_t site_id, uint32_t player, bool append,
     int rc = excavate_raw(fid, site_id, player, append, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.excavate_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet %u excavate site %u append=%d rc=%d %s", fid, site_id, append, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool colonize_with_fleet(uint32_t fid, uint32_t planet_id, uint32_t player, bool append, bool dry, std::string& out) {
+    if (!(G.colonize_vtbl && G.colonize_sub_vtbl1 && G.colonize_sub_vtbl2 && G.fleet_tbl && G.planet_tbl && G.post)) {
+        out = "colonize with a fleet not available (signature missing)";
+        return false;
+    }
+    char msg[800];
+    uint64_t before = commands::enqueue_count();
+    int rc = colonize_fleet_raw(fid, planet_id, player, append, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.colonize_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet %u colonize planet %u append=%d rc=%d %s", fid, planet_id, append, rc, msg);
     out = msg;
     return rc == 1;
 }

@@ -32,7 +32,9 @@ IMPORTANT = {'leader_lost', 'invasion_contested', 'invasion_lost', 'colony_lost'
              'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
              'civilian_under_attack', 'planet_bombarded', 'alert_deficit_situation',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
-             'alert_physics_research', 'alert_society_research', 'alert_engineering_research'}
+             'alert_physics_research', 'alert_society_research', 'alert_engineering_research',
+             # minister 2220.12: the Dultauri outpost brought the third fallen_empires.7
+             'outpost_fallen_empire'}
 COMBAT_SEEN = ROSTER.parent / 'combat_seen.json'  # war_loop: fleet engagements already reported (cleared by load_game)
 # Bar alerts and how each is handled (emperor 2422: "这些乱七八糟的内政你都帮朕捋一捋"). 'derived' = collect() re-derives it from the
 # save; 'not_derived' = the save does not hold what the engine checks (TODO(RE): read the alert window), with the tool to look at.
@@ -1544,9 +1546,31 @@ def _collect(ctx, s) -> list:
             add('leader_vacancy', line, {'what': line.split(':', 1)[0]}, title='Leader posts empty', priority='MEDIUM')
     except Exception as e:  # noqa: BLE001
         add('alerts_partial', f'upgrade / leader checks failed: {type(e).__name__}: {e}', priority='LOW')
+    try:
+        for row in fallen_empire_outpost_orders(s):
+            add('outpost_fallen_empire', row['text'], {'system_id': row['system_id'], 'fleet_id': row['fleet_id']},
+                title='Outpost order next to a fallen empire', priority='HIGH')
+    except Exception as e:  # noqa: BLE001
+        add('alerts_partial', f'fallen empire outpost check failed: {type(e).__name__}: {e}', priority='LOW')
     order = {'HIGH': 0, 'MEDIUM': 1, 'LOW': 2}
     out.sort(key=lambda a: (not a['important'], order.get(a['priority'], 3)))
     return out
+
+
+def fallen_empire_outpost_orders(s) -> list[dict]:
+    """Our outpost orders (under way or queued) in a system one hyperlane from a fallen empire that demands clear borders.
+    Minister 2220.12: Dultauri, ordered before rank_outpost_targets flagged such systems, was finished and Onotach Remnant sent
+    fallen_empires.7 for the third time; the order had been listed in already_ordered with the warning and was left running."""
+    rows = []
+    for sid, o in outpost_orders_by_system(s).items():
+        fe = [x for x in s.fallen_empire_border(sid) if x['demands_clear_borders']]
+        if not fe:
+            continue
+        rows.append({'system_id': sid, 'fleet_id': o['fleet_id'],
+                     'text': f"{o['fleet']} ({o['fleet_id']}) has an outpost order {o['state']} in system {sid}: "
+                             f"{s.fallen_empire_text(sid)}. An order without append (a move, or another build) drops a queued "
+                             'or not-started build (orders_a_replace_drops); one already building on site was kept (seen 2203.05)'})
+    return rows
 
 
 def alert_id(a: dict) -> str:

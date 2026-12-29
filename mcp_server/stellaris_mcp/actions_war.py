@@ -1668,6 +1668,70 @@ def _decision_keys(game_dir) -> list[str]:
     return list(dict.fromkeys(keys))
 
 
+@functools.lru_cache(maxsize=4)
+def _decision_costs(game_dir) -> dict:
+    """{decision key: {'cost': {res: amount}, 'scaled': bool}} from common/decisions (resources.cost), parsed once.
+    The game's "Lacking" refusal loses the resource icons (game text strips the icon tokens), leaving only
+    "Lacking 102 / 6": the numbers are the shortfalls. Conditional costs (a list of trigger blocks) are left out; a cost
+    with mult / multiplier is marked scaled (the game multiplies it: the amounts here are the base). @variables are
+    looked up in common/scripted_variables and the decision files; one that is not found drops that resource."""
+    from .clausewitz import parse_script
+    variables: dict = {}
+    blocks: dict = {}
+    for folder in ('scripted_variables', 'decisions'):
+        for f in sorted((game_dir / 'common' / folder).glob('*.txt')):
+            try:
+                d = parse_script(f.read_bytes())
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(d, dict):
+                continue
+            for k, v in d.items():
+                if k.startswith('@') and not isinstance(v, (dict, list)):
+                    variables[k] = v
+                elif folder == 'decisions' and isinstance(v, dict):
+                    blocks.setdefault(k, v)
+    out = {}
+    for key, blk in blocks.items():
+        res = blk.get('resources')
+        cost = res.get('cost') if isinstance(res, dict) else None
+        if not isinstance(cost, dict):
+            continue
+        amounts, scaled = {}, False
+        for k, v in cost.items():
+            if k in ('mult', 'multiplier'):
+                scaled = True
+                continue
+            if isinstance(v, (dict, list)):
+                continue
+            v = variables.get(v, v) if isinstance(v, str) and v.startswith('@') else v
+            try:
+                amounts[k] = float(v)
+            except (TypeError, ValueError):
+                continue
+        if amounts:
+            out[key] = {'cost': amounts, 'scaled': scaled}
+    return out
+
+
+def _lacking_detail(ctx, s, decision: str, msg: str) -> dict:
+    """Names the resources behind a "Lacking N / M" refusal: cost, stockpile and short per resource."""
+    if 'Lacking' not in (msg or ''):
+        return {}
+    c = _decision_costs(ctx.config.GAME_DIR).get(decision)
+    if not c:
+        return {'lacking_note': 'cost not readable from the game files (conditional or scripted cost): see the decision in the game UI'}
+    stock = s.empire_summary(s.player_country_id()).get('stockpile') or {}
+    short = {k: round(v - float(stock.get(k) or 0), 1) for k, v in c['cost'].items() if float(stock.get(k) or 0) < v}
+    out = {'cost': c['cost'], 'stockpile': {k: stock.get(k) for k in c['cost']}, 'short': short}
+    names = ', '.join(f'{v:g} {k}' for k, v in short.items())
+    out['lacking_note'] = (f'"Lacking" = short of {names}' if short else
+                           'stockpile covers the base cost now (snapshot may be older than the refusal)')
+    if c['scaled']:
+        out['lacking_note'] += '; the game scales this cost (mult), amounts are the base'
+    return out
+
+
 @action('list_decisions', '某颗我方星球现在能执行哪些星球决议（planetary decisions，只读，游戏逐个校验）。'
         '没给 planet_id 就把我方所有星球都过一遍。被拒但有原因的（多半是缺资源，如 "Lacking ... 375"）也列出',
         params={'planet_id': '我方星球 ID（可省略）'})
@@ -1688,15 +1752,24 @@ def _list_decisions(ctx, planet_id=None) -> dict:
         near = [{'decision': k, 'name': loc.get(k), 'why_not': (res.get(k) or {}).get('msg', '').replace('game rejected the decision: ', '')}
                 for k in keys if not (res.get(k) or {}).get('ok') and 'not available on this planet' not in (res.get(k) or {}).get('msg', '')
                 and (res.get(k) or {}).get('msg')]
+        for n in near:
+            n.update(_lacking_detail(ctx, s, n['decision'], n['why_not']))
         out.append({'planet_id': int(pid), 'planet': _planet_label(P[pid]), 'can_enact': can, 'blocked_with_reason': near})
-    return {'planets': out, 'note': '执行：run_action enact_decision {planet_id, decision}（花费以游戏为准；"Lacking … N" = 差 N 资源）'}
+    return {'planets': out, 'note': 'enact: run_action enact_decision {planet_id, decision}. "Lacking N / M" = short N, M of the resources in '
+                                     'the cost; cost / short / lacking_note name them (base cost from the game files; the game\'s refusal is final)'}
 
 
 @action('enact_decision', '【会改动游戏】在我方星球执行星球决议——和星球界面"决议"一样（游戏校验、扣资源）',
         params={'planet_id': '我方星球 ID', 'decision': '决议键（list_decisions 里的）', 'dry_run': '只校验，默认 false'})
 def _enact_decision(ctx, planet_id, decision: str, dry_run: bool = False) -> dict:
     r = ctx.pipe().request('decision', planet_id=int(planet_id), decision=str(decision), dry_run=bool(dry_run))
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if not out['ok'] and 'Lacking' in str(r.get('output') or ''):
+        try:
+            out.update(_lacking_detail(ctx, ctx.snapshot(120), str(decision), str(r.get('output'))))
+        except Exception as e:  # noqa: BLE001 - the refusal itself is the answer; the detail is extra
+            out['lacking_note'] = f'could not name the resources: {e}'
+    return out
 
 
 def _war_backers(s, cid: str) -> list[dict]:

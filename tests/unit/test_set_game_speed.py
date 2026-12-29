@@ -91,3 +91,17 @@ def test_action_refuses_outside_a_game(monkeypatch):
     out = actions_lifecycle._set_game_speed.__wrapped__(Ctx(), speed=3) if hasattr(
         actions_lifecycle._set_game_speed, '__wrapped__') else actions_lifecycle._set_game_speed(Ctx(), speed=3)
     assert out['ok'] is False and 'not in a game' in out['error']
+
+
+def test_pause_during_after_window_is_not_a_change():
+    """Minister 2200.11.26: wait_month paused the game at the month end inside the after window -> after 0.0."""
+    g = FakeGame(speed=3)
+    orig = g.post
+
+    def post(k):
+        orig(k)
+        if len(g.keys) == 8:          # last key: something else pauses the game right after
+            g.paused_flag = True
+    out = game_speed.set_speed(5, post=post, read_date=g.read_date, paused=lambda: g.paused_flag, sleep=g.sleep,
+                               clock=g.clock)
+    assert out['verified'] is False and out['paused_during_measurement'] and 'changed' not in out

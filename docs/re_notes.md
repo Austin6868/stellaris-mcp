@@ -4052,7 +4052,7 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - Pitfall: a test click on New Game while lifecycle_status already says in_game lands on the galaxy map. Check
   the state right before any front-end click (new_game_from_menu does; a hand-written probe must too).
 
-### 2026-12-29 Game speed: `set_game_speed` (keys, not verified live)
+### 2026-12-29 Game speed: `set_game_speed` (keys; VERIFIED live 2200.11.26)
 - Verified (minister, campaign 10, 2200.01.01): console `speed 4` answers "Unknown command" in 4.6.2; `game_paused false` works.
 - Static: `interface/main.gui` has `decrease_speed` / `increase_speed` buttons and the `time_description` text
   (localisation GAME_SPEED_0..5 = Paused, Slowest, Slow, Normal speed, Fast, Fastest), no shortCut on either button.
@@ -4061,3 +4061,6 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   posted numpad keys is NOT verified yet: the game was paused when it was built. While unpaused the action measures
   game days per real second before and after. Fallbacks if it does nothing: VK_OEM_PLUS / VK_OEM_MINUS, or a click on
   the top bar buttons through game_ui. Current speed in memory: TODO(RE).
+- VERIFIED (minister, campaign 10, 2200.11.26): posted numpad keys reach the engine. Speed 5 ran about 3.5 game days
+  per second (35 days in under 10 s) against 1.17 at the default speed. The first call's after window read 0.0 because
+  wait_month paused at the month end: a stopped date or a pause now reports `paused_during_measurement`, not `changed`.

@@ -68,7 +68,14 @@ def set_speed(target: int, *, post, read_date=None, paused=None, measure_s: floa
     after = measure_rate(read_date, measure_s, sleep=sleep, clock=clock)
     out.update({'before': before, 'after': after})
     rb, ra = before.get('days_per_s'), after.get('days_per_s')
-    if rb is None or ra is None:
+    # Something else (a month-end script, a popup, the emperor) may pause the game inside a window: a stopped date is
+    # not a speed (minister 2200.11.26: wait_month paused at the month end, after read 0.0, reported changed:true).
+    if paused() is not False or rb == 0 or ra == 0:
+        out['verified'] = False
+        out['paused_during_measurement'] = True
+        out['note'] = ('the game was paused during the measurement (the date stopped): the keys were sent, the rate '
+                       'could not be compared. Call again while it runs to measure')
+    elif rb is None or ra is None:
         out['verified'] = False
         out['note'] = 'a date read failed: the rate could not be compared'
     else:

@@ -29,6 +29,8 @@ OCCUPIED lines (none at peace with nothing held).
 Research slots (minister gap 2509.12, physics idle two months): a slot with nothing queued while it has options that
 are not dangerous is idle. Idle at the start -> nothing is waited for ('NOT STARTED', the game stays paused) unless
 --allow-idle; a slot falling idle during the wait stops it at the next game-month change ('research slot idle').
+A game found RUNNING at the start (someone unpaused it by hand) is paused at once and nothing is waited for
+('WAS RUNNING at <date>'): time went by unseen, read the tick first.
 A bad argument exits with status 2 without touching the game."""
 
 
@@ -218,12 +220,27 @@ def end_line(start, end, note, popups, windows=None):
     return ' '.join(x for x in ('paused', str(start), '->', str(end), note, popup_note(popups), window_note(windows)) if x)
 
 
+async def pause_if_running(s):
+    """A wait must start from a paused game. Found running (a manual unpause; minister 2217.06: 20 months went by
+    unseen while the minister thought no waiter ran) -> pause it now and return the alert line, else None. An
+    unreadable flag (None) is left alone: the unpause below pauses again at the end anyway."""
+    if await paused_flag(s) is not False:
+        return None
+    d = (await console(s, 'game_paused true')).get('game_date') or '?'
+    return ('WAS RUNNING at %s: the game was unpaused before wait_month started (nothing of ours unpauses it). Paused '
+            'it now; nothing was waited for. Read the tick before waiting again, time has passed unseen.' % d)
+
+
 async def main():
     p = StdioServerParameters(command=str(ROOT / '.venv' / 'Scripts' / 'python.exe'), args=['-m', 'stellaris_mcp.server'],
                               cwd=str(ROOT / 'mcp_server'), env={'PYTHONPATH': str(ROOT / 'mcp_server'), 'PYTHONIOENCODING': 'utf-8'})
     async with stdio_client(p) as (r, w):
         async with ClientSession(r, w) as s:
             await s.initialize()
+            alert = await pause_if_running(s)
+            if alert:
+                print(alert)
+                return
             war0 = war_state(await war_status(s))   # read before the unpause: a paused game reuses its fresh dump
             idle0 = idle_research_areas(await research_status(s))
             if idle0 and not ALLOW_IDLE:

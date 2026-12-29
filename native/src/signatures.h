@@ -904,6 +904,24 @@ inline constexpr int kFgVtbl = 0x25;
 inline constexpr int kFgVecVtbl = 0x46;
 inline constexpr int kFgVecAssign = 0x60;
 
+// Fleet Stop button (2026-12-29, static; minister 2247.10: a constructor stuck on automate_fleet_order with no way out).
+// Loc STOP / STOP_DESC "Stop and remove all actions for selected fleets", GFX_fleet_order_button_stop. The fleet-order
+// button class (vtable 0x25f3548; tooltip slot sub_115dd40, icon sub_115e0b0) executes in slot 0x90 = sub_115e1d0: news a
+// 0x40 command (vtable 0x25752d8): header, +0x20 player country, +0x28 fleet-id vector (same vector class and assign as
+// the merge command, copied from the selection), validates at slot 0x40 (sub_b53850: true if ANY listed fleet exists, is
+// owned by +0x20 and passes two checks on fleet+0x2c8 - no reason text), then PostCommand(cmd, 0); a refused one is
+// deleted (slot 0, flags 1). Execute (slot 0x48, sub_b535c0) per fleet: sub_d88ab0(fleet, 7) + sub_d88df0 (clear the
+// orders), sub_f5c5e0(fleet+0x510) (the order queue), clears fleet+0x1300..0x1310 ("Arrival effect cleared").
+// Unique match at 0x115e1dd (v4.6.2). The same body as kFleetMergeCmd follows the alloc; the 0x40 alloc tells them apart.
+inline constexpr const char* kFleetStopCmd =
+    "B9 40 00 00 00 E8 ?? ?? ?? ?? 48 8B D8 48 89 44 24 38 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B D0 C7 43 08 FF FF FF FF 45 33 "
+    "C0 44 89 43 0C C7 43 10 00 00 FF FF 66 44 89 43 14 44 88 43 16 44 89 43 18 48 8D 05 ?? ?? ?? ?? 48 89 03 B8 FF FF FF FF 89 43 "
+    "20 48 85 D2 74 ?? 8B 42 20 89 43 20 48 8D 4B 28 48 8D 05 ?? ?? ?? ?? 48 89 01 4C 89 41 08 4C 89 41 10 44 8B 4F 1C 4C 8B 47 10 "
+    "33 D2 E8 ?? ?? ?? ?? 90";
+inline constexpr int kFstVtbl = 0x46;
+inline constexpr int kFstVecVtbl = 0x67;
+inline constexpr int kFstVecAssign = 0x81;
+
 // Emergency FTL (2026-12-03, static; minister: fleet combat-locked at a starhold): command vtable 0x255ffe0, 0x28 bytes:
 // header + +0x20 fleet ID. Fleet panel button sub_13ebbf0 builds it on the heap and posts it. Validator (slot 0x40) sub_b53f50:
 // fleet valid -> sub_f53c60(fleet + 0x510, reason) = EMERGENCY_FTL_NOT_MOBILE / _DAYS_LEFT / _NO_ESCAPE checks; clone slot 0x60

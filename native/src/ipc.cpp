@@ -1094,10 +1094,12 @@ std::string handle(const std::string& line) {
                                       15000);
         return task_response(id, r);
     }
-    if (op->second.str == "fleet_merge") {
+    if (op->second.str == "fleet_merge" || op->second.str == "fleet_stop") {
         // {fleet_ids: "1,2,3", dry_run}
+        const bool stopping = op->second.str == "fleet_stop";
         auto ks = req.find("fleet_ids");
-        if (ks == req.end() || ks->second.kind != json::Value::String) return error_response(id, "fleet_merge needs fleet_ids (csv)");
+        if (ks == req.end() || ks->second.kind != json::Value::String)
+            return error_response(id, stopping ? "fleet_stop needs fleet_ids (csv)" : "fleet_merge needs fleet_ids (csv)");
         std::vector<uint32_t> ids;
         const std::string& csv = ks->second.str;
         size_t pos = 0;
@@ -1111,7 +1113,11 @@ std::string handle(const std::string& line) {
         auto d = req.find("dry_run");
         bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
         auto r = mainthread::run_task(
-            [ids, dry](std::string& out) { return fleet::merge(ids, actions::player_country_id(), dry, out); }, 15000);
+            [ids, dry, stopping](std::string& out) {
+                return stopping ? fleet::stop(ids, actions::player_country_id(), dry, out)
+                                : fleet::merge(ids, actions::player_country_id(), dry, out);
+            },
+            15000);
         return task_response(id, r);
     }
     if (op->second.str == "fleet_research_project") {

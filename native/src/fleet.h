@@ -14,6 +14,8 @@ bool move(uint32_t fleet_id, uint32_t target_id, uint8_t target_type, bool appen
 
 // 合并舰队（列表里的舰队合成一支；须同属本国、在同一位置由游戏判断）
 bool merge(const std::vector<uint32_t>& fleet_ids, uint32_t player, bool dry_run, std::string& out);
+// The fleet panel's Stop button: removes every current and queued order (automation included) of the listed fleets.
+bool stop(const std::vector<uint32_t>& fleet_ids, uint32_t player, bool dry_run, std::string& out);
 // Emergency FTL jump (fleet panel button): disengage from combat, fleet goes MIA
 bool emergency_ftl(uint32_t fleet_id, uint32_t player, bool dry_run, std::string& out);
 // Science ship researches the anomaly on a planet (append = behind its current orders)

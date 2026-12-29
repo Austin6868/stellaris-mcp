@@ -1287,3 +1287,18 @@ def test_every_leader_hire_checks_the_cap_before_sending():
     for f in PKG.glob('*.py'):
         if f.name != 'actions_leaders.py':
             assert "request('recruit_leader'" not in f.read_text(encoding='utf-8'), f.name
+
+
+def test_appended_fleet_orders_check_fleet_automation_first():
+    """2247.10.11: outposts and a move appended (Shift) to constructor 1636 sat behind its fleet automation and never ran.
+    Every action with an append parameter that sends a construction / move order must look at the automation (automation_of
+    or the _appended_behind_automation refusal) before it sends anything."""
+    checks = {'actions_expansion.py': {'_outpost': '_appended_behind_automation(', '_build_station': '_appended_behind_automation('},
+              'actions_fleets.py': {'_move_fleet': 'automation_of('}}
+    for mod, fns in checks.items():
+        src = (PKG / mod).read_text(encoding='utf-8')
+        for fn, guard in fns.items():
+            body = src[src.find(f'\ndef {fn}('):]
+            body = body[:body.find('\ndef ', 1)]
+            sent = min(i for i in (body.find("request('fleet_"), body.find('.build_outpost(')) if i > -1)
+            assert -1 < body.find(guard) < sent, fn

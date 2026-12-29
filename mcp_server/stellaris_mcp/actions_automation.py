@@ -197,15 +197,20 @@ def _list_fleet_automation_options(ctx) -> dict:
         out[cls] = [{'option': k, 'internal': v[0], 'what': v[2], 'available': (v[1] is None or actions_diplomacy._dlc_trigger_installed(v[1])),
                      'requires_dlc': v[1]} for k, v in opts.items()]
     return {'options': out, 'note': '开：run_action automate_fleet {fleet_id, options: [..], dry_run}。开了以后舰队原有指令会被自动化接管；'
-                                    '关：给舰队下任意普通指令（move_fleet 等）就退出自动化'}
+                                    'off: automate_fleet {fleet_id, off: true} or stop_fleet (the fleet panel Stop button). '
+                                    'A move or build appended behind the automation never starts (minister 2247.10.11)'}
 
 
 @action('automate_fleet', '【会改动游戏】舰队自动化——和舰队面板"自动化"一样（科学船：探索 / 勘测 / 异常…；建造船：自动建采矿站 / 研究站 / 观察站）。'
         '游戏校验不按船种限制勾选项，这里只放行该船种的项。下令后从存档读回实际生效的勾选项（settings_now / settings_confirmed）',
         params={'fleet_id': '我方科学船 / 建造船舰队 ID', 'options': '勾选项列表（list_fleet_automation_options 的 option 名），'
                 'options 省略时：科学船 = 探索 + 勘测 + 异常，建造船 = 采矿站 + 研究站', 'dry_run': '只校验，默认 false',
-                'force': '舰队还有手动指令 / 排队指令时也照样开（会把它们清掉），默认 false'})
-def _automate_fleet(ctx, fleet_id, options=None, dry_run: bool = False, force: bool = False) -> dict:
+                'force': '舰队还有手动指令 / 排队指令时也照样开（会把它们清掉），默认 false',
+                'off': 'true = turn the automation off: the Stop button (stop_fleet), which also drops every queued order'})
+def _automate_fleet(ctx, fleet_id, options=None, dry_run: bool = False, force: bool = False, off: bool = False) -> dict:
+    if off:
+        from .actions_fleets import _stop_fleet
+        return _stop_fleet(ctx, fleet_ids=str(int(fleet_id)), dry_run=bool(dry_run))
     s = ctx.snapshot(5)
     own = {str(f['fleet_id']): f for f in s.fleets_of(s.player_country_id(), include_stations=False, _skip_fog=True)}
     f = own.get(str(int(fleet_id)))

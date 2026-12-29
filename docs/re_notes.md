@@ -4118,3 +4118,14 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
 - Today's date for arrival_date / game-end checks now comes from an `effect log` receipt (`live_game_date`), not the
   snapshot's date. The dry run snapshot can be 300 s old, which is months of game time at speed 5: the dry run gave an
   arrival date in the past.
+
+## 2026-12-29 Fleet Stop command (fleet_stop / stop_fleet) - STATIC ONLY, 4.6.2
+- Minister 2247.10.11: constructor 1636 on `automate_fleet_order` (sub_order `build_orbital_station_order`); outposts with
+  append never ran, `outpost` without append got "already performing this order", `move_fleet` queued behind it. The old
+  note "any normal order ends automation" was wrong for appended orders.
+- The fleet panel's "Stop and remove all actions for selected fleets" button: execute slot news a 0x40-byte command
+  (`kFleetStopCmd` in signatures.h, vtbl read from the AOB). Layout: 0x20 header, +0x20 player, +0x28 fleet-id vector
+  (same vector type / assign as the merge command). Validate returns a bool only (no reason text). Execute clears current
+  orders, the order queue (fleet +0x510) and the arrival effect - expected to drop the automation; NOT seen live yet.
+- Python: `stop_fleet` (read-back `stopped_confirmed` from a fresh save), `automate_fleet off=true` delegates to it;
+  outpost / build_station / move_fleet refuse an appended order behind automation (dry run warns, `automation_warning`).

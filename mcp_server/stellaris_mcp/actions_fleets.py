@@ -131,6 +131,10 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
         planet_id = _system_target_planet(s, system_id)
     # 游戏的移动校验不查目标、也不查路线：没路时命令被接下、寻路失败后悄悄取消（2264 年大臣 4 支舰队去 Iflore 全停在 Sol）。先按航道 + 边境查一遍
     f = s._section('fleet').get(str(int(fleet_id))) or {}
+    auto = automation_of(s, fleet_id) if append else None
+    if auto and not dry_run:  # minister 2247.10.11: a move appended behind fleet automation never ran
+        return {'ok': False, 'refused_by_tool': True, 'dry_run': False, 'automated': True,
+                'output': automation_block_text(fleet_id, auto), 'hint': 'run stop_fleet first, or move without append'}
     if explicit_planet and not append and not force and _orbits_idle(f, planet_id):
         return already_in_orbit_refusal(s, f, fleet_id, planet_id, dry_run)
     src = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
@@ -149,6 +153,8 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
                     'output': f'没有可走的航道：{s._system_name(src)} → {s._system_name(dst)} 被关闭的边境挡住（{"、".join(map(str, who))}）。'
                               '游戏会接下命令但寻路失败后悄悄取消，所以没有下令。查路线用 find_route；确实要试用 force=true'}
     warnings = ['fleet is on a hyperlane: route not pre-checked (find_route once it arrives)'] if in_transit else []
+    if auto:
+        warnings.append(automation_block_text(fleet_id, auto))
     note = _target_owner_note(s, f, dst)
     if note:
         warnings.append(note)
@@ -623,6 +629,72 @@ def _merge_fleets(ctx, fleet_ids, dry_run: bool = False, then_move_to_system=Non
         return out
     mv = _move_fleet(ctx, survivor, system_id=then_move_to_system, planet_id=then_move_to_planet)
     out['move'] = mv
+    return out
+
+
+def automation_of(s, fleet_id) -> dict | None:
+    """The fleet's automation order (current_order.automate_fleet_order) as {'sub_order': [kinds]}; None = not automated.
+    Minister 2247.10.11: constructor 1636 ran automate_fleet_order (sub_order build_orbital_station_order); outposts queued
+    with append never started and a move was queued behind it. Only the Stop command (stop_fleet) ends it."""
+    raw = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    cur = raw.get('current_order')
+    if not isinstance(cur, dict) or 'automate_fleet_order' not in cur:
+        return None
+    auto = cur.get('automate_fleet_order')
+    sub = auto.get('sub_order') if isinstance(auto, dict) else None
+    return {'sub_order': sorted(sub) if isinstance(sub, dict) else []}
+
+
+def automation_block_text(fleet_id, auto: dict) -> str:
+    doing = f' (now: {", ".join(auto["sub_order"])})' if auto.get('sub_order') else ''
+    return (f'fleet {fleet_id} runs fleet automation{doing}: an order appended behind it never starts. Run stop_fleet '
+            f'{{fleet_ids: {fleet_id}}} first (the fleet panel\'s Stop button: ends the automation and every queued order), '
+            'then give the order')
+
+
+def _fleet_orders_left(s, fid) -> dict:
+    raw = (s._section('fleet') or {}).get(str(int(fid))) or {}
+    cur = raw.get('current_order')
+    queued = sum(len(_as_list_any(v)) for v in (raw.get('order') or {}).values()) if isinstance(raw.get('order'), dict) else 0
+    return {'current_order': next(iter(cur), None) if isinstance(cur, dict) and cur else None, 'queued': queued}
+
+
+@action('stop_fleet', '【会改动游戏】Stop fleets - the fleet panel\'s Stop button ("Stop and remove all actions for selected '
+        'fleets"): every current and queued order goes, fleet automation included (game-checked). Then reads the orders '
+        'back from a fresh save (orders_after, stopped_confirmed)',
+        params={'fleet_ids': 'our fleet ids (one, "a,b" or a list)', 'dry_run': 'only ask the game, default false'})
+def _stop_fleet(ctx, fleet_ids, dry_run: bool = False) -> dict:
+    import time
+    ids = [int(x) for x in (str(fleet_ids).replace('[', '').replace(']', '').split(',') if not isinstance(fleet_ids, list)
+                            else fleet_ids) if str(x).strip()]
+    if not ids:
+        raise ValueError('no fleet ids')
+    s = ctx.snapshot(120)
+    own = {str(f['fleet_id']) for f in s.fleets_of(s.player_country_id(), include_stations=False, _skip_fog=True)}
+    foreign = [i for i in ids if str(i) not in own]
+    if foreign:
+        raise ValueError(f'not our fleets (or starbases): {foreign}')
+    before = {i: {**_fleet_orders_left(s, i), 'automated': automation_of(s, i) is not None} for i in ids}
+    r = ctx.pipe().request('fleet_stop', fleet_ids=','.join(map(str, ids)), dry_run=bool(dry_run))
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'orders_before': before}
+    if all(not b['current_order'] and not b['queued'] for b in before.values()):
+        out['already_in_state'] = True  # nothing to stop: the save comparison will show no change
+    if dry_run or not out['ok']:
+        return out
+    after = {}
+    for i in range(3):  # the command runs on the next frame, paused or not
+        if i:
+            time.sleep(0.5)
+        s2 = ctx.snapshot(0)
+        after = {f: {**_fleet_orders_left(s2, f), 'automated': automation_of(s2, f) is not None} for f in ids}
+        if all(not a['current_order'] and not a['queued'] for a in after.values()):
+            break
+    out['orders_after'] = after
+    left = {f: a for f, a in after.items() if a['current_order'] or a['queued']}
+    out['stopped_confirmed'] = not left
+    if left:
+        out['warning'] = (f'the save still shows orders on {sorted(left)} after the Stop command: {left}. '
+                          'Check list_fleets; report this to the tool maker')
     return out
 
 

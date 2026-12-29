@@ -44,6 +44,9 @@ struct {
     const void* stance_vtbl = nullptr;
     const void* split_vtbl = nullptr;
     const void* emergency_vtbl = nullptr;
+    const void* stop_vtbl = nullptr;
+    const void* stop_vec_vtbl = nullptr;
+    VecAssignFn stop_vec_assign = nullptr;
     const void* project_vtbl = nullptr;
     const void* project_start_vtbl = nullptr;
     const void* anomaly_vtbl = nullptr;
@@ -204,6 +207,34 @@ int merge_raw(const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, 
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the merge command");
+        return -1;
+    }
+}
+
+// The fleet panel's Stop button (kFleetStopCmd): 0x40 bytes, header, +0x20 player, +0x28 fleet-id vector.
+int stop_raw(const uint32_t* ids, int n, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        for (int i = 0; i < n; ++i)
+            if (!check_fleet(ids[i], player, msg, cap)) return 0;
+        auto* c = static_cast<uint8_t*>(G.alloc(0x40));
+        memset(c, 0, 0x40);
+        fill_header(c, G.stop_vtbl);
+        *reinterpret_cast<uint32_t*>(c + 0x20) = player;
+        *reinterpret_cast<const void**>(c + 0x28) = G.stop_vec_vtbl;
+        G.stop_vec_assign(c + 0x28, 0, ids, n);
+        char why[300];
+        bool ok = validate_with_reason(c, why, sizeof why);
+        if (!ok || dry) {
+            reinterpret_cast<DeleteFn>(vt(c)[0])(c, 1);
+            if (!ok) snprintf(msg, cap, "game rejected stopping: %s", why[0] ? why : "(no reason text)");
+            else snprintf(msg, cap, "game accepts stopping %d fleet(s) (first %u)", n, ids[0]);
+            return ok ? 1 : 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "stopped %d fleet(s) (first %u): all orders and queued orders removed", n, ids[0]);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the stop command");
         return -1;
     }
 }
@@ -647,6 +678,13 @@ bool init(void* alloc, void* post) {
     if (uint8_t* fs = find_first("FleetStanceCmd", kFleetStanceCmd)) G.stance_vtbl = scan::rel32(fs + kFleetStanceVtbl);
     if (uint8_t* sp = find_first("FleetSplitCmd", kFleetSplitCmd)) G.split_vtbl = scan::rel32(sp + kFsVtbl);
     if (uint8_t* ef = find_first("EmergencyFtlCmd", kEmergencyFtlCmd)) G.emergency_vtbl = scan::rel32(ef + kEfVtbl);
+    if (uint8_t* st = find_first("FleetStopCmd", kFleetStopCmd)) {
+        G.stop_vtbl = scan::rel32(st + kFstVtbl);
+        G.stop_vec_vtbl = scan::rel32(st + kFstVecVtbl);
+        G.stop_vec_assign = reinterpret_cast<VecAssignFn>(scan::rel32(st + kFstVecAssign));
+        bridge::log::write("fleet stop command: vec matches merge %d/%d", G.stop_vec_vtbl == G.vec_vtbl,
+                           G.stop_vec_assign == G.vec_assign);
+    }
     if (uint8_t* ps = find_first("SpecialProjectStartCmd", kSpecialProjectStartCmd)) G.project_start_vtbl = scan::rel32(ps + kSpsVtbl);
     if (uint8_t* ar = find_first("AnomalyResearchCmd", kAnomalyResearchCmd)) G.anomaly_vtbl = scan::rel32(ar + kAnomalyVtbl);
     if (uint8_t* ex = find_first("ExcavateSiteCmd", kExcavateSiteCmd)) G.excavate_vtbl = scan::rel32(ex + kExcavateVtbl);
@@ -718,6 +756,21 @@ bool merge(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::str
     int rc = merge_raw(ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
     if (rc == 1 && !dry && !posted(before, G.merge_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
     if (!dry) bridge::log::write("fleet merge %zu fleets (first %u) rc=%d %s", ids.size(), ids[0], rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool stop(const std::vector<uint32_t>& ids, uint32_t player, bool dry, std::string& out) {
+    if (!(G.stop_vtbl && G.stop_vec_vtbl && G.stop_vec_assign && G.fleet_tbl && G.alloc && G.post)) {
+        out = "fleet stop not available (signature missing)";
+        return false;
+    }
+    if (ids.empty() || ids.size() > 64) { out = "need 1..64 fleet ids"; return false; }
+    char msg[256];
+    uint64_t before = commands::enqueue_count();
+    int rc = stop_raw(ids.data(), static_cast<int>(ids.size()), player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.stop_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("fleet stop %zu fleets (first %u) rc=%d %s", ids.size(), ids[0], rc, msg);
     out = msg;
     return rc == 1;
 }

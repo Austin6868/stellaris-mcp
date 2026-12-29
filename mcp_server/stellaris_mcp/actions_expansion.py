@@ -57,6 +57,9 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
         return {'ok': False, 'refused_by_tool': True, 'dry_run': False, 'would_drop': dropped,
                 'output': replace_drop_text(fleet_id, dropped),
                 'hint': 'pass append=true to build it after them, or replace_queue=true to drop them'}
+    blocked = _appended_behind_automation(s, fleet_id, append, dry_run)
+    if blocked:
+        return blocked
     if append:
         # 同一条前哨命令（0x259add0），走通用的 fleet_target_order：目标 {3, -1, 星系}、种类 0x0a、+0x3d 追加
         # 【已验证 dry-run 2212】和 build_outpost 对同样的目标给出逐字相同的游戏原因（"already performing"、"not fully surveyed. Lacking …"）
@@ -71,11 +74,34 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
     if dropped:
         out['would_drop' if dry_run else 'dropped'] = dropped
         warn.append(replace_drop_text(fleet_id, dropped, done=not dry_run))
+    auto_warn = _automation_warning(s, fleet_id, append)
+    if auto_warn:
+        out['automation_warning'] = auto_warn
+        warn.append(auto_warn)
     if warn:
         out['warning'] = '; '.join(warn)
     if append and out['ok']:
         out.update(_queued_outpost_payment(s, str(fleet_id), str(system_id)))
     return out
+
+
+def _automation_warning(s, fleet_id, append: bool) -> str | None:
+    """Text when an order appended (Shift) to `fleet_id` would sit behind its fleet automation, which never ends on its own
+    (minister 2247.10.11: constructor 1636 on automate_fleet_order / build_orbital_station_order; appended outposts never ran)."""
+    if not append:
+        return None
+    from .actions_fleets import automation_block_text, automation_of
+    auto = automation_of(s, fleet_id)
+    return automation_block_text(fleet_id, auto) if auto else None
+
+
+def _appended_behind_automation(s, fleet_id, append: bool, dry_run: bool) -> dict | None:
+    """Refusal for a real appended order behind fleet automation (a dry run goes through and carries the warning)."""
+    text = _automation_warning(s, fleet_id, append)
+    if not text or dry_run:
+        return None
+    return {'ok': False, 'refused_by_tool': True, 'dry_run': False, 'automated': True, 'output': text,
+            'hint': 'run stop_fleet on this fleet first, then give the order (with or without append)'}
 
 
 def orders_a_replace_drops(s, fleet_id) -> list[dict]:
@@ -726,6 +752,9 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
     if not isinstance(p, dict):
         raise ValueError(f'没有星球 {planet_id}')
     kind = {'mining': 5, 'research': 6}.get(station) or _station_kind(_planet_deposits(s, p))
+    blocked = _appended_behind_automation(s, fleet_id, append, dry_run)
+    if blocked:
+        return blocked
 
     def build(app, dry):
         return ctx.pipe().request('fleet_target_order', order='build', fleet_id=int(fleet_id), target_type=0,
@@ -734,6 +763,9 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
     r = build(append, dry_run)
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'station': 'research' if kind == 6 else 'mining',
            'dry_run': bool(dry_run)}
+    auto_warn = _automation_warning(s, fleet_id, append)
+    if auto_warn:
+        out['automation_warning'] = auto_warn
     o = _station_orders(s).get(str(planet_id))
     if o and (append or str(o['fleet_id']) != str(fleet_id)):  # without append the same ship's old queue is replaced
         out['duplicate_warning'] = (f'{o["fleet"]} (fleet {o["fleet_id"]}) is already {"building" if o["state"] == "building" else "queued to build"} '

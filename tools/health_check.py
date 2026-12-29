@@ -185,6 +185,9 @@ class Checker:
             r = self.c.request('fleet_merge', fleet_ids=f'{NO_SUCH_ID},{NO_SUCH_ID - 1}', dry_run=True)
             self.record('fleet_merge: bogus fleets rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
+            r = self.c.request('fleet_stop', fleet_ids=str(NO_SUCH_ID), dry_run=True)
+            self.record('fleet_stop: bogus fleet rejected', r.get('ok') and r.get('game_ok') is False
+                        and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
             r = self.c.request('fleet_research_anomaly', fleet_id=NO_SUCH_ID, planet_id=NO_SUCH_ID, append=False, dry_run=True)
             self.record('fleet_research_anomaly: bogus fleet rejected', r.get('ok') and r.get('game_ok') is False
                         and r.get('output') == f'no such fleet {NO_SUCH_ID}', repr(r.get('output')))
@@ -201,7 +204,8 @@ class Checker:
                       'build_dry_batch answers per key', 'market: unknown resource rejected',
                       'answer_event: bogus popup rejected', 'list_popups returns well-formed list',
                       'automate_fleet: bogus fleet rejected', 'fleet_move: bogus fleet rejected',
-                      'fleet_merge: bogus fleets rejected', 'fleet_research_anomaly: bogus fleet rejected',
+                      'fleet_merge: bogus fleets rejected', 'fleet_stop: bogus fleet rejected',
+                      'fleet_research_anomaly: bogus fleet rejected',
                       'fleet_excavate_site: bogus fleet rejected',
                       'start_special_project: bogus project rejected',
                       'starbase_build: bogus starbase rejected',

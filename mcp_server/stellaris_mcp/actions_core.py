@@ -85,7 +85,8 @@ def action(name: str, description: str, params: dict[str, str] | None = None, sk
         # 会改动游戏的操作（说明里带"会改动游戏"）：实投时前后各取一次存档，对比关键事实，返回 confirmed + changes。
         # 起因（2026-12-01 第 4 局复盘）：build_outpost 吞掉 dry_run 真下了令、换建报失败其实成功、驱逐舰单因涨价执行失败没人发现——
         # 光看 output 不可靠。生命周期操作（读档 / 新局 / 回主菜单）不包。
-        if '会改动游戏' in description and name not in ('exit_to_menu', 'new_game', 'load_game', 'close_start_screen'):
+        if '会改动游戏' in description and name not in ('exit_to_menu', 'new_game', 'load_game', 'close_start_screen',
+                                                        'set_game_speed'):  # speed is not in the save
             f = _with_confirmation(fn, name, skip_verify_if)
         elif '会改动游戏' not in description and name not in _NO_PIN:
             f = _with_pin(fn)  # read-only: one snapshot for the whole call

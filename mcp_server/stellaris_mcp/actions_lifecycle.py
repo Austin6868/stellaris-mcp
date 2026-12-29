@@ -149,7 +149,48 @@ def _exit_to_menu(ctx, confirm: bool = False) -> dict:
     return {'ok': False, 'error': '30 秒内没回到主菜单', 'state': _lifecycle(pipe).get('state')}
 
 
-@action('new_game', '【会改动游戏】在主菜单开新局：点 New Game → 选帝国列表第一行（联合国 UNE，开局后核对帝国名）→ Select→ Play。'
+@action('set_game_speed', '【会改动游戏】Changes the game speed (UI-equivalent: the game\'s own numpad + / - speed keys, posted to the '
+        'game window without taking the focus). speed 1..5 = Slowest, Slow, Normal speed, Fast, Fastest. Does not '
+        'pause or unpause. While the game runs it measures game days per real second before and after (about 13 s) '
+        'and says whether the rate changed; while paused the keys are sent unverified',
+        params={'speed': '1..5 (5 = Fastest)', 'measure': 'measure the rate when unpaused (default true)'})
+def _set_game_speed(ctx, speed: int, measure: bool = True) -> dict:
+    from . import game_speed, keyboard
+    pipe = ctx.pipe()
+    if _lifecycle(pipe).get('state') != 'in_game':
+        return {'ok': False, 'error': 'not in a game (the speed keys only work in a running campaign)'}
+    try:
+        game_speed.key_plan(int(speed))
+    except (TypeError, ValueError) as e:
+        return {'ok': False, 'error': str(e)}
+    hwnd = keyboard.find_game_window()
+    if not hwnd:
+        return {'ok': False, 'error': 'game window not found'}
+
+    def post(k: str) -> None:
+        if k == '+':
+            keyboard.post_key(hwnd, game_speed.VK_ADD, game_speed.SC_ADD)
+        else:
+            keyboard.post_key(hwnd, game_speed.VK_SUBTRACT, game_speed.SC_SUBTRACT)
+
+    def paused():
+        flag = _lifecycle(pipe).get('paused')      # the game's own flag; None on a core without the signature
+        return flag if isinstance(flag, bool) else None
+
+    def read_date():
+        """The game date from an `effect log` receipt (a log line only; in_game was checked above)."""
+        from .console import GameConsole
+        try:
+            return game_speed.normalize_date(GameConsole().exec_lines(['effect log = "set_game_speed_probe"'],
+                                                                      timeout=10).game_date)
+        except Exception:  # noqa: BLE001 - bridge reloading or game loading: no rate, the keys still go out
+            return None
+
+    return game_speed.set_speed(int(speed), post=post, read_date=read_date if measure else None,
+                                paused=paused if measure else None)
+
+
+@action('new_game','【会改动游戏】在主菜单开新局：点 New Game → 选帝国列表第一行（联合国 UNE，开局后核对帝国名）→ Select→ Play。'
         '难度 / 铁人 / 星系大小 / 胜利年份沿用游戏记住的上次设置（现在：ensign、非铁人、medium、victory_year 300），开局后读出来给你核对。'
         '不抢焦点（按键和点击都是投递给游戏窗口的消息）；鼠标指针会两次跳到游戏窗口上各约半秒再回来（点 New Game、点帝国列表第一行）。窗口被拉伸（大小 ≠ 渲染分辨率）时拒绝执行。在局里时先 save_game + exit_to_menu',
         params={})

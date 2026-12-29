@@ -4051,3 +4051,13 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
   object it writes.
 - Pitfall: a test click on New Game while lifecycle_status already says in_game lands on the galaxy map. Check
   the state right before any front-end click (new_game_from_menu does; a hand-written probe must too).
+
+### 2026-12-29 Game speed: `set_game_speed` (keys, not verified live)
+- Verified (minister, campaign 10, 2200.01.01): console `speed 4` answers "Unknown command" in 4.6.2; `game_paused false` works.
+- Static: `interface/main.gui` has `decrease_speed` / `increase_speed` buttons and the `time_description` text
+  (localisation GAME_SPEED_0..5 = Paused, Slowest, Slow, Normal speed, Fast, Fastest), no shortCut on either button.
+- `set_game_speed` posts the engine's default speed keys (numpad - x4 to clamp at speed 1, then numpad + x (n-1);
+  VK_SUBTRACT 0x6D scan 0x4A / VK_ADD 0x6B scan 0x4E) with `keyboard.post_key`, no focus. That the engine reacts to
+  posted numpad keys is NOT verified yet: the game was paused when it was built. While unpaused the action measures
+  game days per real second before and after. Fallbacks if it does nothing: VK_OEM_PLUS / VK_OEM_MINUS, or a click on
+  the top bar buttons through game_ui. Current speed in memory: TODO(RE).

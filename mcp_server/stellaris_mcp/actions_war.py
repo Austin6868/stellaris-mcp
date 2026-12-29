@@ -1576,6 +1576,12 @@ def _land_armies(ctx, fleet_id, planet_id, append: bool = False, dry_run: bool =
     pl = s._section('planets')['planet'].get(str(int(planet_id)))
     if not isinstance(pl, dict) or pl.get('colony') is None:
         raise ValueError(f'星球 {planet_id} 不存在或没有殖民地（只能登陆有殖民地的星球）')
+    # Minister campaign 10, 2235.01: San Lucas 401 kept a colony with no owner; the game's refusal ("must be colonized") and
+    # colonize's ("already colonized") contradicted each other. Say what the planet is, dry run too.
+    oc = s.ownerless_colony(planet_id)
+    if oc:
+        return {'ok': False, 'refused_by_tool': True, 'dry_run': bool(dry_run), 'ownerless_colony': oc,
+                'output': 'refused: ' + oc['text']}
     # Danger check (emperor: hard rules go into tools): a visible enemy warfleet in the target system and none of our warships
     warnings = []
     sysid = str((pl.get('coordinate') or {}).get('origin'))

@@ -72,6 +72,9 @@ class _Snap:
     def owned_system_ids(self):
         return ['1', '2', '3', '9']  # 9 = an outpost far away (colonize needs the planet's system inside our borders)
 
+    def ownerless_colony(self, _planet_id):
+        return None  # test_ownerless_colony.py covers the refusal
+
     def _system_name(self, sysid):
         return f'System {sysid}'
 

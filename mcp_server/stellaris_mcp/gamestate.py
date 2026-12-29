@@ -568,12 +568,52 @@ class Snapshot:
                             'pops_internal': col.get('num_pops')})
         return out
 
+    def ownerless_colony(self, planet_id) -> dict | None:
+        """A planet that keeps a colony but has no owner and no controller, in a system we own (the planet view shows it);
+        None for any other planet. Minister campaign 10, 2235.01: San Lucas 401 after the abandoned-terraforming mutants won
+        (events colony.105 / colony.113): the mutant faction country is gone, colony 69 stayed with no owner and no pops.
+        The game refuses to land armies there ("Planet must be colonized before armies can land",
+        FLEETORDER_LAND_ARMIES_COLONIZE_FIRST: its land check wants an owner) and colonize refuses a planet with a colony."""
+        p = ((self._section('planets') or {}).get('planet') or {}).get(str(planet_id))
+        if not isinstance(p, dict) or p.get('colony') is None or p.get('owner') is not None \
+                or p.get('controller') is not None:
+            return None
+        flags = sorted(p['flags']) if isinstance(p.get('flags'), dict) else []
+        if 'pre_sapient_planet' in flags:  # pre-sapients also keep an ownerless colony (2235.07 dump: 973, 1390, 2939, 4306)
+            return None
+        sysid = str((p.get('coordinate') or {}).get('origin'))
+        if self.fog and sysid not in self.owned_system_ids():
+            return None
+        col = self._section('colony').get(str(p.get('colony'))) or {}
+        groups = self._section('pop_groups')
+        sizes = [_f((groups.get(str(g)) or {}).get('size')) for g in _as_list(col.get('pop_groups'))]
+        oo = p.get('original_owner')
+        out = {'planet_id': str(planet_id), 'name': render(p.get('name')), 'system_id': sysid,
+               'system': self._system_name(sysid), 'class': _loc(p.get('planet_class')), 'size': p.get('planet_size'),
+               'ownerless_colony': True, 'colony_id': str(p.get('colony')), 'owner': None, 'controller': None,
+               'original_owner': oo, 'original_owner_is_us': oo is not None and str(oo) == str(self.player_country_id()),
+               'pop_groups': len(sizes), 'pops_internal': round(sum(sizes), 2),
+               'housing_usage': _f(col.get('housing_usage')), 'purge': col.get('purge'),
+               'designation': _loc(col.get('final_designation')), 'planet_flags': flags}
+        text = (f'{out["name"]} ({out["system"]}) keeps colony {out["colony_id"]} but has no owner and no controller '
+                f'({len(sizes)} pop groups). The game refuses to land armies on a planet with no owner ("Planet must be '
+                'colonized before armies can land"), and colonize refuses a planet that has a colony: no player command is '
+                'known that takes it.')
+        if 'terraforming_mutants_won' in flags:
+            text += (' Planet flag terraforming_mutants_won (event colony.113, the abandoned terraforming project): the game '
+                     'hands it back through colony.114 when the planet is conquered, which needs an owner to invade.')
+        out['text'] = text
+        return out
+
     def planet_detail(self, planet_id: str) -> dict:
         p = (self._section('planets').get('planet') or {}).get(str(planet_id))
         if not isinstance(p, dict):
             raise KeyError(f'没有 id={planet_id} 的星球')
         owner = p.get('owner')
         if self.fog and owner != self.player_country_id():
+            oc = self.ownerless_colony(planet_id)
+            if oc:
+                return oc
             raise FogError('战争迷雾：只能查看我方星球的内部情况')
         col = self._section('colony').get(str(p.get('colony'))) or {}
         districts = self._section('districts')

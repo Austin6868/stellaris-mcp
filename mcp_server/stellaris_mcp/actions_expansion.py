@@ -393,6 +393,10 @@ def _colonize(ctx, planet_id, designation: str = '', starbase_id=None, species_i
         return {'ok': False, 'refused_by_tool': True, 'dry_run': bool(dry_run),
                 'output': f'planet {planet_id} ({_planet_label(p)}, {s._system_name(sysid)}) is not in our borders: build an '
                           'outpost in that system first (list_outpost_targets / build_outpost)'}
+    oc = s.ownerless_colony(planet_id)  # minister campaign 10, 2235.01: San Lucas 401, a colony with no owner
+    if oc:
+        return {'ok': False, 'refused_by_tool': True, 'dry_run': bool(dry_run), 'ownerless_colony': oc,
+                'output': 'refused: ' + oc['text']}
     if fleet_id is not None:
         if starbase_id is not None or design_id is not None or species_id is not None or designation:
             raise ValueError('fleet_id sends a colony ship we already have: starbase_id, design_id, species_id and '

@@ -65,6 +65,8 @@ def _outpost(ctx, fleet_id, system_id, append: bool = False, dry_run: bool = Fal
     else:
         r = ctx.pipe().build_outpost(int(fleet_id), int(system_id), dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'append': bool(append), 'dry_run': bool(dry_run)}
+    if fe_text:
+        out['fallen_empire_border'] = fe_text
     warn = [fe_text] if fe_text else []
     if dropped:
         out['would_drop' if dry_run else 'dropped'] = dropped
@@ -1407,13 +1409,22 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
         if t.get('outpost_ordered'):
             rows[-1]['outpost_ordered'] = t['outpost_ordered']
     rows.sort(key=lambda r: (-r['value_score'], r['jumps']))
+    fallen_empire_risk = split_fallen_empire_risk(s, rows)
     # minister 2217.02: systems with an outpost already under way took top places (game_ok false, "already performing this order")
     already_ordered = [r for r in rows if r.get('outpost_ordered')]
-    rows = [r for r in rows if not r.get('outpost_ordered')]
+    rows = [r for r in rows if not r.get('outpost_ordered') and not r.get('fallen_empire_demands_clear_borders')]
     targets, needs_survey = split_unsurveyed_targets(ctx.pipe(), s, rows, max(1, int(top)), fleet_id)
     return {'snapshot_date': s.date, 'targets': targets, 'needs_survey': needs_survey, 'survey_note': _SURVEY_NOTE,
             'already_ordered': [{'system_id': r['system_id'], 'system': r['system'], 'jumps': r['jumps'],
-                                 'value_score': r['value_score'], 'outpost_ordered': r['outpost_ordered']} for r in already_ordered],
+                                 'value_score': r['value_score'], 'outpost_ordered': r['outpost_ordered'],
+                                 **({'fallen_empire_border': r['fallen_empire_border']} if r.get('fallen_empire_border') else {})}
+                                for r in already_ordered],
+            'fallen_empire_risk': fallen_empire_risk,
+            'fallen_empire_note': 'fallen_empire_risk = systems one hyperlane from a fallen empire that demands clear borders '
+                                  '(xenophobe): an outpost there brings fallen_empires.7 once its opinion of us is < -99 (accept = '
+                                  'lose the non-capital colonies and starbases in every system next to it + 10 years humiliated). '
+                                  'They are not in targets; the outpost action refuses them unless accept_fallen_empire_risk=true. '
+                                  'fallen_empire_border on a row (targets / already_ordered) names a fallen empire next door',
             'already_ordered_note': 'already_ordered = systems one of our construction ships already has an outpost order for '
                                     '(under way or queued); they are not in targets and take no place in top',
             'needs_survey_note': 'needs_survey = systems the game refuses an outpost in until our science ships finish surveying '
@@ -1429,6 +1440,25 @@ def _rank_outpost_targets(ctx, max_jumps: int = 3, top: int = 15, fleet_id=None,
                     'outpost_ordered = one of our construction ships has this outpost as its current order (under way; building / '
                     'progress say whether work on site has begun) or queued: do not order it again. '
                     'influence_estimate = what the outpost would cost from the border of today (grows with every jump; alloys do not)'}
+
+
+def split_fallen_empire_risk(s, rows: list[dict]) -> list[dict]:
+    """Mark every row next to a fallen empire (fallen_empire_border text; fallen_empire_demands_clear_borders when it is a
+    xenophobe that demands clear borders) and return the unordered clear-borders rows: those leave targets. Minister 2219.05:
+    the Bintu 306 outpost (ordered 2217.02 through rank_outpost_targets) brought Onotach Remnant's fallen_empires.7 again,
+    and the ranking had said nothing about the fallen empire one jump away (Wezen 274)."""
+    risk = []
+    for r in rows:
+        fe = s.fallen_empire_border(str(r['system_id']))
+        if not fe:
+            continue
+        r['fallen_empire_border'] = s.fallen_empire_text(str(r['system_id']))
+        if any(x['demands_clear_borders'] for x in fe):
+            r['fallen_empire_demands_clear_borders'] = True
+            if not r.get('outpost_ordered'):
+                risk.append({'system_id': r['system_id'], 'system': r['system'], 'jumps': r['jumps'],
+                             'value_score': r['value_score'], 'fallen_empire_border': r['fallen_empire_border']})
+    return risk
 
 
 def _planet_buildings(s, planet_id) -> list:

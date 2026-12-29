@@ -58,3 +58,38 @@ def test_rank_outpost_targets_takes_ordered_systems_out_before_top():
     src = inspect.getsource(X._rank_outpost_targets)
     assert "'already_ordered'" in src
     assert src.index("not r.get('outpost_ordered')") < src.index('split_unsurveyed_targets(')
+
+
+class _FeSnap:
+    """fallen_empire_border stub: 306 borders a clear-borders xenophobe, 50 a fallen empire without that demand."""
+    FE = {'306': [{'name': 'Onotach Remnant', 'fe_system': 'Wezen', 'demands_clear_borders': True}],
+          '50': [{'name': 'Holy Guardians', 'fe_system': 'Sol', 'demands_clear_borders': False}]}
+
+    def fallen_empire_border(self, sid):
+        return self.FE.get(sid, [])
+
+    def fallen_empire_text(self, sid):
+        return f'FALLEN EMPIRE: borders {sid}' if self.FE.get(sid) else None
+
+
+def test_clear_borders_neighbours_leave_targets_and_are_flagged():
+    # minister 2219.05: Bintu 306 (next to Onotach Remnant's Wezen 274) was ranked and ordered; fallen_empires.7 followed
+    rows = [_row(306, 9), _row(50, 8), _row(7, 7), _row(306, 6, outpost_ordered={'fleet_id': '383'})]
+    risk = X.split_fallen_empire_risk(_FeSnap(), rows)
+    assert [r['system_id'] for r in risk] == [306] and 'FALLEN EMPIRE' in risk[0]['fallen_empire_border']
+    assert rows[1]['fallen_empire_border'] and not rows[1].get('fallen_empire_demands_clear_borders')
+    assert 'fallen_empire_border' not in rows[2]
+    assert rows[3]['fallen_empire_demands_clear_borders'] is True      # already ordered: flagged, kept in already_ordered
+
+
+def test_rank_outpost_targets_drops_fallen_empire_risk_before_top():
+    import inspect
+    src = inspect.getsource(X._rank_outpost_targets)
+    assert "'fallen_empire_risk'" in src and "'fallen_empire_border'" in src
+    assert src.index('split_fallen_empire_risk(') < src.index('split_unsurveyed_targets(')
+    assert "not r.get('fallen_empire_demands_clear_borders')" in src
+
+
+def test_outpost_order_carries_fallen_empire_border_key():
+    import inspect
+    assert "out['fallen_empire_border'] = fe_text" in inspect.getsource(X._outpost)

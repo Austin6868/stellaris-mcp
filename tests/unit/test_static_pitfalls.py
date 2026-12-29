@@ -1252,3 +1252,14 @@ def test_colonize_counts_from_the_live_date_and_build_refuses_empty_colony_ships
     build = (PKG / 'actions_planets.py').read_text(encoding='utf-8')
     build = build[build.find('\ndef _build('):]
     assert "== 'colonizer'" in build[:build.find('\ndef ', 1)]
+
+
+def test_a_direct_player_command_records_the_write():
+    """2212.02: set_research went through server._player_cmd, outside the actions' write wrapper; a tick 5 s later reused the
+    pre-pick dump (paused game, same date) and called physics idle. Every op _player_cmd sends must be in
+    pipe.DIRECT_WRITE_OPS, which ages the dump on an accepted order."""
+    from stellaris_mcp import pipe
+    src = (PKG / 'server.py').read_text(encoding='utf-8')
+    ops = set(re.findall(r"_player_cmd\('([a-z_]+)'", src))
+    assert ops and ops <= pipe.DIRECT_WRITE_OPS, ops - pipe.DIRECT_WRITE_OPS
+    assert re.search(r'op in DIRECT_WRITE_OPS and .*game_ok.*dry_run', (PKG / 'pipe.py').read_text(encoding='utf-8'))

@@ -560,7 +560,7 @@ def _constructors(data) -> list[str]:
     # The count comes from the constructors' orders: the game leaves most claimed planets out of `targets`.
     so = st.get('stations_ordered') or {}
     L.append(f"STATIONS unbuilt ({len(sts)}, best first; on order: {so.get('building', 0)} building + {so.get('queued', 0)} queued): "
-             f"{[(x['planet_id'], x['name'], (x.get('deposits') or ['?'])[0]) for x in sts][:10]}")
+             f"{[(x['planet_id'], x['name'], (x.get('deposits') or ['?'])[0]) + ((f"short {x['short_by']}",) if x.get('affordable') is False else ()) for x in sts][:10]}")
     return L + _idle_report_line(data, 'constructors')
 
 

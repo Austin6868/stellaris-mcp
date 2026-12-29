@@ -107,3 +107,38 @@ def test_ordered_stations_are_counted_when_the_game_refuses_them():
 def test_tick_script_prints_the_ordered_station_count_from_the_orders():
     src = (Path(__file__).parents[2] / '.claude/skills/stellaris-minister/scripts/tick_lib.py').read_text(encoding='utf-8')
     assert 'stations_ordered' in src
+
+
+def test_station_shortfall_reads_a_price_only_refusal():
+    assert E.station_shortfall('game rejected the build order: Lacking |1 37') == 37
+    assert E.station_shortfall('Lacking 12.5') == 12.5
+    # another reason in front: not a site to save up for
+    assert E.station_shortfall('game rejected the build order: This star is within a system that has not been '
+                               'discovered. Lacking |1 210') is None
+    assert E.station_shortfall('Another Ship is performing or has finished performing this order.') is None
+    assert E.station_shortfall(None) is None
+
+
+class PoorPipe:
+    def request(self, op, **kw):  # minister 2212.02.23: minerals short, the game refused every site for the price
+        return {'game_ok': False, 'output': 'game rejected the build order: Lacking |1 37'}
+
+
+class PoorCtx(Ctx):
+    def pipe(self):
+        return PoorPipe()
+
+
+def test_unaffordable_sites_are_listed_with_their_shortfall():
+    """Minister 2212.02.23: list_station_targets came back empty while minerals were short, so the tick showed no
+    sites to save up for."""
+    r = E._list_station_targets(PoorCtx())
+    by = {t['planet_id']: t for t in r['targets']}
+    assert set(by) == {10, 11, 20}
+    assert all(t['affordable'] is False and t['short_by'] == 37 for t in by.values())
+    assert r['unaffordable'] == 3 and r['free_targets'] == 1 and r['free_affordable'] == 0
+
+
+def test_tick_script_marks_short_sites():
+    src = (Path(__file__).parents[2] / '.claude/skills/stellaris-minister/scripts/tick_lib.py').read_text(encoding='utf-8')
+    assert "short_by" in src

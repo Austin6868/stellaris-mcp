@@ -3,6 +3,7 @@
 Split out of actions_registry.py (2026-12-02); see actions_registry.py for how the parts are loaded."""
 from __future__ import annotations
 
+import re
 import time
 
 from . import actions_diplomacy, actions_government, actions_planets
@@ -639,9 +640,13 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
         pid = row['planet_id']
         r = pipe.request('fleet_target_order', order='build', fleet_id=fid, target_type=0, target_id=pid, system_id=-1,
                          kind=kind, dry_run=True)
-        if r.get('game_ok'):
+        short = None if r.get('game_ok') else station_shortfall(r.get('output'))
+        if r.get('game_ok') or short is not None:
             if str(pid) in ordered:
                 row['ordered'] = ordered[str(pid)]
+            if short is not None:  # the game's only objection is the price (minister 2212.02: such sites were hidden)
+                row['affordable'] = False
+                row['short_by'] = short
             out.append(row)
     # Every station a constructor is building or has queued, from the fleets' own orders: the game's dry run usually
     # refuses a claimed planet, so counting the ordered rows of `targets` said 0 with 8 on order (minister 2215.09.01).
@@ -653,14 +658,38 @@ def _list_station_targets(ctx, max_age_s: float = 60) -> dict:
         p = pl.get(str(pid)) or {}
         rows.append({'planet_id': int(pid), 'name': _planet_label(p) if p else None, **o})
     n_build = sum(1 for x in rows if x.get('state') == 'building')
+    free = [t for t in out if not t.get('ordered')]
     return {'snapshot_date': s.date, 'checked_with_fleet': fid, 'constructors': [c['fleet_id'] for c in cons], 'targets': out,
-            'free_targets': sum(1 for t in out if not t.get('ordered')), 'already_ordered': len(rows),
+            'free_targets': len(free), 'free_affordable': sum(1 for t in free if t.get('affordable') is not False),
+            'unaffordable': sum(1 for t in out if t.get('affordable') is False), 'station_cost': _safe_station_price(s),
+            'already_ordered': len(rows),
             'stations_ordered': {'building': n_build, 'queued': len(rows) - n_build, 'total': len(rows), 'planets': rows},
             'note': '下令：run_action build_station {fleet_id, planet_id}（站种按资源点自动选），several at once: queue_stations {fleet_id}。被拒的（已有站、缺科技如 Zro）不列。'
+                    'affordable false + short_by N = the game refuses only for the price: N more of the station '
+                    'resource (station_cost each) and it can be ordered. '
                     'ordered = a constructor is already building it or has it queued (the game does not always '
                     'refuse a second order for the same planet): do not order those again. stations_ordered = every '
                     'station on order (building / queued, by planet and fleet), also the ones the game leaves out of '
                     'targets; already_ordered = its total'}
+
+
+_LACKING = re.compile(r'\s*Lacking\s+(?:\|\S*\s+)?(\d+(?:\.\d+)?)\s*$')
+
+
+def station_shortfall(output) -> float | None:
+    """N when the game's refusal of a build order is the price alone ("game rejected the build order: Lacking |1 37",
+    the resource icon stripped to |1), else None: a refusal with another reason in front ("... has not been discovered.
+    Lacking |1 210") is not a site to save up for."""
+    msg = str(output or '')
+    m = _LACKING.search(msg)
+    if not m:
+        return None
+    rest = msg[:m.start()].strip()
+    rest = re.sub(r'^game rejected the [\w ]*order\s*:?', '', rest).strip()
+    if rest:
+        return None
+    n = float(m.group(1))
+    return int(n) if n.is_integer() else n
 
 
 def _station_orders(s) -> dict:
@@ -752,6 +781,13 @@ def _build_station(ctx, fleet_id, planet_id, station: str = 'auto', append: bool
         out['hint'] = ('the queue was replaced (the ship is moving to the planet) but the build was not accepted: '
                        'call build_station {append: true} for this planet again')
     return out
+
+
+def _safe_station_price(s) -> float | None:
+    try:
+        return _station_price(s)
+    except Exception:  # noqa: BLE001 - an informational figure; the list must not fail for it
+        return None
 
 
 def _station_price(s) -> float | None:

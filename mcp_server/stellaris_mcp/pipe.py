@@ -13,6 +13,23 @@ class BridgeError(RuntimeError):
     pass
 
 
+# Ops the fixed MCP tools of server.py (set_research, build_outpost, automate_science_ship) send straight through
+# server._player_cmd, outside the actions' write wrapper, so nothing recorded the write (minister 2212.02: set_research at
+# 08:36:50, a tick at 08:36:55 reused the dump exported at 08:36:44 and reported physics idle; the game was paused, so the
+# date did not move either). An accepted one now records the write as the wrapper does: the dump gets old and every
+# process exports again. Here rather than in server.py because this module is hot-reloaded and PipeClient re-bound.
+# tests/unit/test_static_pitfalls.py checks that every op server._player_cmd sends is listed.
+DIRECT_WRITE_OPS = frozenset(('research', 'build_outpost', 'automate_fleet'))
+
+
+def _mark_game_changed() -> None:
+    try:
+        from . import actions_core
+        actions_core._mark_write()
+    except Exception:  # noqa: BLE001 - the order went through; a missing marker only costs a stale read
+        pass
+
+
 class PipeClient:
     def __init__(self, name: str = PIPE_NAME, connect_timeout: float = 5.0):
         self.name = name
@@ -58,6 +75,8 @@ class PipeClient:
             # colonize fleet_id answered ok:false, output:null on a core without the op).
             if resp.get('error') and not resp.get('output'):
                 resp['output'] = f"bridge error: {resp['error']}"
+            if op in DIRECT_WRITE_OPS and resp.get('game_ok') and not fields.get('dry_run'):
+                _mark_game_changed()
             return resp
 
     def _readline(self) -> str:

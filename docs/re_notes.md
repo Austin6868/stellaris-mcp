@@ -4119,7 +4119,7 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   snapshot's date. The dry run snapshot can be 300 s old, which is months of game time at speed 5: the dry run gave an
   arrival date in the past.
 
-## 2026-12-29 Fleet Stop command (fleet_stop / stop_fleet) - STATIC ONLY, 4.6.2
+## 2026-12-29 Fleet Stop command (fleet_stop / stop_fleet) - VERIFIED live 2249.05, 4.6.2
 - Minister 2247.10.11: constructor 1636 on `automate_fleet_order` (sub_order `build_orbital_station_order`); outposts with
   append never ran, `outpost` without append got "already performing this order", `move_fleet` queued behind it. The old
   note "any normal order ends automation" was wrong for appended orders.
@@ -4138,3 +4138,9 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   ("This Ship is already performing this order"), not because of the automation.
 - Tool text now points to a plain order first (it replaces the automation), stop_fleet second. An appended order
   behind automation is still refused (dry run warns). The fleet_stop native command itself stays static-only.
+
+## 2026-12-29 fleet_stop VERIFIED live (minister 2249.05, 4.6.2)
+- stop_fleet on constructor 1636: dry run "game accepts stopping 1 fleet(s)"; before current_order automate_fleet_order,
+  queued 3, automated true; real stop: stopped_confirmed true, after current_order null, queued 0, automated false.
+- The save diff also showed stockpile minerals +100.0: inferred to be the refund of the station build it had under way
+  (not checked against the build's cost). Game was running when it was sent; no crash.

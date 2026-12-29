@@ -22,6 +22,47 @@ def _top_keys(folder) -> list[str]:
     return keys
 
 
+_DISTRICT_SETS: dict = {}
+
+
+def _district_sets(game_dir) -> dict:
+    """{planet class: district_set} from common/planet_classes (top-level `district_set = X` of each class; classes without
+    one - stars, asteroids, gas giants - are left out). Cached per game folder."""
+    import re
+    key = str(game_dir)
+    if key in _DISTRICT_SETS:
+        return _DISTRICT_SETS[key]
+    out: dict = {}
+    for f in sorted((game_dir / 'common' / 'planet_classes').glob('*.txt')):
+        text = re.sub(r'#[^\n]*', '', f.read_text(encoding='utf-8-sig', errors='replace'))
+        depth, cur = 0, None
+        for tok in re.finditer(r'\{|\}|([A-Za-z_@][A-Za-z0-9_@.]*)\s*=\s*(\{|[A-Za-z0-9_\-."]+)', text):
+            s = tok.group(0)
+            if s == '{':
+                depth += 1
+            elif s == '}':
+                depth = max(0, depth - 1)
+                cur = None if depth == 0 else cur
+            elif tok.group(2) == '{':
+                cur = tok.group(1) if depth == 0 else cur
+                depth += 1
+            elif depth == 1 and cur and tok.group(1) == 'district_set':
+                out[cur] = tok.group(2).strip('"')
+    _DISTRICT_SETS[key] = out
+    return out
+
+
+def _other_district_set(msg: str, planet_set: str | None) -> str | None:
+    """The district set a refused district needs when it is not the planet's own (Earth was offered district_hab_mining,
+    "Mechanized Mining ... Uses district set habitat ... can only support 0", and the minister took it for the mining district,
+    2201.10). None when the planet's set is unknown or the message names no other set."""
+    import re
+    m = re.search(r'Uses district set (\w+)', msg or '')
+    if m and planet_set and m.group(1) != planet_set:
+        return m.group(1)
+    return None
+
+
 def _classify_build(msg: str) -> str:
     if msg.startswith('game accepts'):
         return 'ok'
@@ -171,8 +212,13 @@ def _list_build_options(ctx, planet_id=None, max_age_s: float = 60, include_unaf
     all_types = _top_keys(gd / 'districts')
     dres = pipe.build_dry_batch('district', all_types, planet_id=pid).get('results', {})
     districts = []
+    # The UI lists only the districts of the planet's own district set; the game's refusal of another set's district can still
+    # read like a cap ("can only support 0"), so such rows are dropped here
+    planet_set = _district_sets(ctx.config.GAME_DIR).get(planet.get('planet_class'))
     for k, v in dres.items():
         st = _classify_build(v['msg'])
+        if st != 'ok' and k not in own_types and _other_district_set(v['msg'], planet_set):
+            continue
         if st == 'ok' or (st in ('unaffordable', 'district_cap') and 'unaffordable' in keep and (k in own_types or k in _STD_DISTRICTS)):
             row = {'type': k, 'status': st, 'detail': v['msg']}
             b = _build_blockers(v['msg'])

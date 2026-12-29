@@ -4064,3 +4064,13 @@ Auto-research picks is_dangerous techs by AI weight without asking (tech_jump_dr
 - VERIFIED (minister, campaign 10, 2200.11.26): posted numpad keys reach the engine. Speed 5 ran about 3.5 game days
   per second (35 days in under 10 s) against 1.17 at the default speed. The first call's after window read 0.0 because
   wait_month paused at the month end: a stopped date or a pause now reports `paused_during_measurement`, not `changed`.
+
+## 2026-12-29 list_build_options: districts of another district set (verified live on Earth, campaign 10)
+- Minister 2201.10 thought the mining district queued in August "did not go through": it was in Earth's queue all along
+  (planet_queue position 3, paid). The false alarm came from list_build_options, which listed `district_hab_mining` on Earth
+  as `district_cap` with the game's refusal "Mechanized Mining Uses district set habitat This Colony can only support 0".
+- The refusal of another set's district reads like a cap when it is affordable (`_classify_build` only caught
+  "Uses district set" in the unaffordable branch). The UI lists only the planet's own set.
+- Fix: `_district_sets` reads `district_set = X` of each top-level class in common/planet_classes (colonizable classes carry
+  it; stars / asteroids / gas giants do not: no filtering there); a refused row whose message names another set, and whose type
+  the planet does not already have, is dropped. Earth = pc_continental = standard.

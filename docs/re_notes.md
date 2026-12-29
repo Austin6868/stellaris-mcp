@@ -4129,3 +4129,12 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   orders, the order queue (fleet +0x510) and the arrival effect - expected to drop the automation; NOT seen live yet.
 - Python: `stop_fleet` (read-back `stopped_confirmed` from a fresh save), `automate_fleet off=true` delegates to it;
   outpost / build_station / move_fleet refuse an appended order behind automation (dry run warns, `automation_warning`).
+
+## 2026-12-29 A plain order ends fleet automation (VERIFIED live, minister 2247.10)
+- `outpost {replace_queue: true}` (no append) on freshly built constructor 16778626 replaced its
+  `automate_fleet_order` with the outpost order and the outpost started. New construction ships spawn already automated,
+  so an appended order on a fresh ship hits the same trap as on 1636.
+- 1636's earlier plain outpost was refused by the game only because system 365 was already queued on that ship
+  ("This Ship is already performing this order"), not because of the automation.
+- Tool text now points to a plain order first (it replaces the automation), stop_fleet second. An appended order
+  behind automation is still refused (dry run warns). The fleet_stop native command itself stays static-only.

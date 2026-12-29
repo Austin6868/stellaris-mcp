@@ -134,7 +134,7 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
     auto = automation_of(s, fleet_id) if append else None
     if auto and not dry_run:  # minister 2247.10.11: a move appended behind fleet automation never ran
         return {'ok': False, 'refused_by_tool': True, 'dry_run': False, 'automated': True,
-                'output': automation_block_text(fleet_id, auto), 'hint': 'run stop_fleet first, or move without append'}
+                'output': automation_block_text(fleet_id, auto), 'hint': 'move without append (a plain order replaces the automation), or run stop_fleet first'}
     if explicit_planet and not append and not force and _orbits_idle(f, planet_id):
         return already_in_orbit_refusal(s, f, fleet_id, planet_id, dry_run)
     src = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
@@ -647,9 +647,11 @@ def automation_of(s, fleet_id) -> dict | None:
 
 def automation_block_text(fleet_id, auto: dict) -> str:
     doing = f' (now: {", ".join(auto["sub_order"])})' if auto.get('sub_order') else ''
-    return (f'fleet {fleet_id} runs fleet automation{doing}: an order appended behind it never starts. Run stop_fleet '
-            f'{{fleet_ids: {fleet_id}}} first (the fleet panel\'s Stop button: ends the automation and every queued order), '
-            'then give the order')
+    return (f'fleet {fleet_id} runs fleet automation{doing}: an order appended behind it never starts (new construction '
+            'ships start out automated). Give the order without append instead: it replaces the automation, as a plain '
+            'right-click does (minister 2247.10: outpost replace_queue=true on constructor 16778626 started at once). Or run '
+            f'stop_fleet {{fleet_ids: {fleet_id}}} first (the fleet panel\'s Stop button: ends the automation and every '
+            'queued order)')
 
 
 def _fleet_orders_left(s, fid) -> dict:

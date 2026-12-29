@@ -45,7 +45,8 @@ def ctx_for(snaps, calls):
 def test_automation_is_read_from_the_current_order():
     assert F.automation_of(AutoSnap(), 2) == {'sub_order': ['build_orbital_station_order']}
     assert F.automation_of(AutoSnap(automated=False), 2) is None
-    assert 'stop_fleet' in F.automation_block_text(2, {'sub_order': ['build_orbital_station_order']})
+    text = F.automation_block_text(2, {'sub_order': ['build_orbital_station_order']})
+    assert 'stop_fleet' in text and 'without append' in text
 
 
 def test_outpost_appended_behind_automation_is_refused_and_a_dry_run_warns():

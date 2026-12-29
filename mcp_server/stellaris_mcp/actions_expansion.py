@@ -101,7 +101,8 @@ def _appended_behind_automation(s, fleet_id, append: bool, dry_run: bool) -> dic
     if not text or dry_run:
         return None
     return {'ok': False, 'refused_by_tool': True, 'dry_run': False, 'automated': True, 'output': text,
-            'hint': 'run stop_fleet on this fleet first, then give the order (with or without append)'}
+            'hint': 'give the order without append (replace_queue=true if queued builds would be dropped): it replaces '
+                    'the automation; or run stop_fleet on this fleet first'}
 
 
 def orders_a_replace_drops(s, fleet_id) -> list[dict]:

@@ -91,3 +91,55 @@ def test_watcher_keeps_running_while_the_game_is_gone(monkeypatch):
     monkeypatch.setattr(camera_home.keyboard, 'find_game_window', lambda: seen.append(1))
     assert camera_home.watch(60) == 0
     assert len(seen) == 100
+
+
+def _watch_with_camera(monkeypatch, view, at_game=lambda n: False, polls=60):
+    """Run the watch loop for `polls` polls of 5 s with a fake camera; returns the poll numbers it framed at."""
+    import json
+    import types
+    n, framed = {'n': 0}, []
+
+    def wait(_h, _ms):
+        n['n'] += 1
+        return camera_home.WAIT_OBJECT_0 if n['n'] > polls else 0x102
+
+    def recentre(_hwnd):
+        framed.append(n['n'])
+        camera_home._framed[:] = UNE
+        return True, ''
+
+    k32 = types.SimpleNamespace(CreateMutexW=lambda *a: 1, CreateEventW=lambda *a: 2, WaitForSingleObject=wait)
+    rect = types.SimpleNamespace(GetClientRect=lambda _h, r: (setattr(r._obj, 'right', 2000), setattr(r._obj, 'bottom', 1392)))
+    client = types.SimpleNamespace(camera_frame=lambda: {'output': json.dumps(view(n['n']))})
+    monkeypatch.setattr(camera_home, 'kernel32', k32)
+    monkeypatch.setattr(camera_home, 'user32', rect)
+    monkeypatch.setattr(camera_home, '_framed', [])
+    monkeypatch.setattr(camera_home, 'recentre', recentre)
+    monkeypatch.setattr(camera_home, 'user_at_game', lambda _h, _i: at_game(n['n']))
+    monkeypatch.setattr(camera_home.ctypes, 'get_last_error', lambda: 0)
+    monkeypatch.setattr(camera_home.time, 'monotonic', lambda: n['n'] * 5.0)
+    monkeypatch.setattr(camera_home.keyboard, 'find_game_window', lambda: 1)
+    monkeypatch.setattr(camera_home.pipe, 'PipeClient', lambda: client)
+    camera_home.watch(60)
+    return framed
+
+
+def _view(x, y, height, **kw):
+    return {'galaxy_map': True, 'busy': False, 'x': x, 'y': y, 'height': height, **kw}
+
+
+def test_a_map_that_slid_off_the_empire_is_framed_again(monkeypatch):
+    """2026-12-29: the user saw only empty space; one frame per absence left a later slide to the corner in place."""
+    home = camera_home.camera_for(UNE, 2000, 1392)
+    first = _watch_with_camera(monkeypatch, lambda n: _view(*home))
+    assert len(first) == 1                                                        # still on the empire: left alone
+    slid = _watch_with_camera(monkeypatch, lambda n: _view(-1000.0, 1000.0, home[2]) if 30 <= n < 36 else _view(*home))
+    assert len(slid) == 2 and 30 <= slid[1] <= 36
+
+
+def test_slide_check_leaves_the_user_and_system_views_alone(monkeypatch):
+    height = camera_home.camera_for(UNE, 2000, 1392)[2]
+    corner = _view(-1000.0, 1000.0, height)
+    assert len(_watch_with_camera(monkeypatch, lambda n: corner, at_game=lambda n: n > 14)) == 1
+    assert len(_watch_with_camera(monkeypatch, lambda n: {**corner, 'galaxy_map': False})) == 1
+    assert len(_watch_with_camera(monkeypatch, lambda n: {**corner, 'busy': True})) == 1

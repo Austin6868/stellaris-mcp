@@ -15,7 +15,8 @@ Usage (.venv\\Scripts\\python tools\\camera_home.py ...):
   (no args)        frame the territory once, now
   --watch          keep running (windowless is fine): frame once each time the user has left the game for
                    --idle seconds (default 60). "Left" = the game is not the foreground window and the cursor is
-                   not over it, or there has been no keyboard / mouse input at all for that long.
+                   not over it, or there has been no keyboard / mouse input at all for that long. While the user
+                   stays away it also looks every 30 s and frames again when the map slid off the empire.
   --stop           end the running watcher
 """
 import argparse
@@ -39,6 +40,8 @@ GA_ROOT = 2
 VK_M = 0x4D
 POLL_S = 5.0
 RETRY_S = 30.0
+SLID_CHECK_S = 30.0       # how often to look whether a framed map slid away
+SLID_SHARE = 0.5          # framed = every system in view; under this share the map has slid
 SETTLE_S = 0.8            # the game needs a moment to leave a system view after M
 # Measured on campaign 9 (window 2000x1392, camera height 400 and 328, 2026-12-14); save units unless noted.
 BORDER_PAD = 13.0         # how far the drawn border reaches past the outermost stars (seen: 5 to 15)
@@ -77,6 +80,7 @@ class Watch:
     dirty: bool = True                 # the view may be anywhere (start, new game process, the user was at the game)
     away_since: float | None = None
     retry_at: float = 0.0
+    check_at: float = 0.0
 
     def tick(self, now: float, at_game: bool) -> bool:
         if at_game:
@@ -86,9 +90,16 @@ class Watch:
             self.away_since = now
         return self.dirty and now - self.away_since >= self.idle_s and now >= self.retry_at
 
+    def check_due(self, now: float, at_game: bool) -> bool:
+        """Time to look whether the map we framed is still on the empire (never while the user is at the game)."""
+        if at_game or self.dirty or now < self.check_at:
+            return False
+        self.check_at = now + SLID_CHECK_S
+        return True
+
     def done(self, now: float, ok: bool) -> None:
         if ok:
-            self.dirty = False
+            self.dirty, self.check_at = False, now + SLID_CHECK_S
         else:
             self.retry_at = now + RETRY_S
 
@@ -177,6 +188,25 @@ def _frame(p: pipe.PipeClient, x: float, y: float, height: float) -> dict:
         return {'reason': str(r.get('error') or r.get('output') or 'no answer')[:120]}
 
 
+_framed: list[tuple[float, float]] = []      # the systems of the last successful recentre
+
+
+def slid_away(hwnd: int) -> bool:
+    """The galaxy map no longer shows the systems we framed. The game edge-scrolls into a corner while it is the
+    foreground window and the cursor is off it (docs/re_notes.md, 2026-12-18). One camera read, nothing is moved;
+    False when it cannot be told (system view, camera busy, bridge reloading)."""
+    rc = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rc))
+    try:
+        view = json.loads(pipe.PipeClient().camera_frame().get('output') or '{}')
+        if not view.get('galaxy_map') or view.get('busy'):
+            return False
+        share = share_in_view(_framed, view['x'], view['y'], view['height'], rc.right, rc.bottom)
+    except Exception:  # the bridge is reloading / the game is loading: look again later
+        return False
+    return share is not None and share < SLID_SHARE
+
+
 def recentre(hwnd: int | None = None) -> tuple[bool, str]:
     """Frame the territory. Returns (done, reason)."""
     hwnd = hwnd or keyboard.find_game_window()
@@ -208,6 +238,7 @@ def recentre(hwnd: int | None = None) -> tuple[bool, str]:
     if not view.get('wrote'):
         why = view.get('reason') or ('camera busy' if view.get('busy') else 'not on the galaxy map')
         return False, f'camera not moved: {why}'
+    _framed[:] = points
     return True, f'{len(points)} systems framed at ({x:.0f}, {y:.0f}), height {height:.0f}'
 
 
@@ -234,8 +265,10 @@ def watch(idle_s: float) -> int:
             continue
         if hwnd != last_hwnd:
             state.dirty, last_hwnd = True, hwnd
-        now = time.monotonic()
-        if state.tick(now, user_at_game(hwnd, idle_s)):
+        now, at_game = time.monotonic(), user_at_game(hwnd, idle_s)
+        if state.check_due(now, at_game) and slid_away(hwnd):
+            state.dirty = True
+        if state.tick(now, at_game):
             ok, _ = recentre(hwnd)
             state.done(now, ok)
     return 0

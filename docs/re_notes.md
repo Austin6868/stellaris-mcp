@@ -4152,3 +4152,10 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   `country = us`, so the 'leaders' facts diff could show pool churn as a change. **Assumed, not verified:** a pool leader
   keeps its id when hired. A live recruit that warns while list_leaders shows the leader would disprove that.
 - Running path: the "not verified" note is now skipped for any `*_dropped_warning`, not only `order_dropped_warning`.
+
+## 2026-12-29: the camera watcher frames again when the map slides away
+- The user saw only empty space. Nothing was watching: a desktop app restart (15:57) had ended the shell app and the watcher it
+  started. What moved the camera was not logged; the edge scroll of 2026-12-18 fits but is not proven for this case.
+- Also a gap by design: one frame per absence, so a slide after that frame stayed. Now `camera_home.py --watch` reads the camera
+  every 30 s while the user is away and frames again when under half of the framed systems are in view (galaxy map only, never
+  while the user is at the game). If the game keeps the foreground with the cursor off it, the map slides again after each frame.

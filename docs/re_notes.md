@@ -4239,3 +4239,11 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - `_hunter_busy` uses `actions_war._fleet_order_kind` (same rule as ALERT IDLE FLEET); a fleet that fights, moves, has queued
   orders or bombards an enemy colony (`fleet_bombards`) stays out. A refusal names the strong enough fleets and what they do.
 - Same strict test still in the scattered-fleets list of `actions_alerts.py` (`'idle': not f.get('current_order')`): not changed.
+
+## hunt_monsters: the travel limit without a game date (2026-12-29)
+- 2290.03.08: a 9-jump hunt came back `ok: true, eta: null` (3 reads in about 1 s, no `path.date`), so `max_travel_days` = 180 was
+  never applied; later the same order had `path.date` 2291.11.10, ~600 days. Likely the game had not computed the path yet when
+  it was read (inferred, TODO(RE)).
+- Now 5 reads; still no date = `days_est` (`actions_design.route_estimate`, rough) is held against the limit; no estimate =
+  `limit_checked: false` plus a warning. Each pick carries `days_est` / `days_basis`, in the dry run too. A limit already passed by
+  the estimate is not refused before the order: the game's own date is asked first. Unit-tested only (`test_hunt_monsters.py`).

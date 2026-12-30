@@ -134,10 +134,53 @@ def test_real_hunt_reads_the_game_eta_and_stops_a_too_far_hunter(world, monkeypa
     assert stops == [] and all(o['ok'] for o in r['orders'])
 
 
+@pytest.mark.parametrize('est, limit, stopped, checked', [
+    (600, 180, True, 'rough estimate (days_est)'), (100, 180, False, 'rough estimate (days_est)'),
+    (600, 900, False, 'rough estimate (days_est)'), (None, 180, False, False)])
+def test_no_game_date_yet_falls_back_to_the_estimate_or_says_unchecked(world, monkeypatch, est, limit, stopped, checked):
+    """Minister 2290.03.08: a 9-jump hunt came back ok with eta null; the game date was ~600 days off, the limit 180."""
+    from stellaris_mcp import actions_design
+    monkeypatch.setattr(actions_design, 'route_estimate', lambda s, f, path, tc: {'days_est': est, 'days_basis': 'test'})
+    stops = []
+    monkeypatch.setattr(actions_fleets, '_stop_fleet', lambda ctx, ids, dry_run=False: stops.append(ids) or
+                        {'stopped_confirmed': True})
+    s = snap({ME: {'2': fleet(3, 500)}, TIYANKI: {'100': fleet(2, 200)}})
+    r = actions_fleets._hunt_monsters(Ctx(s), dry_run=False, max_travel_days=limit)
+    o = r['orders'][0]
+    assert o['eta'] is None and o['eta_days'] is None and o['days_est'] == est and o['limit_checked'] == checked
+    assert stops == ([[2]] if stopped else []) and o['ok'] is not stopped
+    if stopped:
+        assert 'rough route estimate' in r['not_hunted'][0]['reason'] and 'None' not in r['not_hunted'][0]['reason']
+    else:
+        assert ('NOT checked' if est is None else 'rough estimate') in r['warnings'][0]
+
+
+def test_a_date_that_comes_late_is_still_read(world, monkeypatch):
+    s = snap({ME: {'2': fleet(3, 500)}, TIYANKI: {'100': fleet(2, 200)}})
+    after = snap({ME: {'2': moving(fleet(3, 500), '2259.01.01')}, TIYANKI: {'100': fleet(2, 200)}})
+    reads = []
+
+    class Late(Ctx):
+        def snapshot(self, max_age_s=60):
+            if max_age_s:
+                return self.s
+            reads.append(1)
+            return after if len(reads) >= actions_fleets.HUNT_ETA_TRIES else self.s
+    o = actions_fleets._hunt_monsters(Late(s), dry_run=False)['orders'][0]
+    assert o['eta'] == '2259.01.01' and o['limit_checked'] == 'game arrival date'
+
+
+def test_a_target_in_the_same_system_needs_no_limit(world):
+    world['routes'] = {('2', '2'): ['2']}
+    s = snap({ME: {'2': fleet(2, 500)}, TIYANKI: {'100': fleet(2, 200)}})
+    r = actions_fleets._hunt_monsters(Ctx(s), dry_run=False)
+    assert r['orders'][0]['limit_checked'] == 'target in the same system' and 'warnings' not in r
+
+
 def test_dry_run_reads_no_eta_and_says_so(world):
     s = snap({ME: {'2': fleet(3, 500)}, TIYANKI: {'100': fleet(2, 200)}})
     r = actions_fleets._hunt_monsters(Ctx(s))
-    assert 'eta' not in r['orders'][0] and 'arrival date' in r['note'] and r['max_travel_days'] == 180
+    assert 'eta' not in r['orders'][0] and 'days_est' in r['orders'][0] and 'arrival date' in r['note'] and r['max_travel_days'] == 180
 
 
 def test_existing_hunt_shows_the_hunter_eta_and_flags_too_far(world):

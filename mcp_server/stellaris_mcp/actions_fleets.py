@@ -780,10 +780,12 @@ HUNT_TYPES = frozenset({'tiyanki', 'tiyanki_garrison', 'amoeba', 'amoeba_borderl
 HUNT_RATIO = 0.5        # a target is beatable when its power <= this x the hunter's (the strongest fleet for the list)
 HUNT_ROUTE_RATIO = 0.5  # another hostile fleet on the way stronger than this x the hunter refuses the hunt
 # A target 1 jump from the border can still be 7 jumps / ~620 days from the hunter (minister 2259.09: 1st Fleet after
-# Shardlings 1393, ETA 2261.01). No pre-order travel estimate exists (fleet_travel: jump time TODO(RE)), so a real hunt
-# reads the game's own arrival date back and stops a hunter that would arrive later than this.
+# Shardlings 1393, ETA 2261.01). A real hunt reads the game's own arrival date back and stops a hunter that would arrive
+# later than this. The date can be missing right after the order (minister 2290.03: 9 jumps, null, really ~600 days):
+# then the rough route estimate (actions_design.route_estimate) decides, and without one the answer says 'not checked'.
 HUNT_MAX_TRAVEL_DAYS = 180
-HUNT_ETA_WAIT_S = 0.5   # the order runs on the next frame: read-back retries 3 x this
+HUNT_ETA_WAIT_S = 0.5   # the order runs on the next frame: pause between the read-backs
+HUNT_ETA_TRIES = 5
 _FE_TYPES = ('fallen_empire', 'awakened_fallen_empire')
 
 
@@ -926,15 +928,18 @@ def _route_threats(s, path, hunter_power: float, target_id, seen, owner, hostile
 @action('hunt_monsters', '【会改动游戏】Send our idle warfleets after the beatable_monsters targets: one follow-and-attack '
         'order per target (attack_fleet, game-checked), from the nearest idle fleet at least 1/ratio as strong. A fleet that '
         'moves, fights, bombards, has a task or is missing is not used (a stance alone is no task); a route with another hostile fleet > 0.5 x the hunter is refused; never an '
-        'empire fleet. Refused while we are at war unless allow_in_war. Each pick shows its route jumps; a real run reads '
-        "the game's arrival date back and stops (Stop button) a hunter arriving later than max_travel_days. Targets already "
+        'empire fleet. Refused while we are at war unless allow_in_war. Each pick shows its route jumps and a '
+        "rough days_est; a real run reads the game's arrival date back and stops (Stop button) a hunter arriving later than "
+        "max_travel_days. No date yet: days_est decides; no estimate either: limit_checked=false. Targets already "
         "hunted show the hunter's ETA. Default dry_run=true: shows the picks",
         params={'dry_run': 'only pick and ask the game, default true', 'fleet_ids': 'only these fleets of ours may hunt',
                 'target_ids': 'only these monster fleets', 'ratio': f'target power / hunter power, default {HUNT_RATIO}',
                 'allow_in_war': 'hunt while at war, default false',
-                'max_travel_days': f'stop a hunter whose game ETA is further away, default {HUNT_MAX_TRAVEL_DAYS}'})
+                'max_travel_days': f'stop a hunter whose game ETA (days_est when the game has none yet) is further away, default {HUNT_MAX_TRAVEL_DAYS}'})
 def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, ratio: float = HUNT_RATIO,
                    allow_in_war: bool = False, max_travel_days: float = HUNT_MAX_TRAVEL_DAYS) -> dict:
+    from . import actions_design
+
     def ids(v):
         if v is None or v == '':
             return None
@@ -962,7 +967,7 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
     countries = s.countries()
     hostile = {str(c) for c in actions_war.hostile_to_us(s)} | {
         str(cid) for cid, c in countries.items() if isinstance(c, dict) and c.get('type') in HUNT_TYPES}
-    used, orders, left = set(), [], []
+    used, orders, left, tc = set(), [], [], None
     for t in sorted(targets, key=lambda r: -r['power']):
         tid = str(t['fleet_id'])
         if tid in hunted:
@@ -1004,9 +1009,12 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
             continue
         _, h, route = best
         used.add(h['id'])
+        tc = tc or actions_design.travel_calibration(s)
+        est = actions_design.route_estimate(s, h['id'], route, tc)
         r = actions_war._attack_fleet(ctx, int(h['id']), int(tid), dry_run=bool(dry_run))
         orders.append({'fleet_id': int(h['id']), 'fleet': h['name'], 'power': round(h['power']), 'target': t,
-                       'jumps': len(route) - 1, 'ok': bool(r.get('ok')), 'result': r})
+                       'jumps': len(route) - 1, 'days_est': est['days_est'], 'days_basis': est['days_basis'],
+                       'ok': bool(r.get('ok')), 'result': r})
     warnings = []
     if not dry_run and any(o['ok'] for o in orders):
         warnings = _hunt_eta_check(ctx, orders, left, max_days)
@@ -1014,7 +1022,7 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
            'not_hunted': left, 'too_strong_or_skipped': scan['skipped'], 'snapshot_date': s.date,
            'max_travel_days': max_days,
            'note': 'nothing to do' if not orders and not left else
-           (f'dry run: jumps only, the game sets the arrival date once the order is given; a real run stops a hunter '
+           (f'dry run: days_est is rough, the game sets the arrival date once the order is given; a real run stops a hunter '
             f'arriving more than {max_days:g} days out' if dry_run else 'check list_fleets for the follow orders')}
     if warnings:
         out['warnings'] = warnings
@@ -1026,28 +1034,44 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
 
 
 def _hunt_eta_check(ctx, orders, left, max_days: float) -> list:
-    """Read the game's arrival date of each new hunter; stop the ones arriving later than max_days."""
+    """Read the game's arrival date of each new hunter; stop the ones arriving later than max_days. No date after the
+    re-reads: the route estimate decides. limit_checked: what the limit was checked against (False = not checked)."""
     import time
     sent = [o for o in orders if o['ok']]
     s2 = None
-    for i in range(3):  # the order runs on the next frame, paused or not
+    for i in range(HUNT_ETA_TRIES):  # the order runs on the next frame, paused or not
         if i:
             time.sleep(HUNT_ETA_WAIT_S)
         s2 = ctx.snapshot(0)
-        if all(_hunter_eta(s2, o['fleet_id'])[0] for o in sent):
+        if all(_hunter_eta(s2, o['fleet_id'])[0] for o in sent if o['jumps']):
             break
     warnings = []
     for o in sent:
         eta, days = _hunter_eta(s2, o['fleet_id'])
         o['eta'], o['eta_days'] = eta, days
-        if eta is None:
-            warnings.append(f"{o['fleet']} ({o['fleet_id']}): no arrival date in the save yet (already there, or the order "
-                            'did not start): check list_fleets')
-        elif days is not None and days > max_days:
+        when = f'{eta}, {days} days away'
+        o['limit_checked'] = 'game arrival date'
+        if days is None:
+            who = f"{o['fleet']} ({o['fleet_id']}): no arrival date in the save yet"
+            if not o['jumps']:
+                o['limit_checked'] = 'target in the same system'
+                continue
+            days = o['days_est']
+            if days is None:
+                o['limit_checked'] = False
+                warnings.append(f"{who} and no estimate: max_travel_days={max_days:g} was NOT checked for this "
+                                f"{o['jumps']}-jump trip. Read fleet_orders again, stop_fleet {o['fleet_id']} if it is too far")
+                continue
+            o['limit_checked'] = 'rough estimate (days_est)'
+            when = f'in about {days} days by the rough route estimate (the game gave no date yet)'
+            if days <= max_days:
+                warnings.append(f'{who}: judged by the rough estimate, ~{days} days (limit {max_days:g}). '
+                                'Read fleet_orders again for the real date')
+        if days > max_days:
             stop = _stop_fleet(ctx, [o['fleet_id']])
             o['ok'] = False
             o['cancelled_too_far'] = {'stopped': bool(stop.get('stopped_confirmed')), 'stop': stop}
-            left.append(dict(o['target'], reason=f"{o['fleet']} would arrive {eta}, {days} days away (> {max_days:g}): "
+            left.append(dict(o['target'], reason=f"{o['fleet']} would arrive {when} (> {max_days:g}): "
                                                  'order stopped (max_travel_days to allow)'))
             if not stop.get('stopped_confirmed'):
                 warnings.append(f"{o['fleet']} ({o['fleet_id']}): the Stop after a too-far hunt is not confirmed: {stop}")

@@ -346,8 +346,11 @@ def _split_acceptance(msg: str) -> tuple[str, dict | None]:
     m = re.search(r' \| AI acceptance (-?\d+): ?(.*)$', msg or '')
     if not m:
         return msg, None
-    parts = re.findall(r'([^:]+?): ([+-]\d+)', m.group(2))
-    return msg[:m.start()], {'value': int(m.group(1)), 'breakdown': {k.strip(): int(v) for k, v in parts},
+    # some values carry decimals ("Neutral attitude: -10.0 Has an Imperialist Faction: -20"): cut at the point they left
+    # ".0 Has an Imperialist Faction" as the next key (minister 2302.01)
+    parts = re.findall(r'([^:]+?): ([+-]\d+(?:\.\d+)?)', m.group(2))
+    num = {k.strip(): float(v) for k, v in parts}
+    return msg[:m.start()], {'value': int(m.group(1)), 'breakdown': {k: int(v) if v.is_integer() else v for k, v in num.items()},
                              'note': '> 0 对方 AI 大概率接受（以游戏为准）'}
 
 
@@ -437,6 +440,10 @@ def _subjugation_request(ctx, cid: str, preset: str, dry_run: bool) -> dict:
     m = re.match(r'\[preset (\w+)\] ', msg)
     if m:
         out['preset'], out['output'] = m.group(1), msg[m.end():]
+    # The game's text loses the resource icon ("Lacking |1 72"). A subject agreement costs influence only (defines
+    # AGREEMENT_PROPOSE_INFLUENCE_COST + loyalty change x AGREEMENT_LOYALTY_DELTA_MULT; at 28.26 influence 2302.03 the
+    # game lacked 72 of 100 and 97 of 125). Two amounts would be something else: left as the game wrote them.
+    out['output'] = re.sub(r'Lacking \|1 (\d+(?:\.\d+)?)(?! ?[|\d.])', r'Lacking \1 influence', out['output'])
     if acc:
         out['ai_acceptance'] = acc
     return out

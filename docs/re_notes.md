@@ -4283,3 +4283,10 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   stored measurement of the class (dates later than today are ignored: another campaign), else the class median above. `days_est`
   is null only when a lane length is unknown. The reported route now gives 507 days. Technologies and drives that change the speed
   are covered only by a fresh measurement, not by the class medians.
+
+## 2026-12-30 Texts of the subject proposal
+- "Lacking |1 N" in the refusal of `subjugate` is influence (icon stripped). Dry runs 2302.03.05 at 28.26 influence: Lacking 72
+  (preset_protectorate) and 97 (preset_vassal), so 100 and 125 = AGREEMENT_PROPOSE_INFLUENCE_COST 50 + 5 per loyalty point (defines).
+  The tool now writes "Lacking 72 influence".
+- The AI acceptance text can hold decimal values; the parser cut them at the point and the rest went into the next key
+  (".0 Has an Imperialist Faction", minister 2302.01). Exact raw text not captured; the parser now reads decimals.

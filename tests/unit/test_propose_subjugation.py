@@ -105,3 +105,25 @@ def test_preset_terms_are_read_from_the_files(tmp_path, monkeypatch):
                               'resource_terms = { { key = resource_subsidies_basic value = 0.3 } } } }\n', encoding='utf-8')
     monkeypatch.setattr(config, 'GAME_DIR', tmp_path)
     assert W._agreement_presets() == {'preset_a': {'t1': 'v1', 't2': 'v2', 'resource_subsidies_basic': '0.3'}}
+
+
+def _refused(reason, parts='Base: -50'):
+    return f'[preset preset_vassal] game rejected the proposal: {reason} | AI acceptance 55: {parts}'
+
+
+def test_the_missing_resource_is_named():
+    r = W._propose_subjugation(Ctx(_refused('Lacking |1 72 Requires Excellent Relations OR 50 Trust')), 5, dry_run=True)
+    assert r['output'] == 'game rejected the proposal: Lacking 72 influence Requires Excellent Relations OR 50 Trust'
+    assert W._propose_subjugation(Ctx(_refused('Lacking |1 72')), 5, dry_run=True)['output'].endswith('Lacking 72 influence')
+
+
+def test_two_missing_amounts_stay_as_the_game_wrote_them():
+    r = W._propose_subjugation(Ctx(_refused('Lacking |1 72 |1 30')), 5, dry_run=True)
+    assert r['output'].endswith('Lacking |1 72 |1 30')
+
+
+def test_a_decimal_value_does_not_leak_into_the_next_key():
+    parts = 'Base: -50 Neutral attitude: -10.0 Has an Imperialist Faction: -20 Terms: +7.5 Lack of Trust: -100'
+    r = W._propose_subjugation(Ctx(_refused('They are at war', parts)), 5, dry_run=True)
+    assert r['ai_acceptance']['breakdown'] == {'Base': -50, 'Neutral attitude': -10, 'Has an Imperialist Faction': -20,
+                                               'Terms': 7.5, 'Lack of Trust': -100}

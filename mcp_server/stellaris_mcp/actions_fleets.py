@@ -4,7 +4,7 @@ Split out of actions_registry.py (2026-12-02); see actions_registry.py for how t
 from __future__ import annotations
 
 from . import actions_reports, actions_war
-from .actions_core import _as_list_any, _designs_of, _f_float, _no_design_error, _system_controller, _system_controllers, _visible_systems, action
+from .actions_core import READ_AGAIN, _as_list_any, _designs_of, _f_float, _no_design_error, _system_controller, _system_controllers, _visible_systems, action
 from .gamestate import combat_opponents
 
 
@@ -388,12 +388,19 @@ def dropped_moves(fleet_id, date, within_days: int = MOVE_DROPPED_MEMORY_DAYS) -
     return {k: v for k, v in row.items() if isinstance(v, dict) and 0 <= today - actions_war._date_days(v.get('date')) <= within_days}
 
 
-def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, planet_id=None, **_) -> dict:
-    """Read a move order back from the save: {} plus game_route / game_eta when the game holds it, order_dropped_warning when
-    the fleet has no order towards dst. Run by actions_core._with_confirmation on the snapshot taken after the order.
+def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, planet_id=None, final=False, **_) -> dict:
+    """Read a move order back from the save: {} plus game_route / game_eta / game_eta_days when the game holds it,
+    order_dropped_warning when the fleet has no order towards dst. The order can be in the save before its path is (minister
+    2299.07: Susquehanna to Sterope, confirmed, no date and no word about it): then READ_AGAIN asks for a fresher save, and
+    with final=True the answer gives the rough route estimate or says the arrival is unknown. Run by actions_core._with_confirmation on the snapshot taken after the order.
     planet_id (given only when the caller named the planet): a fleet idle in orbit of an enemy colony it does not bombard
     gets bombard_warning (minister 2667.07: the move came back confirmed and changed nothing)."""
     out = _move_post_check(s, fleet_id, dst, append, reasons, bfs)
+    if _move_date_missing(s, fleet_id, dst, append, out):
+        if final:
+            out.update(_move_estimate(s, fleet_id, bfs))
+        else:
+            out[READ_AGAIN] = True
     if planet_id is not None and not append:
         f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
         if _orbits_idle(f, planet_id):
@@ -405,8 +412,33 @@ def move_post_check(s, fleet_id, dst, append=False, reasons=(), bfs=None, planet
     return out
 
 
+def _move_date_missing(s, fleet_id, dst, append, out) -> bool:
+    """A plain move to another system that the game holds without an arrival date. Not for append (the date of a queued leg
+    comes only when it starts) and not for a fleet already in the target system."""
+    if append or out.get('game_eta') or 'order_dropped_warning' in out:
+        return False
+    f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
+    return str(((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')) != str(dst)
+
+
+def _move_estimate(s, fleet_id, bfs) -> dict:
+    """What a move's answer says when the game gave no arrival date: the rough route estimate, else 'unknown'."""
+    from . import actions_design
+    est = {}
+    if bfs and len(bfs) > 1:
+        try:
+            est = actions_design.route_estimate(s, str(int(fleet_id)), [str(x) for x in bfs], actions_design.travel_calibration(s))
+        except Exception:  # noqa: BLE001 - an estimate, never fail the order on it
+            est = {}
+    again = f'Read fleet_orders {{fleet_id: {int(fleet_id)}}} later for the real date'
+    if est.get('days_est') is None:
+        return {'eta_note': f'arrival date UNKNOWN: the game has not written one yet and there is no estimate. {again}'}
+    return {'days_est': est['days_est'], 'days_basis': est['days_basis'],
+            'eta_note': f"the game has not written an arrival date yet: about {est['days_est']} days by the rough route estimate. {again}"}
+
+
 def _move_post_check(s, fleet_id, dst, append, reasons, bfs) -> dict:
-    from .gamestate import fleet_arrival
+    from .gamestate import _days_until, fleet_arrival
     f = (s._section('fleet') or {}).get(str(int(fleet_id))) or {}
     mm = f.get('movement_manager') or {}
     at = str((mm.get('coordinate') or {}).get('origin'))
@@ -418,7 +450,7 @@ def _move_post_check(s, fleet_id, dst, append, reasons, bfs) -> dict:
         out['game_route'] = [s._system_name(x) or x for x in route]
         eta = fleet_arrival(s.date, mm)
         if eta:
-            out['game_eta'] = eta
+            out['game_eta'], out['game_eta_days'] = eta, _days_until(s.date, eta)
         if bfs and [str(x) for x in bfs] != route:
             out['route_note'] = (f'the game routes by travel time, find_route counts jumps: find_route said '
                                  f'{[s._system_name(x) or x for x in bfs]}')

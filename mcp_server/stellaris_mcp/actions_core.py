@@ -734,10 +734,17 @@ _POST_CHECKS = {'move': ('actions_fleets', 'move_post_check'), 'refit_cancel': (
                 'recruit': ('actions_leaders', 'recruit_post_check')}
 
 
+POST_CHECK_WAIT_S = 0.5  # pause between the read-backs of a check that asked for a fresher save (READ_AGAIN)
+POST_CHECK_TRIES = 5
+READ_AGAIN = '_read_again'
+
+
 def _apply_post_check(ctx, res, snap=None) -> bool:
     """Run the action's own read-back (res['post_check'] = {'check': <_POST_CHECKS key>, **args}) on the after-snapshot (a fresh
     export when none is given) and merge its result into res. True when it reports the order as dropped (key ending in
-    '_dropped_warning'); a first miss is read again after 0.5 s (the command runs on the next frame)."""
+    '_dropped_warning'); a first miss is read again after 0.5 s (the command runs on the next frame). A check that returns
+    READ_AGAIN is still missing something the game writes a moment later: it is read again up to POST_CHECK_TRIES times, then
+    called once more with final=True to say what is missing."""
     spec = res.pop('post_check', None) if isinstance(res, dict) else None
     if not isinstance(spec, dict) or spec.get('check') not in _POST_CHECKS:
         return False
@@ -747,10 +754,21 @@ def _apply_post_check(ctx, res, snap=None) -> bool:
     check = getattr(importlib.import_module(f'{__package__}.{mod}'), fname)
     args = {k: v for k, v in spec.items() if k != 'check'}
     try:
-        r = check(snap if snap is not None else ctx.snapshot(0), **args)
+        snap = snap if snap is not None else ctx.snapshot(0)
+        r = check(snap, **args)
         if any(k.endswith('_dropped_warning') for k in r):
             time.sleep(0.5)
-            r = check(ctx.snapshot(0), **args)
+            snap = ctx.snapshot(0)
+            r = check(snap, **args)
+        tries = 1
+        while r.get(READ_AGAIN) and tries < POST_CHECK_TRIES:
+            time.sleep(POST_CHECK_WAIT_S)
+            snap = ctx.snapshot(0)
+            r = check(snap, **args)
+            tries += 1
+        if r.get(READ_AGAIN):
+            r = check(snap, final=True, **args)
+        r.pop(READ_AGAIN, None)
     except Exception as e:  # noqa: BLE001 - an extra check, never fail the order on it
         res['post_check_error'] = f'{type(e).__name__}: {e}'
         return False

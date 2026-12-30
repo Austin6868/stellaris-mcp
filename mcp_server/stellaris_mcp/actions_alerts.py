@@ -16,6 +16,7 @@ their posts (leader_roster.json) and report anyone who disappears; dismiss_leade
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -29,7 +30,7 @@ ROSTER = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris
 IMPORTANT = {'leader_lost', 'invasion_contested', 'invasion_lost', 'colony_lost', 'planet_gained', 'fleet_stalled', 'plan_step_due', 'alert_hostile_in_system', 'planet_unemployment', 'idle_construction_ship', 'alert_resource_shortage',
              'alert_army_combat', 'alert_set_war_goal', 'alert_high_war_exhaustion', 'alert_imminent_situation',
              'planet_stability_critical', 'fleets_scattered', 'fleets_mergeable', 'monthly_sell_drains',
-             'monthly_trade_not_filled', 'fleet_in_combat', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
+             'monthly_trade_not_filled', 'fleet_in_combat', 'hunt_at_risk', 'alert_capped_resources', 'over_capacity', 'gc_vote_open', 'civilian_order_dropped', 'monthly_trades_run_out', 'queued_builds_exceed_stock', 'resource_runs_out', 'trade_runs_out', 'first_contact_no_envoy', 'agenda_ready', 'idle_stockpiles', 'colony_occupied',
              'civilian_under_attack', 'planet_bombarded', 'alert_deficit_situation',
              # minister 2207.07: the engineering field sat empty and war_loop ran on; research is the campaign's bottleneck
              'alert_physics_research', 'alert_society_research', 'alert_engineering_research',
@@ -1243,6 +1244,13 @@ def _collect(ctx, s) -> list:
             add('fleet_in_combat', f'{render(f.get("name")) or fid} in combat: our side {ours:.0f} vs ' + ' + '.join(vs)
                 + (' - DANGER: less than 1.2x theirs (emergency_retreat / reinforce?)' if danger else ''),
                 {'fleet_id': int(fid), 'against': sorted(ids)}, title='Fleet in combat', priority='HIGH')
+    # a hunt follows its target: warn when it leads out of our sight or into stronger company (minister 2292.01)
+    try:
+        for r in actions_fleets.risky_hunts(s):
+            add('hunt_at_risk', r['text'], {'fleet_id': r['fleet_id'], 'target_id': r['target_id'], 'system_id': r['system_id']},
+                title='Monster hunt at risk', priority='HIGH')
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception('risky_hunts failed')
     # civilian ships under attack (minister 2450: science ships kept doing emergency FTL; the save keeps no attacker record
     # once the fight is over, so name it while it lasts)
     for x in _as_list_any((mc.get('fleets_manager') or {}).get('owned_fleets')):

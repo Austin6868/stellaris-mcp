@@ -778,7 +778,7 @@ def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, m
 HUNT_TYPES = frozenset({'tiyanki', 'tiyanki_garrison', 'amoeba', 'amoeba_borderless', 'amoeba_garrison', 'crystal', 'drone',
                         'cloud', 'voidworms', 'frenzied_voidworms', 'cutholoids', 'feral_prethoryn', 'feral_prethoryn_infighting'})
 HUNT_RATIO = 0.5        # a target is beatable when its power <= this x the hunter's (the strongest fleet for the list)
-HUNT_ROUTE_RATIO = 0.5  # another hostile fleet on the way stronger than this x the hunter refuses the hunt
+HUNT_ROUTE_RATIO = 0.5  # hostile fleets in one system on the way stronger together than this x the hunter refuse the hunt
 # A target 1 jump from the border can still be 7 jumps / ~620 days from the hunter (minister 2259.09: 1st Fleet after
 # Shardlings 1393, ETA 2261.01). A real hunt reads the game's own arrival date back and stops a hunter that would arrive
 # later than this. The date can be missing right after the order (minister 2290.03: 9 jumps, null, really ~600 days):
@@ -861,7 +861,9 @@ def _monster_scan(s, ratio: float = HUNT_RATIO) -> dict:
     countries = s.countries()
     owner = _fleet_owners(s)
     ctrl = {str(k): str(v) for k, v in _system_controllers(s).items()}
-    my_power = max([o['power'] for o in _our_military(s)], default=0.0)
+    ours = _our_military(s)
+    my_power = max([o['power'] for o in ours], default=0.0)
+    by_system = _hostile_by_system(s, _hunt_sight(s, ours), owner, _hunt_hostile(s))
     beatable, skipped = [], []
     for fid, f in F.items():
         o = owner.get(str(fid))
@@ -889,6 +891,9 @@ def _monster_scan(s, ratio: float = HUNT_RATIO) -> dict:
             skipped.append(dict(row, reason='; '.join(fe)))
         elif not my_power or power > ratio * my_power:
             skipped.append(dict(row, reason=f'too strong: {round(power)} > {ratio} x our strongest fleet {round(my_power)}'))
+        elif pack := _route_threats(s, [loc], my_power, fid, by_system, max(ratio, HUNT_ROUTE_RATIO)):
+            skipped.append(dict(row, reason=f"not alone: {len(pack[0]['fleets'])} hostile fleets there, power {pack[0]['power']} together"
+                                            f' > {max(ratio, HUNT_ROUTE_RATIO)} x our strongest fleet {round(my_power)}'))
         else:
             beatable.append(row)
     # jumps_from_border is 'fleet' for a system seen only through one of our fleets: sort it with the border (0)
@@ -907,31 +912,103 @@ def _beatable_monsters(ctx, ratio: float = HUNT_RATIO, max_age_s: float = 60) ->
                 note='power = save military_power. Guardians, shroud, event and empire fleets are never listed')
 
 
-def _route_threats(s, path, hunter_power: float, target_id, seen, owner, hostile) -> list:
-    """Other visible hostile / huntable fleets on the path stronger than HUNT_ROUTE_RATIO x the hunter."""
-    F = s._section('fleet') or {}
-    on = {str(x) for x in path}
+def _hunt_hostile(s) -> set:
+    """Country ids whose warfleets a hunter must not run into: hostile to us, or huntable fauna."""
+    return {str(c) for c in actions_war.hostile_to_us(s)} | {
+        str(cid) for cid, c in s.countries().items() if isinstance(c, dict) and c.get('type') in HUNT_TYPES}
+
+
+def _hunt_sight(s, ours) -> dict:
+    """Systems we see: our borders + 1 jump, and wherever a warfleet of ours is ('fleet')."""
+    seen = dict(_visible_systems(s, 1))
+    for o in ours:
+        if o['at'] is not None:
+            seen.setdefault(str(o['at']), 'fleet')
+    return seen
+
+
+def _hostile_by_system(s, seen, owner, hostile) -> dict:
+    """{system id: {fleet id: power}} of the hostile / huntable warfleets in systems we see (fog of war: never elsewhere)."""
+    from .gamestate import missing_in_action
+    out = {}
+    for fid, f in (s._section('fleet') or {}).items():
+        if not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military' or owner.get(str(fid)) not in hostile \
+                or missing_in_action(f):
+            continue
+        loc, p = actions_war._fleet_at(f), _f_float(f.get('military_power'))
+        if loc is not None and str(loc) in seen and p > 0:
+            out.setdefault(str(loc), {})[str(fid)] = p
+    return out
+
+
+def _route_threats(s, path, hunter_power: float, target_id, by_system: dict, ratio: float = HUNT_ROUTE_RATIO) -> list:
+    """Systems on the path whose hostile fleets TOGETHER are stronger than ratio x the hunter (by_system: _hostile_by_system).
+    The target counts with its company; a system with the target alone is no threat (its own ratio check did that)."""
     out = []
-    for fid, f in F.items():
-        if str(fid) == str(target_id) or not isinstance(f, dict) or f.get('ship_class') != 'shipclass_military':
+    for sid in dict.fromkeys(str(x) for x in path):
+        here = by_system.get(sid) or {}
+        total = sum(here.values())
+        if set(here) - {str(target_id)} and total > ratio * hunter_power:
+            out.append({'system': s._system_name(sid), 'system_id': int(sid), 'power': round(total),
+                        'fleets': sorted(int(x) for x in here)})
+    return out
+
+
+def risky_hunts(s) -> list:
+    """Our fleets following a monster into trouble: [{fleet_id, fleet, target_id, system_id, why, arrives, text}].
+    A hunt is a follow order: when the target jumps away the hunter goes after it, wherever that is (minister 2292.01: the
+    1st Fleet followed one Tiyanki herd into the whales' home system, 13 herds, ~12x its power). That system was outside our
+    sight, so its strength may not be told; our own fleet's destination is ours to know, and it had changed a year before.
+    why: 'unseen' (the hunt leads to a system we do not see) or 'outnumbered' (what we see on the way is too strong)."""
+    ours = _our_military(s)
+    F = s._section('fleet') or {}
+    hunts = []
+    owner = countries = None
+    for o in ours:
+        if actions_war._fleet_order_kind(actions_war._fleet_order({'current_order': o['order']})[0]) != 'follow':
             continue
-        o = owner.get(str(fid))
-        if o is None or o not in hostile:
-            continue
-        loc = actions_war._fleet_at(f)
-        p = _f_float(f.get('military_power'))
-        if loc in on and str(loc) in seen and p > HUNT_ROUTE_RATIO * hunter_power:
-            out.append({'fleet_id': int(fid), 'system': s._system_name(loc), 'power': round(p)})
+        if owner is None:
+            owner, countries = _fleet_owners(s), s.countries()
+        tid = next((t for t, cid in owner.items() if t in F and (countries.get(cid) or {}).get('type') in HUNT_TYPES
+                    and actions_war._mentions_id(o['order'], t)), None)
+        if tid is not None:
+            hunts.append((o, tid))
+    if not hunts:
+        return []
+    seen = _hunt_sight(s, ours)
+    by_system = _hostile_by_system(s, seen, owner, _hunt_hostile(s))
+    out = []
+    for o, tid in hunts:
+        goal = str(o['dest'] if o['dest'] is not None else o['at'])
+        mm = (F.get(o['id']) or {}).get('movement_manager') or {}
+        path = [str((n.get('coordinate') or {}).get('origin')) for n in _as_list_any((mm.get('path') or {}).get('node'))
+                if isinstance(n, dict)]
+        path = [x for x in path if x not in ('4294967295', 'None')] + ([goal] if goal != 'None' else [])
+        eta = _hunter_eta(s, o['id'])[0]
+        row = {'fleet_id': int(o['id']), 'fleet': o['name'], 'target_id': int(tid), 'arrives': eta}
+        threats = _route_threats(s, path, o['power'], tid, by_system)
+        stop = f"stop_fleet {o['id']} calls it off"
+        when = f', arrives {eta}' if eta else ''
+        if threats:
+            what = '; '.join(f"{t['system']} ({t['system_id']}): {len(t['fleets'])} fleets, power {t['power']} together" for t in threats)
+            sid = threats[-1]['system_id']
+            out.append(dict(row, why='outnumbered', system_id=sid, threats=threats,
+                            text=f"{o['name']} (power {o['power']:.0f}) hunts monster {tid} into {what}{when} - {stop}"))
+        elif goal != 'None' and goal not in seen:
+            out.append(dict(row, why='unseen', system_id=int(goal),
+                            text=f"{o['name']} (power {o['power']:.0f}) follows monster {tid} to {s._system_name(goal)} ({goal}), which we "
+                                 f'do not see: the target moved on, what waits there is unknown{when} - {stop}'))
     return out
 
 
 @action('hunt_monsters', '【会改动游戏】Send our idle warfleets after the beatable_monsters targets: one follow-and-attack '
         'order per target (attack_fleet, game-checked), from the nearest idle fleet at least 1/ratio as strong. A fleet that '
-        'moves, fights, bombards, has a task or is missing is not used (a stance alone is no task); a route with another hostile fleet > 0.5 x the hunter is refused; never an '
+        'moves, fights, bombards, has a task or is missing is not used (a stance alone is no task); a route or target system whose hostile fleets together are > 0.5 x the hunter is refused; never an '
         'empire fleet. Refused while we are at war unless allow_in_war. Each pick shows its route jumps and a '
         "rough days_est; a real run reads the game's arrival date back and stops (Stop button) a hunter arriving later than "
         "max_travel_days. No date yet: days_est decides; no estimate either: limit_checked=false. Targets already "
-        "hunted show the hunter's ETA. Default dry_run=true: shows the picks",
+        "hunted show the hunter's ETA. A hunter FOLLOWS a target that moves: risky_hunts lists running hunts that now lead to a "
+        "system we do not see or to stronger company (also alert hunt_at_risk). Default dry_run=true: shows the picks",
         params={'dry_run': 'only pick and ask the game, default true', 'fleet_ids': 'only these fleets of ours may hunt',
                 'target_ids': 'only these monster fleets', 'ratio': f'target power / hunter power, default {HUNT_RATIO}',
                 'allow_in_war': 'hunt while at war, default false',
@@ -961,12 +1038,9 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
     may = [o for o in ours if want_f is None or o['id'] in want_f]
     busy = {o['id']: _hunter_busy(s, o) for o in may}
     free = [o for o in may if busy[o['id']] is None]
-    seen = dict(_visible_systems(s, 1))
-    seen.update({str(o['at']): 'fleet' for o in ours if o['at'] is not None})
     owner = _fleet_owners(s)
     countries = s.countries()
-    hostile = {str(c) for c in actions_war.hostile_to_us(s)} | {
-        str(cid) for cid, c in countries.items() if isinstance(c, dict) and c.get('type') in HUNT_TYPES}
+    by_system = _hostile_by_system(s, _hunt_sight(s, ours), owner, _hunt_hostile(s))
     used, orders, left, tc = set(), [], [], None
     for t in sorted(targets, key=lambda r: -r['power']):
         tid = str(t['fleet_id'])
@@ -994,7 +1068,8 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
             if route is None:
                 why_not.append(f"{h['name']}: no route (closed borders)")
                 continue
-            threats = _route_threats(s, route, h['power'], tid, seen, owner, hostile)
+            threats = _route_threats(s, route[:-1], h['power'], tid, by_system) + _route_threats(
+                s, route[-1:], h['power'], tid, by_system, max(ratio, HUNT_ROUTE_RATIO))
             if threats:
                 why_not.append(f"{h['name']}: hostile fleets on the way {threats}")
                 continue
@@ -1024,6 +1099,9 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
            'note': 'nothing to do' if not orders and not left else
            (f'dry run: days_est is rough, the game sets the arrival date once the order is given; a real run stops a hunter '
             f'arriving more than {max_days:g} days out' if dry_run else 'check list_fleets for the follow orders')}
+    if risky := risky_hunts(s):  # hunts already running (dry run or not): snapshot of the call's start
+        warnings = [r['text'] for r in risky] + warnings
+        out['risky_hunts'] = risky
     if warnings:
         out['warnings'] = warnings
     if not orders and left:

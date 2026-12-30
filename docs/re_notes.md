@@ -4247,3 +4247,14 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - Now 5 reads; still no date = `days_est` (`actions_design.route_estimate`, rough) is held against the limit; no estimate =
   `limit_checked: false` plus a warning. Each pick carries `days_est` / `days_basis`, in the dry run too. A limit already passed by
   the estimate is not refused before the order: the game's own date is asked first. Unit-tested only (`test_hunt_monsters.py`).
+
+## hunt_monsters: a hunt follows its target into danger (2026-12-29)
+- Minister 2292.01: the 1st Fleet (power 2247) arrived in Tiyana Vek among 13 Tiyanki herds. Read in the autosaves: 2290.07.01 the
+  target (power 535) stood alone at Olbers; by 2291.01.01 it was in Tiyana Vek and our fleet's own `target_coordinate` was
+  Tiyana Vek too (arrival 2291.12.30). A follow order (`follow_order`, `attack_when_in_range`) is re-routed when its target jumps.
+- Tiyana Vek was outside our sight the whole time, so its strength must not be told. Our own fleet's destination is ours to know:
+  `risky_hunts` reports a hunt whose destination we do not see (`unseen`, no strength given) or whose visible path / destination
+  holds hostile fleets together > 0.5 x the hunter (`outnumbered`). Shown by `hunt_monsters` and as the important alert `hunt_at_risk`.
+- `_route_threats` judged every fleet singly (13 small herds passed); it now sums per system (`_hostile_by_system`), and
+  `beatable_monsters` skips a target whose visible company is too strong for our strongest fleet (`not alone`).
+- Checked offline on the four autosaves: silent 2290.07.01, `unseen` 2291.01.01 and 2291.07.01, `outnumbered` 2292.01.01.

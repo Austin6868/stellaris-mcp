@@ -279,3 +279,46 @@ def test_tick_monsters_line():
     assert line.startswith('MONSTERS beatable (run_action hunt_monsters') and '(+2 more)' in line and "'T5'" in line
     assert T._monsters_line({'monsters': {'beatable': []}}) == 'MONSTERS beatable: none'
     assert 'monsters' in T.DOMAIN_CALLS['fleet'] and T.CALLS['monsters'][1]['name'] == 'beatable_monsters'
+
+
+# ---- a hunt follows its target (minister 2292.01: the 1st Fleet followed one herd into the whales' home system) ----
+def follow(tid):
+    return {'follow_order': {'fleet': int(tid), 'attack_when_in_range': True}}
+
+
+def test_a_hunt_led_out_of_our_sight_is_risky_and_tells_no_hidden_strength(world):
+    s = snap({ME: {'1': moving(fleet(1, 2000, order=follow(100), dest=50), '2259.10.30')},
+              TIYANKI: {'100': fleet(50, 500), '101': fleet(50, 4780), '102': fleet(50, 3333)}})
+    [r] = actions_fleets.risky_hunts(s)
+    assert (r['fleet_id'], r['target_id'], r['system_id'], r['why'], r['arrives']) == (1, 100, 50, 'unseen', '2259.10.30')
+    assert 'do not see' in r['text'] and 'stop_fleet 1' in r['text']
+    assert not any(x in str(r) for x in ('4780', '3333', '8613', '101', '102'))  # fog of war
+    out = actions_fleets._hunt_monsters(Ctx(s))
+    assert [x['fleet_id'] for x in out['risky_hunts']] == [1] and r['text'] in out['warnings']
+
+
+def test_a_hunt_into_a_visible_pack_is_risky_but_a_lone_target_is_not(world):
+    ours = {'1': fleet(1, 2000, order=follow(100), dest=2)}
+    lone = snap({ME: ours, TIYANKI: {'100': fleet(2, 900)}})
+    assert actions_fleets.risky_hunts(lone) == []
+    pack = snap({ME: ours, TIYANKI: {'100': fleet(2, 500), '101': fleet(2, 400), '102': fleet(2, 300)}})
+    [r] = actions_fleets.risky_hunts(pack)
+    assert r['why'] == 'outnumbered' and r['threats'][0]['power'] == 1200 and r['threats'][0]['fleets'] == [100, 101, 102]
+
+
+def test_other_orders_and_followed_non_monsters_are_no_hunts(world):
+    s = snap({ME: {'1': fleet(1, 2000, dest=50, order={'move_to_system_point_order': {'system': 50}}),
+                   '2': fleet(1, 2000, dest=50, order=follow(1)), '3': fleet(1, 2000)},
+              TIYANKI: {'100': fleet(50, 500)}})
+    assert actions_fleets.risky_hunts(s) == []
+
+
+def test_small_fleets_that_are_too_strong_together_refuse_the_hunt(world):
+    # each herd alone is within the ratio, the three together are not
+    s = snap({ME: {'1': fleet(1, 1000)}, TIYANKI: {'100': fleet(2, 200), '101': fleet(2, 200), '102': fleet(2, 200)}})
+    r = actions_fleets._monster_scan(s)
+    assert r['beatable'] == [] and all('not alone' in x['reason'] for x in r['skipped']) and len(r['skipped']) == 3
+    world['routes'] = {('1', '2'): ['1', '4', '2']}
+    s = snap({ME: {'1': fleet(1, 1000)}, TIYANKI: {'100': fleet(2, 200)}, AMOEBA: {'101': fleet(4, 300), '102': fleet(4, 300)}})
+    r = actions_fleets._hunt_monsters(Ctx(s), target_ids=[100])
+    assert r['orders'] == [] and 'hostile fleets on the way' in str(r)

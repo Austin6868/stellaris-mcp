@@ -68,7 +68,8 @@ def test_alerts_record_the_latest_quote_and_keep_the_first(tmp_path, monkeypatch
     rows = actions_alerts.trade_order_prices(None, mt._Snap())
     assert rows[0]['unit_first'] == 0.5 and rows[0]['unit_now'] == 3.0
     assert json.loads(p.read_text(encoding='utf-8'))['6'] == {'date': '2200.01.01', 'unit': 0.5, 'unit_last': 3.0,
-                                                             'last_date': '2207.07.01', 'what': 'buy consumer_goods'}
+                                                             'last_date': '2207.07.01', 'what': 'buy consumer_goods',
+                                                             'month_unit': 3.0, 'month_date': '2207.07.01'}
 
 
 def test_tick_shows_a_tight_budget():

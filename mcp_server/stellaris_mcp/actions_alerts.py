@@ -258,15 +258,24 @@ ONE_OFF_ALERT = 100  # one_off_spends: a new build of ours that took more than t
 PRICE_DRIFT = 0.5  # report an order whose unit price moved more than 50% from the first price we saw for it
 
 
-def _prev_month_price(old: dict, today: str) -> dict:
-    """The last quote taken in an earlier calendar month (unit_prev / prev_date), kept while this month's quotes replace each
-    other: orders run once a month, so this is the price to compare with. {} when there is none."""
+def _month_prices(old: dict, unit: float, today: str) -> dict:
+    """The month's first quote (month_unit / month_date) and the first quote of the last earlier month we looked at
+    (unit_prev / prev_date): orders run once a month, so first look against first look covers the whole month. Comparing
+    with the last look instead covered two weeks after a mid-month pause (minister 2286.08)."""
     def month(d):
         return tuple(int(x) for x in str(d).split('.')[:2])
-    for unit, date in ((old.get('unit_last'), old.get('last_date')), (old.get('unit_prev'), old.get('prev_date'))):
-        if unit and date and month(date) < month(today):
-            return {'unit_prev': unit, 'prev_date': date}
-    return {}
+    now = {'month_unit': round(unit, 4), 'month_date': today}
+    prev = (old.get('unit_prev'), old.get('prev_date'))
+    # a record from before month_unit existed: its latest quote is the best we have
+    first = (old.get('month_unit') or old.get('unit_last'), old.get('month_date') or old.get('last_date'))
+    if first[0] and first[1]:
+        if month(first[1]) < month(today):
+            prev = first
+        elif month(first[1]) == month(today):
+            now = {'month_unit': first[0], 'month_date': first[1]}
+    if prev[0] and prev[1] and month(prev[1]) < month(today):
+        now.update(unit_prev=prev[0], prev_date=prev[1])
+    return now
 
 
 def trade_order_prices(ctx, s) -> list:
@@ -301,7 +310,7 @@ def trade_order_prices(ctx, s) -> list:
         # unit / date = the first price (drift baseline); unit_last / last_date = the latest quote, which the buy budgets
         # use (minister 2370.05: consumer goods 3.45 first -> ~7 now, a budget at the first price called a short buy covered)
         keep[oid] = {'date': first['date'], 'unit': first['unit'], 'unit_last': round(unit, 4), 'last_date': s.date, 'what': what,
-                     **_prev_month_price(old, s.date)}
+                     **_month_prices(old, unit, s.date)}
         w = actions_planets._ECON_W.get(r)
         row = {'id': oid, 'side': side, 'resource': r, 'amount': amt, 'unit_now': round(unit, 3), 'unit_first': first['unit'],
                'first_seen': first['date'], 'trade_per_month_now': round(amt * unit * (-1 if side == 'buy' else 1)),

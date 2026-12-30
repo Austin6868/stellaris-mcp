@@ -52,9 +52,19 @@ def test_a_price_move_is_reported_per_order_against_last_month(tmp_path, monkeyp
 
 
 def test_january_compares_with_december_and_a_later_date_is_no_previous_price():
-    old = {'unit_last': 4.0, 'last_date': '2207.12.30'}
-    assert actions_alerts._prev_month_price(old, '2208.01.02') == {'unit_prev': 4.0, 'prev_date': '2207.12.30'}
-    assert actions_alerts._prev_month_price(old, '2207.11.01') == {}
+    old = {'unit_last': 4.0, 'last_date': '2207.12.30'}   # a record without month_unit: the latest quote stands in
+    assert actions_alerts._month_prices(old, 5.0, '2208.01.02') == {'month_unit': 5.0, 'month_date': '2208.01.02',
+                                                                   'unit_prev': 4.0, 'prev_date': '2207.12.30'}
+    assert actions_alerts._month_prices(old, 5.0, '2207.11.01') == {'month_unit': 5.0, 'month_date': '2207.11.01'}
+
+
+def test_a_mid_month_look_does_not_shorten_the_comparison(tmp_path, monkeypatch):
+    """Minister 2286.08.03: a popup pause on 07.20 made the August line cover two weeks instead of the month."""
+    _, orders = _setup(tmp_path, monkeypatch)
+    for date, unit in (('2207.07.02', 2.0), ('2207.07.20', 2.9), ('2207.08.03', 3.0)):
+        _quote_on(monkeypatch, date, unit)
+    out = actions_market.order_price_changes(orders)['orders']
+    assert out and all((r['unit_prev'], r['prev_date'], r['unit_now']) == (2.0, '2207.07.02', 3.0) for r in out)
 
 
 def test_an_order_changed_to_another_resource_starts_over(tmp_path, monkeypatch):

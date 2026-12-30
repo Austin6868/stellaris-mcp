@@ -4301,3 +4301,11 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - `list_envoys` shows locked_days / can_move_from; `assign_envoy` refuses to replace a locked envoy unless `allow_strand=true`
   (allow_reassign does not cover it). For spy networks the replacing itself is inferred, not seen.
 - Not known: whether a recall is refused during the lock.
+
+## 2026-12-30: rivalries in the save, and why a new one came back unconfirmed (verified in saves)
+- Our rivalry = `is_rival=yes` + `rival_date` in OUR `relation` entry about them (declared 2302.09.08, rival_date 2312.09.08 =
+  declared + MIN_RIVAL_YEARS 10: before it the rivalry cannot be ended). Their entry about us does not change. There is no key `rivalry`.
+- The before/after check of `propose_diplomacy` / `answer_proposal` / `declare_war` left rivalries (and `subject`) out: `confirmed: false`
+  for a rivalry that stood. `list_diplomatic_standing` looked for `rivalry`, so it never showed one. Both now use
+  `gamestate.RELATION_FLAGS`; `hostile` is not part of the check (it changes without an order).
+- `list_diplomatic_standing` adds `our_rivalry_locked_until`. Test: tests/unit/test_rivalry_confirm.py.

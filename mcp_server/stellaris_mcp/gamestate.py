@@ -20,6 +20,12 @@ from .clausewitz import GamestateFile
 from .localisation import render, table
 
 
+# Yes/no keys of one `relation` entry that say how two countries stand (save key names, seen in real saves). Our own
+# rivalry is `is_rival=yes` in OUR entry about them; there is no key called `rivalry`.
+RELATION_FLAGS = ('defensive_pact', 'research_agreement', 'commercial_pact', 'non_aggression_pledge', 'embassy',
+                  'migration_access', 'guarantee', 'alliance', 'closed_borders', 'is_rival', 'subject', 'hostile')
+
+
 class FogError(PermissionError):
     """战争迷雾拒绝：玩家帝国按游戏规则看不到这条信息。"""
 

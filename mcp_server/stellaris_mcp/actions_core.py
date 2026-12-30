@@ -533,10 +533,11 @@ def _facts(s, groups=None) -> dict:
     out['citizenship'] = {str(e.get('species_index')): str(e.get('citizenship')) for e in
                           [rights.get('primary'), rights.get('built_species'), rights.get('default')] + _as_list_any(rights.get('species_rights'))
                           if isinstance(e, dict)}
+    from .gamestate import RELATION_FLAGS
     pacts = {}
     for r in (s._relations(me) if g('pacts') else ()):
-        keys = sorted(k for k in ('defensive_pact', 'research_agreement', 'commercial_pact', 'non_aggression_pledge', 'embassy',
-                                  'migration_access', 'guarantee', 'alliance', 'closed_borders') if r.get(k) not in (None, 'no'))
+        # 'hostile' changes on its own (first contact, wars of others): not a result of one of our orders
+        keys = sorted(k for k in RELATION_FLAGS if k != 'hostile' and r.get(k) not in (None, 'no'))
         if keys:
             pacts[str(r.get('country'))] = ','.join(keys)
     out['pacts'] = pacts

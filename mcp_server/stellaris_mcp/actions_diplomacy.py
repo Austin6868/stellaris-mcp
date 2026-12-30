@@ -830,6 +830,7 @@ def _cbs_of(s, owner_id: str) -> list:
         '信任、威胁、协定，以及谁对我们握有宣战理由（casus belli）、我们对谁有；secret_fealty_to_us = 向我方秘密效忠的别国附庸及其宗主',
         params={'country_id': '只看这一个国家（可选）', 'max_age_s': '快照最大陈旧秒数，默认 300'})
 def _list_diplomatic_standing(ctx, country_id=None, max_age_s: float = 300) -> dict:
+    from .gamestate import RELATION_FLAGS
     from .localisation import render
     s = ctx.snapshot(max_age_s)
     me = str(s.player_country_id())
@@ -858,13 +859,14 @@ def _list_diplomatic_standing(ctx, country_id=None, max_age_s: float = 300) -> d
                 mods.append({'modifier': key, 'name': render({'key': str(key)}) or key, 'value': _f_or_none(m.get('value')),
                              'since': m.get('start_date'), 'decays': m.get('decay') == 'yes'})
         their_cb = sorted({x.get('type') for x in _cbs_of(s, cid) if str(x.get('country')) == me and str(x.get('owner', '0')) == str(cid)})
-        pacts = [k for k in ('defensive_pact', 'research_agreement', 'commercial_pact', 'non_aggression_pledge', 'embassy',
-                             'migration_access', 'guarantee', 'alliance', 'closed_borders', 'rivalry', 'hostile') if mine.get(k) not in (None, 'no')]
+        pacts = [k for k in RELATION_FLAGS if mine.get(k) not in (None, 'no')]
         rows.append({'country_id': int(cid), 'name': render(c.get('name')), 'type': c.get('type'),
                      'relation_value': _f_or_none(theirs.get('relation_current')), 'opinion_modifiers': mods,
                      'their_trust': _f_or_none(theirs.get('trust')), 'their_threat_from_us': _f_or_none(theirs.get('threat')),
                      'pacts_and_flags': pacts,
                      'casus_belli_they_hold_on_us': their_cb, 'casus_belli_we_hold_on_them': sorted(set(ours.get(cid, [])))})
+        if mine.get('is_rival') == 'yes':  # rival_date = declared + MIN_RIVAL_YEARS (10)
+            rows[-1]['our_rivalry_locked_until'] = mine.get('rival_date')
     danger = [r for r in rows if set(r['casus_belli_they_hold_on_us']) - {'cb_proxy_war'}]
     return {'snapshot_date': s.date, 'countries': rows,
             'secret_fealty_to_us': fealty_to_us(s),

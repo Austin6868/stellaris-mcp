@@ -237,26 +237,124 @@ def _executed_trades(month: dict, want: dict) -> dict:
     return out
 
 
+AMOUNT_LAG_DAYS = 3     # a save this close after our own update may still show the old amount
+AMOUNT_REWIND_DAYS = 30  # a snapshot this much older than the last one seen is another timeline, not a cached snapshot
+
+
+def _order_amounts_read() -> dict:
+    from . import actions_alerts
+    try:
+        rec = json.loads(actions_alerts.TRADE_ORDER_AMOUNTS.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def _order_amounts_write(rec: dict) -> None:
+    import os
+    from . import actions_alerts
+    path = actions_alerts.TRADE_ORDER_AMOUNTS
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    try:
+        tmp.write_text(json.dumps(rec), encoding='utf-8')
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def record_order_amount(item_id, old, new, date: str) -> None:
+    """Our own update of a monthly order: from `date` on it stands at `new`, every earlier 1st ran with `old`."""
+    from .actions_alerts import _days
+    if old is None or new is None or float(old) == float(new):
+        return
+    rec = _order_amounts_read()
+    r = rec.get(str(item_id)) or {}
+    changes = [c for c in r.get('changes', []) if _days(c['date']) <= _days(date)]
+    changes.append({'date': date, 'since': date, 'old': float(old), 'new': float(new), 'ours': True})
+    rec[str(item_id)] = {'amount': float(new), 'seen': date, 'changes': changes[-6:]}
+    _order_amounts_write(rec)
+
+
+def order_amounts(s) -> dict:
+    """{order id: {amount, seen, changes}} (trade_order_amounts.json), brought up to date with this snapshot: an amount that
+    differs from the recorded one was changed in the game's own window some time after `seen`."""
+    from .actions_alerts import _days
+    rec, now = _order_amounts_read(), _days(s.date)
+    out = {}
+    for t in _monthly_trades(s)[0]:
+        i, amount = str(t['id']), float(t['amount'] or 0)
+        r = rec.get(i)
+        if r and _days(r['seen']) - now > AMOUNT_REWIND_DAYS:
+            r = None
+        if r and _days(r['seen']) > now:
+            out[i] = r  # a cached snapshot older than the record: nothing to learn from it
+            continue
+        changes = list(r['changes']) if r else []
+        if r and amount != r['amount']:
+            c = changes[-1] if changes else None
+            if c and c.get('ours') and amount == c['old'] and now - _days(c['date']) <= AMOUNT_LAG_DAYS:
+                out[i] = r  # the save lags behind our command
+                continue
+            changes.append({'date': s.date, 'since': r['seen'], 'old': r['amount'], 'new': amount})
+        out[i] = {'amount': amount, 'seen': s.date, 'changes': changes[-6:]}
+    if out != rec:
+        _order_amounts_write(out)
+    return out
+
+
+def _amount_on(rec: dict | None, first: str, amount: float) -> float:
+    """The amount an order stood at when the 1st `first` ran. A change dated on the 1st itself came after the run. A change
+    seen only afterwards (made in the game's window between two snapshots) may lie on either side of the 1st: the smaller
+    amount counts, so a real skip still shows and a raise does not."""
+    from .actions_alerts import _days
+    d = _days(first)
+    for c in (rec or {}).get('changes', []):
+        if _days(c['date']) >= d:
+            return c['old'] if _days(c['since']) >= d else min(c['old'], c['new'])
+    return amount
+
+
+def _last_firsts(date: str) -> tuple:
+    """(1st of last month, 1st of this month): the runs that budget last_month and current_month hold."""
+    y, m = (int(x) for x in str(date).split('.')[:2])
+    return (f'{y - 1}.12.01' if m == 1 else f'{y}.{m - 1:02d}.01'), f'{y}.{m:02d}.01'
+
+
 def monthly_trade_fills(s) -> list:
     """Our monthly orders vs what the game actually executed, one row per resource and side. Minister 2436.11: the volatile motes
     buy (42/month) executed in 2 of 4 observed months while every other order always did. Minister 2279.10: food was bought and
     sold in the same month and the skipped buy did not show, because the two were compared as one net amount.
-    Rows: {ids, resource, side, ordered, last_month, this_month, filled_last_month}; sells are negative."""
+    Minister 2281.09: an order raised from 380 to 530 read as skipped, because last month's run was compared with today's
+    amount. Each month is now compared with the amount in force on its own 1st (order_amounts).
+    Rows: {ids, resource, side, ordered, last_month, this_month, filled_last_month, ordered_last_month, ordered_this_month,
+    amount_changed (only when one of the two differs from ordered)}; sells are negative."""
     _, c = s.country(None)
     b = c.get('budget') or {}
-    want, ids = {}, {}
+    want, ids, want_last, want_this = {}, {}, {}, {}
+    try:
+        amounts, firsts = order_amounts(s), _last_firsts(s.date)
+    except Exception:  # noqa: BLE001 - no usable record: today's amounts
+        amounts, firsts = {}, ('', '')
     for t in _monthly_trades(s)[0]:
         if t['side'] not in ('buy', 'sell'):
             continue
         k = (t['resource'], t['side'])
         want[k] = want.get(k, 0.0) + (t['amount'] or 0)
         ids.setdefault(k, []).append(t['id'])
-    last, this = (_executed_trades(b.get(p) or {}, want) for p in ('last_month', 'current_month'))
+        for w, first in zip((want_last, want_this), firsts):
+            w[k] = w.get(k, 0.0) + _amount_on(amounts.get(str(t['id'])), first, t['amount'] or 0)
+    last, this = _executed_trades(b.get('last_month') or {}, want_last), _executed_trades(b.get('current_month') or {}, want_this)
     out = []
     for k, amount in want.items():
         sign = 1 if k[1] == 'buy' else -1
-        out.append({'ids': ids[k], 'resource': k[0], 'side': k[1], 'ordered': sign * amount, 'last_month': sign * last[k] or 0.0,
-                    'this_month': sign * this[k] or 0.0, 'filled_last_month': last[k] >= 0.95 * amount if amount else True})
+        row = {'ids': ids[k], 'resource': k[0], 'side': k[1], 'ordered': sign * amount, 'last_month': sign * last[k] or 0.0,
+               'this_month': sign * this[k] or 0.0,
+               'filled_last_month': last[k] >= 0.95 * want_last[k] if want_last[k] else True,
+               'ordered_last_month': sign * want_last[k], 'ordered_this_month': sign * want_this[k]}
+        if want_last[k] != amount or want_this[k] != amount:
+            row['amount_changed'] = (f'the order stood at {want_last[k]:.0f} on {firsts[0]} and {want_this[k]:.0f} on {firsts[1]}, '
+                                     f'now {amount:.0f}: compare each month with its own amount')
+        out.append(row)
     return out
 
 
@@ -287,11 +385,12 @@ def _buy_factor(fills: list, prices: dict, today: str, spent: float) -> float:
     moves the price beyond the one-lot quote (actions_economy.price_calibration does the same with live quotes)."""
     est = 0.0
     for f in fills:
-        if f['ordered'] > 0 and abs(f['this_month']) >= 0.95 * f['ordered']:
+        ran_with = f.get('ordered_this_month', f['ordered'])
+        if ran_with > 0 and abs(f['this_month']) >= 0.95 * ran_with:
             u = _order_unit(prices.get(str(f['ids'][0])), today)[0]
             if not u:
                 return 1.0
-            est += f['ordered'] * u
+            est += ran_with * u
     return max(1.0, spent / est) if est > 1 and spent > 1 else 1.0
 
 
@@ -326,7 +425,7 @@ def unfilled_monthly_trades(s) -> list:
     factor = _buy_factor(fills, prices, s.date, spent)
     out = []
     for f in fills:
-        if not f['ordered'] or abs(f['this_month']) >= 0.95 * abs(f['ordered']) or fresh & {str(i) for i in f['ids']}:
+        if not f['ordered'] or abs(f['this_month']) >= 0.95 * abs(f['ordered_this_month']) or fresh & {str(i) for i in f['ids']}:
             continue
         zero2 = not f['this_month'] and not f['last_month']
         side = 'buy' if f['ordered'] > 0 else 'sell'
@@ -416,8 +515,8 @@ def skipped_last_month_trades(s) -> list:
         fresh = set()
     out = []
     for f in monthly_trade_fills(s):
-        want = abs(f['ordered'] or 0)
-        if not want or abs(f['last_month']) >= 0.95 * want or abs(f['this_month']) < 0.95 * want:
+        want = abs(f['ordered_last_month'] or 0)
+        if not want or abs(f['last_month']) >= 0.95 * want or abs(f['this_month']) < 0.95 * abs(f['ordered_this_month']):
             continue
         if fresh & {str(i) for i in f['ids']}:
             continue
@@ -603,6 +702,8 @@ def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=
         import time
         time.sleep(0.6)
         s2 = ctx.snapshot(0)
+        if act == 'update':
+            record_order_amount(hit['id'], hit['amount'], int(amount), s2.date)
         out['now'] = _list_state(ctx, s2, _post_change_orders(_monthly_trades(s)[0], act, res, side, amount, price, item_id))
         out['now']['note_post_change'] = ('trades / buy_budget use the orders as they stand after this change (the save can lag '
                                           'a moment behind the command)')

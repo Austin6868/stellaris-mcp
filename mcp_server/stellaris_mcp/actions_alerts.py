@@ -218,6 +218,7 @@ def _estimated_caps(s) -> dict:
 
 CAPPED_FOR_DAYS = 90
 TRADE_ORDERS_SEEN = ROSTER.parent / 'trade_orders_seen.json'
+TRADE_ORDER_AMOUNTS = ROSTER.parent / 'trade_order_amounts.json'  # amounts over time (actions_market.order_amounts)
 NEW_ORDER_GRACE_DAYS = 45  # a new monthly order first executes on the next 1st of the month
 
 
@@ -225,11 +226,11 @@ def strategic_buy_short_text(f: dict, stock: dict, fresh: set):
     """Alert text for a monthly strategic-resource buy that executed under half the order last month while that stock is
     under 20, else None (minister 2459: ship components and buildings stall on these, so it is HIGH even when the fill
     alternates; f = one row of actions_market.monthly_trade_fills)."""
-    r = f['resource']
-    if (r not in actions_economy.STRATEGIC or f['ordered'] <= 0 or f['last_month'] >= 0.5 * f['ordered']
+    r, ordered = f['resource'], f.get('ordered_last_month', f['ordered'])  # the amount in force when last month ran
+    if (r not in actions_economy.STRATEGIC or ordered <= 0 or f['last_month'] >= 0.5 * ordered
             or stock.get(r, 0.0) >= 20 or fresh & {str(i) for i in f['ids']}):
         return None
-    return (f"{r}: monthly buy {f['ordered']:+.0f} executed only {f['last_month']:+.0f} last month (this month "
+    return (f"{r}: monthly buy {ordered:+.0f} executed only {f['last_month']:+.0f} last month (this month "
             f"{f['this_month']:+.0f}) and the stock is {stock.get(r, 0.0):.0f} - trade value {stock.get('trade', 0.0):.0f} did not "
             'cover every buy; buy one-off now (market) or shrink another order (list_monthly_trades -> unfilled)')
 
@@ -898,7 +899,7 @@ def _domestic_alerts(s, add) -> None:
                         f"{r_have:.0f}", who,
                         title='Monthly trade runs every other month', priority='LOW')
                     continue
-                add('monthly_trade_not_filled', f"{f['resource']}: monthly order {f['ordered']:+.0f} but last month executed {f['last_month']:+.0f} "
+                add('monthly_trade_not_filled', f"{f['resource']}: monthly order {f['ordered_last_month']:+.0f} but last month executed {f['last_month']:+.0f} "
                     f"(this month {f['this_month']:+.0f}); trade value {st['stock'].get('trade', 0.0):.0f}. An order is skipped when the trade value "
                     'before the monthly income and sale proceeds does not cover every buy (inferred from saves, not confirmed in the '
                     'game code; list_monthly_trades -> unfilled has the numbers) - keep more trade value, '

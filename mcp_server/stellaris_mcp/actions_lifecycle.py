@@ -471,7 +471,7 @@ def _load_game_locked(ctx, target, meta) -> dict:
                     actions_alerts.SIGHTINGS, actions_alerts.DEFENDERS,
                     actions_advisor.UPGRADE_CACHE, actions_advisor.STABILITY_HISTORY,
                     actions_alerts.COMBAT_SEEN, actions_alerts.CAPPED_SINCE, actions_alerts.COLONY_ROSTER,
-                    actions_alerts.TRADE_ORDERS_SEEN, actions_alerts.CIV_ORDERS,
+                    actions_alerts.TRADE_ORDERS_SEEN, actions_alerts.TRADE_ORDER_AMOUNTS, actions_alerts.CIV_ORDERS,
                     actions_alerts.TRADE_ORDER_PRICES, actions_economy.STOCK_LEDGER, actions_alerts.LEARNED_CAPS, actions_reports._econ_track_path(),
                     actions_reports._research_track_path()):
             if pth.exists():

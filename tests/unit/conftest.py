@@ -31,7 +31,9 @@ def _no_local_state(monkeypatch, tmp_path):
     the user's."""
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'localappdata'))
     # the research cost tracker (sampled by watchlist collect, get_research, research_advice) writes next to the skill
-    from stellaris_mcp import actions_reports
+    from stellaris_mcp import actions_alerts, actions_reports
+    # every read of the monthly trade fills brings the order amounts up to date
+    monkeypatch.setattr(actions_alerts, 'TRADE_ORDER_AMOUNTS', tmp_path / 'trade_order_amounts.json')
     track = tmp_path / 'research_cost_track.json'
     monkeypatch.setattr(actions_reports, '_research_track_path', lambda: track)
 

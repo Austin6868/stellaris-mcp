@@ -422,7 +422,10 @@ def unfilled_monthly_trades(s) -> list:
     The motes buy that ran every other month in campaign 6 fits too (a skipped month refills the trade value). The other
     reading, "no more than five orders run", is ruled out: 2208.12 six orders all ran with ~155 trade in stock (minister,
     live). The row gives the numbers: the trade value at the start of the tick (estimate: stock now - this month's budget
-    balance - the trades' net, exact only right after the 1st), the executed buys' cost, and the number of orders."""
+    balance - the trades' net, exact only right after the 1st), the executed buys' cost, and the number of orders.
+
+    A sell is checked against its own goods first, the same way (inferred from one save, TODO(RE)): 2286.10.02 'sell 100 food'
+    did not run with ~91 food before the month's income and ~199 after it, while the trade value was plentiful."""
     from . import actions_alerts, actions_economy
     try:
         fresh = actions_alerts.new_trade_order_ids(s)
@@ -450,7 +453,14 @@ def unfilled_monthly_trades(s) -> list:
         cost = abs(f['ordered']) * unit * factor if side == 'buy' and unit else None
         # Does the inferred cause fit? Minister 2354.02: a consumer-goods buy was skipped with ~1,418 trade in stock.
         # A stale price never says "covered" (that would log a false "cause unknown"): inconclusive (None) instead.
-        if cost is None:
+        before = short = None
+        if side == 'sell':
+            want = abs(f['ordered_this_month'] or f['ordered'])
+            before = (st['stock'].get(f['resource'], 0.0) - st['net'].get(f['resource'], 0.0)
+                      - st['monthly_trades_effect'].get(f['resource'], 0.0))
+            short = before < want
+            covered = start >= spent
+        elif cost is None:
             covered = True if start >= 5 * spent + 500 else None
         elif not stale:
             covered = start >= spent + cost
@@ -462,7 +472,17 @@ def unfilled_monthly_trades(s) -> list:
                 f"{f['this_month']:+.0f} this month, {f['last_month']:+.0f} last month. Trade value at the start of the "
                 f"tick ~{start:.0f} (before income and sale proceeds), the other buys cost {spent:.0f}"
                 + (f", this one ~{cost:.0f}{price_txt}" if cost is not None else '') + f"; {len(trades)} orders stand. ")
-        if covered:
+        if short:
+            head = (f"{side} {want:.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran {f['this_month']:+.0f} "
+                    f"this month, {f['last_month']:+.0f} last month. ")
+            tail = (f"Not enough {f['resource']} at the tick: ~{before:.0f} in stock before the month's income, the order sells "
+                    f"{want:.0f} (estimate from the save; that the income of the 1st comes too late is inferred, not confirmed "
+                    f"in the game code). Hold at least {want:.0f} {f['resource']} when the month ends, or lower the order")
+        elif covered and side == 'sell':
+            tail = (f"Neither known cause fits: ~{before:.0f} {f['resource']} stood in stock before the month's income and the trade "
+                    'value covered every buy. Cause unknown (TODO(RE), the row is logged for the tool maker). Check next month '
+                    'whether it runs; if it stays skipped, remove and re-add the order or sell the amount one-off (market)')
+        elif covered:
             tail = ('That start value covered every buy, so the known cause (not enough trade value at the tick) does NOT fit '
                     'here: cause unknown (TODO(RE), the row is logged for the tool maker). Check next month whether it runs; '
                     'if it stays skipped, remove and re-add the order or buy the amount one-off (market)')
@@ -478,12 +498,14 @@ def unfilled_monthly_trades(s) -> list:
                'executed_buys_cost_trade': round(spent, 1), 'order_cost_est': None if cost is None else round(cost, 1),
                'unit_price': unit, 'price_date': udate, 'price_stale': stale, 'buy_factor': round(factor, 3),
                'start_covered_buys': covered, 'text': head + tail}
+        if side == 'sell':
+            row['stock_at_tick_start_est'], row['stock_short'] = round(before, 1), short
         if zero2:
-            row['reason'] = ('not executed in two months (cause unknown; the save shows no run) - the budget lines above are the '
-                             'only known cause to check')
+            row['reason'] = ('not executed in two months (cause unknown; the save shows no run) - the numbers above are the '
+                             'only known causes to check')
             row['text'] += ' [' + row['reason'] + ']'
         out.append(row)
-        if covered:
+        if covered and not short:
             _log_unexplained_skip(s, row, trades)
     return out
 
@@ -539,7 +561,7 @@ def skipped_last_month_trades(s) -> list:
             continue
         side = 'buy' if f['ordered'] > 0 else 'sell'
         cause = ('the inferred cause: the trade value at the 1st did not cover every buy, see buy_budget' if side == 'buy' else
-                 'cause unknown: the trade value limits buys, not sells')
+                 'cause unknown for a sell; a stock below the amount when that month began is one known cause')
         out.append({'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'last_month': f['last_month'],
                     'this_month': f['this_month'],
                     'text': f"{side} {want:.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "

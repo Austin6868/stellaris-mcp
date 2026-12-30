@@ -925,6 +925,13 @@ def _domestic_alerts(s, add) -> None:
                         f"{r_have:.0f}", who,
                         title='Monthly trade runs every other month', priority='LOW')
                     continue
+                if f['ordered'] < 0:  # a sell needs its goods, not trade value (minister 2286.10)
+                    add('monthly_trade_not_filled', f"{f['resource']}: monthly sell {f['ordered_last_month']:+.0f} but last month executed "
+                        f"{f['last_month']:+.0f} (this month {f['this_month']:+.0f}); {f['resource']} in stock {r_have:.0f}. A sell is skipped when "
+                        "the stock before the month's income is below the amount (inferred from saves; list_monthly_trades -> unfilled has "
+                        'the numbers) - hold the amount when the month ends, or lower the order', who,
+                        title='Monthly trade not filled', priority='HIGH')
+                    continue
                 add('monthly_trade_not_filled', f"{f['resource']}: monthly order {f['ordered_last_month']:+.0f} but last month executed {f['last_month']:+.0f} "
                     f"(this month {f['this_month']:+.0f}); trade value {st['stock'].get('trade', 0.0):.0f}. An order is skipped when the trade value "
                     'before the monthly income and sale proceeds does not cover every buy (inferred from saves, not confirmed in the '

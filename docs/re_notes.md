@@ -4217,3 +4217,10 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   amounts the standing orders ran with; any excess means the factor is not measurable: 1.0 plus a sentence in `note`. That spend
   is then no floor for unpriced orders either. Unit-tested only (`test_buy_factor_removed_order.py`), not seen live.
 - A sell skipped last month is no longer blamed on uncovered buys; why sells run short is unknown (TODO(RE)).
+
+## Monthly sell skipped for lack of goods (2026-12-29)
+- 2286.10.02: 'sell 100 food' ran 0 (100 the month before). Food stock 199.25, structural net +108.43, no food trade ran: ~91
+  before the month's income, ~199 after it. So a sell seems to be judged on the stock BEFORE the income of the 1st, as buys
+  are on the trade value. Inferred from this one save, not confirmed in the game code (TODO(RE)).
+- `unfilled_monthly_trades` checks a sell against its own goods first (`stock_at_tick_start_est`, `stock_short`) and blames the
+  trade value only when the start value is below the executed buys; neither fits = cause unknown, logged.

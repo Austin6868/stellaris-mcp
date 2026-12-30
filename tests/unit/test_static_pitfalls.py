@@ -481,10 +481,12 @@ def test_nothing_takes_the_focus_from_the_user():
                 if not isinstance(node, ast.Call):
                     continue
                 name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, 'id', '')
-                seg = ast.get_source_segment(src, node) or ''
                 if name in activating or name == 'focus':
                     bad.append(f'{rel}:{node.lineno}: {name} in {fn.name}')
-                elif name == 'ShowWindow' and not any(tok in seg for tok in ('SW_HIDE', 'SW_SHOWNA', 'SW_SHOWNOACTIVATE')):
+                elif name == 'ShowWindow':
+                    seg = ast.get_source_segment(src, node) or ''
+                    if any(tok in seg for tok in ('SW_HIDE', 'SW_SHOWNA', 'SW_SHOWNOACTIVATE')):
+                        continue
                     bad.append(f'{rel}:{node.lineno}: ShowWindow that activates in {fn.name}: {seg}')
     assert not bad, '\n'.join(bad)
 

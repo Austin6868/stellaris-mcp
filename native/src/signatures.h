@@ -729,6 +729,21 @@ inline constexpr const char* kFedLawDb =
     "41 81 F8 C8 3D 00 00 74 ?? 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 89 43 50";
 inline constexpr int kFlGlobal = 0x16;
 
+// Subject agreement presets (2026-12-30, static; 1 hit each on 4.6.2). kPresetDefault = the first offered preset for (db, subject id,
+//   overlord id); its call at +0x41 is the preset's potential check. kPresetDefaultUse = the subjugation screen reading the preset
+//   database global and calling it. kAgreementTermsAssign = operator= of the agreement terms object.
+inline constexpr const char* kPresetDefault =
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 83 EC 20 33 F6 41 8B D8 8B FA 48 8B E9 39 71 64 7E ?? 44 8B F6 "
+    "66 0F 1F 44 00 00 48 8B 45 58 44 8B C3 8B D7 4D 8B 3C 06 49 8B CF E8 ?? ?? ?? ?? 84 C0 74 ??";
+inline constexpr int kPdPotential = 0x41;
+inline constexpr const char* kPresetDefaultUse =
+    "44 8B C3 8B D7 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 90 80 00 00 00 48 8D 4D 07 E8 ?? ?? ?? ??";
+inline constexpr int kPuDb = 0x08;
+inline constexpr int kPuCall = 0x0d;
+inline constexpr const char* kAgreementTermsAssign =
+    "48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 48 3B CA 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 57 18 48 8D 4B 18 E8 ?? ?? ?? ?? "
+    "48 8B 47 70 48 8D 8B 90 00 00 00 48 89 43 70 8B 47 78 89 43 78";
+
 // 物种权利（2026-11-30，静态）：命令虚表 0x25712c0（"Country %u setting species command %s"），0xf8 字节：+0x20 国家、+0x24 物种 ID、
 //   +0x28 权利设置对象（0xc8：构造 sub_430b80、复制 sub_431680(dst, src, 1, 0)；+0x10..+0x50 九个当前类型定义指针，+0x58..+0x98 九个
 //   former_*，+0xa0 物种，+0xa4.. 八个 last_changed 日期）、+0xf0 u8（界面 0 / AI 1）。界面投递 sub_165b580：权利模块 = 国家 +0x2f30

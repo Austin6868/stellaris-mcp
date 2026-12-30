@@ -68,6 +68,10 @@ struct {
     const void* gc_propose_vtbl = nullptr;
     void** resolution_db = nullptr;
     void** fed_law_db = nullptr;
+    void** agreement_preset_db = nullptr;
+    uint8_t* (__fastcall* preset_default)(void* db, uint32_t subject, uint32_t overlord) = nullptr;
+    bool (__fastcall* preset_potential)(void* preset, uint32_t subject, uint32_t overlord) = nullptr;
+    void (__fastcall* terms_assign)(void* dst, const void* src) = nullptr;
     const void* rights_vtbl = nullptr;
     void** rights_default_module = nullptr;
     void* (__fastcall* rights_get)(void* module, void* species, uint8_t* explicit_out) = nullptr;  // per-species (sub_8d8990)
@@ -712,6 +716,109 @@ int fed_law_raw(int id, const char* key, size_t klen, uint32_t leader, bool dry,
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         snprintf(msg, cap, "exception while building the federation law proposal");
+        return -1;
+    }
+}
+
+// Demand that `target` becomes OUR subject (2026-12-30, static): action_demand_subjugation, 0x1e8 bytes. The subjugation screen
+// fills it through slot 0x38 (sender, recipient): +0x20 / +0x24 the two sides, +0x70 overlord and +0x74 subject when +0x50 == 0,
+// loyalty at +0x1e0; the agreement terms sit at +0xc0 and are copied from the preset (+0x80). Wrapped like propose_raw.
+// The direction is read back from the object before anything is validated: we must be the overlord, never the subject.
+const char* preset_key(uint8_t* p) {
+    return *reinterpret_cast<uint64_t*>(p + 0x38) >= 16 ? *reinterpret_cast<const char**>(p + 0x20) : reinterpret_cast<const char*>(p + 0x20);
+}
+
+bool preset_usable(uint8_t* p, uint32_t subject, uint32_t overlord) {
+    return p && !p[0x71] && !p[0x231] && G.preset_potential(p, subject, overlord);
+}
+
+int subjugate_raw(int id, const char* key, size_t klen, uint32_t target, uint32_t player, bool dry, char* msg, size_t cap) {
+    __try {
+        uint8_t* tc = table_lookup(G.country_tbl, target, 0x20);
+        if (!tc) { snprintf(msg, cap, "no such country %u", target); return 0; }
+        if (target == player) { snprintf(msg, cap, "cannot target ourselves"); return 0; }
+        void* me = actions::player_object();
+        void* db = *G.agreement_preset_db;
+        if (!me || !db) { snprintf(msg, cap, "no player country or no agreement presets"); return 0; }
+        uint8_t* preset = klen ? db_find(G.agreement_preset_db, key, klen) : G.preset_default(db, target, player);
+        if (!preset || preset[0x71]) {
+            snprintf(msg, cap, "%s %.*s", klen ? "unknown agreement preset" : "the game has no default agreement preset for this country", static_cast<int>(klen), key);
+            return 0;
+        }
+        if (!preset_usable(preset, target, player)) {
+            snprintf(msg, cap, "the diplomacy screen does not offer agreement preset %.60s for this country", preset_key(preset));
+            return 0;
+        }
+        void* a = G.action_factory(id);
+        if (!a) { snprintf(msg, cap, "the game could not create the subjugation action"); return 0; }
+        const char* nm = reinterpret_cast<const char*(__fastcall*)(void*)>(vt(a)[0x70 / 8])(a);
+        if (!nm || strncmp(nm, "ACTION_DEMAND_SUBJUGATION", 26) != 0) {
+            snprintf(msg, cap, "the game created a different action, nothing was sent");  // layout unknown: leave the object alone
+            return 0;
+        }
+        reinterpret_cast<void(__fastcall*)(void*, void*, void*)>(vt(a)[0x38 / 8])(a, me, tc);
+        auto* o = static_cast<uint8_t*>(a);
+        G.terms_assign(o + 0xc0, preset + 0x80);
+        auto* c = static_cast<uint8_t*>(G.alloc(0x28));
+        memset(c, 0, 0x28);
+        fill_header(c, G.diplo_cmd_vtbl);
+        *reinterpret_cast<void**>(c + 0x20) = a;
+        auto destroy = reinterpret_cast<void(__fastcall*)(void*, uint32_t)>(vt(c)[0]);
+        uint32_t sender = *reinterpret_cast<uint32_t*>(o + 0x20), receiver = *reinterpret_cast<uint32_t*>(o + 0x24);
+        uint32_t overlord = *reinterpret_cast<uint32_t*>(o + 0x70), subject = *reinterpret_cast<uint32_t*>(o + 0x74);
+        if (*reinterpret_cast<int32_t*>(o + 0x50) != 0 || sender != player || receiver != target || overlord != player || subject != target) {
+            destroy(c, 1);
+            snprintf(msg, cap, "refused: the action does not read as us (%u) over them (%u): overlord %u, subject %u", player, target, overlord, subject);
+            return 0;
+        }
+        alignas(16) uint8_t rs[game::kPdxStringSize];
+        game::pdx_string_make(rs, "");
+        bool ok = reinterpret_cast<ValidateFn>(vt(c)[0x40 / 8])(c, rs) != 0;
+        read_reason(rs);
+        game::pdx_string_free(rs);
+        char acc[2200] = "";
+        if (G.ai_acceptance) {
+            alignas(16) uint8_t ar[game::kPdxStringSize];
+            game::pdx_string_make(ar, "");
+            int v = G.ai_acceptance(a, *reinterpret_cast<uint32_t*>(o + 0x4c), ar);
+            char why[2000];
+            game::pdx_string_plain(ar, why, sizeof why);
+            game::pdx_string_free(ar);
+            snprintf(acc, sizeof acc, " | AI acceptance %d: %s", v, why);
+        }
+        if (!ok || dry) {
+            destroy(c, 1);
+            if (!ok) snprintf(msg, cap, "[preset %.60s] game rejected the proposal: %s%s", preset_key(preset), why_or("(no reason text)"), acc);
+            else snprintf(msg, cap, "[preset %.60s] game accepts sending this proposal to country %u%s", preset_key(preset), target, acc);
+            return ok ? 1 : 0;
+        }
+        G.post(c, 0);
+        snprintf(msg, cap, "[preset %.60s] proposal sent to country %u (the other side decides)%s", preset_key(preset), target, acc);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snprintf(msg, cap, "exception while building the subjugation proposal");
+        return -1;
+    }
+}
+
+// Read-only: the presets the screen would offer us as overlord of `target`, comma separated. -1 = exception
+int subject_presets_raw(uint32_t target, uint32_t player, char* buf, size_t cap) {
+    __try {
+        auto* db = static_cast<uint8_t*>(*G.agreement_preset_db);
+        if (!db || !table_lookup(G.country_tbl, target, 0x20)) return 0;
+        int n = *reinterpret_cast<int*>(db + 0x64), found = 0;
+        auto** arr = *reinterpret_cast<uint8_t***>(db + 0x58);
+        if (!arr || n <= 0 || n > 1000) return 0;
+        size_t used = 0;
+        for (int i = 0; i < n; ++i) {
+            if (!preset_usable(arr[i], target, player)) continue;
+            int w = snprintf(buf + used, cap - used, "%s%.60s", found ? "," : "", preset_key(arr[i]));
+            if (w < 0 || static_cast<size_t>(w) >= cap - used) break;
+            used += w;
+            ++found;
+        }
+        return found;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
 }
@@ -1616,6 +1723,23 @@ bool init(void* alloc, void* post) {
         G.resolution_db = reinterpret_cast<void**>(scan::rel32(p + kRdGlobal));
     if (uint8_t* p = find_first("FedLawDb", kFedLawDb, &hits); p && hits == 1)
         G.fed_law_db = reinterpret_cast<void**>(scan::rel32(p + kFlGlobal));
+    {
+        uint8_t* fn = find_first("PresetDefault", kPresetDefault, &hits);
+        if (hits != 1) fn = nullptr;
+        uint8_t* use = find_first("PresetDefaultUse", kPresetDefaultUse, &hits);
+        if (hits != 1) use = nullptr;
+        uint8_t* asg = find_first("AgreementTermsAssign", kAgreementTermsAssign, &hits);
+        if (hits != 1) asg = nullptr;
+        // the subjugation screen's own call must land on the function found on its own
+        bool same = fn && use && scan::rel32(use + kPuCall) == fn;
+        if (same && asg) {
+            G.preset_default = reinterpret_cast<uint8_t*(__fastcall*)(void*, uint32_t, uint32_t)>(fn);
+            G.preset_potential = reinterpret_cast<bool(__fastcall*)(void*, uint32_t, uint32_t)>(scan::rel32(fn + kPdPotential));
+            G.agreement_preset_db = reinterpret_cast<void**>(scan::rel32(use + kPuDb));
+            G.terms_assign = reinterpret_cast<void(__fastcall*)(void*, const void*)>(asg);
+        }
+        bridge::log::write("subject agreement presets: %s", same && asg ? "ok" : "REJECTED (missing, or the two sites disagree)");
+    }
     if (uint8_t* p = find_first("SpeciesRightsUi", kSpeciesRightsUi, &hits); p && hits == 1) {
         G.rights_default_module = reinterpret_cast<void**>(scan::rel32(p + kSrDefaultModule));
         // kSrGetSettings (sub_8d8ea0) only gives the category default; the per-species lookup is the third call (kSrGetSpecies)
@@ -2163,6 +2287,31 @@ bool propose(const std::string& action, uint32_t target, uint32_t player, bool d
     if (!dry) bridge::log::write("propose %s (0x%x) -> country %u rc=%d %s", action.c_str(), id, target, rc, msg);
     out = msg;
     return rc == 1;
+}
+
+bool subjugate(const std::string& preset, uint32_t target, uint32_t player, bool dry, std::string& out) {
+    if (!(G.post && G.alloc && G.action_factory && G.country_tbl && G.diplo_cmd_vtbl && G.preset_default && G.terms_assign)) {
+        out = "subject agreement proposals not available (signature missing)";
+        return false;
+    }
+    int id = action_id("action_demand_subjugation");
+    if (id < 0) { out = "action_demand_subjugation not found"; return false; }
+    char msg[4000];
+    uint64_t before = commands::enqueue_count();
+    int rc = subjugate_raw(id, preset.data(), preset.size(), target, player, dry, msg, sizeof msg);
+    if (rc == 1 && !dry && !posted(before, G.diplo_cmd_vtbl)) { snprintf(msg, sizeof msg, "posted but the game did not enqueue it"); rc = 0; }
+    if (!dry) bridge::log::write("subjugate (0x%x) preset '%s' -> country %u rc=%d %.600s", id, preset.c_str(), target, rc, msg);
+    out = msg;
+    return rc == 1;
+}
+
+bool subject_presets(uint32_t target, uint32_t player, std::string& out) {
+    if (!(G.preset_potential && G.agreement_preset_db && G.country_tbl)) { out = "agreement presets not available (signature missing)"; return false; }
+    char buf[2000] = "";
+    int n = subject_presets_raw(target, player, buf, sizeof buf);
+    if (n < 0) { out = "exception while reading the agreement presets"; return false; }
+    out = buf;
+    return true;
 }
 
 bool federation_law(const std::string& key, uint32_t leader, bool dry, std::string& out) {

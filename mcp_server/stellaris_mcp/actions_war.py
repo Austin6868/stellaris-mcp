@@ -17,7 +17,10 @@ from .actions_core import our_held_systems as _our_held_systems
 _DIPLO_BLOCK = {'action_declare_war', 'action_start_proxy_war', 'action_offer_trade_deal', 'action_cancel_trade_deal',
                 'action_negotiate_existing_agreement', 'action_improve_relation', 'action_harm_relation',
                 'action_build_spy_network', 'action_manage_spy_network', 'action_offer_peace_diplomacy_view',
-                'action_make_claims_diplomacy_view', 'action_accept_trade_deal_vote', 'action_demand_subjugation'}
+                'action_make_claims_diplomacy_view', 'action_accept_trade_deal_vote',
+                # needs an agreement preset: propose_subjugation (always us over them); the opposite direction, asking to
+                # become THEIR subject, is never sent by any tool
+                'action_demand_subjugation', 'action_ask_to_become_subjugated'}
 
 
 def _diplo_keys() -> list[str]:
@@ -372,6 +375,14 @@ def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict
             if why:
                 row['likely_reason'] = why
             no.append(row)
+    sub = _subjugation_request(ctx, cid, '', True)  # its own op: the proposal carries an agreement preset
+    row = {'action': 'propose_subjugation', 'preset': sub.get('preset')}
+    if sub.get('ai_acceptance'):
+        row['ai_acceptance'] = sub['ai_acceptance']
+    if sub['ok']:
+        ok.append(row)
+    else:
+        no.append({**row, 'why_not': sub['output'].replace('game rejected the proposal: ', '')})
     # "Requires Positive Relations OR 20 Trust"（common/diplomatic_actions/00_actions.txt 的 requires_20_trust_or_good）：
     # opinion_level { who = from level >= good }（OPINION_GOOD = 300，defines）或 from 对我方 trust >= 20。
     # 用于防御条约 / 商业协定 / 研究协议 / 移民 / 中转站条约 / 联邦准成员。另一条独立要求：有使馆 或 外交网络传统。
@@ -394,7 +405,67 @@ def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict
 
 
 _DIPLO_INTEREST = {'action_form_defensive_pact', 'action_form_research_agreement', 'action_form_commercial_pact',
-                   'action_form_non_aggression_pact', 'action_embassy', 'action_guarantee_independence', 'action_form_migration_pact'}
+                   'action_form_non_aggression_pact', 'action_embassy', 'action_guarantee_independence', 'action_form_migration_pact',
+                   'propose_subjugation'}
+
+
+def _agreement_presets() -> dict[str, dict]:
+    """common/agreement_presets: key -> its terms {term: value} (discrete terms and resource shares; resource shares are
+    fractions paid by the subject, negative = paid by the overlord)."""
+    from . import config
+    from .clausewitz import parse_script
+    out = {}
+    for f in sorted((config.GAME_DIR / 'common' / 'agreement_presets').glob('*.txt')):
+        try:
+            d = parse_script(f.read_bytes())
+        except Exception:  # noqa: BLE001
+            continue
+        for k, v in (d.items() if isinstance(d, dict) else ()):
+            td = v.get('term_data') if isinstance(v, dict) else None
+            if isinstance(td, dict):
+                out[k] = {str(t['key']): t.get('value') for part in ('discrete_terms', 'resource_terms')
+                          for t in _as_list_any(td.get(part)) if isinstance(t, dict) and 'key' in t}
+    return out
+
+
+def _subjugation_request(ctx, cid: str, preset: str, dry_run: bool) -> dict:
+    """The native op: we are always the overlord (the core reads the direction back from the game's object and refuses otherwise)."""
+    import re
+    r = ctx.pipe().request('subjugate', target_country=int(cid), preset=preset, dry_run=dry_run)
+    msg, acc = _split_acceptance(r.get('output') or r.get('error') or '')
+    out = {'ok': bool(r.get('game_ok')), 'output': msg, 'dry_run': dry_run}
+    m = re.match(r'\[preset (\w+)\] ', msg)
+    if m:
+        out['preset'], out['output'] = m.group(1), msg[m.end():]
+    if acc:
+        out['ai_acceptance'] = acc
+    return out
+
+
+@action('propose_subjugation', '【会改动游戏】要求对方成为【我方】的附庸（外交界面"要求臣服"）：我方永远是宗主，绝不会反过来。'
+        '先 dry_run：返回游戏拒绝原话、对方 AI 接受度和构成、协议条款、可选的协议类型。对方决定接不接受',
+        params={'country_id': '对方国家 ID', 'preset': '协议类型键（offered_presets 里的），默认用界面的默认类型',
+                'dry_run': '只校验，默认 false'})
+def _propose_subjugation(ctx, country_id, preset: str = '', dry_run: bool = False) -> dict:
+    s = ctx.snapshot(300)
+    cid = str(int(country_id))
+    if cid not in s.known_country_ids():
+        raise ValueError(f'国家 {cid} 还没接触过（战争迷雾）')
+    offered = ctx.pipe().request('subject_presets', target_country=int(cid))
+    out = _subjugation_request(ctx, cid, str(preset or ''), bool(dry_run))
+    if offered.get('game_ok'):
+        out['offered_presets'] = [x for x in (offered.get('output') or '').split(',') if x]
+    terms = _agreement_presets().get(out.get('preset') or '')
+    if terms is not None:
+        out['terms'] = terms
+        out['terms_note'] = 'from the preset file; resource_subsidies = share the subject pays us, negative = we pay them'
+    if not out['ok'] and _NO_TEXT in out['output']:
+        why = _blank_refusal_reason(s, 'action_demand_subjugation', cid, _diplo_independence())
+        if why:
+            out['likely_reason'] = why
+    if out['ok'] and not dry_run:
+        out['unconfirmed_hint'] = 'the proposal was sent: they become our subject only if they accept it; get_diplomacy shows it then'
+    return out
 
 
 @action('propose_diplomacy', '【会改动游戏】向已接触国家发外交提案 / 行动——和外交界面点按钮一样（游戏校验，对方 AI 决定是否接受）。'
@@ -407,7 +478,8 @@ def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> d
     if cid not in s.known_country_ids():
         raise ValueError(f'国家 {cid} 还没接触过（战争迷雾）')
     if action in _DIPLO_BLOCK:
-        raise ValueError(f'{action} 不走这里（宣战用 declare_war；贸易协定要条款、使节类用 assign_envoy）')
+        raise ValueError(f'{action} 不走这里（宣战用 declare_war；贸易协定要条款、使节类用 assign_envoy；'
+                         '要对方成为我方附庸用 propose_subjugation；请求成为对方附庸不提供）')
     r = ctx.pipe().request('diplo_propose', action=str(action), target_country=int(cid), dry_run=bool(dry_run))
     msg, acc = _split_acceptance(r.get('output') or r.get('error') or '')
     out = {'ok': bool(r.get('game_ok')), 'output': msg, 'dry_run': bool(dry_run)}

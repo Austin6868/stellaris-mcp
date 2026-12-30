@@ -1161,7 +1161,7 @@ create_starbase / set_surveyed 这类不扣资源的作弊效果）。群星为�
   `_facts.fleet_templates` 带 upgrade（设计>升级 ID x 艘数）。
 - **外交行动虚表补全（2026-12-02，大臣 2253.01 报 Quvarian 发来未知提案 vtbl 0x25a7260）**：每个行动类虚表槽 0x70 是"lea rax, ACTION_XXX; ret"的名字函数——
   扫 .rdata 里指向这些函数的指针（虚表 = 指针地址 − 0x70）得到全 exe 68 个行动虚表。原表（工厂 sub_acb620 扫出）57 个全部一致，
-  新增 11 个附庸 / 宗主类（工厂里没有，各有构造函数），其中 0x25a7260 = action_demand_subjugation（构造 sub_c23a40，编号 0x2eb1 = 注册表
+  新增 11 个附庸 / 宗主类（当时记为"工厂里没有"；2026-12-30 更正：工厂 0xad1a40 支持附庸协议类，见文末），其中 0x25a7260 = action_demand_subjugation（构造 sub_c23a40，编号 0x2eb1（2026-12-30 查附庸协议提案类时读到的编号是 0x2eb2，见文末）= 注册表
   "action_demand_subjugation"）：对方要求我方臣服。
 - **地形改造命令（2026-12-02，录制 + 静态）**：命令 0x256fa68（0x30：+0x20 星球 ID、+0x24 改造链接 ID、+0x28 国家），界面 sub_134b1b0；校验槽 0x40
   sub_780e30(cmd, 原因)；执行 sub_780c80。链接 ID = common/terraform 全部 terraform_link 按文件名顺序的序号（`_terraform_links()` 的下标）。
@@ -4258,3 +4258,15 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - `_route_threats` judged every fleet singly (13 small herds passed); it now sums per system (`_hostile_by_system`), and
   `beatable_monsters` skips a target whose visible company is too strong for our strongest fleet (`not alone`).
 - Checked offline on the four autosaves: silent 2290.07.01, `unseen` 2291.01.01 and 2291.07.01, `outnumbered` 2292.01.01.
+
+## 2026-12-30 Subject agreement proposal (propose_subjugation) - static only, not yet run in the game
+- Diplomatic action id 0x2eb2, vtable 0x25bc6c0, object size 0x1e8. The factory 0xad1a40 does build it (the 2026-12-02
+  entry said the subject classes were not in the factory).
+- Slot 0x70 = name function. Slot 0x38 (action, sender, recipient) sets the sides: overlord id at +0x70, subject id at
+  +0x74 when +0x50 == 0. Loyalty values at +0x1e0 / +0x1d8.
+- Terms at +0xc0, assigned with 0x88efd0 from the preset's terms (preset +0x80). Default preset 0x5d72e0(db, subject,
+  overlord), preset potential 0x5d7460. Preset fields: +0x20 key, +0x71 null preset, +0x231 hidden.
+- Script side: base acceptance -50, both sides at peace, the recipient does not have to be independent.
+- Pipe ops `subjugate` {target_country, preset?, dry_run?} and `subject_presets` {target_country}. The native guard refuses
+  unless we end up as the overlord; the Python layer also blocks `action_ask_to_become_subjugated` in propose_diplomacy,
+  so no tool can offer us as somebody's subject.

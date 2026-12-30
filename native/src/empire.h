@@ -78,6 +78,10 @@ bool diplo_answer(uint64_t key, bool accept, bool dry_run, std::string& out);
 bool propose(const std::string& action, uint32_t target_country, uint32_t player, bool dry_run, std::string& out);
 // Federation law proposal (action_vote_for_federation_law): key = common/federation_laws entry, leader = federation leader country id
 bool federation_law(const std::string& key, uint32_t leader_country, bool dry_run, std::string& out);
+// Demand that target becomes OUR subject (action_demand_subjugation); preset = common/agreement_presets key, "" = the game's default
+bool subjugate(const std::string& preset, uint32_t target_country, uint32_t player, bool dry_run, std::string& out);
+// Read-only: comma-separated agreement presets the screen offers us as overlord of target
+bool subject_presets(uint32_t target_country, uint32_t player, std::string& out);
 
 // 只读：本国正在进行的战争数，失败 -1
 int war_count_raw();

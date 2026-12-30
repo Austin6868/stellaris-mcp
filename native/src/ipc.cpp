@@ -460,6 +460,22 @@ std::string handle(const std::string& line) {
         auto r = mainthread::run_task([=](std::string& out) { return empire::federation_law(law, L, dry, out); }, 15000);
         return task_response(id, r);
     }
+    if (op->second.str == "subjugate" || op->second.str == "subject_presets") {
+        bool ht = false;
+        double tgt = num(req, "target_country", -1, &ht);
+        if (!ht || tgt < 0) return error_response(id, "this operation needs target_country");
+        uint32_t T = static_cast<uint32_t>(tgt), player = actions::player_country_id();
+        if (op->second.str == "subject_presets") {
+            auto r = mainthread::run_task([=](std::string& out) { return empire::subject_presets(T, player, out); }, 15000);
+            return task_response(id, r);
+        }
+        auto p = req.find("preset");
+        std::string preset = p != req.end() && p->second.kind == json::Value::String ? p->second.str : "";
+        auto d = req.find("dry_run");
+        bool dry = d != req.end() && d->second.kind == json::Value::Bool && d->second.b;
+        auto r = mainthread::run_task([=](std::string& out) { return empire::subjugate(preset, T, player, dry, out); }, 15000);
+        return task_response(id, r);
+    }
     if (op->second.str == "offer_peace") {
         bool ht = false;
         double tgt = num(req, "target_country", -1, &ht);

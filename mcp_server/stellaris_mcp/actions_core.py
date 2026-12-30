@@ -412,7 +412,7 @@ _FACT_GROUPS_BY_ACTION = {
                                 'land_armies', 'build_station', 'queue_stations', 'survey_system', 'outpost', 'automate_fleet', 'automate_science_ship',
                                 'upgrade_fleet', 'emergency_retreat', 'disband_fleet', 'disband_ship', 'embark_armies',
                                 'research_project', 'research_anomaly', 'excavate_site', 'build_megastructure', 'build_habitat', 'build_observation_post')},
-    **{a: ('queue',) for a in ('build', 'build_zone', 'upgrade_building', 'starbase_build', 'recruit_army', 'reinforce_fleets',
+    **{a: ('queue',) for a in ('build', 'build_zone', 'upgrade_building', 'clear_blocker', 'starbase_build', 'recruit_army', 'reinforce_fleets',
                                'build_defense_platform', 'colonize', 'upgrade_defense_platforms', 'terraform')},
     **{a: ('leaders',) for a in ('recruit_leader', 'assign_leader', 'dismiss_leader', 'assign_envoy', 'assign_council',
                                  'support_candidate')},
@@ -461,7 +461,7 @@ def _facts(s, groups=None) -> dict:
         for k, v in it.items():
             if k.startswith('buildable_') and isinstance(v, dict):
                 what = next((str(v[x]) for x in ('building', 'district', 'zone', 'starbase_module', 'starbase_building', 'army',
-                                                 'army_type', 'ship_design', 'design', 'level') if v.get(x) is not None), '')
+                                                 'army_type', 'ship_design', 'design', 'deposit', 'level') if v.get(x) is not None), '')
                 where = next((str(v[x]) for x in ('planet', 'starbase', 'colony') if v.get(x) is not None), '')
                 q[f'{k}:{what}@{where}'] += 1
     if g('queue'):

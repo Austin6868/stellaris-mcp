@@ -4325,3 +4325,13 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - `actions_core.fleet_system_id(f)` returns the system or None; all visible sets use it. A fleet of ours on a lane gives no sight of
   the system it is heading for in these two tools. `fleet_positions` names such fleets under `our_fleets_in_no_system`.
 - Tests: tests/unit/test_fleets_in_no_system.py and a static check in test_static_pitfalls.py.
+
+## 2026-12-30: clearing a planet blocker (static on 4.6.2, the order itself not seen live yet)
+- The planet view queues a CAddBuildableToQueueCommand on the planet's own queue. Buildable 0x18 bytes: +0 vtable (`kClearBlockerBuildable`),
+  +8 u32 deposit ID, +0xc u32 colony ID. In the save: `construction.item_mgr.items.<id>.buildable_clear_deposit_blocker {deposit, planet}`.
+- What the shared validator (sub_bdc7e0) does, for every buildable: buildable slot 0x90, queue and country valid, the stockpile check
+  (country+0x2f40, vfunc 0xb8), then sub_89e140: queue disabled (`QUEUE_DISABLED`), else the buildable's slot 0x60 with the reason text.
+- For a blocker, slot 0x60 is sub_4d2450: owner, `can_be_cleared_potential`, `can_be_cleared`, bombardment, already being cleared. So the
+  conditions in the files (ranger lodge, civics, origins) are checked by the game. A check of `prerequisites` was not found: Python refuses.
+- The view also refuses a planet under colonization before it makes the command; `clear_blocker` does the same (`colonizing_species`).
+- Blockers = deposits whose category has `blocker = yes` (134; 5 with can_be_cleared always = no). Test: tests/unit/test_clear_blocker.py.

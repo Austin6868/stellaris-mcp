@@ -30,6 +30,8 @@ bool habitability(uint32_t planet_id, uint32_t species_id, uint32_t player, int6
 
 // 建筑升级：把星球上 building_id 这座建筑升级成 key（如 building_colony_shelter → building_capital）
 bool upgrade_building(uint32_t planet_id, uint32_t building_id, const std::string& key, uint32_t player, bool dry_run, std::string& out);
+// Clear a planet blocker (deposit_id = the blocker's ID in the save's deposit section): queued in the planet's build queue
+bool clear_blocker(uint32_t planet_id, uint32_t deposit_id, uint32_t player, bool dry_run, std::string& out);
 // 区域（区划专精）：在 district_id 的区域槽 slot_id 上建区域 key（zone_factory 等），进星球建造队列
 bool build_zone(uint32_t planet_id, uint32_t district_id, uint32_t slot_id, const std::string& zone_type, uint32_t player, bool dry_run,
                 std::string& out);

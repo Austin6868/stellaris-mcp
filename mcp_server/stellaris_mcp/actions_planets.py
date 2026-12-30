@@ -549,6 +549,112 @@ def _upgrade_building(ctx, planet_id, building_id, to: str, dry_run: bool = Fals
     return out
 
 
+def _planet_blockers(s, pid: str) -> list[dict]:
+    """The blockers on one of our colonies: [{deposit_id, type, def}] (def = the _deposit_defs row)."""
+    dep = s._section('deposit') or {}
+    defs = actions_expansion._deposit_defs()
+    out = []
+    for d in _as_list_any((s._section('planets')['planet'].get(pid) or {}).get('deposits')):
+        t = (dep.get(str(d)) or {}).get('type')
+        if (defs.get(t) or {}).get('blocker'):
+            out.append({'deposit_id': int(d), 'type': t, 'def': defs[t]})
+    return out
+
+
+def _queued_blockers(s) -> set[int]:
+    """Deposit ids whose clearing is already in a construction queue
+    (construction.item_mgr.items.<id>.buildable_clear_deposit_blocker {deposit, planet})."""
+    out = set()
+    for it in (((s._section('construction') or {}).get('item_mgr') or {}).get('items') or {}).values():
+        b = it.get('buildable_clear_deposit_blocker') if isinstance(it, dict) else None
+        if isinstance(b, dict) and b.get('deposit') is not None:
+            out.add(int(b['deposit']))
+    return out
+
+
+def _own_colony(s, planet_id) -> tuple[str, dict]:
+    """(planet id, colony) of one of our colonies; ValueError for anything else."""
+    pid = str(int(planet_id))
+    p = s._section('planets')['planet'].get(pid)
+    if not isinstance(p, dict) or str(p.get('owner')) != str(s.player_country_id()) or p.get('colony') is None:
+        raise ValueError(f'planet {pid} is not one of our colonies (blockers can only be cleared on our own colonies)')
+    return pid, s._section('colony').get(str(p['colony'])) or {}
+
+
+@action('list_blockers', 'Blockers on our colonies (read-only; what the planet view shows as blocked features): deposit_id, base days, cost, '
+        'districts they block, the clearing technology and whether we have it, already queued or not, and the game\'s own yes / no',
+        params={'planet_id': 'one of our colonies (left out = all of them)'})
+def _list_blockers(ctx, planet_id=None) -> dict:
+    from .actions_government import _CountryTriggers
+    from .localisation import table
+    s = ctx.snapshot(60)
+    me = str(s.player_country_id())
+    P = s._section('planets')['planet']
+    if planet_id is not None:
+        pids = [_own_colony(s, planet_id)[0]]
+    else:
+        pids = [k for k, v in P.items() if isinstance(v, dict) and str(v.get('owner')) == me and v.get('colony') is not None]
+    loc, techs, queued, pipe = table(), _CountryTriggers(s).techs, _queued_blockers(s), ctx.pipe()
+    planets = []
+    for pid in pids:
+        found = _planet_blockers(s, pid)
+        if not found:
+            continue
+        settling = 'colonizing_species' in (s._section('colony').get(str(P[pid]['colony'])) or {})
+        rows = []
+        for b in found:
+            d = b['def']
+            missing = [x for x in d['prerequisites'] if x not in techs]
+            row = {'deposit_id': b['deposit_id'], 'type': b['type'], 'name': loc.get(b['type']), 'base_days': d['days'],
+                   'base_cost': d['cost'], 'districts_blocked': int(-d['planet_modifier'].get('planet_max_districts_add', 0)),
+                   'clearing_tech': d['prerequisites'], 'missing_tech': missing}
+            other = {k: v for k, v in d['planet_modifier'].items() if k != 'planet_max_districts_add'}
+            if other:
+                row['other_effects_while_present'] = other
+            if b['deposit_id'] in queued:
+                row.update(ok=False, status='queued')
+            elif settling:
+                row.update(ok=False, status='planet_under_colonization')
+            elif d['never_clearable']:
+                row.update(ok=False, status='cannot_be_cleared')
+            elif missing:
+                row.update(ok=False, status='locked_by_tech')
+            else:
+                r = pipe.request('clear_blocker', planet_id=int(pid), deposit_id=b['deposit_id'], dry_run=True)
+                row.update(ok=bool(r.get('game_ok')), status='can_clear' if r.get('game_ok') else 'refused', detail=r.get('output'))
+            rows.append(row)
+        planets.append({'planet_id': int(pid), 'planet': _planet_label(P[pid]), 'blockers': rows})
+    return {'planets': planets, 'colonies_checked': len(pids),
+            'note': 'Clear one: run_action clear_blocker {planet_id, deposit_id, dry_run}. base_days / base_cost come from the game files, '
+                    'before our modifiers; detail has the cost the game would charge now.'}
+
+
+@action('clear_blocker', '【会改动游戏】Clear a blocker on one of our colonies - the same as clicking it in the planet view (the game checks it, '
+        'charges the cost and puts it in the planet\'s construction queue)',
+        params={'planet_id': 'one of our colonies', 'deposit_id': 'from list_blockers', 'dry_run': 'only check, default false'})
+def _clear_blocker(ctx, planet_id, deposit_id, dry_run: bool = False) -> dict:
+    from .actions_government import _CountryTriggers
+    s = ctx.snapshot(60)
+    pid, col = _own_colony(s, planet_id)
+    did = int(deposit_id)
+    # The game's command check is looser than the planet view, so what the view would not offer is refused here.
+    b = next((x for x in _planet_blockers(s, pid) if x['deposit_id'] == did), None)
+    if b is None:
+        raise ValueError(f'deposit {did} is not a blocker on planet {pid}; see list_blockers {{planet_id: {pid}}}')
+    if did in _queued_blockers(s):
+        raise ValueError(f'clearing deposit {did} is already in the construction queue')
+    if 'colonizing_species' in col:
+        raise ValueError(f'planet {pid} is still under colonization: blockers can be cleared once the colony is established')
+    if b['def']['never_clearable']:
+        raise ValueError(f"{b['type']} cannot be cleared (can_be_cleared = no in the game files)")
+    missing = [x for x in b['def']['prerequisites'] if x not in _CountryTriggers(s).techs]
+    if missing:
+        raise ValueError(f"clearing {b['type']} needs a technology we do not have: {', '.join(missing)}")
+    r = ctx.pipe().request('clear_blocker', planet_id=int(pid), deposit_id=did, dry_run=bool(dry_run))
+    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'type': b['type'],
+            'base_days': b['def']['days']}
+
+
 @action('list_zone_slots', '某颗我方星球的区划和区域槽（只读）：每个区划有哪些槽、槽里建了什么区域（zone，界面叫"专精"），'
         '空槽现在能建哪些区域（游戏逐个校验，带花费）；一个都不能建时 why_empty = 游戏给的最常见的三条拒绝原因。4.x 的工厂 / 铸造厂等建筑要建在对应区域里：先 build_zone，再在那个区划 build 建筑',
         params={'planet_id': '我方星球 ID'})

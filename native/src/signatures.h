@@ -484,6 +484,13 @@ inline constexpr int kSbuFn = 20;
 //   +0x18 现有建筑 ID（存档 buildings 段的键）。队列 = 星球建造队列。首府 2 级（has_upgraded_capital）才解锁城市区划第 2 个区域槽。
 inline constexpr const char* kUpgradeBuildable = "8B 45 08 89 44 24 38 48 8D 05 ?? ?? ?? ?? EB";
 inline constexpr int kUpgradeBuildableVtbl = 10;
+// Clear a planet blocker (2026-12-30, static: planet view click sub_1341dc0 -> sub_d01060 builds the command). Again a
+//   CAddBuildableToQueueCommand; buildable 0x18 bytes: +0 vtable (rva 0x2585830 on 4.6.2), +8 u32 deposit ID, +0xc u32 colony ID.
+//   Queue = the planet's own queue. The command's validator ends in the buildable's can-build slot (+0x60 -> sub_4d2450), which checks
+//   ownership, can_be_cleared(_potential), bombardment and "already queued"; a prerequisites check was not found (Python refuses that).
+//   The UI itself refuses a planet under colonization before it builds the command (done in the Python layer).
+inline constexpr const char* kClearBlockerBuildable = "48 8D 0D ?? ?? ?? ?? 8B 56 08 89 50 08 8B 56 0C 48 8B 74 24 40 89 50 0C 33 D2 48 89 08";
+inline constexpr int kClearBlockerBuildableVtbl = 3;
 // 区域 / 区划专精（zone，2026-11-30 录制：经大臣请求，在 Iflore II 城市区划空槽建 Civilian Industry = zone_factory）：
 //   也是 CAddBuildableToQueueCommand（0x25a2038）。可建造项 0x20 字节：+0 虚表 0x2570878、+8 区域类型（区域库 0x333e840，148 项）、
 //   +0x10 殖民地 ID、+0x14 区划 ID、+0x18 区域槽 ID（存档 districts.zone_slots；槽类型 slot_city_01 等）。命令 +0x2c = 星球建造队列

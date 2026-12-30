@@ -1269,13 +1269,29 @@ _RES_WEIGHT = {'energy': 1, 'minerals': 1, 'food': 1, 'trade': 1, 'physics_resea
 
 
 def _deposit_defs() -> dict:
-    """common/deposits：{键: {produces, station, category, is_for_colonizable}}"""
+    """common/deposits: {key: {produces, station, category, is_for_colonizable}}, and for a planet blocker (category with
+    blocker = yes in common/deposit_categories) also {blocker, days, cost, prerequisites, planet_modifier, never_clearable}:
+    days / cost are the values of the definition, before the empire's modifiers; prerequisites = the clearing technology."""
     if _DEPOSIT_DEFS:
         return _DEPOSIT_DEFS
     import re
     from . import config
     from .clausewitz import parse_script
     num = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
+    blocker_cats = set()
+    for f in sorted((config.GAME_DIR / 'common' / 'deposit_categories').glob('*.txt')):
+        cats = parse_script(f.read_bytes())
+        blocker_cats |= {k for k, v in cats.items() if isinstance(v, dict) and v.get('blocker') == 'yes'}
+
+    def numbers(blk, local) -> dict:
+        out = {}
+        for rk, rv in (blk.items() if isinstance(blk, dict) else ()):
+            try:
+                out[rk] = float(local.get(rv, rv) if isinstance(rv, str) else rv)
+            except (TypeError, ValueError):
+                pass
+        return out
+
     for f in sorted((config.GAME_DIR / 'common' / 'deposits').glob('*.txt')):
         raw = f.read_bytes()
         local = dict(num.findall(raw.decode('utf-8-sig', errors='ignore')))
@@ -1299,6 +1315,18 @@ def _deposit_defs() -> dict:
                             pass
             _DEPOSIT_DEFS[k] = {'produces': prod or None, 'station': v.get('station'), 'category': v.get('category') or res.get('category'),
                                 'is_for_colonizable': v.get('is_for_colonizable') == 'yes'}
+            if v.get('category') not in blocker_cats:
+                continue
+            cost: dict = {}
+            for blk in _as_list_any(res.get('cost')):
+                if isinstance(blk, dict) and 'trigger' not in blk:
+                    cost.update(numbers(blk, local))
+            can = v.get('can_be_cleared')
+            _DEPOSIT_DEFS[k].update(
+                blocker=True, days=numbers({'time': v.get('time')}, local).get('time'), cost=cost,
+                prerequisites=[str(x) for x in _as_list_any(v.get('prerequisites'))],
+                planet_modifier=numbers(v.get('planet_modifier'), local),
+                never_clearable=isinstance(can, dict) and can.get('always') == 'no')
     return _DEPOSIT_DEFS
 
 

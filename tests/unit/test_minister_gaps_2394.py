@@ -107,7 +107,7 @@ def _moving_snap(moving: bool):
     return s
 
 
-def test_shipyard_days_fall_back_to_the_last_measurement():
+def test_shipyard_days_are_given_when_no_fleet_is_moving():
     from stellaris_mcp import actions_design
 
     class Ctx:
@@ -123,4 +123,4 @@ def test_shipyard_days_fall_back_to_the_last_measurement():
     assert set(yards) == {'Home', 'Saphiban'}  # Brius has no shipyard; our occupied Saphiban stays listed
     assert yards['Saphiban']['occupied'] is True and r['nearest']['7']['system'] == 'Home'
     route = yards['Saphiban']['routes']['7']
-    assert route['days_est'] is not None and 'measured on' in route['days_basis']
+    assert route['days_est'] is not None and 'usual rate of the class' in route['days_basis']  # a 2-jump trip is not stored

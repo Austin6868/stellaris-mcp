@@ -113,8 +113,8 @@ def test_enemy_targets_gives_jumps_and_days_per_fleet(vision):
     r = actions_war._enemy_targets(_Ctx(_snap(_OUR_FLEETS, owned=['7', '8'])), compact=False)
     brius, dimm = r['targets']
     assert brius['routes']['7']['jumps'] == 2 and brius['routes']['7']['length'] == 100
-    assert brius['routes']['7']['days_est'] == pytest.approx(50)        # median rate 0.5 x 100
-    assert dimm['routes']['8']['jumps'] == 3 and dimm['routes']['8']['days_est'] == pytest.approx(75)
+    assert brius['routes']['7']['days_est'] == 168        # warships' usual rate 1.68 x 100; fleet 8's short trip is no sample
+    assert dimm['routes']['8']['jumps'] == 3 and dimm['routes']['8']['days_est'] == 252
     assert brius['min_jumps'] == 2 and dimm['min_jumps'] == 3
 
 
@@ -137,7 +137,7 @@ def test_enemy_targets_compact_names_only_the_nearest_fleet(vision):
     brius, dimm = r['targets']
     assert 'routes' not in brius
     assert brius['nearest_fleet']['fleet_id'] == 7 and brius['nearest_fleet']['jumps'] == 2
-    assert brius['nearest_fleet']['days_est'] == pytest.approx(50)
+    assert brius['nearest_fleet']['days_est'] == 168
     assert dimm['nearest_fleet']['jumps'] == 3
 
 

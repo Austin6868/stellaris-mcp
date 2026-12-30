@@ -44,7 +44,7 @@ def test_enemy_targets_never_explored_outpost_stays_unknown(vision, monkeypatch)
 def _store_calibration(rate):
     f = actions_design._calibration_path()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({'date': '2408.11.14', 'days_per_length_median': rate, 'n': 2}), encoding='utf-8')
+    f.write_text(json.dumps({'classes': {'shipclass_military': {'date': '2399.11.14', 'rate': rate, 'n': 2}}}), encoding='utf-8')
 
 
 def _idle_snap(extra=None):
@@ -55,16 +55,16 @@ def _idle_snap(extra=None):
 def test_stored_implausible_calibration_is_ignored():
     _store_calibration(65.8)
     tc = actions_design.travel_calibration(_idle_snap())
-    assert tc['cal'] is None
+    assert tc['cal'] == {}
     row = actions_design.route_estimate(_idle_snap(), '7', ['1', '2', '3'], tc)
-    assert row['days_est'] is None and 'move_fleet gives the game ETA' in row['days_basis']
+    assert row['days_est'] == 168 and 'usual rate of the class' in row['days_basis']
 
 
 def test_stored_plausible_calibration_is_used():
-    _store_calibration(1.7)
+    _store_calibration(2.2)
     tc = actions_design.travel_calibration(_idle_snap())
     row = actions_design.route_estimate(_idle_snap(), '7', ['1', '2', '3'], tc)
-    assert row['days_est'] == pytest.approx(170)
+    assert row['days_est'] == 220 and '2399.11.14' in row['days_basis']
 
 
 def _moving(target, nodes, date):
@@ -80,8 +80,7 @@ def test_partial_path_and_implausible_rate_are_no_samples():
     assert tc['rates'] == {} and tc['stalled'] == {}
     assert 'stops short' in tc['skipped']['9'] and tc['skipped']['11'].startswith('implausible')
     row = actions_design.route_estimate(s, '7', ['1', '2', '3'], tc)
-    assert row['days_est'] is None and 'fleet 9 stored path stops short' in row['days_basis']
-    assert 'fleet 11 implausible' in row['days_basis']
+    assert row['days_est'] == 168 and 'usual rate of the class' in row['days_basis']
 
 
 def test_healthy_journey_still_calibrates():

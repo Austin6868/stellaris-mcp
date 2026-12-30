@@ -148,7 +148,7 @@ def test_registered_as_write_action():
 
 def test_colonize_default_picks_the_yard_that_finishes_first(monkeypatch):
     monkeypatch.setattr(actions_expansion, '_colonizer_designs', lambda s: [77])
-    ctx = _Ctx()
+    ctx = _Ctx(_Snap(lanes=_lanes(('1', '2', 1), ('1', '3', 1))))           # equal, very short flights
     out = actions_expansion._colonize(ctx, planet_id=6260, dry_run=True)
     # Sol: next slot free in 620 days -> 980; Saphiban 28 and Twaxdar 4 are empty -> 360, the lower id wins the tie
     assert out['starbase_id'] == 4 and out['ship_ready_in_days'] == 360 and 'warning' not in out

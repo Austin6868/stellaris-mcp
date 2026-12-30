@@ -216,76 +216,80 @@ def _calibration_path():
     return Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()) / 'stellaris_mcp' / 'fleet_speed_calibration.json'
 
 
-def _fleet_speed(s, fid) -> float | None:
-    """Slowest ship's speed in the save (the fleet moves at it); None when the save gives none."""
-    SH = s._section('ships') or {}
-    sp = [_f_float((SH.get(str(x)) or {}).get('speed')) for x in _as_list_any(((s._section('fleet') or {}).get(str(fid)) or {}).get('ships'))]
-    sp = [v for v in sp if v > 0]
-    return min(sp) if sp else None
+# Days per lane length unit by ship class: medians of our journeys of 6+ jumps in 60 autosaves of campaign 10 up to 2302
+# (samples: colonizer 5, constructor 2, military 2, science 9, transport 3). Used until a class has a measurement of its own.
+CLASS_DAYS_PER_LENGTH = {'shipclass_colonizer': 3.11, 'shipclass_constructor': 2.39, 'shipclass_military': 1.68,
+                         'shipclass_science_ship': 1.84, 'shipclass_transport': 1.75}
+# Minister 2301.05: a constructor's 8 jumps were estimated at 243 days and took about 484. The rate came from another fleet's
+# last 1-2 jumps, and 1-jump remainders measure anything from 0.42 to 3.5 days per unit: shorter trips are no sample.
+MIN_SAMPLE_JUMPS = 3
 
 
-def _calibration(s, rates: dict) -> dict | None:
-    """Days per length unit measured now (rates non-empty: also stored locally) or the last stored measurement (minister
-    2394.06: days_est was null while our only moving fleet sat in a battle). k = days x speed / length, so a slower fleet
-    gets more days."""
+def _class_calibration(s, measured: dict) -> dict:
+    """{ship class: {rate, n, date}} from the local file, updated with the classes measured now ({class: [rates]}). Never
+    scaled by a ship's save 'speed': that is its velocity at the moment of the save (one science ship: 5.19 and 10.53)."""
     import json
     f = _calibration_path()
-    if rates:
-        ks = [r * sp for fid, r in rates.items() if (sp := _fleet_speed(s, fid))]
-        cal = {'date': s.date, 'days_per_length_median': median(rates.values()), 'n': len(rates),
-               'days_speed_per_length_median': median(ks) if ks else None}
+    try:
+        raw = json.loads(f.read_text(encoding='utf-8'))
+        stored = raw.get('classes') if isinstance(raw, dict) else None
+    except (OSError, ValueError):
+        stored = None
+    # a date after today's comes from another campaign (or a later save of this one)
+    out = {c: v for c, v in (stored.items() if isinstance(stored, dict) else ())
+           if isinstance(v, dict) and plausible_rate(v.get('rate')) and str(v.get('date')) <= str(s.date)}
+    if measured:
+        out.update({c: {'rate': median(r), 'n': len(r), 'date': s.date} for c, r in measured.items()})
         try:
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(json.dumps(cal), encoding='utf-8')
+            f.write_text(json.dumps({'classes': out}), encoding='utf-8')
         except OSError:
             pass
-        return cal
-    try:
-        cal = json.loads(f.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return None
-    # a measurement stored before the plausibility check (2408.11: 65.8 days per unit) is no calibration
-    return cal if isinstance(cal, dict) and plausible_rate(cal.get('days_per_length_median')) else None
+    return out
 
 
 def travel_calibration(s) -> dict:
-    """Days-per-length measurements for route_estimate: our moving fleets now, else the stored calibration."""
+    """Days-per-length measurements for route_estimate: our fleets with 3+ jumps left now, by ship class, else the stored ones."""
     stalled, skipped = {}, {}
     trips = _journeys(s, stalled, skipped)
-    rates = {f: r for f, (r, _j) in trips.items()}
-    return {'trips': trips, 'rates': rates, 'med': median(rates.values()) if rates else None, 'stalled': stalled,
-            'skipped': skipped,
-            'short': {f for f, (_r, j) in trips.items() if j <= 2},
-            'cal': _calibration(s, rates)}  # stores the current one; read back when no fleet of ours is moving
+    F = s._section('fleet') or {}
+    classes = {str(f): x.get('ship_class') for f, x in F.items() if isinstance(x, dict)}
+    measured = {}
+    for f, (r, j) in trips.items():
+        if j >= MIN_SAMPLE_JUMPS and classes.get(f):
+            measured.setdefault(classes[f], []).append(r)
+    return {'trips': trips, 'rates': {f: r for f, (r, _j) in trips.items()}, 'stalled': stalled, 'skipped': skipped,
+            'classes': classes, 'measured': measured, 'cal': _class_calibration(s, measured)}
+
+
+def class_rate(tc: dict, cls) -> tuple[float, str]:
+    """(days per lane length unit, basis) for a ship class: our fleets of it under way now, else the last measurement of
+    it, else the class median of CLASS_DAYS_PER_LENGTH."""
+    name = str(cls or 'unknown').replace('shipclass_', '')
+    now = tc['measured'].get(cls)
+    if now:
+        return median(now), f'median of our {len(now)} {name} fleet(s) with {MIN_SAMPLE_JUMPS}+ jumps left now'
+    old = tc['cal'].get(cls)
+    if old:
+        return old['rate'], f"no {name} fleet of ours is on a long trip now: {old.get('n')} measured on {old.get('date')} - rough"
+    if cls in CLASS_DAYS_PER_LENGTH:
+        return CLASS_DAYS_PER_LENGTH[cls], f'no {name} fleet of ours measured yet: usual rate of the class - rough'
+    return median(CLASS_DAYS_PER_LENGTH.values()), f'ship class {name}: middle rate of all classes - very rough'
 
 
 def route_estimate(s, f, path: list, tc: dict) -> dict:
     """{jumps, length, days_est, days_basis} for fleet f along path (systems), using travel_calibration's tc."""
-    trips, rates, med, short, cal = tc['trips'], tc['rates'], tc['med'], tc['short'], tc['cal']
+    f = str(f)
     length = path_length(s, path)
     row = {'jumps': len(path) - 1, 'length': round(length, 1) if length is not None else None}
-    if length is not None and f in rates:
-        row.update(days_est=round(length * rates[f]), days_basis="this fleet's current journey")
-        if f in short:
-            row['days_basis'] += (f' - rough: measured on a {trips[f][1]}-jump trip, where wind-up weighs heavily, so long '
-                                  'routes come out too slow; move_fleet gives the game ETA')
-    elif length is not None and med is not None:
-        row.update(days_est=round(length * med), days_basis=f'median of our {len(rates)} moving fleet(s)')
-        if rates and all(f2 in short for f2 in rates):
-            row['days_basis'] += ' - rough: every calibrating trip is 1-2 jumps (wind-up weighs heavily)'
-    elif length is not None and cal and cal.get('days_speed_per_length_median') and _fleet_speed(s, f):
-        row.update(days_est=round(length * cal['days_speed_per_length_median'] / _fleet_speed(s, f)),
-                   days_basis=f"no fleet of ours is moving now: scaled by this fleet's speed from {cal.get('n')} "
-                              f"fleet(s) measured on {cal.get('date')} - rough")
-    elif length is not None and cal and cal.get('days_per_length_median'):
-        row.update(days_est=round(length * cal['days_per_length_median']),
-                   days_basis=f"no fleet of ours is moving now: median of {cal.get('n')} fleet(s) measured on "
-                              f"{cal.get('date')}, not scaled by speed - rough")
+    if length is None:
+        row.update(days_est=None, days_basis='lane lengths unknown on this route; move_fleet gives the game ETA')
+    elif f in tc['trips'] and tc['trips'][f][1] >= MIN_SAMPLE_JUMPS:
+        row.update(days_est=round(length * tc['trips'][f][0]), days_basis="this fleet's current journey")
     else:
-        why = ('no usable measurement: ' + '; '.join(f'fleet {k} {v}' for k, v in tc['skipped'].items())
-               if tc.get('skipped') else 'no fleet of ours is moving and no plausible earlier measurement')
-        row.update(days_est=None, days_basis=why + ' - no calibration; move_fleet gives the game ETA')
-    if f in (tc.get('stalled') or {}):
+        rate, basis = class_rate(tc, tc['classes'].get(f))
+        row.update(days_est=round(length * rate), days_basis=basis)
+    if f in tc['stalled']:
         row['move_stalled'] = tc['stalled'][f] + ' - re-issue the move (move_fleet), the days here assume it moves'
     return row
 

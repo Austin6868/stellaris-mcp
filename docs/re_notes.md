@@ -4270,3 +4270,16 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - Pipe ops `subjugate` {target_country, preset?, dry_run?} and `subject_presets` {target_country}. The native guard refuses
   unless we end up as the overlord; the Python layer also blocks `action_ask_to_become_subjugated` in propose_diplomacy,
   so no tool can offer us as somebody's subject.
+
+## 2026-12-30 Travel estimate twice too low (route_estimate)
+- Minister 2301.05.07: Constructor 2, 590 -> 403, 8 jumps, lane length ~212: `days_est` 243, the game's date about 484 days away.
+  The rate came from another fleet's last 1-2 jumps, scaled by `ships/<id>/speed`.
+- `speed` in the save is the velocity at the moment of the save, not the top speed (one science ship: 5.19 and 10.53 in two saves).
+  Never scale by it.
+- Read from 60 autosaves of campaign 10 up to 2302 (46 journeys): 1-jump remainders measure 0.42 to 3.5 days per length unit, so they
+  are no sample. Medians of journeys of 6+ jumps: colonizer 3.11 (5 samples), constructor 2.39 (2), military 1.68 (2), science 1.84
+  (9), transport 1.75 (3). The constructor and military values rest on two samples each.
+- Now: the fleet's own journey if it has 3+ jumps left, else our fleets of the same ship class with 3+ jumps left, else the last
+  stored measurement of the class (dates later than today are ignored: another campaign), else the class median above. `days_est`
+  is null only when a lane length is unknown. The reported route now gives 507 days. Technologies and drives that change the speed
+  are covered only by a fresh measurement, not by the class medians.

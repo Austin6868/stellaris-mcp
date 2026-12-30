@@ -40,7 +40,7 @@ def test_stalled_fleet_is_no_calibration_sample_and_shows_in_routes():
     assert '6' not in tc['rates'] and tc['rates']['8'] == pytest.approx(0.5)
     assert '6' in tc['stalled'] and actions_design.stalled_note(tc) == {6: tc['stalled']['6']}
     row = actions_design.route_estimate(_stuck_snap(), '6', ['1', '2', '3'], tc)
-    assert row['days_est'] == 50 and 're-issue the move' in row['move_stalled']
+    assert row['days_est'] == 168 and 're-issue the move' in row['move_stalled']
 
 
 def test_campaign_plan_arrival_row_says_move_stalled():

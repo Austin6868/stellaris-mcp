@@ -146,8 +146,8 @@ def test_list_shipyards_gives_jumps_length_and_days_estimate(monkeypatch):
     ids = [y['starbase_id'] for y in r['shipyards']]
     assert ids == [0, 5]                                               # nearest to fleet 8 (at Sol) first; 6 has no shipyard
     route = r['shipyards'][1]['routes']['8']
-    assert route['jumps'] == 1 and route['length'] == 40 and route['days_est'] == pytest.approx(20)
-    assert route['days_basis'].startswith('this fleet')
+    assert route['jumps'] == 1 and route['length'] == 40 and route['days_est'] == 74
+    assert 'very rough' in route['days_basis']       # a 1-jump trip is no sample, the class is not in the save
     assert r['nearest']['8']['starbase_id'] == 0
     assert r['shipyards'][0]['shipyard_modules'] == 2
     assert 'list_fleet_upgrades' in r['next']

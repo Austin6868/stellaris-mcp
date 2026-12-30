@@ -1587,22 +1587,10 @@ def lane_route(s, src, dst) -> tuple[list | None, float | None]:
 
 
 def colony_flight_rate(s, tc: dict | None = None) -> tuple[float | None, str]:
-    """(days per lane length unit, basis) for a new colony ship: the median of our colony ships under way now (save fleet
-    ship_class shipclass_colonizer; 2499.03: 10 of them, 1.89-2.57, median ~2.2 = ~70 days a jump), else the median of all
-    our moving fleets, else the stored calibration. Rough: wind-up and in-system travel are folded in."""
-    from statistics import median
+    """(days per lane length unit, basis) for a new colony ship (actions_design.class_rate). Rough: wind-up and in-system
+    travel are folded in."""
     from . import actions_design
-    tc = tc if tc is not None else actions_design.travel_calibration(s)
-    F = s._section('fleet') or {}
-    col = [r for f, r in tc['rates'].items() if (F.get(str(f)) or {}).get('ship_class') == 'shipclass_colonizer']
-    if col:
-        return median(col), f'median of our {len(col)} colony ship(s) under way'
-    if tc.get('med') is not None:
-        return tc['med'], f"median of our {len(tc['rates'])} moving fleet(s) (no colony ship under way) - rough"
-    cal = tc.get('cal') or {}
-    if cal.get('days_per_length_median'):
-        return cal['days_per_length_median'], f"no fleet of ours is moving: fleets measured on {cal.get('date')} - rough"
-    return None, 'no fleet of ours is moving and no earlier measurement'
+    return actions_design.class_rate(tc if tc is not None else actions_design.travel_calibration(s), 'shipclass_colonizer')
 
 
 def colony_flight(s, src_system, planet_id, tc: dict | None = None, rate=None) -> dict:

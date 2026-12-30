@@ -421,6 +421,12 @@ def _economy(data) -> list[str]:
     L.append(f'LOW RUNWAY (<{RUNWAY_MONTHS} mo, monthly trades included): {low or "none"}')
     lt = _g(data, 'trades')
     L.append(f"MONTHLY ORDERS: {[(t['id'], t['side'], t['resource'], t['amount']) for t in lt.get('trades', [])]}")
+    pc = lt.get('price_changes') or {}
+    moved = [x for x in pc.get('orders', []) if abs(x['trade_per_month_change']) >= 1]
+    if moved:
+        L.append(f"  ORDER PRICES vs last month (trade value/mo, same amounts): total {pc['total_trade_per_month_change']:+}; " + '; '.join(
+            f"{x['side']} {x['resource']} {x['trade_per_month_change']:+} ({x['unit_prev']} on {x['prev_date']} -> {x['unit_now']})"
+            for x in moved))
     for u in lt.get('unfilled', []):
         L.append(f"  NOT FILLED: {u.get('text')}")
     for u in lt.get('skipped_last_month', []):

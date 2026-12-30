@@ -258,6 +258,17 @@ ONE_OFF_ALERT = 100  # one_off_spends: a new build of ours that took more than t
 PRICE_DRIFT = 0.5  # report an order whose unit price moved more than 50% from the first price we saw for it
 
 
+def _prev_month_price(old: dict, today: str) -> dict:
+    """The last quote taken in an earlier calendar month (unit_prev / prev_date), kept while this month's quotes replace each
+    other: orders run once a month, so this is the price to compare with. {} when there is none."""
+    def month(d):
+        return tuple(int(x) for x in str(d).split('.')[:2])
+    for unit, date in ((old.get('unit_last'), old.get('last_date')), (old.get('unit_prev'), old.get('prev_date'))):
+        if unit and date and month(date) < month(today):
+            return {'unit_prev': unit, 'prev_date': date}
+    return {}
+
+
 def trade_order_prices(ctx, s) -> list:
     """Per standing monthly order: unit price now (one-lot market dry-run, fee included) vs the first price recorded for it
     (trade_order_prices.json), the order's monthly trade at today's price and, for buys, economy points per trade
@@ -283,10 +294,14 @@ def trade_order_prices(ctx, s) -> list:
             if oid in rec:
                 keep[oid] = rec[oid]
             continue
-        first = rec.get(oid) or {'date': s.date, 'unit': unit}
+        what, old = f'{side} {r}', rec.get(oid) or {}
+        if old.get('what', what) != what:  # the order was updated to another resource / side: its old prices say nothing
+            old = {}
+        first = old or {'date': s.date, 'unit': unit}
         # unit / date = the first price (drift baseline); unit_last / last_date = the latest quote, which the buy budgets
         # use (minister 2370.05: consumer goods 3.45 first -> ~7 now, a budget at the first price called a short buy covered)
-        keep[oid] = {'date': first['date'], 'unit': first['unit'], 'unit_last': round(unit, 4), 'last_date': s.date}
+        keep[oid] = {'date': first['date'], 'unit': first['unit'], 'unit_last': round(unit, 4), 'last_date': s.date, 'what': what,
+                     **_prev_month_price(old, s.date)}
         w = actions_planets._ECON_W.get(r)
         row = {'id': oid, 'side': side, 'resource': r, 'amount': amt, 'unit_now': round(unit, 3), 'unit_first': first['unit'],
                'first_seen': first['date'], 'trade_per_month_now': round(amt * unit * (-1 if side == 'buy' else 1)),

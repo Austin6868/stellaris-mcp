@@ -663,6 +663,30 @@ def refresh_order_prices(ctx, s) -> None:
         actions_alerts.trade_order_prices(ctx, s)
 
 
+def order_price_changes(trades: list) -> dict:
+    """What the market's price moves since last month do to each standing order's monthly trade value, at today's amounts
+    (one-lot spot quotes; + = better for us). Minister 2286.06: trade income fell by 49 a month with unchanged orders, and
+    nothing said which order's price had moved. Orders without a quote from an earlier month are listed in no_earlier_price."""
+    from . import actions_alerts
+    try:
+        prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        prices = {}
+    rows, missing = [], []
+    for t in trades:
+        p = prices.get(str(t['id'])) or {}
+        if not p.get('unit_prev') or not p.get('unit_last') or p.get('what') != f"{t['side']} {t['resource']}":
+            missing.append(t['id'])
+            continue
+        delta = (t['amount'] or 0) * (p['unit_last'] - p['unit_prev']) * (-1 if t['side'] == 'buy' else 1)
+        rows.append({'id': t['id'], 'side': t['side'], 'resource': t['resource'], 'amount': t['amount'],
+                     'unit_prev': p['unit_prev'], 'prev_date': p['prev_date'], 'unit_now': p['unit_last'],
+                     'now_date': p['last_date'], 'trade_per_month_change': round(delta, 1)})
+    rows.sort(key=lambda x: -abs(x['trade_per_month_change']))
+    return {'orders': rows, 'total_trade_per_month_change': round(sum(x['trade_per_month_change'] for x in rows), 1),
+            'no_earlier_price': missing}
+
+
 def _list_state(ctx, s, post=None) -> dict:
     refresh_order_prices(ctx, s)
     trades, nxt = _monthly_trades(s)
@@ -670,6 +694,7 @@ def _list_state(ctx, s, post=None) -> dict:
     return {'trades': trades if post is None else post, 'next_item_id': nxt, 'executed': monthly_trade_fills(s),
             'unfilled': unfilled_monthly_trades(s), 'new_orders_pending': new_orders_pending(s),
             'skipped_last_month': skipped_last_month_trades(s), 'buy_budget': monthly_buy_budget(s, ctx, post),
+            'price_changes': order_price_changes(trades if post is None else post),
             'note': '加 / 改 / 删：run_action set_monthly_trade {action: add|update|remove, resource, side: buy|sell, amount, item_id?}。'
                     '编号从 0 开始按新建顺序递增（删掉不回收）；改 / 删要给现有交易的编号'}
 

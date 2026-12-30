@@ -140,7 +140,7 @@ First-contact popups don't go through the hook; the watcher polls `list_popups` 
 - **Station upkeep grows.** By 2254 campaign 5's ~70 stations cost 126 energy/month (not 1 each) and
   energy went -52 while minerals piled up unused. Once colonies are pop-capped, extra minerals have
   no sink: stop building mineral stations and sell the mineral surplus for energy.
-  `scripts/budget.py <resource>` prints last month's income/expenses by category.
+  `scripts/budget.py <resource>` prints this month's income/expenses by category (same month as the tick), last month's net and what changed.
 - `set_fleet_stance aggressive` on the starting fleet. **Every newly built or event-gifted fleet
   defaults to passive and will never engage** — set aggressive after every build.
 

@@ -269,13 +269,15 @@ def trade_order_prices(ctx, s) -> list:
         rec = json.loads(TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         rec = {}
-    out, keep = [], {}
+    out, keep, quotes = [], {}, {}
     for o in actions_market._monthly_trades(s)[0]:
         oid, r, side, amt = str(o['id']), o['resource'], o['side'], o['amount'] or 0.0
-        try:
-            m = actions_market._market_trade(ctx, r, 1, side=side, dry_run=True)
-        except Exception:  # noqa: BLE001
-            m = {}
+        if (r, side) not in quotes:  # one quote per resource + side: several orders share it
+            try:
+                quotes[r, side] = actions_market._market_trade(ctx, r, 1, side=side, dry_run=True)
+            except Exception:  # noqa: BLE001
+                quotes[r, side] = {}
+        m = quotes[r, side]
         unit = m.get('trade_per_unit') if m.get('ok') else None
         if not unit:
             if oid in rec:

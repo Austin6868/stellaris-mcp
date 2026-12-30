@@ -4198,3 +4198,14 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - A council seat (`council_location`) is separate from `location`: 31 of 47 seated leaders in the save of 2283.11 hold a second
   post, so a seat is no conflict. VERIFIED for the federation post: the councillor sent kept the seat.
 - Fog: `query_gamestate federation.<id>` is allowed for a federation we are a full member of (cohesion, experience, laws), no other.
+
+## Monthly buy budget: prices three years old (2026-12-29)
+- `trade_order_prices.json` was written only by the alerts check (`game_alerts`), and `tick.py` reads `list_monthly_trades`
+  instead. On 2284.02.01 the buy total still used the prices of 2281.04.10; only the execution factor (spent / recorded price x
+  amount) kept the sum near the truth (988 against ~995 at current quotes), while single orders were far off (gas 20.51, quote 13.10).
+- `actions_market.refresh_order_prices` now quotes each resource + side once per snapshot date whenever the orders are listed. A
+  refused quote keeps the old record, still marked stale.
+- More evidence for "buys are paid from the trade value before the month's income" (inferred from saves, TODO(RE)): 2284.02.01
+  started with 1039 trade, three buys (~995) ran, gas (~105) and food (~160) were skipped although +271 income came that day.
+- Federation cohesion went from -35.45 (2284.01.01) to -32.525 (2284.02.01) in the first month with an official on the
+  federation post; what else feeds cohesion was not checked.

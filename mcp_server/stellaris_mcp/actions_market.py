@@ -624,7 +624,23 @@ def _list_monthly_trades(ctx, max_age_s: float = 30) -> dict:
     return _list_state(ctx, s)
 
 
+def refresh_order_prices(ctx, s) -> None:
+    """Quote every standing order's unit price once per snapshot date, before a budget reads trade_order_prices.json. Only the
+    alerts check wrote that file, and tick does not run it: on 2284.02.01 the buy total still used the prices of 2281.04.10
+    (minister 2284.02). A refused quote keeps the old record, which _order_unit then calls stale."""
+    from . import actions_alerts
+    if ctx is None:
+        return
+    try:
+        prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        prices = {}
+    if any((prices.get(str(t['id'])) or {}).get('last_date') != s.date for t in _monthly_trades(s)[0]):
+        actions_alerts.trade_order_prices(ctx, s)
+
+
 def _list_state(ctx, s, post=None) -> dict:
+    refresh_order_prices(ctx, s)
     trades, nxt = _monthly_trades(s)
     # list_monthly_trades: 'buy_budget': monthly_buy_budget(s) - with ctx (market quote for unpriced buys) and `post` after an edit
     return {'trades': trades if post is None else post, 'next_item_id': nxt, 'executed': monthly_trade_fills(s),

@@ -1342,6 +1342,17 @@ class Snapshot:
                 raise KeyError(p)
         return _summarize(node, max_chars)
 
+    def _own_design_ids(self) -> set[str]:
+        """The ship designs in our collection plus the older ones our ships in service still use."""
+        _, c = self.country(self.player_country_id())
+        ids = {str(d) for d in _as_list((c.get('ship_design_collection') or {}).get('ship_design'))}
+        mine = {str(r.get('fleet') if isinstance(r, dict) else r)
+                for r in _as_list((c.get('fleets_manager') or {}).get('owned_fleets'))}
+        for sh in (self._section('ships') or {}).values():
+            if isinstance(sh, dict) and str(sh.get('fleet')) in mine:
+                ids.add(str((sh.get('ship_design_implementation') or {}).get('design')))
+        return ids
+
     def _check_query_fog(self, parts: list[str]) -> None:
         pid = self.player_country_id()
         sec = parts[0]
@@ -1382,6 +1393,8 @@ class Snapshot:
                     for r in _as_list((c.get('fleets_manager') or {}).get('owned_fleets'))}
             if str(((self._section('ships') or {}).get(oid) or {}).get('fleet')) in mine:
                 return
+        if sec == 'ship_design' and oid in self._own_design_ids():  # minister 2306.01: our new cruiser design was refused
+            return
         if sec == 'construction' and len(parts) > 3:
             # our own build / army / shipyard queues and their items (minister 2662.09: construction queues were refused)
             con = self._section('construction') or {}

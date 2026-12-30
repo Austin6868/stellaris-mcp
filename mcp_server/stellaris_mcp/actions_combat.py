@@ -27,7 +27,7 @@ from __future__ import annotations
 import math
 
 from . import actions_diplomacy
-from .actions_core import _as_list_any, _f_float, _system_controller, _visible_systems, action
+from .actions_core import _as_list_any, _designs_of, _f_float, _system_controller, _visible_systems, action
 
 _CACHE: dict = {}
 TICKS_PER_DAY = 10.0
@@ -792,8 +792,13 @@ def _combat_assessment(ctx, our_fleet_id, enemy_fleet_id=None, system_id=None, m
     return out
 
 
+_STATION_SIZES = ('starbase_', 'mining_station', 'research_station', 'observation_station')
+
+
 @action('ship_design_details', '我方舰船设计详情（只读）：每个设计的尺寸、全部组件（武器带伤害类型 / 平均伤害 / 射程 / 对护盾 / 装甲倍率和穿透，'
-        '工具组件带护甲 / 护盾 / 闪避等修正）、用这个设计的现役船数和实际船体 / 装甲 / 护盾。改装前看',
+        '工具组件带护甲 / 护盾 / 闪避等修正）、用这个设计的现役船数和实际船体 / 装甲 / 护盾。改装前看。'
+        'Includes designs with no ship built yet; current_design = new ships are built from it. Starbases and mining / '
+        'research stations only when design_id or ship_size asks for them',
         params={'design_id': '只看这个设计（可选）', 'ship_size': '只看这个尺寸（可选，如 cruiser）'})
 def _ship_design_details(ctx, design_id=None, ship_size=None) -> dict:
     from collections import Counter
@@ -810,13 +815,21 @@ def _ship_design_details(ctx, design_id=None, ship_size=None) -> dict:
             d = str(((S.get(shid) or {}).get('ship_design_implementation') or {}).get('design'))
             used[d] += 1
             sample.setdefault(d, shid)
-    out = []
-    for did in sorted(used):
+    # Minister 2306.01: a new hull has no ship in service yet, and its design is the one to check before the first order.
+    current = {str(did) for did, _ in _designs_of(s)}
+    out, sizes, stations = [], set(), Counter()
+    for did in sorted(current | set(used)):
+        design = _design(s, did)
+        if not isinstance(design, dict) or not design:
+            continue
+        comps, size = _design_components(design)
+        sizes.add(str(size))
         if design_id is not None and did != str(int(design_id)):
             continue
-        design = _design(s, did)
-        comps, size = _design_components(design)
         if ship_size and size != ship_size:
+            continue
+        if design_id is None and not ship_size and str(size).startswith(_STATION_SIZES):
+            stations[size] += 1
             continue
         rows = []
         for k in comps:
@@ -831,10 +844,17 @@ def _ship_design_details(ctx, design_id=None, ship_size=None) -> dict:
                 rows.append({'component': k, 'modifier': {m: v for m, v in mod.items() if any(x in m for x in ('armor', 'shield', 'evasion', 'hull', 'speed', 'regen'))}})
         p = ship_profile(s, sample[did]) if did in sample else None
         out.append({'design_id': int(did) if did.isdigit() else did, 'name': render(design.get('name')), 'ship_size': size, 'ships_in_service': used[did],
-                    'auto_design': design.get('auto_gen_design') == 'yes', 'components': rows,
+                    'current_design': did in current, 'auto_design': design.get('auto_gen_design') == 'yes', 'components': rows,
                     'sample_ship': {k: p[k] for k in ('hull_max', 'armor_max', 'shields_max', 'evasion', 'speed')} if p else None})
-    return {'snapshot_date': s.date, 'designs': out,
-            'note': 'weapon numbers are base values from weapon_components.csv (tech bonuses not included); sample_ship = an actual ship of that design'}
+    res = {'snapshot_date': s.date, 'designs': out,
+           'note': 'weapon numbers are base values from weapon_components.csv (tech bonuses not included); sample_ship = an actual '
+                   'ship of that design (null: none built yet); current_design false = only older ships still use it'}
+    if stations:
+        res['station_designs_left_out'] = dict(stations)
+    if not out:
+        asked = ', '.join(f'{k} {v}' for k, v in (('design_id', design_id), ('ship_size', ship_size)) if v is not None)
+        res['no_match'] = f'no design of ours matches {asked or "the request"}; our ship sizes: {", ".join(sorted(sizes))}'
+    return res
 
 
 # ---------------- Siege progress / combat log (2026-12-02, minister 2416: Deneb fortress showed power 4421 for 3 months while

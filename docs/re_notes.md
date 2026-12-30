@@ -4290,3 +4290,14 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   The tool now writes "Lacking 72 influence".
 - The AI acceptance text can hold decimal values; the parser cut them at the point and the rest went into the next key
   (".0 Has an Imperialist Faction", minister 2302.01). Exact raw text not captured; the parser now reads decimals.
+
+## Envoy reassignment lock (2026-12-30, read from seven saves and the current dump of campaign 10)
+- Save: `leaders.<id>.cooldown` = days left before an envoy can take another post. 360 when posted, one less per day (306 on
+  2302.01.01, 304 on 01.03, 126 on 07.01), the line is absent once it has run out. The game's texts give 360 for improve, harm,
+  spy network and first contact.
+- An envoy replaced on a first contact becomes idle and keeps the REST of its own lock (298 on 2303.11.10, 247 on 2304.01.01);
+  being replaced starts no new lock. The game refuses it: "Cannot move for another 298". A first contact has room for one envoy
+  and the second order replaces the first without a warning.
+- `list_envoys` shows locked_days / can_move_from; `assign_envoy` refuses to replace a locked envoy unless `allow_strand=true`
+  (allow_reassign does not cover it). For spy networks the replacing itself is inferred, not seen.
+- Not known: whether a recall is refused during the lock.

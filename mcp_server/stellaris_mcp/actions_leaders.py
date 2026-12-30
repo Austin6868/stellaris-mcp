@@ -574,13 +574,56 @@ def _envoy_post_text(s, loc: dict) -> str:
     return f"{task} with {render((s.countries().get(str(cid)) or {}).get('name'))} (country {cid})"
 
 
+ENVOY_LOCK_DAYS = 360       # the game's own texts for all four posts: "unable to reassign them for 360" days
+
+
+def _envoy_lock(s, leader: dict) -> dict:
+    """The days until the game lets an envoy take another post (the save's `cooldown`: 360 when posted, one less each day,
+    gone at 0; an envoy that is replaced or whose work ends keeps the rest of it). {} when it can move now."""
+    try:
+        left = int(float(leader.get('cooldown') or 0))
+    except (TypeError, ValueError):
+        return {}
+    if left <= 0:
+        return {}
+    from .actions_war import _date_days, _days_to_date
+    today = _date_days(getattr(s, 'date', None))
+    return {'locked_days': left, 'can_move_from': _days_to_date(today + left) if today else None}
+
+
+def _envoy_lock_text(s, leader: dict) -> str:
+    k = _envoy_lock(s, leader)
+    return f"cannot take another post for {k['locked_days']} days, until {k['can_move_from']}" if k else ''
+
+
+def _envoy_displaced_warning(s, mine: dict, lid: str, post_type: str, target, allow_strand: bool, dry_run: bool) -> str | None:
+    """Minister 2303.11: a second envoy on a first contact pushed the first one out, who was still locked and sat idle for
+    298 days. A real order refuses that unless allow_strand; replacing an envoy who can move again is only said."""
+    for k, v in mine.items():
+        loc = _live_envoy_post(s, v) if k != lid and v.get('class') == 'envoy' else None
+        if loc is None or loc.get('type') != post_type or str(loc.get('id')) != str(target):
+            continue
+        text = f'this post already has envoy {s._leader_name(k)} ({k}); this order replaces that envoy, who becomes idle'
+        lock = _envoy_lock_text(s, v)
+        if not lock:
+            return text + ' and can take another post at once'
+        text += f' and {lock}'
+        if allow_strand or dry_run:
+            return text
+        raise ValueError(text + '. No order was sent; pass allow_strand=true to replace that envoy anyway')
+    return None
+
+
 def _envoy_busy_warning(s, mine: dict, lid: str, task: str, target, allow_reassign: bool, dry_run: bool) -> str | None:
     """Minister 2274.07: an envoy was pulled off improve_relations with a Fallen Empire by mistake; nothing said it was
     busy. A real order refuses unless allow_reassign; a dry run only warns. The same post again is not a move."""
     loc = _live_envoy_post(s, mine[lid])
     if loc is None or (loc.get('assignment') == task and str(loc.get('id')) == str(target)):
         return None
-    idle = [f'{s._leader_name(k)} ({k})' for k, v in mine.items()
+    def tag(v):
+        lock = _envoy_lock_text(s, v)
+        return f' ({lock})' if lock else ''
+    idle = [f'{s._leader_name(k)} ({k}){tag(v)}' for k, v in mine.items()
             if k != lid and v.get('class') == 'envoy' and _live_envoy_post(s, v) is None]
     text = (f'envoy {s._leader_name(lid)} ({lid}) is busy: {_envoy_post_text(s, loc)}; this order ends that work. '
             + ('Idle envoys: ' + ', '.join(idle) if idle else 'No envoy is idle'))
@@ -632,7 +675,7 @@ def _list_envoys(ctx, max_age_s: float = 60) -> dict:
             continue
         loc = l.get('location') if isinstance(l.get('location'), dict) else {}
         row = {'leader_id': int(lid), 'name': s._leader_name(lid), 'level': l.get('level'),
-               'assignment': loc.get('assignment') or 'idle'}
+               'assignment': loc.get('assignment') or 'idle', **_envoy_lock(s, l)}
         if loc.get('type') == 'empire':
             row['country_id'] = loc.get('id')
             from .localisation import render
@@ -650,7 +693,9 @@ def _list_envoys(ctx, max_age_s: float = 60) -> dict:
         elif loc:
             row['target_id'] = loc.get('id')
         out.append(row)
-    return {'envoys': out, 'note': '派遣：run_action assign_envoy {leader_id, country_id, mission: improve|harm|first_contact}；撤回：assign_envoy {leader_id, recall: true}. '
+    return {'envoys': out, 'lock_note': f'an envoy given a post cannot take another one for {ENVOY_LOCK_DAYS} days; '
+                                        'locked_days / can_move_from show it, a row without them can move now',
+            'note': '派遣：run_action assign_envoy {leader_id, country_id, mission: improve|harm|first_contact}；撤回：assign_envoy {leader_id, recall: true}. '
                                     'Federation representative = an official: assign_leader {leader_id, federation: true}'}
 
 
@@ -662,9 +707,11 @@ def _list_envoys(ctx, max_age_s: float = 60) -> dict:
                 'first_contact_id': 'first_contact 时可直接给首次接触编号（list_first_contacts 里的），代替 country_id',
                 'recall': '撤回（变闲置），默认 false', 'dry_run': '只校验，默认 false',
                 'allow_reassign': 'default false: an envoy that is already working elsewhere is refused (the error names its '
-                                  'post and the idle envoys); true moves it anyway'})
+                                  'post and the idle envoys); true moves it anyway',
+                'allow_strand': 'default false: replacing an envoy who already holds the post and is still locked is refused, '
+                                'because that envoy would sit idle until the lock ends; true replaces it anyway'})
 def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', recall: bool = False, dry_run: bool = False,
-                  first_contact_id=None, allow_reassign: bool = False) -> dict:
+                  first_contact_id=None, allow_reassign: bool = False, allow_strand: bool = False) -> dict:
     s = ctx.snapshot(300)
     mine, pool = _leader_pool(s)
     lid = str(int(leader_id))
@@ -680,9 +727,18 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
                          'assign_leader {leader_id, federation: true}; no order was sent')
     busy = None
 
-    def guard(task_name, post_id):
+    def guard(task_name, post_id, post_type=None):
         w = _envoy_busy_warning(s, mine, lid, task_name, post_id, bool(allow_reassign), bool(dry_run))
-        return {'reassign_warning': w} if w else {}
+        d = _envoy_displaced_warning(s, mine, lid, post_type, post_id, bool(allow_strand), bool(dry_run)) if post_type else None
+        return {**({'reassign_warning': w} if w else {}), **({'replaces_warning': d} if d else {})}
+
+    def lock_facts(ok):
+        """After the game's answer: the new lock, or when a refused envoy can move."""
+        if recall:
+            return {}
+        if ok:
+            return {'lock': f'once posted, this envoy cannot take another post for {ENVOY_LOCK_DAYS} days'}
+        return _envoy_lock(s, mine[lid])
     if recall:
         ty, task, target = 0, 10, 0xffffffff
     else:
@@ -700,13 +756,14 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
             if fc['status'] != 'in_progress':
                 raise ValueError(f'首次接触 {fc["first_contact_id"]} 状态是 {fc["status"]}，不是进行中')
             ty, task, target = 8, 5, fc['first_contact_id']
-            busy = guard('first_contact', target)
+            busy = guard('first_contact', target, 'first_contact_system')
             r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
             if r.get('game_ok') and not dry_run:
                 # 2026-12-18: the pre-order row says envoy_id None and read as a failed order; the save shows it next read
                 fc = dict(fc, envoy_id=int(lid), envoy_assigned_by_this_order=True,
                           state='as ordered; the save shows it from the next read')
-            return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'first_contact': fc, **busy}
+            return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'first_contact': fc,
+                    **busy, **lock_facts(r.get('game_ok'))}
         if mission == 'spy_network':
             # 间谍网对每对国家都预先存在（存档 spy_networks.<ID> = {owner, target, leader?, power?}），派使节 = 岗位 {7, 任务 8, 间谍网 ID}
             # （AI 使节岗位同款，CLAUDE.md "使节"条）
@@ -720,9 +777,10 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
                         if isinstance(v, dict) and str(v.get('owner')) == me and str(v.get('target')) == cid), None)
             if net is None:
                 raise ValueError(f'存档里没有我方对 {cid} 的间谍网对象')
-            busy = guard('spy_network', net)
+            busy = guard('spy_network', net, 'spy_network')
             r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=7, target=int(net), task=8, dry_run=bool(dry_run))
-            return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'spy_network_id': int(net), **busy}
+            return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), 'spy_network_id': int(net),
+                    **busy, **lock_facts(r.get('game_ok'))}
         if mission not in _ENVOY_TASK:
             raise ValueError(f'unknown mission {mission!r}: use improve / harm / first_contact / spy_network '
                              f'(improve_relations / harm_relations also accepted); no order was sent')
@@ -742,7 +800,7 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
     r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
     out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
            'order': {'leader_id': int(lid), 'mission': 'recall' if recall else mission,
-                     'country_id': None if recall else int(target)}, **(busy or {})}
+                     'country_id': None if recall else int(target)}, **(busy or {}), **lock_facts(r.get('game_ok'))}
     if r.get('game_ok') and not dry_run:
         # list_envoys reads a snapshot: one taken before the order still shows the old post
         out['state'] = 'as ordered; list_envoys shows it from the next snapshot (max_age_s 0 forces one)'

@@ -4190,10 +4190,11 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - Federation representative = {type 6, task 3, target = federation id}. Id 0 is a valid federation: compare with `is not None`.
   It takes an OFFICIAL, not an envoy (game files: official `can_be_assigned_to_federation = yes`, envoy `no`). Live dry runs on
   federation 0: officials accepted, commander / idle scientist / envoy refused. The validator accepts tasks 3, 10 and 0 alike and
-  a federation id that does not exist, so it proves neither: Python checks membership, and task 3 rests on the token reader only
-  (no leader in the save of 2283.11 held the post). TODO: read the saved `location.assignment` after the first real order.
+  a federation id that does not exist, so it proves neither: Python checks membership. Task 3 VERIFIED by the first real order (end of 2283.12): the save shows
+  `location = {type federation, assignment federation, id 0}` and `federation.0.federation_progression.envoy` lists the leader.
 - Galactic community = {type 5, task 2, target 4294967295}: static only, no tool sends it.
 - `assign_leader {leader_id, federation: true}` sends it; an official with another post needs `replace=true` (a dry run warns).
   `assign_envoy mission: federation` refuses and points there.
 - A council seat (`council_location`) is separate from `location`: 31 of 47 seated leaders in the save of 2283.11 hold a second
-  post, so a seat is no conflict. Not verified for the federation post itself.
+  post, so a seat is no conflict. VERIFIED for the federation post: the councillor sent kept the seat.
+- Fog: `query_gamestate federation.<id>` is allowed for a federation we are a full member of (cohesion, experience, laws), no other.

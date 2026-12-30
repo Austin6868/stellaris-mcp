@@ -1393,6 +1393,11 @@ class Snapshot:
             ld = self._section('leaders').get(oid) or {}
             if ld.get('country') == pid:
                 return
+        if sec == 'federation':  # our own federation: its window shows all of it (minister 2284.01: cohesion was refused)
+            fed = (self._section('federation') or {}).get(oid)
+            if isinstance(fed, dict) and pid in {str(m) for m in _as_list(fed.get('members'))}:
+                return
+            raise FogError(f'战争迷雾：federation.{oid} is not a federation we are a member of')
         if sec == 'deposit':  # planets.planet.<id> of our systems lists these ids; the system view shows what they are
             if oid in self._own_system_deposits():
                 return

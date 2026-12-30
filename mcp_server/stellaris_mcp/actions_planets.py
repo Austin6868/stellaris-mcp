@@ -463,6 +463,23 @@ def _building_downgrades(game_dir) -> dict:
     return down
 
 
+def _upgrade_tech(to: str, msg, techs, defs) -> dict:
+    """What a refused upgrade says about technology. The game names a building's tech prerequisites in its refusal even
+    when they are researched ("not enough resources: minerals 1800.00 (have 1113.32) | Lacking |1 687 |1 Galactic
+    Administration", minister 2287.01: read as a missing tech), so the prerequisites are checked against our own techs:
+    {missing_tech} or {tech_ok: True, note}; {} when the building has no tech prerequisite."""
+    pre = (defs.get(to) or {}).get('prerequisites') or []
+    if not pre:
+        return {}
+    missing = [x for x in pre if x not in techs]
+    if missing:
+        return {'missing_tech': missing}
+    note = f'tech is not the blocker: {", ".join(pre)} already researched (the game names it in the refusal anyway)'
+    if str(msg or '').startswith('not enough resources'):
+        note += '; the resources listed first are short'
+    return {'tech_ok': True, 'note': note}
+
+
 @action('list_building_upgrades', '我方星球上现有建筑能升级成什么（只读，游戏逐个校验，带花费）。首府 colony shelter → Planetary Administration（2 级）'
         '才解锁城市区划第 2 个区域槽',
         params={'planet_id': '我方星球 ID（省略 = 全部星球）'})
@@ -506,7 +523,9 @@ def _list_building_upgrades(ctx, planet_id=None) -> dict:
                                     detail='missing tech: ' + ', '.join(missing)))
                     continue
                 r = pipe.request('upgrade_building', planet_id=int(pid), building_id=int(bid), type=to, dry_run=True)
-                out.append(dict(row, ok=bool(r.get('game_ok')), detail=r.get('output')))
+                ok = bool(r.get('game_ok'))
+                out.append(dict(row, ok=ok, detail=r.get('output'),
+                                **({} if ok else _upgrade_tech(to, r.get('output'), techs, defs))))
     return {'upgrades': out, 'note': '升级：run_action upgrade_building {planet_id, building_id, to}'}
 
 
@@ -518,7 +537,16 @@ def _upgrade_building(ctx, planet_id, building_id, to: str, dry_run: bool = Fals
     if r.get('game_ok') and not dry_run:
         from . import actions_advisor
         actions_advisor.invalidate_upgrade_cache()
-    return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    out = {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run)}
+    if not out['ok']:
+        from . import actions_strategic
+        from .actions_government import _CountryTriggers
+        try:
+            out.update(_upgrade_tech(str(to), r.get('output'), _CountryTriggers(ctx.snapshot(60)).techs,
+                                     actions_strategic.building_defs()))
+        except Exception as e:  # noqa: BLE001  the game's refusal must reach the caller either way
+            out['tech_check_error'] = f'{type(e).__name__}: {e}'
+    return out
 
 
 @action('list_zone_slots', '某颗我方星球的区划和区域槽（只读）：每个区划有哪些槽、槽里建了什么区域（zone，界面叫"专精"），'

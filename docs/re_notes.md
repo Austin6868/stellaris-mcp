@@ -4224,3 +4224,11 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   are on the trade value. Inferred from this one save, not confirmed in the game code (TODO(RE)).
 - `unfilled_monthly_trades` checks a sell against its own goods first (`stock_at_tick_start_est`, `stock_short`) and blames the
   trade value only when the start value is below the executed buys; neither fits = cause unknown, logged.
+
+## Upgrade refusals name technologies that are already researched (2026-12-29)
+- Dry run of `upgrade_building` on the Earth capital: `not enough resources: minerals 1800.00 (have 1113.32) | Lacking |1 687 |1
+  Galactic Administration`, with tech_galactic_administration researched (minister 2287.01). Same for building_factory_2 and
+  building_generator_districts_4. So a tech name in a refusal does not mean it is missing.
+- Likely the game marks met / unmet prerequisites with icons, which `pdx_string_plain` strips. Inferred, raw text not read (TODO(RE)).
+- `_upgrade_tech` compares the target's prerequisites with our researched techs after a refusal: `missing_tech`, or `tech_ok` + `note`.
+  The native text is passed on unchanged. Other blockers (e.g. building_system_capital: sapient_pop_amount >= 5000) are not checked.

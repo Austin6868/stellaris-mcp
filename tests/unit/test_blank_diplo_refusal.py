@@ -85,6 +85,28 @@ def test_unknown_stays_unknown_and_game_text_is_left_alone():
     assert 'likely_reason' not in W._propose_diplomacy(Ctx(Snap(), out='posted', ok=True), NAP, 5)
 
 
+GUARANTEE = 'action_guarantee_independence'
+
+
+@pytest.mark.parametrize('action', [NAP, GUARANTEE])
+def test_federation_membership_blocks_pact_and_guarantee(action):
+    """Minister report, 2309.11: both refused by the Zum without a text while we are in a federation (federation id 0)."""
+    why = W._propose_diplomacy(Ctx(Snap(me={'federation': '0'})), action, 7, dry_run=True)['likely_reason']
+    assert why.startswith('we are in a federation')
+    s = Snap()
+    s.C['7']['federation'] = '3'
+    assert W._propose_diplomacy(Ctx(s), action, 7, dry_run=True)['likely_reason'].startswith('they are in a federation')
+
+
+def test_a_game_text_does_not_hide_the_federation_block():
+    embassy_first = Ctx(Snap(me={'federation': '0'}), out='game rejected the proposal: Requires an embassy')
+    r = W._propose_diplomacy(embassy_first, NAP, 7, dry_run=True)
+    assert 'we are in a federation' in r['also_blocked_by'] and 'likely_reason' not in r
+    rows = {x['action']: x for x in W._list_diplomatic_options(embassy_first, 7)['cannot']}
+    assert 'also_blocked_by' in rows[NAP] and 'also_blocked_by' not in rows[MIGRATION]
+    assert 'also_blocked_by' not in W._propose_diplomacy(Ctx(Snap(me={'federation': '0'}), out='posted', ok=True), NAP, 7)
+
+
 def test_the_options_list_carries_it_too():
     rows = {x['action']: x for x in W._list_diplomatic_options(Ctx(Snap()), 5)['cannot']}
     assert 'subject' in rows[NAP]['likely_reason'] and 'likely_reason' not in rows[MIGRATION]

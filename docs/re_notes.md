@@ -4335,3 +4335,13 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   conditions in the files (ranger lodge, civics, origins) are checked by the game. A check of `prerequisites` was not found: Python refuses.
 - The view also refuses a planet under colonization before it makes the command; `clear_blocker` does the same (`colonizing_species`).
 - Blockers = deposits whose category has `blocker = yes` (134; 5 with can_be_cleared always = no). Test: tests/unit/test_clear_blocker.py.
+
+## 2026-12-30: a federation member cannot sign a non-aggression pact or a guarantee (minister 2309.11)
+- Both came back "(no reason text)" from the Zum and the Cowhig (in no federation, no subjects) while we are in a federation.
+- Guarantee: script rule. `potential` of action_guarantee_independence has a textless `NOT = { exists = alliance }` for both sides
+  (`alliance` = the federation scope, script docs).
+- Pact: INFERRED, no script rule or game text found. Newest and a middle save of every campaign folder (28 saves, not independent):
+  58 `non_aggression_pledge`, 42 `defensive_pact`, 13 `guarantee` rows, none with a federation member on either side.
+- The save calls the pact `non_aggression_pledge`, not `non_aggression_pact`.
+- When another obstacle has a text (no embassy), the game shows only that one. So `_federation_block` is reported as `likely_reason`
+  for a blank refusal and as `also_blocked_by` next to a game text. Test: tests/unit/test_blank_diplo_refusal.py.

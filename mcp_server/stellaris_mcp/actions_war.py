@@ -47,8 +47,39 @@ def _diplo_independence() -> dict[str, tuple[bool, bool]]:
 
 # What an agreement that is in force is called in our relations_manager row (only names seen in this campaign's save).
 _NO_TEXT = '(no reason text)'  # printed by the core (propose_raw) when the validator left its reason string empty
-_IN_FORCE = {'action_embassy': 'embassy', 'action_form_commercial_pact': 'commercial_pact',
+_IN_FORCE = {'action_embassy': 'embassy', 'action_form_non_aggression_pact': 'non_aggression_pledge',
+             'action_form_commercial_pact': 'commercial_pact',
              'action_form_research_agreement': 'research_agreement', 'action_form_migration_pact': 'migration_access'}
+
+# Treaties a federation member cannot sign, and how sure we are. The guarantee: a textless `potential` rule in 00_actions.txt
+# (NOT = { exists = alliance }, both sides). The pact: no script rule; inferred 2026-12-30 (docs/re_notes.md).
+_NO_FEDERATION = {'action_guarantee_independence': 'the game script forbids a guarantee',
+                  'action_form_non_aggression_pact': 'the game most likely forbids a non-aggression pact (inferred, no rule text found)'}
+
+
+def _federation_block(s, action_key: str, cid: str) -> str | None:
+    """Why federation membership blocks this treaty, or None. The game gives no text for it, and names only another obstacle
+    (no embassy, low relations) when there is one, so callers show it next to a game text as well."""
+    rule = _NO_FEDERATION.get(action_key)
+    if not rule:
+        return None
+    C = s.countries()
+    inside = [who for who, c in (('we are', str(s.player_country_id())), ('they are', cid)) if (C.get(c) or {}).get('federation') is not None]
+    if not inside:
+        return None
+    return f'{" and ".join(inside)} in a federation, and {rule} then: an embassy or better relations will not help while that lasts'
+
+
+def _add_our_reason(s, row: dict, msg: str, action_key: str, cid: str, rules: dict) -> None:
+    """Put our own explanation of a refusal into row: likely_reason when the game gave no text, also_blocked_by when it did."""
+    fed = _federation_block(s, action_key, cid)
+    if _NO_TEXT not in msg:
+        if fed:
+            row['also_blocked_by'] = fed
+        return
+    why = _blank_refusal_reason(s, action_key, cid, rules) or fed
+    if why:
+        row['likely_reason'] = why
 
 
 def _blank_refusal_reason(s, action_key: str, cid: str, rules: dict) -> str | None:
@@ -375,9 +406,7 @@ def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict
             row = {'action': k, 'why_not': msg.replace('game rejected the proposal: ', '')}
             if acc:
                 row['ai_acceptance'] = acc
-            why = _blank_refusal_reason(s, k, cid, rules) if _NO_TEXT in msg else None
-            if why:
-                row['likely_reason'] = why
+            _add_our_reason(s, row, msg, k, cid, rules)
             no.append(row)
     sub = _subjugation_request(ctx, cid, '', True)  # its own op: the proposal carries an agreement preset
     row = {'action': 'propose_subjugation', 'preset': sub.get('preset')}
@@ -405,7 +434,7 @@ def _list_diplomatic_options(ctx, country_id, include_all: bool = False) -> dict
         no = keep
     return {'country_id': int(cid), 'can_propose_now': ok, 'cannot': no, 'cannot_hidden': hidden, 'trust_or_good_gate': gate,
             'note': '发：run_action propose_diplomacy {action, country_id}。发出后由对方 AI 决定接不接受。'
-                    '其余不能发的行动用 include_all=true 看。likely_reason = 游戏没给原因时本工具按存档和脚本推断的，不是游戏原话'}
+                    '其余不能发的行动用 include_all=true 看。likely_reason = 游戏没给原因时本工具按存档和脚本推断的，不是游戏原话；also_blocked_by = 游戏给了别的原因，但还有这条它没说的障碍（同样是推断）'}
 
 
 _DIPLO_INTEREST = {'action_form_defensive_pact', 'action_form_research_agreement', 'action_form_commercial_pact',
@@ -493,9 +522,8 @@ def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> d
     out = {'ok': bool(r.get('game_ok')), 'output': msg, 'dry_run': bool(dry_run)}
     if acc:
         out['ai_acceptance'] = acc
-    why = _blank_refusal_reason(s, str(action), cid, _diplo_independence()) if not out['ok'] and _NO_TEXT in msg else None
-    if why:
-        out['likely_reason'] = why
+    if not out['ok']:
+        _add_our_reason(s, out, msg, str(action), cid, _diplo_independence())
     return out
 
 

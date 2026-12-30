@@ -4209,3 +4209,11 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   started with 1039 trade, three buys (~995) ran, gas (~105) and food (~160) were skipped although +271 income came that day.
 - Federation cohesion went from -35.45 (2284.01.01) to -32.525 (2284.02.01) in the first month with an official on the
   federation post; what else feeds cohesion was not checked.
+
+## Monthly buy budget: a removed order read as an execution factor (2026-12-29)
+- `trade_expenses.monthly_trades.trade` of `current_month` keeps the cost of an order removed after the 1st until the next 1st.
+  `_buy_factor` divided that spend by the standing orders only, so the factor rose and `short` was falsely true (minister 2284.06).
+- `_buys_without_order` compares the gross buys (`trade_income.monthly_trades`, where `trade` is the sells' proceeds) with the
+  amounts the standing orders ran with; any excess means the factor is not measurable: 1.0 plus a sentence in `note`. That spend
+  is then no floor for unpriced orders either. Unit-tested only (`test_buy_factor_removed_order.py`), not seen live.
+- A sell skipped last month is no longer blamed on uncovered buys; why sells run short is unknown (TODO(RE)).

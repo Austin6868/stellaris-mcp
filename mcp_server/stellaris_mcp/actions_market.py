@@ -380,9 +380,26 @@ def _order_unit(rec: dict | None, today: str):
     return float(unit), date, stale
 
 
-def _buy_factor(fills: list, prices: dict, today: str, spent: float) -> float:
+def _buys_without_order(fills: list, month: dict) -> list:
+    """Resources the game bought on this month's 1st beyond what the standing orders explain: an order that ran and was
+    removed (or cut in the game's window) since. Its cost is still in the month's spend, so that spend says nothing about the
+    orders that stand now. Needs the gross buys (trade_income); a budget without them gives []."""
+    gross = (month.get('trade_income') or {}).get('monthly_trades') or {}
+    ran = {}
+    for f in fills:
+        if f['ordered'] > 0 or f.get('ordered_this_month', 0) > 0:
+            ran[f['resource']] = ran.get(f['resource'], 0.0) + f.get('ordered_this_month', f['ordered'])
+    # 'trade' in this block is the proceeds of the sells, not a buy
+    return sorted(r for r, v in gross.items() if r != 'trade' and float(v or 0) > 1.05 * ran.get(r, 0.0) + 0.5)
+
+
+def _buy_factor(fills: list, prices: dict, today: str, spent: float, month: dict | None = None) -> float:
     """What the game charged for this month's executed buys / their amount x the recorded unit price (>= 1): execution
-    moves the price beyond the one-lot quote (actions_economy.price_calibration does the same with live quotes)."""
+    moves the price beyond the one-lot quote (actions_economy.price_calibration does the same with live quotes).
+    1.0 (not measurable) when the spend includes an order that no longer stands: its cost was spread over the remaining
+    orders and list_monthly_trades said "short" after a buy was removed mid-month (minister 2284.06)."""
+    if month and _buys_without_order(fills, month):
+        return 1.0
     est = 0.0
     for f in fills:
         ran_with = f.get('ordered_this_month', f['ordered'])
@@ -422,7 +439,7 @@ def unfilled_monthly_trades(s) -> list:
     except (OSError, ValueError):
         prices = {}
     fills = monthly_trade_fills(s)
-    factor = _buy_factor(fills, prices, s.date, spent)
+    factor = _buy_factor(fills, prices, s.date, spent, b)
     out = []
     for f in fills:
         if not f['ordered'] or abs(f['this_month']) >= 0.95 * abs(f['ordered_this_month']) or fresh & {str(i) for i in f['ids']}:
@@ -521,11 +538,13 @@ def skipped_last_month_trades(s) -> list:
         if fresh & {str(i) for i in f['ids']}:
             continue
         side = 'buy' if f['ordered'] > 0 else 'sell'
+        cause = ('the inferred cause: the trade value at the 1st did not cover every buy, see buy_budget' if side == 'buy' else
+                 'cause unknown: the trade value limits buys, not sells')
         out.append({'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'last_month': f['last_month'],
                     'this_month': f['this_month'],
                     'text': f"{side} {want:.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
                             f"{f['last_month']:+.0f} last month and {f['this_month']:+.0f} this month: the game skipped it last "
-                            f"month (the inferred cause: the trade value at the 1st did not cover every buy, see buy_budget)"})
+                            f"month ({cause})"})
     return out
 
 
@@ -551,7 +570,9 @@ def monthly_buy_budget(s, ctx=None, trades=None) -> dict:
         prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         prices = {}
-    factor = _buy_factor(monthly_trade_fills(s), prices, s.date, spent)
+    fills = monthly_trade_fills(s)
+    gone = _buys_without_order(fills, st['budget'])
+    factor = _buy_factor(fills, prices, s.date, spent, st['budget'])
     priced, stale_cost, unpriced, stale_ids, quoted, sells, sells_unpriced = 0.0, 0.0, [], [], [], 0.0, []
     for t in (_monthly_trades(s)[0] if trades is None else trades):
         unit, _, stale = _order_unit(prices.get(str(t['id'])), s.date)
@@ -579,7 +600,7 @@ def monthly_buy_budget(s, ctx=None, trades=None) -> dict:
                 stale_ids.append(t['id'])
         else:
             unpriced.append(t['id'])
-    cost = max(priced, spent) if unpriced else priced
+    cost = max(priced, spent) if unpriced and not gone else priced  # a removed order's cost is no floor for the rest
     margin_cost = cost + stale_cost * (STALE_PRICE_MARGIN - 1)
     short = True if stock < cost else (None if unpriced else False)
     net_struct = float(st['net'].get('trade', 0.0) or 0.0)
@@ -588,6 +609,9 @@ def monthly_buy_budget(s, ctx=None, trades=None) -> dict:
             '(stale_price_ids): prices may have risen')
     if unpriced:
         note = f"order(s) {', '.join(str(i) for i in unpriced)} unpriced - budget incomplete (short unknown unless already true). " + note
+    if gone:
+        note = (f"this month's buys include {', '.join(gone)} beyond the standing orders (an order was removed or cut since the "
+                f"1st): buy_factor cannot be measured until the next 1st and is taken as 1. " + note)
     return {'trade_stock': round(stock, 1), 'buys_cost_est': round(cost, 1), 'unpriced_ids': unpriced,
             'market_quoted_ids': quoted, 'stale_price_ids': stale_ids, 'buy_factor': round(factor, 3),
             'short': short, 'tight': cost <= stock < margin_cost,

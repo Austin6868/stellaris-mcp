@@ -56,6 +56,7 @@ ALERT_COVERAGE = {
     'alert_deficit_situation': ('derived', 'a situation_*_deficit is active: stage penalties (weapons, jobs, sensors ...), '
                                 'progress, approach, stock / net -> list_situations / set_situation_approach / set_monthly_trade'),
     'alert_federation_low_cohesion': ('derived', 'federation cohesion < 0 (it drains federation experience) -> assign_leader {leader_id, federation: true} (an official)'),
+    'alert_federation_no_representative': ('derived', 'no leader of ours holds the federation post -> assign_leader {leader_id, federation: true}'),
     'alert_federation_losing_xp': ('derived', 'reported with alert_federation_low_cohesion (negative cohesion = losing experience)'),
     'alert_federation_losing_level': ('derived', 'reported with alert_federation_low_cohesion'),
     'alert_unspent_leader_trait_points': ('not_derived', 'the save has no pending-trait field; picking leader traits has no tool yet (TODO(RE))'),
@@ -704,6 +705,31 @@ def cap_forecast(s, st=None, ledger=None) -> list:
     return rows
 
 
+def income_by_category(budget_month) -> dict:
+    """{category: {resource: amount}} of a budget month's income, positive amounts only."""
+    out: dict = {}
+    for cat, res in ((budget_month or {}).get('income') or {}).items() if isinstance(budget_month, dict) else []:
+        row = {str(k): round(v, 2) for k, v in ((k, _f_float(x)) for k, x in res.items()) if v and v > 0} if isinstance(res, dict) else {}
+        if row:
+            out[str(cat)] = row
+    return out
+
+
+@action('income_by_category', 'Monthly income by budget category and resource (read-only), and lost_since_last_month = the category / resource '
+        'pairs that paid last month and pay nothing now (a lapsed source nobody announced)',
+        params={'resource': 'only this resource (e.g. influence), default all', 'max_age_s': 'oldest snapshot accepted, seconds, default 60'})
+def _income_by_category(ctx, resource: str | None = None, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    _, c = s.country(None)
+    b = c.get('budget') or {}
+    cur, last = income_by_category(b.get('current_month')), income_by_category(b.get('last_month'))
+    if resource:
+        cur, last = ({k: {resource: v[resource]} for k, v in d.items() if resource in v} for d in (cur, last))
+    return {'income': cur, 'snapshot_date': getattr(s, 'date', None),
+            'lost_since_last_month': [{'category': k, 'resource': r, 'was': x} for k, v in last.items() for r, x in v.items()
+                                      if r not in cur.get(k, {})]}
+
+
 @action('stockpile_caps', 'Stockpile caps (read-only): for every stockpiled resource with a cap: stock, cap, cap_source, net/month '
         '(monthly trades included), at_cap and months_to_cap (sorted by it; None when the net is not positive), plus near_cap = every stock at >= 90% of its cap '
         'whatever the net. The cap is read from the game (cap_source game: strategic_resources max + our '
@@ -1011,6 +1037,15 @@ def _domestic_alerts(s, add) -> None:
                 f"{fp.get('levels')}) - negative cohesion drains experience / level; "
                 f"an official as representative raises it: assign_leader {{leader_id, federation: true}}",
                 {'federation_id': str(fid)}, priority='MEDIUM')
+        try:
+            from .actions_federation import federation_state
+            fs = federation_state(s) or {}
+        except Exception:  # noqa: BLE001 - no leaders in the snapshot
+            fs = {}
+        if fs.get('representative_vacant'):
+            add('alert_federation_no_representative', 'our representative post in the federation is empty: cohesion falls without one. '
+                'assign_leader {leader_id, federation: true} (an official)', {'federation_id': str(fid)},
+                title='No federation representative', priority='HIGH')
 
 
 def _hostile_country_types() -> set:

@@ -7,12 +7,12 @@ at the bottom: they only read / write the state file they are given.
 
 Call -> domain map (every call the old econsum.main() / tick.extra() made is here, none dropped):
   header       get_empire_summary, lifecycle_status, empire_stats, war_status
-  economy      list_monthly_trades, growth_report
+  economy      list_monthly_trades, growth_report, income_by_category
   science      get_research, get_traditions, fleet_orders, idle_report
   constructors fleet_orders, list_outpost_targets, list_station_targets, idle_report
   colonies     idle_report, list_colony_targets, growth_report
   fleet        fleet_orders, list_leaders
-  diplomacy    list_countries, victory_status, list_diplomatic_proposals, galactic_community
+  diplomacy    list_countries, victory_status, list_diplomatic_proposals, galactic_community, federation_status
   events       list_popups
 A call shared by several domains is made once.
 """
@@ -57,18 +57,20 @@ CALLS = {
     'victory': ('run_action', {'name': 'victory_status', 'params': {}}),
     'proposals': ('run_action', {'name': 'list_diplomatic_proposals', 'params': {}}),
     'galcom': ('run_action', {'name': 'galactic_community', 'params': {}}),
+    'federation': ('run_action', {'name': 'federation_status', 'params': {}}),
+    'income': ('run_action', {'name': 'income_by_category', 'params': {}}),
     'popups': ('run_action', {'name': 'list_popups', 'params': {}}),
     'caps': ('run_action', {'name': 'stockpile_caps', 'params': {'max_age_s': 60}}),
     'monsters': ('run_action', {'name': 'beatable_monsters', 'params': {}}),
 }
 DOMAIN_CALLS = {
     'header': ['summary', 'lifecycle', 'stats', 'war'],
-    'economy': ['trades', 'growth', 'deficits', 'situations', 'caps'],
+    'economy': ['trades', 'growth', 'deficits', 'situations', 'caps', 'income'],
     'science': ['research', 'traditions', 'fleet_orders', 'idle_report'],
     'constructors': ['fleet_orders', 'outposts', 'stations', 'idle_report'],
     'colonies': ['idle_report', 'colony_targets', 'growth'],
     'fleet': ['fleet_orders', 'leaders', 'monsters'],
-    'diplomacy': ['countries', 'victory', 'proposals', 'galcom'],
+    'diplomacy': ['countries', 'victory', 'proposals', 'galcom', 'federation'],
     'events': ['popups'],
 }
 # idle_report `what` kinds by domain (a kind we do not know is shown with the colonies)
@@ -651,6 +653,40 @@ def _victory_line(vs: dict) -> str:
     return f"VICTORY: {', '.join(parts)} | {json.dumps(rest, ensure_ascii=False)[:300]}"
 
 
+def _income_facts(data) -> dict | None:
+    """{'category/resource': amount}; None when the report failed (never read as "all income gone")."""
+    inc = _g(data, 'income').get('income')
+    return {f'{c}/{r}': v for c, row in inc.items() for r, v in row.items()} if isinstance(inc, dict) and inc else None
+
+
+def lost_income(data, old: dict | None) -> list[str]:
+    """Income sources (category / resource) that paid at the last look, or last month, and pay nothing now."""
+    now = _income_facts(data)
+    if now is None:
+        return []
+    gone = {f"{x['category']}/{x['resource']}": x['was'] for x in _g(data, 'income').get('lost_since_last_month') or []}
+    gone.update({k: v for k, v in ((old or {}).get('income') or {}).items() if k not in now})
+    return [f"{k.split('/')[1]} {v:+g} from {k.split('/')[0]}" for k, v in sorted(gone.items())]
+
+
+def _capped(xs: list[str], n: int = 6) -> str:
+    return '; '.join(xs[:n]) + (f'; and {len(xs) - n} more' if len(xs) > n else '')
+
+
+def _cohesion_text(fd: dict, old: dict | None) -> str:
+    """'cohesion -100 (-12 since 2325.07.01), experience 3500: 100 to level 3'"""
+    o = (old or {}).get('federation') or {}
+    ch = ''
+    if o.get('id') == fd.get('federation_id') and isinstance(o.get('cohesion'), (int, float)):
+        ch = f" ({fd['cohesion'] - o['cohesion']:+.0f} since {(old or {}).get('date') or 'the last look'})"
+    t = f"cohesion {fd['cohesion']:.0f}{ch}, level {fd.get('level')}, experience {fd.get('experience')}"
+    if fd.get('experience_above_level_loss') is not None:
+        t += f", {fd['experience_above_level_loss']:g} above losing level {fd.get('level')}"
+    if fd.get('experience_to_next_level') is not None:
+        t += f", {fd['experience_to_next_level']:g} to level {int(fd['level']) + 1}"
+    return t
+
+
 def _diplomacy(data) -> list[str]:
     pend = _g(data, 'proposals').get('pending') or []
     # only the ones waiting for OUR answer; anything else in our tables is shown apart and is not answerable
@@ -665,6 +701,10 @@ def _diplomacy(data) -> list[str]:
     gc = _g(data, 'galcom')
     L.append(f"GALCOM voting: {[(v.get('resolution_id'), v.get('type'), 'our_vote', v.get('our_vote')) for v in (gc.get('voting') or [])]} "
              f"passed: {gc.get('passed')} proposed: {[(p.get('resolution_id'), p.get('type'), p.get('our_stance')) for p in (gc.get('proposed') or [])][:6]}")
+    fd = _g(data, 'federation')
+    if fd.get('in_federation') and isinstance(fd.get('cohesion'), (int, float)):
+        rep = 'none (EMPTY POST)' if fd.get('representative_vacant') else (fd.get('representative') or {}).get('name')
+        L.append(f"FEDERATION: {_cohesion_text(fd, None)}; our representative: {rep}")
     return L
 
 
@@ -700,8 +740,9 @@ def _a(domain, key, text, drill):
     return {'domain': domain, 'key': key, 'text': text, 'drill': drill}
 
 
-def alerts(data: dict, floors: dict | None = None, steward_line: str | None = None) -> list[dict]:
-    """One entry per actionable condition. Only the domains present in `data` are looked at."""
+def alerts(data: dict, floors: dict | None = None, steward_line: str | None = None, old: dict | None = None) -> list[dict]:
+    """One entry per actionable condition. Only the domains present in `data` are looked at. `old` = the facts of this
+    reader's last look: lost income and the cohesion change are measured against it."""
     floors = floors or {}
     out: list[dict] = []
     e = _g(data, 'summary')
@@ -813,6 +854,15 @@ def alerts(data: dict, floors: dict | None = None, steward_line: str | None = No
     for x in (_awaiting(data) if 'proposals' in data else []):
         out.append(_a('diplomacy', f"proposal:{x.get('key')}", f"proposal {x.get('key')} {x.get('action')} from {x.get('proposer_name') or x.get('proposer')} awaits our answer",
                       'run_action list_diplomatic_proposals'))
+    gone = lost_income(data, old) if 'income' in data else []
+    if gone:
+        out.append(_a('economy', 'income_lost', f'income that stopped since the last look: {_capped(gone)}', 'run_action income_by_category'))
+    fd = _g(data, 'federation') if 'federation' in data else {}
+    if fd.get('representative_vacant'):
+        out.append(_a('diplomacy', 'federation_no_representative', 'our federation representative post is empty (cohesion falls without one)',
+                      'run_action assign_leader {leader_id, federation: true} (an official)'))
+    if isinstance(fd.get('cohesion'), (int, float)) and fd['cohesion'] < 0:
+        out.append(_a('diplomacy', 'federation_cohesion', f'federation losing experience: {_cohesion_text(fd, old)}', 'run_action federation_status'))
     for v in (_unvoted(data) if 'galcom' in data else []):
         out.append(_a('diplomacy', f"galcom_vote:{v.get('resolution_id')}", f"galactic community vote open: {v.get('type')}, we have not voted",
                       'run_action galactic_community'))
@@ -939,6 +989,12 @@ def facts(data: dict) -> dict:
         f['galcom_voting'] = sorted(str(v.get('resolution_id')) for v in (gc.get('voting') or []))
         passed = gc.get('passed') if isinstance(gc.get('passed'), list) else []
         f['galcom_passed'] = sorted(p if isinstance(p, str) else json.dumps(p, ensure_ascii=False, sort_keys=True) for p in passed)
+    if 'income' in data and _income_facts(data) is not None:
+        f['income'] = _income_facts(data)
+    if 'federation' in data and 'in_federation' in _g(data, 'federation'):
+        fd = _g(data, 'federation')
+        f['federation'] = {'id': fd.get('federation_id'), 'cohesion': fd.get('cohesion'), 'level': fd.get('level'),
+                           'vacant': fd.get('representative_vacant')}
     if 'stations' in data:
         f['stations_ordered'] = (_g(data, 'stations').get('stations_ordered') or {}).get('total', 0)
     return f
@@ -1066,6 +1122,16 @@ def diff_facts(old: dict, new: dict) -> list[str]:
             L.append(f'monthly order skipped last month: {r}')
     if both('trade_short') and old['trade_short'] != new['trade_short']:
         L.append('trade value under the monthly buys' if new['trade_short'] else 'trade value covers the monthly buys again')
+    if both('income'):
+        gone = [f"{k.split('/')[1]} {v:+g} from {k.split('/')[0]}" for k, v in sorted(old['income'].items()) if k not in new['income']]
+        if gone:
+            L.append(f'income stopped: {_capped(gone)}')
+    if both('federation') and old['federation']['id'] == new['federation']['id'] and new['federation']['id'] is not None:
+        a, b = old['federation'], new['federation']
+        if a['level'] != b['level']:
+            L.append(f"federation level {a['level']} -> {b['level']}")
+        if b['vacant'] and a['vacant'] is False:
+            L.append('our federation representative post went empty')
     if both('galcom_voting'):
         for r in sorted(set(new['galcom_voting']) - set(old['galcom_voting'])):
             L.append(f'galactic community: new vote {r}')

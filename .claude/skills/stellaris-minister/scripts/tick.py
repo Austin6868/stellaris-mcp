@@ -92,7 +92,7 @@ def main(argv=None) -> int:
         sl = _steward_line()
         d0, old, _ = T.baseline(state, reader, 'last')
         n = len(T.diff_facts(old, fcts)) if old is not None else 0
-        print('\n'.join(T.render_brief(data, T.alerts(data, floors, sl), floors, n, d0, sl)))
+        print('\n'.join(T.render_brief(data, T.alerts(data, floors, sl, old), floors, n, d0, sl)))
     else:
         if domains:
             print(T.header_line(data))

@@ -4345,3 +4345,16 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - The save calls the pact `non_aggression_pledge`, not `non_aggression_pact`.
 - When another obstacle has a text (no embassy), the game shows only that one. So `_federation_block` is reported as `likely_reason`
   for a blank refusal and as `also_blocked_by` next to a game text. Test: tests/unit/test_blank_diplo_refusal.py.
+
+## 2026-12-30: federation levels, our representative and a stopped income (minister 2326.02)
+- `common/federation_types/*.txt`: `<type>.levels.level_N.experience` (`@xp_to_level_N`: 1200, 2400, 4800, 9600) is the span of level N;
+  the save's `federation_progression.experience` is cumulative. Levels 2 to 5 start at 1200 / 3600 / 8400 / 18000 (2 and 3 checked
+  against saves, 4 and 5 inferred from the same rule).
+- The save has no monthly cohesion change; at cohesion -100 the federation lost 8 experience a month in our saves. The tick measures the
+  cohesion change against its own last look.
+- Our representative = a leader in our `owned_leaders` with `location = { type=federation id=<federation> }`; only full members
+  (`members`, not `associates`) are treated as having the post.
+- The influence that stopped was budget category `federation` (`country.budget.current_month.income`). In 6 saves 2302-2326 no
+  category / resource flickered to 0, so `income_by_category` applies no filter.
+- `federation_status`, `income_by_category`, tick alerts `federation_no_representative`, `federation_cohesion`, `income_lost`,
+  game_alerts `alert_federation_no_representative`. Test: tests/unit/test_federation_status.py.

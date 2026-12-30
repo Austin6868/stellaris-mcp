@@ -11,6 +11,8 @@ from . import actions_diplomacy, actions_war
 from .actions_core import _as_list_any, action
 
 _FED_LAW_DEFS: dict = {}
+_FED_LEVELS: dict = {}
+_LEVEL_KEYS = ('experience', 'level', 'level_starts_at', 'experience_above_level_loss', 'next_level_at', 'experience_to_next_level', 'max_level')
 
 
 def _fed_num(v, local: dict):
@@ -159,6 +161,85 @@ def _cooldowns(fed: dict) -> dict:
     return out
 
 
+def _fed_level_starts(ftype: str) -> list[float]:
+    """[0, 1200, 3600, ...]: the experience at which level 1, 2, 3 ... of this federation type starts. The file gives each level's
+    own span ("experience until next rank"); the save's experience is cumulative (docs/re_notes.md 2326.02). [] = not readable."""
+    if not _FED_LEVELS:
+        from . import config
+        from .clausewitz import parse_script
+        for f in sorted((config.GAME_DIR / 'common' / 'federation_types').glob('*.txt')):
+            try:
+                d = parse_script(f.read_bytes())
+            except Exception:  # noqa: BLE001
+                continue
+            local = {k: v for k, v in (d.items() if isinstance(d, dict) else []) if isinstance(k, str) and k.startswith('@')}
+            for k, v in (d.items() if isinstance(d, dict) else []):
+                lv = v.get('levels') if isinstance(v, dict) else None
+                if not isinstance(lv, dict):
+                    continue
+                starts, n = [0.0], 1
+                while isinstance(lv.get(f'level_{n}'), dict):
+                    span = _fed_num(lv[f'level_{n}'].get('experience'), local)
+                    if span is None or f'level_{n + 1}' not in lv:
+                        break
+                    starts.append(starts[-1] + span)
+                    n += 1
+                _FED_LEVELS[str(k)] = starts
+    return _FED_LEVELS.get(str(ftype)) or []
+
+
+def federation_state(s) -> dict | None:
+    """Our federation's cohesion, experience, level and our own representative; None = we are in no federation."""
+    fid, fed, me = _our_federation(s)
+    if fed is None:
+        return None
+    fp = fed.get('federation_progression') or {}
+    num = lambda k: _fed_num(fp.get(k), {})  # noqa: E731
+    xp, level = num('experience'), num('levels')
+    full = me in {str(m) for m in _as_list_any(fed.get('members'))}
+    out = {'in_federation': True, 'federation_id': fid, 'federation': actions_war._plain_name(fed.get('name')),
+           'federation_type': fp.get('federation_type'), 'full_member': full, 'we_are_president': str(fed.get('leader')) == me,
+           'cohesion': num('cohesion'), 'experience': xp, 'level': int(level) if level is not None else None}
+    starts = _fed_level_starts(fp.get('federation_type'))
+    if xp is not None and level is not None and 1 <= int(level) <= len(starts):
+        n = int(level)
+        out['level_starts_at'] = starts[n - 1]
+        if n > 1:
+            out['experience_above_level_loss'] = round(xp - starts[n - 1], 1)
+        if n < len(starts):
+            out['next_level_at'] = starts[n]
+            out['experience_to_next_level'] = round(starts[n] - xp, 1)
+        else:
+            out['max_level'] = True
+    if full:
+        # only OUR leaders: another member's representative stands in the same federation
+        _, c = s.country(None)
+        owned = {str(x) for x in _as_list_any(c.get('owned_leaders'))}
+        rep = None
+        for lid, l in (s._section('leaders') or {}).items():
+            loc = l.get('location') if isinstance(l, dict) and str(lid) in owned else None
+            if isinstance(loc, dict) and loc.get('type') == 'federation' and str(loc.get('id')) == fid:
+                rep = {'leader_id': int(lid), 'name': s._leader_name(str(lid)), 'level': l.get('level')}
+                break
+        out['representative'] = rep
+        out['representative_vacant'] = rep is None
+    return out
+
+
+@action('federation_status', 'Our federation (read-only): cohesion, experience, level, experience to the next level and above the loss '
+        'of this one, and our representative (representative_vacant = nobody holds the post: assign_leader {leader_id, federation: true})',
+        params={'max_age_s': 'oldest snapshot accepted, seconds, default 60'})
+def _federation_status(ctx, max_age_s: float = 60) -> dict:
+    s = ctx.snapshot(max_age_s)
+    r = federation_state(s)
+    if r is None:
+        return {'in_federation': False, 'snapshot_date': getattr(s, 'date', None)}
+    r['snapshot_date'] = getattr(s, 'date', None)
+    r['note'] = ('experience is cumulative; negative cohesion lowers it every month. The save has no monthly cohesion change: '
+                 'compare two dates (tick.py does). Perks of a lost level run on for a few months.')
+    return r
+
+
 @action('list_federation_laws', '我方联邦的法律（只读）：每个类别的现行法律、可选法律（游戏逐个干跑校验，带被拒原因原话）、'
         '集权要求、改法冷却剩余天数、颁布扣的凝聚力',
         params={'category': '只看一个类别（如 law_category_war_declaration_vote），默认全部'})
@@ -227,7 +308,8 @@ def _list_federation_laws(ctx, category: str | None = None) -> dict:
     if category and not cats:
         raise ValueError(f'unknown or unavailable law category {category!r}; known: {", ".join(defs["categories"])}')
     out = {'federation_id': fid, 'federation': actions_war._plain_name(fed.get('name')),
-           'federation_type': fp.get('federation_type'), 'cohesion': fp.get('cohesion'), 'centralization': centr,
+           'federation_type': fp.get('federation_type'), 'cohesion': fp.get('cohesion'),
+           **{k: v for k, v in (federation_state(s) or {}).items() if k in _LEVEL_KEYS}, 'centralization': centr,
            'we_are_president': leader == me, 'leader_country': int(leader) if leader is not None else None,
            'members': [int(m) for m in _as_list_any(fed.get('members'))], 'categories': cats,
            'note': 'can_propose / refused = the game\'s own check of a proposal (dry run); the members still vote on it. '

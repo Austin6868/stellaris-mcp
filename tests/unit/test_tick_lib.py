@@ -39,6 +39,8 @@ def base() -> dict:
         'proposals': {'pending': []},
         'galcom': {'voting': [], 'passed': [], 'proposed': []},
         'popups': {'popups': []},
+        'federation': {'in_federation': False},
+        'income': {'income': {'country_base': {'influence': 3.0}}, 'lost_since_last_month': []},
     }
 
 

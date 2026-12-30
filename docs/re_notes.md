@@ -4181,3 +4181,19 @@ Colonize order is a 0x88-byte command, vtable 0x25b02c8 (4.6.2), built by the fa
   refuses when `leader.location` is a live post (type not none, assignment not none, first contact still in progress), naming the
   post and the idle envoys; `allow_reassign=true` moves it, a dry run warns, recall and the same post again are not guarded.
   Unit-tested on hand-built snapshots, not run live.
+
+## Leader posts: the full type / task numbers, federation representative (2026-12-29, static + dry runs)
+Read from the save-token converters in stellaris.exe (task reader RVA 0x3d4b40 / writer 0x3d4a90, location type reader 0xacdd40 /
+writer 0xacdbd0; RVAs are for this build only, never use them in code). They agree with every post we had measured before.
+- location type: 0 none, 4 empire, 5 galactic_community, 6 federation, 7 spy_network, 8 first_contact_system
+- task: 0 improve_relations, 1 harm_relations, 2 galactic community / imperium, 3 federation, 5 first_contact, 8 spy_network, 10 idle
+- Federation representative = {type 6, task 3, target = federation id}. Id 0 is a valid federation: compare with `is not None`.
+  It takes an OFFICIAL, not an envoy (game files: official `can_be_assigned_to_federation = yes`, envoy `no`). Live dry runs on
+  federation 0: officials accepted, commander / idle scientist / envoy refused. The validator accepts tasks 3, 10 and 0 alike and
+  a federation id that does not exist, so it proves neither: Python checks membership, and task 3 rests on the token reader only
+  (no leader in the save of 2283.11 held the post). TODO: read the saved `location.assignment` after the first real order.
+- Galactic community = {type 5, task 2, target 4294967295}: static only, no tool sends it.
+- `assign_leader {leader_id, federation: true}` sends it; an official with another post needs `replace=true` (a dry run warns).
+  `assign_envoy mission: federation` refuses and points there.
+- A council seat (`council_location`) is separate from `location`: 31 of 47 seated leaders in the save of 2283.11 hold a second
+  post, so a seat is no conflict. Not verified for the federation post itself.

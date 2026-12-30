@@ -41,9 +41,13 @@ def _assignment(s, loc) -> dict | None:
     if not isinstance(loc, dict):
         return None
     out = {'type': loc.get('type'), 'id': loc.get('id')}
+    from .localisation import render
+    if loc.get('type') == 'federation':
+        fed = (s._section('federation') or {}).get(str(loc.get('id')))
+        out['name'] = render(fed.get('name')) if isinstance(fed, dict) else None
+        return out
     if loc.get('type') != 'planet':
         return out
-    from .localisation import render
     pid = governed_planet(s, loc)
     if pid is None:
         out['governs_nothing'] = True
@@ -424,23 +428,67 @@ def _dismiss_leader(ctx, leader_id, dry_run: bool = False) -> dict:
             'leader': {'leader_id': int(lid), 'name': s._leader_name(lid), 'class': l.get('class'), 'level': l.get('level')}}
 
 
-@action('assign_leader', '【会改动游戏】指派 / 调动 / 解除领袖——和领袖指派界面一样（游戏校验职业、岗位是否有效）。三选一：'
-        'fleet_id（指挥官 → 军事舰队、科学家 → 科学船，挂到第一艘船 / 旗舰）、planet_id（官员 → 我方星球当总督）、unassign=true（解除当前岗位）。'
+def _own_federation(s) -> tuple[int, dict]:
+    """(id, block) of the federation we are a full member of. The game's validator accepts any id, so the check is here."""
+    me = s.player_country_id()
+    fid = s.country(me)[1].get('federation')
+    fed = (s._section('federation') or {}).get(str(fid)) if fid is not None else None
+    if not isinstance(fed, dict) or str(me) not in {str(m) for m in (fed.get('members') or [])}:
+        raise ValueError('we are not a member of a federation, so there is no representative post; no order was sent')
+    return int(fid), fed
+
+
+def _leaves_post_warning(s, lid: str, l: dict, fid: int, replace: bool, dry_run: bool) -> str | None:
+    """What the federation post would pull this official away from. A council seat is a separate field and is no obstacle:
+    31 of the 47 seated leaders in the save of 2283.11 hold a second post. A real order refuses unless replace=true."""
+    loc = l.get('location')
+    if not isinstance(loc, dict) or loc.get('type') in (None, 'none') or _no_colony_post(s, l):
+        return None
+    if loc.get('type') == 'federation' and str(loc.get('id')) == str(fid):
+        return None
+    at = _assignment(s, loc) or {}
+    post = f"governor of {at.get('name')} (planet {at.get('id')})" if loc.get('type') == 'planet' else f"{loc.get('type')} {loc.get('id')}"
+    text = f'{s._leader_name(lid)} ({lid}) already has a post: {post}; this order ends it'
+    if replace or dry_run:
+        return text
+    raise ValueError(text + '. No order was sent; pick an official without a post (a council seat does not count), recruit '
+                     'one, or pass replace=true')
+
+
+@action('assign_leader', '【会改动游戏】指派 / 调动 / 解除领袖——和领袖指派界面一样（游戏校验职业、岗位是否有效）。四选一：'
+        'fleet_id（指挥官 → 军事舰队、科学家 → 科学船，挂到第一艘船 / 旗舰）、planet_id（官员 → 我方星球当总督）、unassign=true（解除当前岗位）、'
+        'federation=true (an official represents us in our own federation, which raises its cohesion every month)。'
         '只能动我方已有领袖（领袖池里的先 recruit_leader）',
         params={'leader_id': '我方领袖 ID', 'fleet_id': '目标舰队 ID', 'planet_id': '目标星球 ID（官员当总督）',
-                'unassign': '解除当前岗位，默认 false', 'replace': '目标舰队已有领袖时仍然指派（游戏自己处理原领袖），默认 false',
+                'unassign': '解除当前岗位，默认 false',
+                'replace': '目标舰队已有领袖时仍然指派（游戏自己处理原领袖），默认 false; with federation: also when the official '
+                           'already holds another post',
+                'federation': 'true = representative in our own federation (officials only; envoys cannot), default false',
                 'dry_run': '只校验，默认 false'})
 def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool = False, replace: bool = False,
-                   dry_run: bool = False) -> dict:
+                   dry_run: bool = False, federation: bool = False) -> dict:
     s = ctx.snapshot(300)
     mine, pool = _leader_pool(s)
     lid = str(int(leader_id))
     if lid not in mine:
         raise ValueError(f'领袖 {lid} 不是我方已有领袖' + ('（在领袖池里，先 recruit_leader）' if lid in pool else ''))
     cls = mine[lid].get('class')
-    if sum(x is not None and x is not False for x in (fleet_id, planet_id, unassign or None)) != 1:
-        raise ValueError('fleet_id / planet_id / unassign 必须且只能给一个')
-    if unassign:
+    if sum(x is not None and x is not False for x in (fleet_id, planet_id, unassign or None, federation or None)) != 1:
+        raise ValueError('fleet_id / planet_id / federation / unassign 必须且只能给一个')
+    task = 10
+    if federation:
+        # Post {6 federation, task 3, federation id}: numbers from the exe's save-token converters. The validator checks only
+        # the class (official yes; commander, scientist, envoy no), not the id or the task, so membership is checked here.
+        if cls != 'official':
+            raise ValueError(f'a federation representative must be an official; leader {lid} is a {cls}. No order was sent')
+        fid, fed = _own_federation(s)
+        from .localisation import render
+        ty, target, task = 6, fid, 3
+        extra = {'federation_id': fid, 'federation': render(fed.get('name'))}
+        w = _leaves_post_warning(s, lid, mine[lid], fid, bool(replace), bool(dry_run))
+        if w:
+            extra['reassign_warning'] = w
+    elif unassign:
         # 【已验证 dry-run】岗位类型 0 + 目标 -1 = 解除指派
         ty, target, extra = 0, 0xffffffff, {}
     elif planet_id is not None:
@@ -475,7 +523,7 @@ def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool
                 if loc.get('type') == 'ship' and str(loc.get('id')) in {str(x) for x in ships} and olid != lid:
                     raise ValueError(f'舰队 {fleet_id} 已有领袖 {olid}；先 unassign 他，或 replace=true')
         ty, target, extra = 2, int(ships[0]), {'ship_id': int(ships[0])}
-    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=10, dry_run=bool(dry_run))
+    r = ctx.pipe().request('assign_leader', leader_id=int(lid), type=ty, target=target, task=task, dry_run=bool(dry_run))
     if planet_id is not None and not r.get('game_ok') and _is_our_ruler(s, lid):
         extra['why_not'] = f'leader {lid} is our ruler, and a ruler cannot be a governor: pick another official'
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run), **extra}
@@ -483,7 +531,7 @@ def _assign_leader(ctx, leader_id, fleet_id=None, planet_id=None, unassign: bool
 
 # ---------------- 使节（envoy；就是 class=envoy 的领袖，走领袖指派命令） ----------------
 # 【已验证，读内存】AI 使节的岗位结构：改善关系 = {4 empire, 任务 0, 对方国家 ID}；破坏关系 = {4, 任务 1, 国家 ID}；
-# 间谍网 = {7, 任务 8, 间谍网 ID}；首次接触 = {8 first_contact_system, 任务 5, 首次接触编号}；闲置 = {0, 10, -1}。
+# 间谍网 = {7, 任务 8, 间谍网 ID}；首次接触 = {8 first_contact_system, 任务 5, 首次接触编号}；联邦 = {6, 任务 3, 联邦 ID}，只收官员（见 assign_leader）；闲置 = {0, 10, -1}。
 # 【更正 2026-11-30】首次接触的目标是存档 first_contacts.contacts 的编号，不是星系：AI 使节 location.id 与它负责的
 # 首次接触记录编号逐条相等（22 → 22、28 → 28…），记录自己的 location 才是星系。
 # 【坑】游戏校验连不存在的国家都放行，这里只允许已接触、非我方的国家。
@@ -602,7 +650,8 @@ def _list_envoys(ctx, max_age_s: float = 60) -> dict:
         elif loc:
             row['target_id'] = loc.get('id')
         out.append(row)
-    return {'envoys': out, 'note': '派遣：run_action assign_envoy {leader_id, country_id, mission: improve|harm|first_contact}；撤回：assign_envoy {leader_id, recall: true}'}
+    return {'envoys': out, 'note': '派遣：run_action assign_envoy {leader_id, country_id, mission: improve|harm|first_contact}；撤回：assign_envoy {leader_id, recall: true}. '
+                                    'Federation representative = an official: assign_leader {leader_id, federation: true}'}
 
 
 @action('assign_envoy', '【会改动游戏】派使节去某国改善关系 / 破坏关系、去做首次接触，或撤回——和外交界面派使节一样（领袖指派命令）。'
@@ -626,6 +675,9 @@ def _assign_envoy(ctx, leader_id, country_id=None, mission: str = 'improve', rec
     # 2026-12-24 (minister 2454): list_envoys shows the save's assignment names (improve_relations, ...); passing one
     # back raised before any order reached the game. Accept those names as aliases.
     mission = _ENVOY_MISSION_ALIASES.get(str(mission).strip().lower(), str(mission).strip().lower())
+    if mission.startswith('federation'):
+        raise ValueError('the federation post takes an official, not an envoy (the game refuses envoys): '
+                         'assign_leader {leader_id, federation: true}; no order was sent')
     busy = None
 
     def guard(task_name, post_id):

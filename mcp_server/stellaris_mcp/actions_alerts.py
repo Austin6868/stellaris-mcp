@@ -54,7 +54,7 @@ ALERT_COVERAGE = {
     'alert_imminent_situation': ('derived', 'our situation reaches its next stage within 12 months -> list_situations / set_situation_approach'),
     'alert_deficit_situation': ('derived', 'a situation_*_deficit is active: stage penalties (weapons, jobs, sensors ...), '
                                 'progress, approach, stock / net -> list_situations / set_situation_approach / set_monthly_trade'),
-    'alert_federation_low_cohesion': ('derived', 'federation cohesion < 0 (it drains federation experience); no federation tool yet - TODO'),
+    'alert_federation_low_cohesion': ('derived', 'federation cohesion < 0 (it drains federation experience) -> assign_leader {leader_id, federation: true} (an official)'),
     'alert_federation_losing_xp': ('derived', 'reported with alert_federation_low_cohesion (negative cohesion = losing experience)'),
     'alert_federation_losing_level': ('derived', 'reported with alert_federation_low_cohesion'),
     'alert_unspent_leader_trait_points': ('not_derived', 'the save has no pending-trait field; picking leader traits has no tool yet (TODO(RE))'),
@@ -974,7 +974,8 @@ def _domestic_alerts(s, add) -> None:
         coh = _f_float(fp.get('cohesion'))
         if coh < 0:
             add('alert_federation_low_cohesion', f"federation cohesion {coh:.0f} (experience {fp.get('experience')}, level "
-                f"{fp.get('levels')}) - negative cohesion drains experience / level; no federation tool yet",
+                f"{fp.get('levels')}) - negative cohesion drains experience / level; "
+                f"an official as representative raises it: assign_leader {{leader_id, federation: true}}",
                 {'federation_id': str(fid)}, priority='MEDIUM')
 
 

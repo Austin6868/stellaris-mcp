@@ -586,7 +586,7 @@ def _own_colony(s, planet_id) -> tuple[str, dict]:
         params={'planet_id': 'one of our colonies (left out = all of them)'})
 def _list_blockers(ctx, planet_id=None) -> dict:
     from .actions_government import _CountryTriggers
-    from .localisation import table
+    from .events_db import _loc
     s = ctx.snapshot(60)
     me = str(s.player_country_id())
     P = s._section('planets')['planet']
@@ -594,7 +594,7 @@ def _list_blockers(ctx, planet_id=None) -> dict:
         pids = [_own_colony(s, planet_id)[0]]
     else:
         pids = [k for k, v in P.items() if isinstance(v, dict) and str(v.get('owner')) == me and v.get('colony') is not None]
-    loc, techs, queued, pipe = table(), _CountryTriggers(s).techs, _queued_blockers(s), ctx.pipe()
+    techs, queued, pipe = _CountryTriggers(s).techs, _queued_blockers(s), ctx.pipe()
     planets = []
     for pid in pids:
         found = _planet_blockers(s, pid)
@@ -605,7 +605,7 @@ def _list_blockers(ctx, planet_id=None) -> dict:
         for b in found:
             d = b['def']
             missing = [x for x in d['prerequisites'] if x not in techs]
-            row = {'deposit_id': b['deposit_id'], 'type': b['type'], 'name': loc.get(b['type']), 'base_days': d['days'],
+            row = {'deposit_id': b['deposit_id'], 'type': b['type'], 'name': _loc(b['type']).strip(), 'base_days': d['days'],
                    'base_cost': d['cost'], 'districts_blocked': int(-d['planet_modifier'].get('planet_max_districts_add', 0)),
                    'clearing_tech': d['prerequisites'], 'missing_tech': missing}
             other = {k: v for k, v in d['planet_modifier'].items() if k != 'planet_max_districts_add'}
@@ -621,12 +621,15 @@ def _list_blockers(ctx, planet_id=None) -> dict:
                 row.update(ok=False, status='locked_by_tech')
             else:
                 r = pipe.request('clear_blocker', planet_id=int(pid), deposit_id=b['deposit_id'], dry_run=True)
-                row.update(ok=bool(r.get('game_ok')), status='can_clear' if r.get('game_ok') else 'refused', detail=r.get('output'))
+                # A bridge error (a core without the op) is not the game's answer.
+                status = 'can_clear' if r.get('game_ok') else 'not_checked' if r.get('error') else 'refused'
+                row.update(ok=bool(r.get('game_ok')), status=status, detail=r.get('output'))
             rows.append(row)
         planets.append({'planet_id': int(pid), 'planet': _planet_label(P[pid]), 'blockers': rows})
     return {'planets': planets, 'colonies_checked': len(pids),
             'note': 'Clear one: run_action clear_blocker {planet_id, deposit_id, dry_run}. base_days / base_cost come from the game files, '
-                    'before our modifiers; detail has the cost the game would charge now.'}
+                    'before our modifiers; detail has the cost the game would charge now. status refused = the game says no (detail); '
+                    'not_checked = the bridge could not ask the game.'}
 
 
 @action('clear_blocker', '【会改动游戏】Clear a blocker on one of our colonies - the same as clicking it in the planet view (the game checks it, '

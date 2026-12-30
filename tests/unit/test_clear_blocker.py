@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from stellaris_mcp import actions_expansion, actions_government, config
+from stellaris_mcp import actions_expansion, actions_government, config, events_db
 from stellaris_mcp import actions_planets as ap
 
 BLOCKER = {'blocker': True, 'days': 360.0, 'cost': {'energy': 500.0}, 'prerequisites': ['tech_x'],
@@ -59,6 +59,16 @@ def test_list_gives_a_status_for_every_blocker(run):
 def test_list_with_the_tech_and_a_game_refusal(run):
     rows = {b['deposit_id']: b for b in run(ap._list_blockers, 7, techs=['tech_x'], ok=False)['planets'][0]['blockers']}
     assert rows[1]['status'] == 'refused' and rows[1]['ok'] is False and rows[1]['detail'] == 'game text'
+
+
+def test_a_bridge_error_is_not_a_game_refusal(run, monkeypatch):
+    monkeypatch.setattr(actions_expansion, '_deposit_defs', lambda: {'d_free': DEFS['d_free']})
+    monkeypatch.setattr(events_db, 'table', lambda: {'d_free': '£blocker£\xa0§GWild§! Land'})
+    monkeypatch.setattr(actions_government, '_CountryTriggers', lambda s: SimpleNamespace(techs=set()))
+    pipe = SimpleNamespace(request=lambda op, **a: {'ok': False, 'error': 'unknown op: clear_blocker', 'output': 'bridge error: unknown op: clear_blocker'})
+    r = ap._list_blockers(SimpleNamespace(snapshot=lambda age: Snap(), pipe=lambda: pipe), 7)
+    row = next(b for b in r['planets'][0]['blockers'] if b['deposit_id'] == 3)
+    assert row['status'] == 'not_checked' and row['ok'] is False and row['name'] == 'Wild Land'
 
 
 def test_nothing_is_offered_during_colonization(run):

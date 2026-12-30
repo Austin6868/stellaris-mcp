@@ -158,6 +158,35 @@ def test_busy_fleets_are_not_used(world):
     assert ids(r['not_hunted']) == [100] and 'no idle fleet' in r['not_hunted'][0]['reason']
 
 
+STANCE = {'aggressive_stance_fleet_order': {'target': 4294967295, 'bombard_target': 4294967295}}
+
+
+@pytest.mark.parametrize('order', [STANCE, {'orbit_planet_order': {'orbitable': {'planet': 7}}},
+                                   {'move_to_system_point_order': {}}])
+def test_a_fleet_standing_still_under_a_stance_order_hunts(world, order):
+    """Minister 2287.06.18: both fleets stood still at Awarth under aggressive_stance_fleet_order, 'no idle fleet'."""
+    s = snap({ME: {'1': fleet(1, 2000, order=order)}, TIYANKI: {'100': fleet(2, 200)}})
+    r = actions_fleets._hunt_monsters(Ctx(s))
+    assert [(o['fleet_id'], o['target']['fleet_id']) for o in r['orders']] == [(1, 100)]
+
+
+def test_a_stance_fleet_with_something_to_do_is_not_used_and_the_reason_says_what(world):
+    world['wars'] = {EMPIRE}
+    bomb = fleet(1, 2000, order=STANCE)
+    bomb['movement_manager']['orbit'] = {'orbitable': {'planet': 7}}
+    queued = dict(fleet(1, 2000, order=STANCE), order=[{'move_to_system_point_order': {}}])
+    s = snap({ME: {'1': bomb, '2': queued, '3': fleet(1, 2000, order={'repair_fleet_order': {}}),
+                   '4': fleet(1, 2000, order=STANCE, dest=4), '5': fleet(1, 10)}, TIYANKI: {'100': fleet(2, 200)}})
+    planets = {'planet': {'7': {'owner': int(EMPIRE), 'last_bombardment': s.date}}}
+    inner = s._section
+    s._section = lambda k: planets if k == 'planets' else inner(k)
+    r = actions_fleets._hunt_monsters(Ctx(s), allow_in_war=True)
+    why = r['not_hunted'][0]['reason']
+    assert r['orders'] == [] and world['calls'] == []
+    assert '1: bombarding planet 7' in why and '2: has queued orders' in why and '3: order repair_fleet_order' in why
+    assert '4: moving to Sys4' in why and '5:' not in why  # 5 is too weak anyway
+
+
 def test_target_already_ordered_is_left_alone(world):
     s = snap({ME: {'1': fleet(1, 2000), '2': fleet(1, 2000, dest=2, order={'follow': {'target': 100}})},
               TIYANKI: {'100': fleet(2, 200)}})

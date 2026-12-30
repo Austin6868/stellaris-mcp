@@ -4232,3 +4232,10 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
 - Likely the game marks met / unmet prerequisites with icons, which `pdx_string_plain` strips. Inferred, raw text not read (TODO(RE)).
 - `_upgrade_tech` compares the target's prerequisites with our researched techs after a refusal: `missing_tech`, or `tech_ok` + `note`.
   The native text is passed on unchanged. Other blockers (e.g. building_system_capital: sapient_pop_amount >= 5000) are not checked.
+
+## hunt_monsters: a stance order is not a task (2026-12-29)
+- `_hunt_monsters` took only fleets with no `current_order` at all. A fleet standing still usually keeps one
+  (`aggressive_stance_fleet_order`, a finished orbit or move), so two idle fleets at Awarth were skipped (minister 2287.06).
+- `_hunter_busy` uses `actions_war._fleet_order_kind` (same rule as ALERT IDLE FLEET); a fleet that fights, moves, has queued
+  orders or bombards an enemy colony (`fleet_bombards`) stays out. A refusal names the strong enough fleets and what they do.
+- Same strict test still in the scattered-fleets list of `actions_alerts.py` (`'idle': not f.get('current_order')`): not changed.

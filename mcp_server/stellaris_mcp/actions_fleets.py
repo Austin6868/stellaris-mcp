@@ -814,6 +814,32 @@ def _our_military(s) -> list:
     return out
 
 
+def _hunter_busy(s, o) -> str | None:
+    """Why one of our fleets (_our_military row) cannot hunt now, None = idle. A fleet standing still keeps an order: its
+    stance (aggressive_stance_fleet_order), a finished orbit or move (minister 2287.06) - no task, unless it bombards."""
+    from . import actions_alerts
+    if o['in_combat']:
+        return 'in combat'
+    if o['at'] is None:
+        return 'no position'
+    if o['dest'] is not None:
+        return f"moving to {s._system_name(str(o['dest']))}"
+    f = (s._section('fleet') or {}).get(o['id']) or {}
+    kind = actions_war._fleet_order(f)[0]
+    if actions_war._fleet_order_kind(kind) != 'idle':
+        return f'order {kind}'
+    if f.get('order'):
+        return 'has queued orders'
+    P = (s._section('planets') or {}).get('planet') or {}
+    # an orbit order names its planet at peace too: only an enemy colony makes it a bombardment
+    at_war = _at_war_with(s)
+    for pid in sorted(actions_alerts.fleet_bombards(f, P, s.date)):
+        p = P.get(pid) or {}
+        if {str(p.get('owner')), str(p.get('controller'))} & at_war:
+            return f'bombarding planet {pid}'
+    return None
+
+
 def _hunter_eta(s, fid) -> tuple:
     """(arrival date, days from the snapshot date) of one of our fleets, from the game's own path; (None, None) when idle."""
     from .gamestate import _days_until, fleet_arrival
@@ -899,7 +925,7 @@ def _route_threats(s, path, hunter_power: float, target_id, seen, owner, hostile
 
 @action('hunt_monsters', '【会改动游戏】Send our idle warfleets after the beatable_monsters targets: one follow-and-attack '
         'order per target (attack_fleet, game-checked), from the nearest idle fleet at least 1/ratio as strong. A fleet that '
-        'moves, fights or is missing is not used; a route with another hostile fleet > 0.5 x the hunter is refused; never an '
+        'moves, fights, bombards, has a task or is missing is not used (a stance alone is no task); a route with another hostile fleet > 0.5 x the hunter is refused; never an '
         'empire fleet. Refused while we are at war unless allow_in_war. Each pick shows its route jumps; a real run reads '
         "the game's arrival date back and stops (Stop button) a hunter arriving later than max_travel_days. Targets already "
         "hunted show the hunter's ETA. Default dry_run=true: shows the picks",
@@ -927,8 +953,9 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
     hunted = {str(t['fleet_id']): [o for o in ours if actions_war._mentions_id(o['order'], str(t['fleet_id']))]
               for t in scan['beatable'] + scan['skipped']}
     hunted = {k: v for k, v in hunted.items() if v}
-    free = [o for o in ours if (want_f is None or o['id'] in want_f) and o['dest'] is None and not o['in_combat']
-            and o['at'] is not None and not o['order']]
+    may = [o for o in ours if want_f is None or o['id'] in want_f]
+    busy = {o['id']: _hunter_busy(s, o) for o in may}
+    free = [o for o in may if busy[o['id']] is None]
     seen = dict(_visible_systems(s, 1))
     seen.update({str(o['at']): 'fleet' for o in ours if o['at'] is not None})
     owner = _fleet_owners(s)
@@ -970,7 +997,10 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
             if best is None or key < best[0]:
                 best = (key, h, route)
         if best is None:
-            left.append(dict(t, reason='; '.join(why_not) or f'no idle fleet of ours has {round(t["power"] / ratio)}+ power'))
+            tied = [f"{o['name']}: {'already picked for another target' if o['id'] in used else busy[o['id']]}" for o in may
+                    if (busy[o['id']] or o['id'] in used) and t['power'] <= ratio * o['power']]
+            left.append(dict(t, reason='; '.join(why_not) or f'no idle fleet of ours has {round(t["power"] / ratio)}+ power'
+                             + (f" (strong enough but busy: {'; '.join(tied)})" if tied else '')))
             continue
         _, h, route = best
         used.add(h['id'])

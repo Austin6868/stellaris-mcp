@@ -12,7 +12,9 @@ sys.path.insert(0, str(SCRIPTS))
 import tick_lib as T  # noqa: E402
 
 ME, TIYANKI, AMOEBA, VLUUR, FE, EMPIRE = '1', '20', '21', '22', '30', '40'
-TYPES = {ME: 'default', TIYANKI: 'tiyanki', AMOEBA: 'amoeba', VLUUR: 'guardian_vluur', FE: 'fallen_empire', EMPIRE: 'default'}
+DRONES, ASTEROID = '23', '24'
+TYPES = {ME: 'default', TIYANKI: 'tiyanki', AMOEBA: 'amoeba', VLUUR: 'guardian_vluur', FE: 'fallen_empire', EMPIRE: 'default',
+         DRONES: 'drone_faction', ASTEROID: 'asteroid_faction'}
 
 
 def fleet(at, power, ship_class='shipclass_military', order=None, dest=None):
@@ -270,6 +272,38 @@ def test_war_refuses_unless_allowed_and_filters_apply(world):
     assert r['ok'] is False and 'at war' in r['refused'] and world['calls'] == []
     r = actions_fleets._hunt_monsters(Ctx(s), allow_in_war=True, fleet_ids='2', target_ids='[110]')
     assert [(o['fleet_id'], o['target']['fleet_id']) for o in r['orders']] == [(2, 110)]
+
+
+def test_event_spawned_fauna_is_hunted_but_not_the_event_asteroid(world):
+    """Minister 2305.01.03: Ancient Mining Drones 3055 (drone_faction, 0.19x) never showed up."""
+    s = snap({ME: {'1': fleet(1, 1000)}, DRONES: {'3055': fleet(4, 190)}, ASTEROID: {'500': fleet(3, 10)}})
+    assert ids(actions_fleets._monster_scan(s)['beatable']) == [3055]
+    r = actions_fleets._hunt_monsters(Ctx(s), target_ids=[3055])
+    assert [(o['fleet_id'], o['target']['fleet_id']) for o in r['orders']] == [(1, 3055)] and r['not_hunted'] == []
+    assert {'crystal_faction', 'amoeba_faction'} <= actions_fleets.HUNT_TYPES
+
+
+def test_a_named_target_that_is_filtered_out_comes_back_with_the_reason(world):
+    s = snap({ME: {'1': fleet(1, 1000), '2': fleet(9, 10)},
+              TIYANKI: {'100': fleet(2, 200), '101': fleet(2, 0), '102': fleet(2, 5, 'shipclass_transport'), '103': fleet(5, 900)},
+              VLUUR: {'200': fleet(3, 100)}, ASTEROID: {'500': fleet(3, 10)}})
+    r = actions_fleets._hunt_monsters(Ctx(s), target_ids=[1, 100, 101, 102, 103, 200, 500])
+    why = {x['fleet_id']: x['reason'] for x in r['not_hunted']}
+    assert sorted(why) == [1, 101, 102, 200, 500]  # 100 is ordered, 103 (too strong) is in too_strong_or_skipped
+    assert ids(r['too_strong_or_skipped']) == [103] and [o['target']['fleet_id'] for o in r['orders']] == [100]
+    assert why[1] == 'our own fleet' and 'guardian_vluur' in why[200] and 'asteroid_faction' in why[500]
+    assert why[101] == 'no military power' and 'not a warfleet' in why[102]
+    r = actions_fleets._hunt_monsters(Ctx(s), target_ids=[200])
+    assert r['orders'] == [] and 'not_hunted' in r['note']
+    assert actions_fleets._hunt_monsters(Ctx(s))['not_hunted'] == []  # nobody asked: no extra rows
+
+
+def test_an_unseen_target_tells_nothing_about_itself(world):
+    """Fog of war: a fleet out of sight and an id that does not exist read the same."""
+    s = snap({ME: {'1': fleet(1, 1000)}, TIYANKI: {'101': fleet(50, 50)}, EMPIRE: {'400': fleet(50, 77)}})
+    rows = actions_fleets._hunt_monsters(Ctx(s), target_ids=[101, 400, 999])['not_hunted']
+    assert ids(rows) == [101, 400, 999]
+    assert all(set(x) == {'fleet_id', 'reason'} for x in rows) and len({x['reason'] for x in rows}) == 1
 
 
 def test_tick_monsters_line():

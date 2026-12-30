@@ -4309,3 +4309,11 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   for a rivalry that stood. `list_diplomatic_standing` looked for `rivalry`, so it never showed one. Both now use
   `gamestate.RELATION_FLAGS`; `hostile` is not part of the check (it changes without an order).
 - `list_diplomatic_standing` adds `our_rivalry_locked_until`. Test: tests/unit/test_rivalry_confirm.py.
+
+## 2026-12-30: event-spawned fauna has its own country types (read in the game files)
+- `drone_faction` (Mining Drone Expansion / Aggressive Mining Drone Expansion, an4_events.txt), `crystal_faction` (Cracked Crystalline
+  Shard, an4_events.txt) and `amoeba_faction` (Life Tree Protectors, anomaly_events_3.txt) are ordinary fauna under a country of their
+  own; `is_drone_country_type`, `is_crystal_country_type`, `is_amoeba_country_type` count them with their family. The drone and crystal
+  ones start NEUTRAL (set_faction_hostility), like Tiyanki. All three are in `HUNT_TYPES` now.
+- `asteroid_faction` (an asteroid heading for a planet, observation_events.txt) stays out of the hunt.
+- `hunt_monsters` with `target_ids` gives a reason for every named fleet that is no target; an unseen fleet and a missing id read the same.

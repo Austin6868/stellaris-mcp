@@ -733,7 +733,7 @@ def _stop_fleet(ctx, fleet_ids, dry_run: bool = False) -> dict:
 
 
 _MONSTER_TYPES = {'tiyanki', 'amoeba', 'crystal', 'drone', 'vluur', 'shroud', 'global_event', 'tiyanki_garrison',
-                  'amoeba_garrison', 'crystal_garrison', 'drone_garrison'}
+                  'amoeba_garrison', 'crystal_garrison', 'drone_garrison', 'amoeba_faction', 'crystal_faction', 'drone_faction'}
 
 
 @action('nearby_fleets', '周边舰队情报（只读，近似战争迷雾）：我方星系、离我方星系 sensor_jumps 跳以内、我方舰队所在星系里，'
@@ -806,9 +806,11 @@ def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, m
 
 # ---------------- Monster hunting (minister 2258.11, emperor: "can we auto clean these?") ----------------
 # Space fauna we may clear like any player does. A positive list: empires, fallen empires, guardians (Vluur, Dragon, ...),
-# shroud, event and *_faction countries are never targets.
-HUNT_TYPES = frozenset({'tiyanki', 'tiyanki_garrison', 'amoeba', 'amoeba_borderless', 'amoeba_garrison', 'crystal', 'drone',
-                        'cloud', 'voidworms', 'frenzied_voidworms', 'cutholoids', 'feral_prethoryn', 'feral_prethoryn_infighting'})
+# shroud and event countries (asteroid_faction: an asteroid on its way to a planet) are never targets. drone_faction,
+# crystal_faction and amoeba_faction are ordinary drones / crystals / amoebas that an event or anomaly spawned under a country
+# of their own; the game's is_drone_country_type etc. count them with their family (minister 2305.01: mining drones 3055).
+HUNT_TYPES = frozenset({'tiyanki', 'tiyanki_garrison', 'amoeba', 'amoeba_borderless', 'amoeba_garrison', 'amoeba_faction',
+                        'crystal', 'crystal_faction', 'drone', 'drone_faction', 'cloud', 'voidworms', 'frenzied_voidworms', 'cutholoids', 'feral_prethoryn', 'feral_prethoryn_infighting'})
 HUNT_RATIO = 0.5        # a target is beatable when its power <= this x the hunter's (the strongest fleet for the list)
 HUNT_ROUTE_RATIO = 0.5  # hostile fleets in one system on the way stronger together than this x the hunter refuse the hunt
 # A target 1 jump from the border can still be 7 jumps / ~620 days from the hunter (minister 2259.09: 1st Fleet after
@@ -944,6 +946,34 @@ def _beatable_monsters(ctx, ratio: float = HUNT_RATIO, max_age_s: float = 60) ->
                 note='power = save military_power. Guardians, shroud, event and empire fleets are never listed')
 
 
+def _why_no_target(s, tid: str, owner: dict, sight: dict) -> dict:
+    """A target_ids entry that the monster scan does not list: {fleet_id, reason, + what nearby_fleets shows of it}.
+    Fog of war: a fleet we do not see and a fleet that does not exist get the same answer."""
+    from .gamestate import missing_in_action
+    from .localisation import render
+    f = (s._section('fleet') or {}).get(tid)
+    row = {'fleet_id': int(tid)}
+    o = owner.get(tid)
+    if isinstance(f, dict) and o == str(s.player_country_id()):
+        return dict(row, reason='our own fleet')
+    loc = actions_war._fleet_at(f) if isinstance(f, dict) else None
+    if loc is None or str(loc) not in sight or missing_in_action(f):
+        return dict(row, reason='no such fleet in sight (our systems, 1 jump out, and where our warfleets are)')
+    loc = str(loc)
+    ctype = (s.countries().get(o) or {}).get('type')
+    power = _f_float(f.get('military_power'))
+    row.update(type=ctype, power=round(power), system_id=int(loc), system=s._system_name(loc))
+    if ctype not in HUNT_TYPES:
+        return dict(row, reason=f'owner type {ctype or "unknown"} is not huntable fauna: the hunt leaves it alone (attack_fleet '
+                                'orders a single attack)')
+    row['name'] = render(f.get('name')) or tid
+    if f.get('ship_class') != 'shipclass_military':
+        return dict(row, reason=f"not a warfleet ({f.get('ship_class')})")
+    if power <= 0:
+        return dict(row, reason='no military power')
+    return dict(row, reason='seen only through one of our fleets, more than 1 jump outside our borders: out of the hunt area')
+
+
 def _hunt_hostile(s) -> set:
     """Country ids whose warfleets a hunter must not run into: hostile to us, or huntable fauna."""
     return {str(c) for c in actions_war.hostile_to_us(s)} | {
@@ -1042,7 +1072,8 @@ def risky_hunts(s) -> list:
         "hunted show the hunter's ETA. A hunter FOLLOWS a target that moves: risky_hunts lists running hunts that now lead to a "
         "system we do not see or to stronger company (also alert hunt_at_risk). Default dry_run=true: shows the picks",
         params={'dry_run': 'only pick and ask the game, default true', 'fleet_ids': 'only these fleets of ours may hunt',
-                'target_ids': 'only these monster fleets', 'ratio': f'target power / hunter power, default {HUNT_RATIO}',
+                'target_ids': 'only these monster fleets; one that is no target comes back in not_hunted or '
+                              'too_strong_or_skipped with the reason', 'ratio': f'target power / hunter power, default {HUNT_RATIO}',
                 'allow_in_war': 'hunt while at war, default false',
                 'max_travel_days': f'stop a hunter whose game ETA (days_est when the game has none yet) is further away, default {HUNT_MAX_TRAVEL_DAYS}'})
 def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, ratio: float = HUNT_RATIO,
@@ -1074,6 +1105,10 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
     countries = s.countries()
     by_system = _hostile_by_system(s, _hunt_sight(s, ours), owner, _hunt_hostile(s))
     used, orders, left, tc = set(), [], [], None
+    if want_t:  # a named target never just disappears from the answer (minister 2305.01)
+        listed = {str(t['fleet_id']) for t in scan['beatable'] + scan['skipped']}
+        sight = _hunt_sight(s, ours)
+        left += [_why_no_target(s, tid, owner, sight) for tid in sorted(want_t - listed, key=int)]
     for t in sorted(targets, key=lambda r: -r['power']):
         tid = str(t['fleet_id'])
         if tid in hunted:
@@ -1137,7 +1172,7 @@ def _hunt_monsters(ctx, dry_run: bool = True, fleet_ids=None, target_ids=None, r
     if warnings:
         out['warnings'] = warnings
     if not orders and left:
-        out['note'] = 'no order to send: every target is already hunted or has no fit hunter (see not_hunted)'
+        out['note'] = 'no order to send: not_hunted gives the reason for each target'
     if not orders and not dry_run:
         out['no_command_sent'] = True  # minister 2260.10: else the wrapper warns "the game took it but nothing changed"
     return out

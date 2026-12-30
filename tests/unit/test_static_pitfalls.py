@@ -1304,3 +1304,22 @@ def test_appended_fleet_orders_check_fleet_automation_first():
             body = body[:body.find('\ndef ', 1)]
             sent = min(i for i in (body.find("request('fleet_"), body.find('.build_outpost(')) if i > -1)
             assert -1 < body.find(guard) < sent, fn
+
+
+def test_a_visible_set_never_takes_a_raw_fleet_origin():
+    """2305.06: our own fleet in hyperspace has origin 4294967295, the id of every fleet in no system. nearby_fleets and
+    fleet_positions added it to the visible set and showed foreign fleets anywhere in the galaxy. A function that builds on
+    _visible_systems and adds our fleets' systems takes them from fleet_system_id (or handles 4294967295 itself)."""
+    adds = re.compile(r'\b(?:seen|vis|out)(?:\.add\((?:str\()?(?:loc|sid|at|pos\()|\[(?:str\()?loc\)?\] = )')
+    users = []
+    for f in ACTION_SRCS:
+        src = f.read_text(encoding='utf-8')
+        lines = src.splitlines()
+        for n in ast.parse(src).body:
+            if not isinstance(n, ast.FunctionDef):
+                continue
+            body = '\n'.join(lines[n.lineno - 1:n.end_lineno])
+            if '_visible_systems(' in body and adds.search(body):
+                users.append(n.name)
+                assert 'fleet_system_id(' in body or '4294967295' in body, f'{f.name} {n.name}'
+    assert {'_nearby_fleets', '_fleet_positions', '_occupation_ctx', '_list_invasion_targets', '_vision'} <= set(users), users

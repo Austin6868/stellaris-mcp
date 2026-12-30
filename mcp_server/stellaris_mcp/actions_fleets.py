@@ -4,7 +4,7 @@ Split out of actions_registry.py (2026-12-02); see actions_registry.py for how t
 from __future__ import annotations
 
 from . import actions_reports, actions_war
-from .actions_core import READ_AGAIN, _as_list_any, _designs_of, _f_float, _no_design_error, _system_controller, _system_controllers, _visible_systems, action
+from .actions_core import READ_AGAIN, _as_list_any, _designs_of, _f_float, _no_design_error, _system_controller, _system_controllers, _visible_systems, action, fleet_system_id
 from .gamestate import combat_opponents
 
 
@@ -752,9 +752,9 @@ def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, m
         fid = ref.get('fleet') if isinstance(ref, dict) else ref
         f = fleets.get(str(fid))
         if isinstance(f, dict):
-            loc = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
-            if loc is not None and str(loc) not in seen:
-                seen[str(loc)] = 'fleet'
+            loc = fleet_system_id(f)
+            if loc is not None and loc not in seen:
+                seen[loc] = 'fleet'
             if f.get('ship_class') == 'shipclass_military':
                 my_power = max(my_power, float(f.get('military_power') or 0))
     countries = s.countries()
@@ -775,8 +775,8 @@ def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, m
         cls = f.get('ship_class')
         if cls in s._STATION_CLASSES and not include_stations:
             continue
-        loc = ((f.get('movement_manager') or {}).get('coordinate') or {}).get('origin')
-        if loc is None or str(loc) not in seen:
+        loc = fleet_system_id(f)
+        if loc is None or loc not in seen:
             continue
         c = countries.get(o) if o else None
         ctype = c.get('type') if isinstance(c, dict) else None
@@ -792,16 +792,17 @@ def _nearby_fleets(ctx, sensor_jumps: int = 1, include_stations: bool = False, m
             who = kind = ctype or '未知'
         ships = f.get('ships')
         power = float(f.get('military_power') or 0)
-        where = seen[str(loc)]
+        where = seen[loc]
         out.append({'fleet_id': fid, 'owner': who, 'owner_id': o if (not is_empire or o in known) else None,
                     'kind': kind, 'class': cls, 'ships': len(ships) if isinstance(ships, (list, tuple)) else 1,
                     'military_power': round(power, 1),
                     'vs_my_strongest_fleet': round(power / my_power, 2) if my_power else None,
-                    'system_id': str(loc), 'system': s._system_name(loc),
+                    'system_id': loc, 'system': s._system_name(loc),
                     'jumps_from_border': '我方舰队所在' if where == 'fleet' else where})
     out.sort(key=lambda x: -x['military_power'])
     return {'snapshot_date': s.date, 'my_strongest_fleet_power': round(my_power, 1), 'fleets': out,
-            'note': '战力 = 存档 military_power。是否敌对看外交（get_diplomacy）；怪物多数原地不动，进攻姿态的舰队进入其星系会开战'}
+            'note': '战力 = 存档 military_power。是否敌对看外交（get_diplomacy）；怪物多数原地不动，进攻姿态的舰队进入其星系会开战。'
+                    'Fleets between two systems or missing in action are in no system and are not listed'}
 
 
 # ---------------- Monster hunting (minister 2258.11, emperor: "can we auto clean these?") ----------------
@@ -2125,6 +2126,7 @@ def _jump_points(s) -> dict:
         params={'system_id': '只看这个星系（可选；默认所有有我方军舰 / 运兵舰的星系）', 'max_age_s': '快照最大陈旧秒数，默认 30'})
 def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
     import math
+    from .gamestate import missing_in_action
     from .localisation import render
     s = ctx.snapshot(max_age_s)
     me = str(s.player_country_id())
@@ -2144,7 +2146,7 @@ def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
 
     def pos(f):
         co = (f.get('movement_manager') or {}).get('coordinate') or {}
-        return str(co.get('origin')), _f_float(co.get('x')), _f_float(co.get('y'))
+        return fleet_system_id(f), _f_float(co.get('x')), _f_float(co.get('y'))
 
     def speed(f):
         sp = [_f_float((SH.get(str(x)) or {}).get('speed')) for x in _as_list_any(f.get('ships'))]
@@ -2156,15 +2158,24 @@ def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
         if not isinstance(f, dict):
             continue
         sid, x, y = pos(f)
-        by_sys.setdefault(sid, []).append((fid, f, x, y))
+        if sid is not None:
+            by_sys.setdefault(sid, []).append((fid, f, x, y))
     for fid, f, _, _ in [t for v in by_sys.values() for t in v]:
         if owner.get(fid) == me:
             vis.add(pos(f)[0])
+    warfleets = {fid: f for fid, f in F.items() if isinstance(f, dict) and owner.get(fid) == me
+                 and f.get('ship_class') in ('shipclass_military', 'shipclass_transport')}
+    # in no system: no coordinates and no sight, so not a row under 'systems'
+    no_system = []
+    for fid, f in warfleets.items():
+        if pos(f)[0] is None:
+            mia, nxt = missing_in_action(f), actions_war._fleet_at(f)
+            no_system.append({'fleet_id': int(fid), 'name': render(f.get('name')), 'missing_in_action': mia,
+                              'next_system_id': int(nxt) if nxt and not mia else None})
     if system_id is not None:
         targets = [str(int(system_id))]
     else:
-        targets = sorted({pos(f)[0] for fid, f in F.items() if isinstance(f, dict) and owner.get(fid) == me
-                          and f.get('ship_class') in ('shipclass_military', 'shipclass_transport')})
+        targets = sorted({pos(f)[0] for f in warfleets.values()} - {None})
     jp = _jump_points(s)
     out = []
     for sid in targets:
@@ -2205,7 +2216,7 @@ def _fleet_positions(ctx, system_id=None, max_age_s: float = 30) -> dict:
                           'enemy_held': str(sysowner.get(to)) in at_war, 'jump_point': jp.get((sid, to)), 'bearing_deg_galaxy': bearing})
         out.append({'system_id': int(sid), 'system': s._system_name(sid), 'owner': sysowner.get(sid), 'ours': ours, 'others': others,
                     'distances': sorted(pairs, key=lambda r: r['distance']), 'lanes': lanes, 'radius': _f_float(go.get('outer_radius'))})
-    return {'snapshot_date': s.date, 'systems': out,
+    return {'snapshot_date': s.date, 'systems': out, 'our_fleets_in_no_system': no_system,
             'note': ('坐标是星系内坐标（星系中心 0,0）。eta_days_est = 距离 / 我方最慢船的 speed（存档 ships.speed，单位按"每天"估，未实测）。'
                      '跳点坐标从当前各舰队航线推出，没观测到时只有银河方位角（跳点大致在那个方向的星系边缘）。'
                      '视野近似：我方星系 +1 跳 + 我方舰队所在星系；看不见的星系 visible=false')}

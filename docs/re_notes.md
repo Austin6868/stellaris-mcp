@@ -4317,3 +4317,11 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   ones start NEUTRAL (set_faction_hostility), like Tiyanki. All three are in `HUNT_TYPES` now.
 - `asteroid_faction` (an asteroid heading for a planet, observation_events.txt) stays out of the hunt.
 - `hunt_monsters` with `target_ids` gives a reason for every named fleet that is no target; an unseen fleet and a missing id read the same.
+
+## 2026-12-30: origin 4294967295 in a visible set shows fleets anywhere (seen live, 2305.06)
+- Every fleet in no system (between two systems, missing in action) has `movement_manager.coordinate.origin` 4294967295. `nearby_fleets`
+  and `fleet_positions` added our own fleets' origins to the visible set, so one fleet of ours in hyperspace listed all foreign fleets in
+  no system, empires included: a fog-of-war leak.
+- `actions_core.fleet_system_id(f)` returns the system or None; all visible sets use it. A fleet of ours on a lane gives no sight of
+  the system it is heading for in these two tools. `fleet_positions` names such fleets under `our_fleets_in_no_system`.
+- Tests: tests/unit/test_fleets_in_no_system.py and a static check in test_static_pitfalls.py.

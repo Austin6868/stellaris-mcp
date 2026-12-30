@@ -951,6 +951,14 @@ def _planet_label(p: dict) -> str:
         return str(p.get('name'))
 
 
+def fleet_system_id(f) -> str | None:
+    """The system a fleet is in, None while it is in no system (between two systems or missing in action: the save writes
+    origin 4294967295). Use this for a visible set: that id is shared by every fleet in no system anywhere, so one of our
+    fleets in hyperspace once made all of them "visible" (2305.06, nearby_fleets and fleet_positions)."""
+    at = str((((f or {}).get('movement_manager') or {}).get('coordinate') or {}).get('origin'))
+    return None if at in ('4294967295', 'None') else at
+
+
 def _visible_systems(s, sensor_jumps: int) -> dict:
     """近似视野：我方星系（0）+ sensor_jumps 跳以内（跳数）+ 我方舰队所在星系（'fleet'）。
     我方星系 = owned_system_ids + systems we control now (an occupied enemy starbase gives its holder sensor range; minister

@@ -7,6 +7,7 @@ import functools
 
 from . import actions_diplomacy, actions_fleets
 from .actions_core import _as_list_any, _designs_of, _dlc_requirements, _no_design_error, _f_float, _game_keys, _planet_label, _strip_fmt_any, _system_controllers, _system_owners, _visible_systems, action
+from .actions_core import fleet_system_id
 from .actions_core import our_held_systems as _our_held_systems
 
 
@@ -182,10 +183,10 @@ def _occupation_ctx(s, me: str) -> dict:
     seen = set(map(str, _visible_systems(s, 1)))
     F = s._section('fleet') or {}
     for f in s.fleets_of(me):
-        loc = ((F.get(str(f['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')
+        loc = fleet_system_id(F.get(str(f['fleet_id'])))
         if loc is not None:
-            seen.add(str(loc))
-            for h in (G.get(str(loc)) or {}).get('hyperlane') or []:
+            seen.add(loc)
+            for h in (G.get(loc) or {}).get('hyperlane') or []:
                 seen.add(str(h.get('to')))
     for sysid, g in G.items():
         disc = (g or {}).get('discovery') if isinstance(g, dict) else None
@@ -1566,10 +1567,10 @@ def _list_invasion_targets(ctx, country_id=None) -> dict:
     F = s._section('fleet')
     own_fleets = s.fleets_of(me)
     for f in own_fleets:
-        loc = ((F.get(str(f['fleet_id'])) or {}).get('movement_manager') or {}).get('coordinate', {}).get('origin')
+        loc = fleet_system_id(F.get(str(f['fleet_id'])))
         if loc is not None:
-            seen.add(str(loc))
-            for h in (G.get(str(loc)) or {}).get('hyperlane') or []:
+            seen.add(loc)
+            for h in (G.get(loc) or {}).get('hyperlane') or []:
                 seen.add(str(h.get('to')))
     transport = next((f['fleet_id'] for f in own_fleets if f.get('class') == 'shipclass_transport'), None)
     owners = _system_owners(s)

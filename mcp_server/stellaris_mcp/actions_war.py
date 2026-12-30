@@ -2341,8 +2341,13 @@ def _foe_row(s, fid, sid) -> dict:
     return row
 
 
+FINAL_ARRIVAL_NOTE = ('final_arrival is when this fleet reaches the end of its whole trip, not the next system: it may leave '
+                      'this system and pass others long before that date')
+
+
 def _hostile_presence(s, systems: set) -> list:
     """这些星系里非帝国（type 不是 default）国家的军用舰队（怪物、事件陨石、海盗…）。只看存档位置，不判断外交关系。"""
+    from .gamestate import fleet_arrival
     from .localisation import render
     owner = {}
     for cid, c in s.countries().items():
@@ -2358,7 +2363,11 @@ def _hostile_presence(s, systems: set) -> list:
         if sysid in systems:
             out.append({'fleet_id': int(fid), 'name': render(f.get('name')), 'owner_type': owner[fid][1], 'owner': owner[fid][2],
                         'system_id': int(sysid), 'system': s._system_name(sysid), 'military_power': _f_float(f.get('military_power')),
-                        'moving_until': (mm.get('path') or {}).get('date') if mm.get('state') != 'move_idle' else None})
+                        'final_arrival': fleet_arrival(s.date, mm)})
+            if out[-1]['final_arrival']:
+                # minister 2297.10: a crystal ship "moving until 2299.01.02" was read as due in the next system on that date;
+                # it was there by 2297.12. The date is the end of its whole path, three jumps further on.
+                out[-1]['final_arrival_note'] = FINAL_ARRIVAL_NOTE
     return out
 
 

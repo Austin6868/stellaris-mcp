@@ -423,6 +423,10 @@ def _economy(data) -> list[str]:
     L.append(f'LOW RUNWAY (<{RUNWAY_MONTHS} mo, monthly trades included): {low or "none"}')
     lt = _g(data, 'trades')
     L.append(f"MONTHLY ORDERS: {[(t['id'], t['side'], t['resource'], t['amount']) for t in lt.get('trades', [])]}")
+    for t in lt.get('trades', []):
+        if t.get('would_run_at_price_now') is False:
+            L.append(f"  PRICE LIMIT: order {t['id']} ({t['side']} {t['resource']}) would not run at today's price {t['unit_price_now']} "
+                     f"(limit {t['price']:g})")
     pc = lt.get('price_changes') or {}
     moved = [x for x in pc.get('orders', []) if abs(x['trade_per_month_change']) >= 1]
     if moved:

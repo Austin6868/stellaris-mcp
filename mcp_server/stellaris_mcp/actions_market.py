@@ -380,6 +380,58 @@ def _order_unit(rec: dict | None, today: str):
     return float(unit), date, stale
 
 
+NEAR_LIMIT = 0.05  # a quote this close to the limit can have been past it on the 1st: a price drifts back towards base daily
+
+
+def _limit_state(t: dict, unit: float | None) -> str | None:
+    """An order's own price limit against a unit price with the market fee in it: 'over' (a buy above its maximum, a sell under
+    its minimum), 'near' (within NEAR_LIMIT on the allowed side), 'ok', or None (no limit, no price).
+    Inferred, not read from the game code (TODO(RE)): 36 of the 40 skips logged as "cause unknown" by 2387.07 were buys quoted
+    above their limit, often by less than the 30% fee (alloys 13.42 against 13), so the fee counts. A bigger quote hardly
+    matters (motes 2388.01: 22.816 for one lot, 22.946 for three), the days between the 1st and the quote do: motes at 24.78
+    on 2387.07.15 against a limit of 25 (minister)."""
+    limit = float(t.get('price') or 0)
+    if not limit or not unit or t.get('side') not in ('buy', 'sell'):
+        return None
+    past = unit / limit - 1 if t['side'] == 'buy' else 1 - unit / limit
+    return 'over' if past > 0 else 'near' if past >= -NEAR_LIMIT else 'ok'
+
+
+def _limit_cause(rows: list, unit: float | None, date, past_only: bool = False) -> str:
+    """Text for the orders (rows of _monthly_trades) whose own price limit explains a skip; '' when none does."""
+    hit = [(t, st) for t in rows for st in [_limit_state(t, unit)] if st == 'over' or (st == 'near' and not past_only)]
+    if not hit:
+        return ''
+    buy = hit[0][0]['side'] == 'buy'
+    lims = ', '.join(f"{t['price']:g} (order {t['id']})" for t, _ in hit)
+    if any(st == 'over' for _, st in hit):
+        return (f"Price limit reached: {unit:.2f}/unit with the fee on {date} is {'above the maximum' if buy else 'under the minimum'} "
+                f"{lims}")
+    return (f"Price limit probably reached on the 1st: {unit:.2f}/unit with the fee on {date} is just {'under the maximum' if buy else 'above the minimum'} "
+            f"{lims}, and prices drift back towards base between the 1st and the quote")
+
+
+def limit_flags(trades: list, today: str) -> list:
+    """The orders with, for each one that has a price limit and a fresh quote, unit_price_now and would_run_at_price_now (False
+    = the limit stops it at today's price); limit_near when the price is within NEAR_LIMIT of the limit."""
+    from . import actions_alerts
+    try:
+        prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        prices = {}
+    out = []
+    for t in trades:
+        rec, row = prices.get(str(t['id'])) or {}, dict(t)
+        unit, _, stale = _order_unit(rec, today)
+        state = None if stale or rec.get('what', f"{t['side']} {t['resource']}") != f"{t['side']} {t['resource']}" else _limit_state(t, unit)
+        if state:
+            row.update(unit_price_now=round(unit, 3), would_run_at_price_now=state != 'over')
+            if state == 'near':
+                row['limit_near'] = True
+        out.append(row)
+    return out
+
+
 def _buys_without_order(fills: list, month: dict) -> list:
     """Resources the game bought on this month's 1st beyond what the standing orders explain: an order that ran and was
     removed (or cut in the game's window) since. Its cost is still in the month's spend, so that spend says nothing about the
@@ -466,6 +518,10 @@ def unfilled_monthly_trades(s) -> list:
             covered = start >= spent + cost
         else:
             covered = None if start >= spent + cost else False
+        mine = [t for t in trades if t['id'] in f['ids']]
+        # near the limit is only a guess: it must not replace a known cause that fits
+        limit = '' if stale else _limit_cause(mine, unit, udate, past_only=bool(short) or covered is False)
+        limit_kind = 'reached' if limit.startswith('Price limit reached') else 'likely' if limit else None
         price_txt = (f" at {unit * factor:.2f}/unit ({'STALE ' if stale else ''}price of {udate}"
                      + (f", x{factor:.2f} execution factor" if factor > 1 else '') + ')') if cost is not None else ''
         head = (f"{side} {abs(f['ordered']):.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
@@ -477,7 +533,13 @@ def unfilled_monthly_trades(s) -> list:
                     f"this month, {f['last_month']:+.0f} last month. ")
             tail = (f"Not enough {f['resource']} at the tick: ~{before:.0f} in stock before the month's income, the order sells "
                     f"{want:.0f} (estimate from the save; that the income of the 1st comes too late is inferred, not confirmed "
-                    f"in the game code). Hold at least {want:.0f} {f['resource']} when the month ends, or lower the order")
+                    f"in the game code). Hold at least {want:.0f} {f['resource']} when the month ends, or lower the order"
+                    + (f". {limit} as well" if limit else ''))
+        elif limit:
+            tail = (f"{limit}. The order runs again when the price comes back; to run it now, "
+                    f"{'raise' if side == 'buy' else 'lower'} the limit (set_monthly_trade action=update, item_id, price; 0 = no "
+                    'limit). That the limit is compared with the fee included is inferred from saves'
+                    + ('. The start value did not cover every buy either: keep more trade value in stock' if covered is False else ''))
         elif covered and side == 'sell':
             tail = (f"Neither known cause fits: ~{before:.0f} {f['resource']} stood in stock before the month's income and the trade "
                     'value covered every buy. Cause unknown (TODO(RE), the row is logged for the tool maker). Check next month '
@@ -497,15 +559,21 @@ def unfilled_monthly_trades(s) -> list:
                'last_month': f['last_month'], 'orders_standing': len(trades), 'trade_at_tick_start_est': round(start, 1),
                'executed_buys_cost_trade': round(spent, 1), 'order_cost_est': None if cost is None else round(cost, 1),
                'unit_price': unit, 'price_date': udate, 'price_stale': stale, 'buy_factor': round(factor, 3),
-               'start_covered_buys': covered, 'text': head + tail}
+               'start_covered_buys': covered, 'price_limit': limit_kind, 'text': head + tail}
         if side == 'sell':
             row['stock_at_tick_start_est'], row['stock_short'] = round(before, 1), short
-        if zero2:
+        if covered and not short and not limit and any(t['price'] for t in mine):
+            row['text'] += ('. The price is within the limit ' + ', '.join(f"{t['price']:g}" for t in mine if t['price'])
+                            + ' now; if that limit was changed after the 1st, the old one may have been the cause')
+        if zero2 and limit:
+            row['reason'] = 'not executed in two months: the price limit explains this month'
+            row['text'] += ' [' + row['reason'] + ']'
+        elif zero2:
             row['reason'] = ('not executed in two months (cause unknown; the save shows no run) - the numbers above are the '
                              'only known causes to check')
             row['text'] += ' [' + row['reason'] + ']'
         out.append(row)
-        if covered and not short:
+        if covered and not short and limit_kind != 'reached':  # a likely one is still logged: the margin is a guess to check
             _log_unexplained_skip(s, row, trades)
     return out
 
@@ -552,6 +620,11 @@ def skipped_last_month_trades(s) -> list:
         fresh = actions_alerts.new_trade_order_ids(s, grace_days=LAST_MONTH_GRACE_DAYS)
     except Exception:  # noqa: BLE001
         fresh = set()
+    try:
+        prices = json.loads(actions_alerts.TRADE_ORDER_PRICES.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        prices = {}
+    trades, last_first = _monthly_trades(s)[0], _last_firsts(s.date)[0]
     out = []
     for f in monthly_trade_fills(s):
         want = abs(f['ordered_last_month'] or 0)
@@ -562,6 +635,9 @@ def skipped_last_month_trades(s) -> list:
         side = 'buy' if f['ordered'] > 0 else 'sell'
         cause = ('the inferred cause: the trade value at the 1st did not cover every buy, see buy_budget' if side == 'buy' else
                  'cause unknown for a sell; a stock below the amount when that month began is one known cause')
+        rec = prices.get(str(f['ids'][0])) or {}
+        if rec.get('unit_prev') and actions_alerts._days(rec['prev_date']) >= actions_alerts._days(last_first):
+            cause = _limit_cause([t for t in trades if t['id'] in f['ids']], rec['unit_prev'], rec['prev_date']) or cause
         out.append({'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'last_month': f['last_month'],
                     'this_month': f['this_month'],
                     'text': f"{side} {want:.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
@@ -713,7 +789,7 @@ def _list_state(ctx, s, post=None) -> dict:
     refresh_order_prices(ctx, s)
     trades, nxt = _monthly_trades(s)
     # list_monthly_trades: 'buy_budget': monthly_buy_budget(s) - with ctx (market quote for unpriced buys) and `post` after an edit
-    return {'trades': trades if post is None else post, 'next_item_id': nxt, 'executed': monthly_trade_fills(s),
+    return {'trades': limit_flags(trades if post is None else post, s.date), 'next_item_id': nxt, 'executed': monthly_trade_fills(s),
             'unfilled': unfilled_monthly_trades(s), 'new_orders_pending': new_orders_pending(s),
             'skipped_last_month': skipped_last_month_trades(s), 'buy_budget': monthly_buy_budget(s, ctx, post),
             'price_changes': order_price_changes(trades if post is None else post),

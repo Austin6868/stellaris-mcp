@@ -4358,3 +4358,12 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   category / resource flickered to 0, so `income_by_category` applies no filter.
 - `federation_status`, `income_by_category`, tick alerts `federation_no_representative`, `federation_cohesion`, `income_lost`,
   game_alerts `alert_federation_no_representative`. Test: tests/unit/test_federation_status.py.
+
+## Monthly trade skips: the order's own price limit (2026-12-31, INFERRED from the skip log, game code not read)
+- Of the 40 skips logged as "cause unknown" up to 2387.07 (all buys), 36 were quoted above the order's own maximum price, from
+  9.18 against 9.0 up to 36.3 against 22, market fee included. Left over: two rows quoted on the 1st itself, far under the
+  limit; one 11.56 against 18; one 24.78 against 25 (motes, 2387.07.15).
+- So a limited order is most likely skipped when the price with the fee is past its limit on the 1st. Not tested: whether an
+  order past its limit ever ran. TODO(RE): the comparison in the game's monthly trade run.
+- A bigger quote hardly moves the price (motes 2388.01.01: 22.816 for 1 lot, 22.946 for 3); the days between the 1st and the
+  quote do. The tool therefore calls a quote within 5% of the limit "probably reached" and still logs that skip.

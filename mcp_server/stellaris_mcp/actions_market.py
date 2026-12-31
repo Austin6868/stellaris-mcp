@@ -4,9 +4,10 @@ Split out of actions_registry.py (2026-12-02); see actions_registry.py for how t
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
-from .actions_core import _as_list_any, _f_or_none, action
+from .actions_core import _as_list_any, _f_float, _f_or_none, action
 
 
 # ---------------- 市场（命令层，和市场界面点 +100 / -100 一样：花 / 得贸易值，价格随买卖浮动） ----------------
@@ -166,7 +167,6 @@ def _market_trade(ctx, resource: str, lots, side: str = 'buy', dry_run: bool = F
     side = str(side).lower()
     if side not in ('buy', 'sell'):
         raise ValueError('side 只能是 buy / sell')
-    import re
     r = ctx.pipe().market_trade(str(resource), int(lots), sell=(side == 'sell'), dry_run=bool(dry_run))
     out = r.get('output') or ''
     res = {'ok': bool(r.get('game_ok')), 'output': out, 'dry_run': bool(dry_run)}
@@ -611,6 +611,45 @@ def new_orders_pending(s) -> list:
 LAST_MONTH_GRACE_DAYS = 76  # an order must have stood over a whole previous month before "skipped last month" means anything
 
 
+COVERED_MARGIN = 1.5  # last month's start value is only an estimate: "covered every buy" needs this much headroom
+
+
+def _last_month_cover(s, f: dict, rec: dict) -> dict:
+    """Did the trade value at the 1st of LAST month cover the executed buys plus the skipped one? The save does not hold that
+    value: it is the stock now minus the balances of both budget months (one-off market deals may be missing from those).
+    Minister 2397.10: an energy buy skipped with ~2,900 trade against ~504 for all buys was still blamed on the trade value.
+    {start, spent, cost, covered}: covered None = too close or no price."""
+    from . import actions_economy
+    _, c = s.country(None)
+    start = _f_float((((c.get('modules') or {}).get('standard_economy_module') or {}).get('resources') or {}).get('trade') or 0)
+    spent = 0.0
+    for name in ('current_month', 'last_month'):
+        b = (c.get('budget') or {}).get(name) or {}
+        start -= actions_economy._sum_budget(b.get('income')).get('trade', 0.0)
+        start += actions_economy._sum_budget(b.get('expenses')).get('trade', 0.0)
+        start -= _f_float(((b.get('trade_balance') or {}).get('monthly_trades') or {}).get('trade', 0) or 0)
+        spent = _f_float(((b.get('trade_expenses') or {}).get('monthly_trades') or {}).get('trade', 0) or 0)
+    unit, _, stale = _order_unit(rec, s.date)
+    units = [float(u) for u in (rec.get('unit_prev'), None if stale else unit) if u]
+    cost = abs(f['ordered_last_month']) * max(units) if units else None
+    if cost is None:
+        covered = True if start >= 5 * spent + 500 else None
+    else:
+        covered = True if start >= COVERED_MARGIN * (spent + cost) else False if start < spent + cost else None
+    return {'start': start, 'spent': spent, 'cost': cost, 'covered': covered}
+
+
+def _last_month_cause(cov: dict) -> str:
+    """Text for a buy skipped last month that its price limit does not explain."""
+    nums = (f"trade value at that 1st ~{cov['start']:.0f}, estimated from the save, against {cov['spent']:.0f} for the other buys"
+            + (f" and ~{cov['cost']:.0f} for this one" if cov['cost'] is not None else ', this one unpriced'))
+    if cov['covered']:
+        return f'cause unknown: the trade value covered every buy ({nums}); logged for the tool maker'
+    if cov['covered'] is False:
+        return f'the inferred cause: the trade value at the 1st did not cover every buy ({nums}), see buy_budget'
+    return f'cause unclear: the numbers do not settle whether the trade value covered every buy ({nums})'
+
+
 def skipped_last_month_trades(s) -> list:
     """Standing orders the game skipped LAST month although they ran this month (unfilled_monthly_trades reports this
     month's skips). Minister 2382.09: the minerals buy was skipped 2382.05-07 and no tick said so, because the order ran
@@ -633,13 +672,25 @@ def skipped_last_month_trades(s) -> list:
         if fresh & {str(i) for i in f['ids']}:
             continue
         side = 'buy' if f['ordered'] > 0 else 'sell'
-        cause = ('the inferred cause: the trade value at the 1st did not cover every buy, see buy_budget' if side == 'buy' else
-                 'cause unknown for a sell; a stock below the amount when that month began is one known cause')
-        rec = prices.get(str(f['ids'][0])) or {}
+        rec, mine = prices.get(str(f['ids'][0])) or {}, [t for t in trades if t['id'] in f['ids']]
+        cov = _last_month_cover(s, f, rec) if side == 'buy' else {'covered': None}
+        cause = _last_month_cause(cov) if side == 'buy' else (
+            'cause unknown for a sell; a stock below the amount when that month began is one known cause')
+        limit = ''
         if rec.get('unit_prev') and actions_alerts._days(rec['prev_date']) >= actions_alerts._days(last_first):
-            cause = _limit_cause([t for t in trades if t['id'] in f['ids']], rec['unit_prev'], rec['prev_date']) or cause
+            limit = _limit_cause(mine, rec['unit_prev'], rec['prev_date'], past_only=cov['covered'] is False)
+            cause = limit or cause
+        elif cov['covered'] is not False and any(t['price'] for t in mine):
+            cause += ('; no price was recorded that month, so the limit '
+                      + ', '.join(f"{t['price']:g}" for t in mine if t['price']) + ' cannot be ruled out')
+        if cov['covered'] is not False and not limit.startswith('Price limit reached'):
+            _log_unexplained_skip(s, {'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'],
+                                      'this_month': f['this_month'], 'last_month': f['last_month'], 'seen': 'a month later',
+                                      'start_covered_buys': cov['covered'], 'price_record': rec,
+                                      **{k: round(cov[k], 1) for k in ('start', 'spent', 'cost') if cov.get(k) is not None}},
+                                  trades, last_first)
         out.append({'ids': f['ids'], 'resource': f['resource'], 'ordered': f['ordered'], 'last_month': f['last_month'],
-                    'this_month': f['this_month'],
+                    'this_month': f['this_month'], 'start_covered_buys': cov['covered'],
                     'text': f"{side} {want:.0f} {f['resource']} (order {', '.join(str(i) for i in f['ids'])}) ran "
                             f"{f['last_month']:+.0f} last month and {f['this_month']:+.0f} this month: the game skipped it last "
                             f"month ({cause})"})
@@ -725,15 +776,19 @@ def monthly_buy_budget(s, ctx=None, trades=None) -> dict:
 UNEXPLAINED_SKIPS = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'stellaris-minister' / 'unexplained_trade_skips.jsonl'
 
 
-def _log_unexplained_skip(s, row: dict, trades: list) -> None:
-    """One line per (date, order) the known cause cannot explain, for reverse engineering; local skill state, not tracked."""
-    key = f"{s.date}|{','.join(str(i) for i in row['ids'])}"
+def _log_unexplained_skip(s, row: dict, trades: list, first: str | None = None) -> None:
+    """One line per (date, order) the known cause cannot explain, for reverse engineering; local skill state, not tracked.
+    first = the 1st of the month that was skipped when it is not this month's; such a skip is logged once, and not at all when
+    that month's own look already logged it. skipped_month in each line counts the skips of a run."""
+    order = ','.join(str(i) for i in row['ids'])
+    month = str(first or s.date).rsplit('.', 1)[0]
+    key = f'{first or s.date}|{order}'
     try:
         old = UNEXPLAINED_SKIPS.read_text(encoding='utf-8') if UNEXPLAINED_SKIPS.exists() else ''
-        if key in old:
+        if f'"{key}"' in old or (first and re.search(rf'"key": "{re.escape(month)}\.\d+\|{re.escape(order)}"', old)):
             return
         with UNEXPLAINED_SKIPS.open('a', encoding='utf-8') as fh:
-            fh.write(json.dumps({'key': key, 'date': s.date, **{k: v for k, v in row.items() if k != 'text'},
+            fh.write(json.dumps({'key': key, 'date': s.date, 'skipped_month': month, **{k: v for k, v in row.items() if k != 'text'},
                                  'orders': trades}, ensure_ascii=False) + '\n')
     except OSError:
         pass
@@ -985,7 +1040,6 @@ def _final_buy_plan(ctx, budget=None, resources=None, max_age_s: float = 120) ->
     # the tally read the (victory_year-1).12.01 budget; one-off purchases do not count. So the scoring fill is 12.01 only.
     schedule = None
     try:
-        import re
         m = re.search(r'\bvictory_year=(\d+)', s.path.read_text('utf-8', errors='replace'))
         if m:
             y = 2200 + int(m.group(1)) - 1

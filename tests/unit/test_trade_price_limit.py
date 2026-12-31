@@ -94,4 +94,4 @@ def test_skipped_last_month_names_the_limit(tmp_path, monkeypatch):
             'ordered_last_month': 5.0, 'ordered_this_month': 5.0}
     monkeypatch.setattr(actions_market, 'monthly_trade_fills', lambda s: [fill])
     assert 'Price limit reached: 3.40/unit' in actions_market.skipped_last_month_trades(_Rich(3.2))[0]['text']
-    assert 'buy_budget' in actions_market.skipped_last_month_trades(_Rich(0))[0]['text']
+    assert 'cause unknown' in actions_market.skipped_last_month_trades(_Rich(0))[0]['text']   # 5000 trade in stock

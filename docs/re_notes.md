@@ -4367,3 +4367,12 @@ writer 0xacdbd0; RVAs are for this build only, never use them in code). They agr
   order past its limit ever ran. TODO(RE): the comparison in the game's monthly trade run.
 - A bigger quote hardly moves the price (motes 2388.01.01: 22.816 for 1 lot, 22.946 for 3); the days between the 1st and the
   quote do. The tool therefore calls a quote within 5% of the limit "probably reached" and still logs that skip.
+
+## Monthly buys skipped with ample trade value and far under the limit: a third cause, UNKNOWN (2026-12-31)
+- Campaign 10, order 46 (buy 200 energy, limit 2) did not run on 2397.09.01. Seen 2397.10: energy 0 last month and 200 this month,
+  trade stock 2675 against 551 for all buys, quotes 1.168 / 1.27. Neither known cause (trade value at the tick, price limit) fits.
+- The autosaves 2396.01, 2396.07, 2397.01, 2397.07 and 2398.01 (current + last month each) show both the energy and the food buy
+  executed in all ten months. A save keeps two months of budget only: a skip in another month leaves no trace later.
+- `skipped_last_month_trades` estimates last month's start value (stock now minus the balances of both budget months; one-off
+  market deals may be missing) and blames the trade value only when it did not cover the buys. Skips without a known cause go
+  to the skip log once per month and order (`skipped_month`); `wait_month.py` reads every month it passes. TODO(RE): the monthly trade run.

@@ -31,6 +31,8 @@ are not dangerous is idle. Idle at the start -> nothing is waited for ('NOT STAR
 --allow-idle; a slot falling idle during the wait stops it at the next game-month change ('research slot idle').
 A game found RUNNING at the start (someone unpaused it by hand) is paused at once and nothing is waited for
 ('WAS RUNNING at <date>'): time went by unseen, read the tick first.
+Monthly market orders (minister gap 2397.10): each month's skipped orders are counted at every month change (the same
+state dump) and printed at the end as 'MONTHLY ORDERS SKIPPED'; they never stop the wait.
 A bad argument exits with status 2 without touching the game."""
 
 
@@ -175,6 +177,28 @@ async def war_status(s):
     return j if 'wars' in j else {}
 
 
+async def trade_skips(s):
+    """This month's skipped orders from list_monthly_trades, or None when unread. Called right after war_status: same dump.
+    The save keeps two months only, so a skip in the middle of a longer wait is gone unless each month is read."""
+    j = await _json_tool(s, 'run_action', {'name': 'list_monthly_trades', 'params': {'max_age_s': 60}})
+    if 'unfilled' not in j and isinstance(j.get('result'), dict):
+        j = j['result']
+    if not isinstance(j.get('unfilled'), list):
+        return None
+    return [f"{'sell' if (u.get('ordered') or 0) < 0 else 'buy'} {abs(u.get('ordered') or 0):g} {u.get('resource')}"
+            for u in j['unfilled']]
+
+
+def skip_line(seen, months):
+    """seen: {'Y.MM': [order, ...] or None (not read)}; months = how many began during the wait -> the line, '' without a skip."""
+    read = {m: v for m, v in seen.items() if v is not None}
+    orders = sorted({o for v in read.values() for o in v})
+    if not orders:
+        return ''
+    return 'MONTHLY ORDERS SKIPPED (%d of %d months read): ' % (len(read), max(months, len(read))) + '; '.join(
+        '%s in %d (%s)' % (o, len(ms), ', '.join(ms)) for o in orders for ms in [[m for m, v in read.items() if o in v]])
+
+
 def month_of(d):
     y, m = str(d).split('.')[:2]
     return int(y) * 12 + int(m)
@@ -259,7 +283,7 @@ async def main():
                 print('paused ? ->', end, '(NO DATE: the start date could not be read, nothing was waited for)')
                 return
             target = ym(start) + (DAYS or MONTHS)
-            checked_month, war_diff = month_of(start), []
+            checked_month, war_diff, skips = month_of(start), [], {}
             t0 = time.time()
             watch, why = StallWatch(start, t0), None
             prev = cur = None
@@ -273,9 +297,10 @@ async def main():
                     prev, cur = cur, (now, dn(d))
                 if d and ym(d) >= target:
                     break
-                if d and war0 is not None and month_of(d) != checked_month:
+                if d and month_of(d) != checked_month:
                     checked_month = month_of(d)
                     war_diff = war_state_changes(war0, war_state(await war_status(s)))
+                    skips[d.rsplit('.', 1)[0]] = await trade_skips(s)
                     if war_diff:
                         why = 'war_change'
                         break
@@ -291,6 +316,9 @@ async def main():
                 why = 'timeout'
             end = (await console(s, 'game_paused true')).get('game_date')
             ws = await war_status(s)
+            last = end or watch.last
+            if last and month_of(last) != month_of(start) and skips.get(last.rsplit('.', 1)[0]) is None:
+                skips[last.rsplit('.', 1)[0]] = await trade_skips(s)
             if why != 'war_change':        # a change in the last month, or under another stop
                 war_diff = war_state_changes(war0, war_state(ws))
             note = ''
@@ -310,6 +338,9 @@ async def main():
                 print('WAR CHANGE ' + '; '.join(war_diff))
             for line in war_lines(ws):
                 print(line)
+            skipped = skip_line(skips, month_of(last) - month_of(start)) if last else ''
+            if skipped:
+                print(skipped)
             if idle0:
                 print('RESEARCH IDLE at the start (--allow-idle): ' + '; '.join(idle0))
 

@@ -1323,3 +1323,14 @@ def test_a_visible_set_never_takes_a_raw_fleet_origin():
                 users.append(n.name)
                 assert 'fleet_system_id(' in body or '4294967295' in body, f'{f.name} {n.name}'
     assert {'_nearby_fleets', '_fleet_positions', '_occupation_ctx', '_list_invasion_targets', '_vision'} <= set(users), users
+
+
+# ---- destroyed objects ----
+def test_every_section_path_drops_destroyed_objects():
+    """The save keeps a destroyed object as `<id>=none`, the truthy string 'none': `section.get(id) or {}` then crashes
+    (get_diplomacy, minister 2361.04). GamestateFile must leave them out on the lazy and on the eager path."""
+    src = (ROOT / 'mcp_server' / 'stellaris_mcp' / 'clausewitz.py').read_text(encoding='utf-8')
+    body = src[src.index('class GamestateFile'):]
+    lazy = re.findall(r'LazyMap\(d, (\w+)', body)
+    assert lazy and set(lazy) == {'_live'}, f'LazyMap built without _live(): {lazy}'
+    assert '_drop_gone(parsed' in body

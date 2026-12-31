@@ -467,7 +467,8 @@ class Snapshot:
         return self._c2p
 
     def _military_power(self, cid: str) -> float | None:
-        return _f(self.countries().get(cid, {}).get('military_power'))
+        c = self.countries().get(cid)
+        return _f(c.get('military_power')) if isinstance(c, dict) else None
 
     # ---------------- 帝国概况 ----------------
     def empire_summary(self, cid: str | None = None) -> dict:
@@ -1277,11 +1278,14 @@ class Snapshot:
     def diplomacy(self) -> dict:
         pid = self.player_country_id()
         ours = self._military_power(pid)
-        rels = []
+        rels, gone = [], []
         pre = self.pre_communications_ids() if self.fog else set()
         for r in self._relations(pid):
             cid = str(r.get('country'))
-            other = self.countries().get(cid) or {}
+            other = self.countries().get(cid)
+            if not isinstance(other, dict):  # destroyed: our relation can outlive the country (minister 2361.04)
+                gone.append(cid)
+                continue
             row = {'country_id': cid, 'name': render(other.get('name')), 'type': other.get('type'),
                    'contact': r.get('contact') == 'yes', 'communications': r.get('communications') == 'yes',
                    'trust': _f(r.get('trust')), 'threat': _f(r.get('threat')),
@@ -1307,6 +1311,7 @@ class Snapshot:
         return {
             'date': self.date,
             'relations': rels,
+            **({'destroyed_country_ids': gone} if gone else {}),
             # 【未验证】战争 / 联邦 / 停战的结构：开局存档里这些段都是空的，先只报告是否有涉及我方的条目
             'wars_involving_us': self._entries_mentioning('war', pid),
             'federations_involving_us': self._entries_mentioning('federation', pid),

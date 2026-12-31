@@ -185,6 +185,9 @@ def parse_script(data):
     return parse_bytes(strip_comments(data))
 
 
+_GONE_RE = re.compile(rb'\s*\d+\s*=\s*none\s*(?!\S)')
+
+
 class LazyMap(dict):
     """An id-keyed block ({ 0={...} 1={...} }) whose entries are parsed on first access.
     Speed (2500 dump, 53 MB): country / ships / fleet / planets.planet took ~3.7 s to parse in full on every new dump while
@@ -304,6 +307,24 @@ def _entry_spans(data: bytes, start: int, end: int, tabs: int) -> dict | None:
     return spans
 
 
+def _live(data: bytes, spans: dict) -> dict:
+    """The entry spans without `<id>=none` (see GamestateFile.section), told from the raw bytes: nothing is parsed."""
+    return {k: (b, e) for k, (b, e) in spans.items() if not _GONE_RE.match(data, b, e)}
+
+
+def _drop_gone(node, depth: int = 3):
+    """Remove `<id> = none` entries (destroyed objects the save still lists) from an id-keyed block, down to `depth` levels."""
+    todo = [(node, depth)]
+    while todo:
+        n, left = todo.pop()
+        if type(n) is not dict or not left:
+            continue
+        for k in [k for k, v in n.items() if v == 'none' and k.isdigit()]:
+            del n[k]
+        todo += [(v, left - 1) for v in n.values()]
+    return node
+
+
 @dataclass
 class GamestateFile:
     """按需解析的 gamestate：先建顶层段索引，访问哪段才解析哪段。"""
@@ -327,7 +348,9 @@ class GamestateFile:
         return list(self.index)
 
     def section(self, key: str):
-        """解析一个顶层段。重复的顶层键（如 nebula）返回 Repeated。"""
+        """解析一个顶层段。重复的顶层键（如 nebula）返回 Repeated。
+        A destroyed object stays in the save as `<id>=none`; such entries are left out, so an id that is gone reads like an
+        id that never existed. As the string 'none' they broke every `section.get(id) or {}` (get_diplomacy, 2361.04)."""
         if key in self._cache:
             return self._cache[key]
         spans = self.index.get(key)
@@ -341,7 +364,7 @@ class GamestateFile:
         vals = []
         for start, end in spans:
             parsed = parse_bytes(self.data[start:end])
-            vals.append(parsed[key] if isinstance(parsed, dict) and key in parsed else parsed)
+            vals.append(_drop_gone(parsed[key] if isinstance(parsed, dict) and key in parsed else parsed))
         result = vals[0] if len(vals) == 1 else Repeated(vals)
         self._cache[key] = result
         return result
@@ -352,7 +375,7 @@ class GamestateFile:
         body_end = d.rfind(b'}', start, end)  # the section's closing brace
         if key in _LAZY:
             spans = _entry_spans(d, start, body_end, _LAZY[key])
-            return LazyMap(d, spans) if spans else None
+            return LazyMap(d, _live(d, spans)) if spans else None
         sub, tabs = _LAZY_SUB[key]
         heads = list(_ENTRY_RE[1].finditer(d, start, body_end))
         if [m.group(1).decode() for m in heads] != [sub]:
@@ -360,7 +383,7 @@ class GamestateFile:
         open_at = d.find(b'{', heads[0].end(), body_end)  # the sub-block's opening brace
         sub_end = d.rfind(b'}', start, body_end)         # ... and its closing one
         spans = _entry_spans(d, open_at, sub_end, tabs) if open_at > 0 else None
-        return {sub: LazyMap(d, spans)} if spans else None
+        return {sub: LazyMap(d, _live(d, spans))} if spans else None
 
     def scalar(self, key: str, default: str | None = None) -> str | None:
         try:

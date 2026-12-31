@@ -323,7 +323,7 @@ def _add_exact_habitability(ctx, s, intels: list) -> None:
 
 @action('list_colony_targets', '现在能殖民的星球（只读，游戏校验 + 界面把关）：已勘测、本国能殖民、不在扩张计划里、可达。'
         '按物种逐个 dry-run（默认创始物种；species=all 把我方所有有人口的物种都过一遍）。带离我方星系的跳数、'
-        '每个物种的宜居度：habitability = 游戏界面显示的数（0.8 = 80%，null = 问不到），habitability_guess = 按气候组的粗估',
+        'Planets already in the plan are listed apart (already_in_expansion_plan). 每个物种的宜居度：habitability = 游戏界面显示的数（0.8 = 80%，null = 问不到），habitability_guess = 按气候组的粗估',
         params={'species': '物种 ID，或 all（我方所有有人口的物种），默认创始物种', 'max_age_s': '快照最大陈旧秒数，默认 60'})
 def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
     from .localisation import render
@@ -345,7 +345,7 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
              and p.get('owner') is None and p.get('colony') is None]
     sdb = s._section('species_db')
     dist = _visible_systems(s, 30)
-    by_planet = {}
+    by_planet, planned = {}, set()
     for sp in sp_ids:
         # 管道批量 op 一次最多 2000 个键（超出的静默丢掉——2026-12-01 大星系 5972 个候选，栖息地 6084 因此漏列），分块发
         res = {}
@@ -354,6 +354,9 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
                                                   starbase_id=0).get('results', {}))
         spd = sdb.get(sp) or {}
         for pid in cands:
+            # The bridge asks this only after the game said we can colonize it, so the planet is a valid target of ours
+            if 'already in our expansion plan' in str(res.get(str(pid))):
+                planned.add(pid)
             if (res.get(str(pid)) or {}).get('ok'):
                 p = planets[pid]
                 row = by_planet.get(pid)
@@ -419,9 +422,17 @@ def _list_colony_targets(ctx, species=None, max_age_s: float = 60) -> dict:
         fe = s.fallen_empire_text(str(row.get('system_id')))
         if fe:
             row['fallen_empire_border'] = fe
+    already = []
+    for pid in sorted(planned - set(by_planet), key=int):
+        sysid = str((planets[pid].get('coordinate') or {}).get('origin'))
+        already.append({'planet_id': int(pid), 'name': _planet_label(planets[pid]), 'planet_class': planets[pid].get('planet_class'),
+                        'size': planets[pid].get('planet_size'), 'system_id': sysid, 'system': s._system_name(sysid)})
     return {'species_checked': [{'species_id': int(sp), 'species': render((sdb.get(sp) or {}).get('name')),
                                  'pops_internal': ours.get(sp)} for sp in sp_ids],
             'colony_ship_design': designs[0], 'targets': out,
+            **({'already_in_expansion_plan': already,
+                'already_in_expansion_plan_note': 'we can colonize these, but they are already in our expansion plan (a colony ship is '
+                                                  'ordered or on its way), so colonize refuses a second order'} if already else {}),
             'need_outpost_first': need_outpost[:15],
             'habitability_source': 'game' if exact or not (out or need_outpost) else
             'guess only (the game gave no number: an older core, or bodies we may not have surveyed ourselves)',
@@ -1208,6 +1219,22 @@ _HAB_BAD_CLASSES = ('pc_habitat', 'pc_ringworld_habitable', 'pc_ringworld_habita
                     'pc_ringworld_tech_damaged', 'pc_ringworld_seam', 'pc_ringworld_seam_damaged', 'pc_cosmogenesis_world')
 
 
+def _constructor_reach(s, c) -> set | None:
+    """Systems our construction ships can reach by hyperlane (from the capital when none has a position); None = unknown."""
+    from . import actions_war
+    F = s._section('fleet') or {}
+
+    def at(x):
+        return str(((x or {}).get('coordinate') or {}).get('origin'))
+    src = [at((F.get(str(f.get('fleet_id'))) or {}).get('movement_manager')) for f in s.fleets_of(s.player_country_id())
+           if f.get('class') == 'shipclass_constructor']
+    src = [x for x in src if x not in ('None', '4294967295')]
+    if not src:
+        cap = at(((s._section('planets') or {}).get('planet') or {}).get(str((c or {}).get('capital'))))
+        src = [cap] if cap not in ('None', '4294967295') else []
+    return actions_war.lane_reach(s, src) if src else None
+
+
 @action('habitat_targets', '轨道栖息地可建位置（只读，按游戏文件 habitats.txt 的条件近似；最终以游戏校验为准）：我方星系、每个星系可放的星球、'
         'each planet\'s deposits and the system total, 花费与我方库存',
         params={'max_age_s': '快照最大陈旧秒数，默认 60'})
@@ -1253,11 +1280,18 @@ def _habitat_targets(ctx, max_age_s: float = 60) -> dict:
             rows.append({'system_id': int(sid), 'system': s._system_name(sid), 'system_deposits': total, 'planets': ok})
     stock = s.empire_summary(me).get('stockpile') or {}
     cost = {'influence': 200, 'alloys': 1500}
-    return {'has_tech_habitat_1': 'tech_habitat_1' in techs, 'cost': cost, 'build_days': 1800,
-            'stockpile': {k: stock.get(k) for k in cost}, 'can_afford': all((stock.get(k) or 0) >= v for k, v in cost.items()),
+    reach = _constructor_reach(s, c)
+    for r in rows:
+        if reach is not None and str(r['system_id']) not in reach:
+            r['reachable'] = False
+    rows.sort(key=lambda r: r.get('reachable') is False)  # what we cannot reach goes last
+    return {'has_tech_habitat_1': 'tech_habitat_1' in techs, 'base_cost': cost, 'build_days': 1800,
+            'stockpile': {k: stock.get(k) for k in cost}, 'can_afford_base_cost': all((stock.get(k) or 0) >= v for k, v in cost.items()),
             'under_construction': _megastructure_builds(s), 'systems': rows,
             'note': '每个星系只能有一个栖息地。下令：run_action build_habitat {fleet_id, planet_id, dry_run}。'
-                    '近似：轨道残骸 / 星界伤痕没查；花费没算修正. system_deposits = monthly base yield of the deposits on every '
+                    '近似：轨道残骸 / 星界伤痕没查. base_cost is before our modifiers: the real cost can be lower (160 / 1200 seen in 2361), '
+                    'build_habitat dry_run asks the game. reachable false = no hyperlane route from our construction ships '
+                    '(wormholes and gateways not counted). system_deposits = monthly base yield of the deposits on every '
                     'surveyed body of the system (stars, moons and asteroids included), before any bonus; planet features that yield nothing '
                     'are left out (system_survey shows them)'}
 

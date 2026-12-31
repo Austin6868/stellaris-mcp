@@ -724,11 +724,11 @@ def _list_state(ctx, s, post=None) -> dict:
 @action('set_monthly_trade', '【会改动游戏】每月自动市场交易——和市场界面 Automatic Trades 的"Add new monthly trade"对话框一样（每月自动按市价买 / 卖，花贸易值）。'
         'action=add 新建；update / remove 要给 item_id（list_monthly_trades）',
         params={'action': 'add / update / remove', 'resource': 'energy / minerals / food / alloys / consumer_goods（战略资源要市场允许）',
-                'side': 'buy / sell', 'amount': '每月数量（1–20000）', 'price': '价格限制（卖 = 最低价、买 = 最高价；0 = 不限，默认 0）',
+                'side': 'buy / sell', 'amount': '每月数量（1–20000）; update: left out = unchanged', 'price': '价格限制（卖 = 最低价、买 = 最高价；0 = 不限）. add: default 0; update: left out = the order keeps its limit, 0 clears it',
                 'item_id': '现有交易编号（update / remove）', 'dry_run': '只校验，默认 false',
                 'allow_duplicate': 'add a second order for a resource + side that already has one (default false: refused, '
                                    'use update on the existing order)'})
-def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=0, item_id=None, dry_run: bool = False,  # noqa: A002
+def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=None, price=None, item_id=None, dry_run: bool = False,  # noqa: A002
                        allow_duplicate: bool = False) -> dict:
     # 注：update 不给 side 时用现有交易的方向（见下）
     act = str(action).lower()
@@ -745,6 +745,10 @@ def _set_monthly_trade(ctx, action, resource=None, side='sell', amount=0, price=
             resource = hit['resource']  # 删 / 改只要编号，没给的字段照抄现有交易（大臣 2210 报：update 只给数量会报缺 resource）
         if act == 'update' and side == 'sell' and hit['side'] == 'buy':
             side = 'buy'  # side 默认值是 sell；没显式给时沿用现有方向
+        if act == 'update':  # minister 2361.04: an update with only an amount sent price 0 and cleared the limit
+            amount = hit['amount'] if amount is None else amount
+            price = hit['price'] if price is None else price
+    amount, price = int(amount or 0), int(price or 0)
     if resource is None:
         raise ValueError('要给 resource（remove 给 item_id 即可）')
     res = str(resource)

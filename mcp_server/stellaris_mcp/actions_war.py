@@ -524,6 +524,9 @@ def _propose_diplomacy(ctx, action: str, country_id, dry_run: bool = False) -> d
         out['ai_acceptance'] = acc
     if not out['ok']:
         _add_our_reason(s, out, msg, str(action), cid, _diplo_independence())
+    elif not dry_run:
+        out['unconfirmed_hint'] = ('the order was sent. If it needs the other side\'s consent (pacts, federation, migration ...), '
+                                   'nothing changes in the save until they answer; get_diplomacy shows it once they accept')
     return out
 
 
@@ -1279,7 +1282,10 @@ def _upgrade_fleet(ctx, fleet_id, starbase_id=0, append: bool = False, dry_run: 
     if not (replace and not ok and _ALREADY_UPGRADING in text.lower()):
         if replace and ok and not dry_run:
             ok, text = order(False)  # nothing to replace: the plain order
-        return {'ok': ok, 'output': text, 'dry_run': bool(dry_run)}
+        out = {'ok': ok, 'output': text, 'dry_run': bool(dry_run)}
+        if dry_run:
+            out.update(_refit_cost_summary(s, fleet_id))
+        return out
     # The game checks "already being upgraded" before a non-append order would replace the queue, so the old refit
     # order has to end first: the same in-place move the UI player gives (see cancel_fleet_upgrade)
     rr = refit_rows(s, fleet_id)
@@ -1334,6 +1340,23 @@ def _refit_brief(rr) -> dict | None:
             'ships': [{k: r.get(k) for k in ('ship_id', 'status', 'to_design_id', 'to_role', 'target_outdated',
                                              'build_queue_item', 'refit_cost_estimate') if r.get(k) is not None}
                       for r in rr.get('ships_to_refit') or []]}
+
+
+def _refit_cost_summary(s, fleet_id) -> dict:
+    """new_targets (_retarget_costs) plus their sum, for a dry run. Never fails the order's own answer."""
+    try:
+        rows = _retarget_costs(s, fleet_id)
+    except Exception as e:  # noqa: BLE001
+        return {'refit_cost_note': f'no estimate: {type(e).__name__}'}
+    total: dict = {}
+    for r in rows:
+        for k, v in (r.get('refit_cost_estimate') or {}).items():
+            if isinstance(v, (int, float)):
+                total[k] = round(total.get(k, 0) + v, 2)
+    missing = sum('refit_cost_estimate' not in r for r in rows)
+    return {'new_targets': rows, 'refit_cost_total_estimate': total,
+            'refit_cost_note': 'base cost of the added parts from the game files, before the refund of the removed parts and before our cost '
+                               'modifiers' + (f'; {missing} ship(s) without an estimate are not in the total' if missing else '')}
 
 
 def _retarget_costs(s, fleet_id) -> list[dict]:
@@ -2241,9 +2264,10 @@ def _passable(s):
     return ok
 
 
-def _route(s, src, dst):
+def _route(s, src, dst, avoid=frozenset()):
     """我方舰队从 src 到 dst 的超空间航道路线（BFS，按跳数）。禁行：对我方关闭边境、且没在和我方打仗的国家的星系。
-    不算虫洞 / 星门 / L-gate；游戏实际按距离寻路，这里只判断"有没有路"和大致经过哪些星系。"""
+    不算虫洞 / 星门 / L-gate；游戏实际按距离寻路，这里只判断"有没有路"和大致经过哪些星系。
+    avoid: system ids (str) to go around; dst itself is never avoided."""
     from collections import deque
     G = s._section('galactic_object')
     owners = _system_controllers(s)
@@ -2258,7 +2282,7 @@ def _route(s, src, dst):
             break
         for h in (G.get(cur) or {}).get('hyperlane') or []:
             nxt = str(h.get('to'))
-            if nxt in prev:
+            if nxt in prev or (nxt in avoid and nxt != dst):
                 continue
             if not ok(nxt):
                 blocked_by.setdefault(owners.get(nxt), set()).add(nxt)
@@ -2275,9 +2299,74 @@ def _route(s, src, dst):
     return path[::-1], {}, owners
 
 
+def lane_reach(s, sources) -> set:
+    """System ids (str) our fleets can reach by hyperlane from any of these systems (same rules as _route)."""
+    G = s._section('galactic_object') or {}
+    ok = _passable(s)
+    seen = {str(x) for x in sources if str(x) in G}
+    todo = list(seen)
+    while todo:
+        for h in _as_list_any((G.get(todo.pop()) or {}).get('hyperlane')):
+            nxt = str(h.get('to')) if isinstance(h, dict) else None
+            if nxt in G and nxt not in seen and ok(nxt):
+                seen.add(nxt)
+                todo.append(nxt)
+    return seen
+
+
+def route_hostiles(s, path) -> list:
+    """Visible hostile warfleets and armed starbases in the systems of a route, the start left out (we are there already).
+    Minister 2361.04: move_fleet said nothing about a hostile fleet half way."""
+    sids = {str(x) for x in path[1:]}
+    rows = _enemy_warfleets(s, sids) + _hostile_starbases(s, sids) if sids else []
+    order = {str(x): i for i, x in enumerate(path)}
+    return sorted(rows, key=lambda r: order.get(str(r.get('system_id')), 0))
+
+
+def route_detour(s, src, dst, hostiles) -> list | None:
+    """Fewest-jump route around the systems of these route_hostiles rows (the destination stays), or None."""
+    avoid = {str(h['system_id']) for h in hostiles} - {str(src), str(dst)}
+    return _route(s, src, dst, frozenset(avoid))[0] if avoid else None
+
+
+def route_hostiles_text(s, path, hostiles) -> str:
+    """One warning line for an order whose route meets hostiles, with the way around when there is one."""
+    src, dst = str(path[0]), str(path[-1])
+    who = '; '.join(f"{h.get('system')}({h['system_id']}): {h.get('name')} {h.get('power')}"
+                    + (' starbase' if h.get('starbase') else '') + (' [destination]' if str(h['system_id']) == dst else '')
+                    for h in hostiles[:6]) + (f' and {len(hostiles) - 6} more' if len(hostiles) > 6 else '')
+    text = f'visible hostiles on the shortest route ({len(path) - 1} jumps; the game may take another way): {who}'
+    if all(str(h['system_id']) == dst for h in hostiles):
+        return text
+    way = route_detour(s, src, dst, hostiles)
+    if way is None:
+        return text + '. No lane route goes around them'
+    return text + (f'. A way around takes {len(way) - 1} jumps: ' + ' > '.join(f'{s._system_name(x)}({x})' for x in way)
+                   + ' - order it leg by leg (append=true), the game picks its own way for a single order')
+
+
+def resolve_system(s, ref) -> str:
+    """A system given by id or by name -> its id (str). Exact name first (any case), then a part that fits one system only.
+    Minister 2361.04: find_route with a name answered 'unreachable' because the name was used as an id."""
+    from .localisation import render
+    G = s._section('galactic_object') or {}
+    q = str(ref).strip()
+    if q.isdigit():
+        if G and q not in G:
+            raise ValueError(f'no system with id {q} (find_system searches by name)')
+        return q
+    named = [(str(k), str(render(g.get('name')) or '')) for k, g in G.items() if isinstance(g, dict)]
+    hits = [x for x in named if x[1].lower() == q.lower()] or [x for x in named if q and q.lower() in x[1].lower()]
+    if len(hits) == 1:
+        return hits[0][0]
+    if not hits:
+        raise ValueError(f'no system named {q!r} (find_system searches by a part of the name)')
+    raise ValueError(f'{q!r} fits {len(hits)} systems, give the id: ' + ', '.join(f'{n} = {k}' for k, n in hits[:8]))
+
+
 @action('find_route', '我方舰队能不能从 A 星系开到 B 星系（只读）：按超空间航道 BFS，避开对我方关闭边境、又没在交战的国家的星系。'
-        '有路给出经过的星系（含主人）；没路说明被哪些国家的边境挡住。A / B 可以给星系 ID，也可以给舰队 ID / 星球 ID',
-        params={'from_system': '起点星系 ID', 'to_system': '终点星系 ID', 'from_fleet': '或：起点 = 这支舰队所在星系',
+        '有路给出经过的星系（含主人）；没路说明被哪些国家的边境挡住。A / B 可以给星系 ID，也可以给舰队 ID / 星球 ID. Lists visible hostiles on the way and a detour around them',
+        params={'from_system': '起点星系 ID or name', 'to_system': '终点星系 ID or name', 'from_fleet': '或：起点 = 这支舰队所在星系',
                 'to_planet': '或：终点 = 这颗星球所在星系'})
 def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_planet=None) -> dict:
     from .localisation import render
@@ -2290,6 +2379,9 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
         to_system = (pl.get('coordinate') or {}).get('origin')
     if from_system is None or to_system is None:
         raise ValueError('要给 from_system / from_fleet 和 to_system / to_planet')
+    if str(from_system) == '4294967295':
+        raise ValueError('the start is on a hyperlane between two systems: ask again once the fleet has arrived')
+    from_system, to_system = resolve_system(s, from_system), resolve_system(s, to_system)
     path, blocked, owners = _route(s, from_system, to_system)
     names = s.countries()
     cname = lambda o: render((names.get(str(o)) or {}).get('name')) if o else None  # noqa: E731
@@ -2318,6 +2410,16 @@ def _find_route(ctx, from_system=None, to_system=None, from_fleet=None, to_plane
     if hz:
         out['hostile_fleets_on_path'] = hz
         out['warning'] = '路上有非帝国的军用舰队：军舰能走，民用船的建造 / 勘测指令很可能报"没路"（游戏寻路避开敌对舰队）'
+    try:
+        foes = route_hostiles(s, path)
+    except Exception:  # noqa: BLE001 - extra information, the route itself stands
+        foes = []
+    if foes:
+        out['hostiles_on_path'] = foes
+        if any(str(h['system_id']) != str(to_system) for h in foes):
+            way = route_detour(s, from_system, to_system, foes)
+            out['detour'] = ({'jumps': len(way) - 1, 'path': [hop(x) for x in way]} if way else
+                             'none: no lane route goes around the hostile systems')
     return out
 
 

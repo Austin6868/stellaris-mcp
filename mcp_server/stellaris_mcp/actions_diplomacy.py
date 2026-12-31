@@ -803,7 +803,7 @@ def _build_habitat(ctx, fleet_id, planet_id, dry_run: bool = False, type: str = 
     r = ctx.pipe().request('build_megastructure', fleet_id=int(fleet_id), planet_id=int(planet_id), type=str(type),
                            dry_run=bool(dry_run))
     return {'ok': bool(r.get('game_ok')), 'output': r.get('output'), 'dry_run': bool(dry_run),
-            'note': '"Cost: |1 200 |1 1500" = 影响力 / 合金不够（200 / 1500）'}
+            'note': '"Cost: |1 200 |1 1500" = 影响力 / 合金不够. The cost the game quotes here is the real one (our modifiers included)'}
 
 
 # ---------------- 外交态势（2026-12-02，存档核对；大臣缺口 A） ----------------

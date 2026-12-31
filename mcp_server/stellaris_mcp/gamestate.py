@@ -1170,7 +1170,7 @@ class Snapshot:
                             for k in _as_list(alts.get(a))] for a in areas},
         }
         current = research_queue(c)
-        out['current'] = current
+        out['current'] = {a: current.get(a) or [] for a in areas}  # an idle area is [] - it used to be missing
         # Minister 2663.01: set_research on a busy area refuses (switch_research) - each option says its area and which tool picks it
         for a in areas:
             busy = bool(current.get(a))

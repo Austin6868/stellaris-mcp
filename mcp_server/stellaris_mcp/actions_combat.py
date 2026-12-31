@@ -124,7 +124,10 @@ def part_costs() -> dict:
     """{'section': {key: {resource: cost}}, 'component': {...}} from resources.cost of the section / component
     templates. @variables resolve file-local first (each section file has its own @section_cost: cruiser 240,
     battleship 640), then global; a value that does not resolve to a number (scripted 'value:...') is left out and
-    the key listed in 'unresolved'. Base costs only: the game's cost modifiers are not applied."""
+    the key listed in 'unresolved'. `mult` inside a cost block is a factor on that block's resources, not a resource
+    (bio ship parts: food x alloy_to_food_cost_ratio). A block for bio-ship empires or space fauna designs
+    (trigger ... = yes) is an alternative to the ordinary block, not an extra: it is left out and the key is listed in
+    'conditional'. Base costs only: the game's cost modifiers are not applied."""
     if 'part_costs' in _CACHE:
         return _CACHE['part_costs']
     import re
@@ -132,7 +135,19 @@ def part_costs() -> dict:
     from . import config
     from .clausewitz import parse_script
     var_re = re.compile(r'^(@\w+)\s*=\s*(-?[\d.]+)', re.M)
-    out = {'section': {}, 'component': {}, 'unresolved': []}
+    out = {'section': {}, 'component': {}, 'unresolved': [], 'conditional': []}
+
+    def number(x, local):
+        if isinstance(x, str) and x.startswith('@'):
+            return local.get(x, _variables().get(x))
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return None
+
+    def other_kind(trigger) -> bool:
+        t = trigger.get('from', trigger) if isinstance(trigger, dict) else {}
+        return isinstance(t, dict) and 'yes' in (t.get('country_uses_bio_ships'), t.get('is_design_space_fauna'))
     for folder, kind in (('section_templates', 'section'), ('component_templates', 'component')):
         for f in sorted((config.GAME_DIR / 'common' / folder).glob('*.txt')):
             raw = f.read_bytes()
@@ -148,20 +163,20 @@ def part_costs() -> dict:
                     cost = {}
                     for rb in _as_list_any(b.get('resources')):
                         for cb in (_as_list_any(rb.get('cost')) if isinstance(rb, dict) else ()):
-                            for res, x in (cb.items() if isinstance(cb, dict) else ()):
-                                if isinstance(x, (dict, list)):
+                            if not isinstance(cb, dict):
+                                continue
+                            if other_kind(cb.get('trigger')):
+                                out['conditional'].append(b['key'])
+                                continue
+                            mult = number(cb.get('mult', 1), local)
+                            for res, x in cb.items():
+                                if res == 'mult' or isinstance(x, (dict, list)):
                                     continue
-                                if isinstance(x, str) and x.startswith('@'):
-                                    val = local.get(x, _variables().get(x))
-                                else:
-                                    try:
-                                        val = float(x)
-                                    except (TypeError, ValueError):
-                                        val = None
-                                if val is None:
+                                val = number(x, local)
+                                if val is None or mult is None:
                                     out['unresolved'].append(b['key'])
                                     continue
-                                cost[res] = cost.get(res, 0.0) + val
+                                cost[res] = cost.get(res, 0.0) + val * mult
                     out[kind][b['key']] = cost
     _CACHE['part_costs'] = out
     return out
@@ -175,6 +190,19 @@ def size_evasion() -> dict:
         mod = b.get('modifier') if isinstance(b.get('modifier'), dict) else {}
         out[k] = _num(mod.get('ship_evasion_add', 0))
     _CACHE['size_evasion'] = out
+    return out
+
+
+def size_regen() -> dict:
+    """{ship size: {'shield'/'armor'/'hull': points per day}} the hull itself regenerates (space fauna: a void cloud's 20
+    shield points per day come from its ship size, not from a component; minister 2361.04)."""
+    if 'size_regen' in _CACHE:
+        return _CACHE['size_regen']
+    out = {}
+    for k, b in _game_file_blocks('ship_sizes'):
+        mod = b.get('modifier') if isinstance(b.get('modifier'), dict) else {}
+        out[k] = {x: _num(mod.get(f'ship_{x}_regen_add_static', 0)) for x in ('shield', 'armor', 'hull')}
+    _CACHE['size_regen'] = out
     return out
 
 
@@ -207,6 +235,31 @@ def _design(s, did) -> dict:
     return (s._section('ship_design') or {}).get(str(did)) or {}
 
 
+def design_build_cost(design: dict) -> dict:
+    """{'build_cost_estimate': {resource: cost}}: every section and component at its game-file cost. The hull itself has no
+    build cost in ship_sizes (checked for the battleship, 4.6), so the sum is complete before the empire's modifiers."""
+    stages = _as_list_any(design.get('growth_stages')) or [design]
+    st = stages[0] if stages and isinstance(stages[0], dict) else {}
+    sections = [x.get('template') for x in _as_list_any(st.get('section')) if isinstance(x, dict) and x.get('template')]
+    try:
+        costs = part_costs()
+    except Exception as e:  # noqa: BLE001 - no game files: the rest of the design still shows
+        return {'build_cost_note': f'no estimate: {type(e).__name__}'}
+    total: dict = {}
+    unknown = []
+    for kind, keys in (('section', sections), ('component', _design_components(design)[0])):
+        for k in keys:
+            if k not in costs[kind]:
+                unknown.append(k)
+            for res, v in (costs[kind].get(k) or {}).items():
+                total[res] = round(total.get(res, 0) + v, 2)
+    used = set(sections) | set(_design_components(design)[0])
+    cond = sorted(used & set(costs.get('conditional') or ()))
+    return {'build_cost_estimate': total, **({'build_cost_parts_unknown': sorted(set(unknown))} if unknown else {}),
+            **({'build_cost_note': 'counted at the price for ordinary ships; bio-ship empires and space fauna designs pay '
+                                   'food for: ' + ', '.join(cond)} if cond else {})}
+
+
 def _design_components(design: dict) -> list:
     stages = _as_list_any(design.get('growth_stages')) or [design]
     st = stages[0] if stages and isinstance(stages[0], dict) else {}
@@ -233,8 +286,8 @@ def ship_profile(s, sid: str) -> dict | None:
         weapons = [c for c in comps if c in weapon_stats()]
     ev = size_evasion().get(size, 0.0) + sum((components().get(c) or {}).get('modifier', {}).get('ship_evasion_add', 0) for c in comps)
 
-    def regen(layer):  # "Daily Regen" from components (ship_<layer>_regen_add_static), works in combat too
-        return sum((components().get(c) or {}).get('modifier', {}).get(f'ship_{layer}_regen_add_static', 0) for c in comps)
+    def regen(layer):  # "Daily Regen" from the hull and components (ship_<layer>_regen_add_static), works in combat too
+        return (size_regen().get(size) or {}).get(layer, 0.0) + sum((components().get(c) or {}).get('modifier', {}).get(f'ship_{layer}_regen_add_static', 0) for c in comps)
     return {'ship_id': int(sid), 'size': size, 'design_id': impl.get('design'), 'weapons': weapons,
             'hull': _f_float(sh.get('hitpoints')), 'hull_max': _f_float(sh.get('max_hitpoints')),
             'armor': _f_float(sh.get('armor_hitpoints')), 'armor_max': _f_float(sh.get('max_armor_hitpoints')),
@@ -844,11 +897,12 @@ def _ship_design_details(ctx, design_id=None, ship_size=None) -> dict:
                 rows.append({'component': k, 'modifier': {m: v for m, v in mod.items() if any(x in m for x in ('armor', 'shield', 'evasion', 'hull', 'speed', 'regen'))}})
         p = ship_profile(s, sample[did]) if did in sample else None
         out.append({'design_id': int(did) if did.isdigit() else did, 'name': render(design.get('name')), 'ship_size': size, 'ships_in_service': used[did],
-                    'current_design': did in current, 'auto_design': design.get('auto_gen_design') == 'yes', 'components': rows,
+                    'current_design': did in current, 'auto_design': design.get('auto_gen_design') == 'yes', **design_build_cost(design), 'components': rows,
                     'sample_ship': {k: p[k] for k in ('hull_max', 'armor_max', 'shields_max', 'evasion', 'speed')} if p else None})
     res = {'snapshot_date': s.date, 'designs': out,
            'note': 'weapon numbers are base values from weapon_components.csv (tech bonuses not included); sample_ship = an actual '
-                   'ship of that design (null: none built yet); current_design false = only older ships still use it'}
+                   'ship of that design (null: none built yet); current_design false = only older ships still use it; '
+                   'build_cost_estimate = sections + components from the game files, before our cost modifiers'}
     if stations:
         res['station_designs_left_out'] = dict(stations)
     if not out:
@@ -958,6 +1012,10 @@ def _combat_log(ctx, fleet_id, max_age_s: float = 30) -> dict:
             "last_combat_activity of the fleet's ships")
     if not stats_ok and (enemies or cs.get('damage_incoming') or cs.get('damage_outgoing')):
         note += f'; the fleet combat record carries no usable date ({stats_date!r}), so its enemies / damage may be older'
+    if not (enemies or cs.get('damage_incoming') or cs.get('damage_outgoing')):
+        note = ('NO COMBAT RECORD: the save holds no enemies or damage for this fleet. That does not mean it never fought'
+                + (f' (its remaining ships last fought on {ship_date})' if ship_date else '')
+                + ': ships lost in a battle leave no trace here')
     return {'snapshot_date': s.date, 'fleet_id': int(fid), 'last_combat_date': out_date, 'combat_record_date': stats_date,
             'our_now': me, 'enemies': enemies,
             'damage_taken_by_enemy': [{**e, 'total_damage_to_us': round(by_enemy.get(e['index'], 0))} for e in enemies if by_enemy.get(e['index'])],

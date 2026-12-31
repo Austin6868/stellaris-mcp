@@ -144,6 +144,7 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
         # On a hyperlane between systems (origin 4294967295): no start system to route from. The check used to report
         # "closed borders, no route" for such fleets (minister 2437.06); skip it - the game routes from where the fleet is.
         src = None
+    path = None
     if src is not None and dst is not None and str(src) != str(dst) and not (append and not force):
         path, blocked, _ = actions_war._route(s, src, dst)
         if path is None and not force:
@@ -176,6 +177,13 @@ def _move_fleet(ctx, fleet_id, system_id=None, planet_id=None, append: bool = Fa
             return dict(actions_war.route_danger_refusal(danger), dry_run=bool(dry_run), target_planet_id=int(planet_id))
         if danger:
             warnings.append('force=true over route danger: ' + actions_war.route_danger_text(danger))
+        elif path:
+            try:
+                foes = actions_war.route_hostiles(s, path)
+                if foes:
+                    warnings.append(actions_war.route_hostiles_text(s, path, foes))
+            except Exception:  # noqa: BLE001 - a hint, never fail the order on it
+                pass
     # An explicit move to another system drops the fleet's pursuit leash: otherwise war_loop's live leash enforcement keeps
     # ordering it back (minister 2411: fleet 3 leashed to Sirius never left, every move_fleet was undone within 2 game days)
     if not dry_run:
